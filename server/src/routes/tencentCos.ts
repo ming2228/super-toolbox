@@ -124,9 +124,10 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 		const bucket = query.bucket || DEFAULT_BUCKET;
 		const region = query.region || DEFAULT_REGION;
 		const prefix = query.prefix || "";
+		const delimiter = query.delimiter || "/";
 
 		if (!bucket) {
-			return Result.errorMsg( "Bucket is required");
+			return Result.errorMsg("Bucket is required");
 		}
 
 		try {
@@ -134,6 +135,7 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 				Bucket: bucket,
 				Region: region,
 				Prefix: prefix,
+				Delimiter: delimiter,
 				MaxKeys: 100
 			});
 
@@ -170,43 +172,66 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	// 获取文件访问 URL
-	fastify.get("/url", async (request, reply) => {
+	fastify.post("/getBucketDomain", async (request, reply) => {
 		const query = request.query as { bucket?: string; region?: string; key?: string; expires?: string };
+		const bucket = query.bucket || DEFAULT_BUCKET;
+		const region = query.region || DEFAULT_REGION;
 
+		if (!bucket || !region) {
+			return reply.status(400).send({success: false, error: "Bucket and region are required"});
+		}
+
+		try {
+			return Result.ok(await cos.getBucketDomain({Bucket: bucket, Region: region}));
+		} catch (err: any) {
+			fastify.log.error(err);
+			return Result.error();
+		}
+	});
+
+	// 获取文件详情
+	fastify.get("/headObject", async (request, reply) => {
+		const query = request.query as { bucket?: string; region?: string; key?: string };
 		const bucket = query.bucket || DEFAULT_BUCKET;
 		const region = query.region || DEFAULT_REGION;
 		const key = query.key;
-		const expires = parseInt(query.expires || "3600", 10);
 
 		if (!bucket || !key) {
 			return reply.status(400).send({success: false, error: "Bucket and key are required"});
 		}
 
 		try {
-			const url = await new Promise<string>((resolve, reject) => {
-				cos.getObjectUrl({
-					Bucket: bucket,
-					Region: region,
-					Key: key,
-					Sign: true,
-					Expires: expires
-				}, (err, data) => {
-					if (err) reject(err);
-					else resolve(data.Url);
-				});
+			const result = await cos.headObject({
+				Bucket: bucket,
+				Region: region,
+				Key: key
 			});
 
-			return {
-				success: true,
-				data: {
-					url,
-					expires
-				}
-			};
+			return Result.ok({
+				size: result.headers?.["content-length"] || result.ContentLength,
+				contentType: result.headers?.["content-type"] || result.ContentType,
+				lastModified: result.headers?.["last-modified"] || result.LastModified,
+				etag: result.headers?.["etag"] || result.ETag,
+				storageClass: result.headers?.["x-cos-storage-class"] || result.StorageClass || "STANDARD",
+				metadata: result.headers || {}
+			});
 		} catch (err: any) {
 			fastify.log.error(err);
-			return reply.status(500).send({success: false, error: err.message || "Get URL failed"});
+			return Result.error();
+		}
+	});
+
+	// 获取文件访问 URL
+	fastify.post("/url", async (request, reply) => {
+		if (!request.body || typeof request.body !== "object") {
+			return Result.errorMsg("body are required");
+		}
+
+		try {
+			return Result.ok(cos.getObjectUrl(request.body as COS.GetObjectUrlParams));
+		} catch (err: any) {
+			fastify.log.error(err);
+			return Result.error();
 		}
 	});
 }

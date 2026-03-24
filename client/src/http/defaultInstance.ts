@@ -8,7 +8,6 @@ const instance: AxiosInstance = axios.create({
 });
 
 instance.interceptors.request.use(function (config) {
-	console.log("axiosConfig", config);
 	return config;
 }, (error): AppClient.Result => {
 	return {
@@ -19,10 +18,12 @@ instance.interceptors.request.use(function (config) {
 });
 
 instance.interceptors.response.use(function (response) {
-	console.log("axiosResponse", response);
-	return response;
+	return typeof response.data === "object" ? response.data : {
+		result: response.data,
+		code: 200,
+		message: "success"
+	};
 }, function (error): AppClient.Result {
-	console.log("axiosResponseError", error);
 	return {
 		result: null,
 		code: 500,
