@@ -1,0 +1,20 @@
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import './index.css'
+import './App.css'
+import HomePage from './pages/HomePage'
+import JsonToolsPage from './pages/JsonToolsPage'
+import TencentCosPage from './pages/TencentCosPage'
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <BrowserRouter>
+      <Routes>
+        <Route path="/" element={<HomePage />} />
+        <Route path="/json-tools" element={<JsonToolsPage />} />
+        <Route path="/tencent-cos" element={<TencentCosPage />} />
+      </Routes>
+    </BrowserRouter>
+  </StrictMode>,
+)
