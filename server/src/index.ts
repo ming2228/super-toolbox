@@ -1,3 +1,18 @@
+import fs from "fs";
+import path from "path";
+import {fileURLToPath} from "url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.join(__dirname, "../..");
+const envPath = path.join(rootDir, ".env");
+const envExamplePath = path.join(rootDir, ".env.example");
+
+// 如果 .env 不存在，从 .env.example 复制
+if (!fs.existsSync(envPath) && fs.existsSync(envExamplePath)) {
+	fs.copyFileSync(envExamplePath, envPath);
+	console.log(".env created from .env.example");
+}
+
 import "dotenv/config";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
@@ -32,14 +47,10 @@ await fastify.register(formatRoutes, {prefix: "/json"});
 await fastify.register(tencentCosRoutes, {prefix: "/tencentCos"});
 
 // 静态文件服务（生产环境）
-import path from "path";
-import {fileURLToPath} from "url";
 import fastifyStatic from "@fastify/static";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
 await fastify.register(fastifyStatic, {
-	root: path.join(__dirname, "../../client/dist"),
+	root: path.join(path.dirname(fileURLToPath(import.meta.url)), "../../client/dist"),
 	prefix: "/"
 });
 
