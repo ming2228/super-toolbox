@@ -4,7 +4,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-A Node.js tools web application with a Fastify backend and React frontend. Provides utilities for JSON formatting, Base64 encoding/decoding, and Unix timestamp conversion.
+A Node.js tools web application with a Fastify backend and React frontend. Provides utilities for:
+- JSON formatting, Base64 encoding/decoding, Unix timestamp conversion
+- Tencent COS (Cloud Object Storage) management: file upload, listing, deletion
+
+## Environment Variables
+
+Required for Tencent COS features (set in `.env`):
+- `COS_SECRET_ID` - Tencent Cloud SecretId
+- `COS_SECRET_KEY` - Tencent Cloud SecretKey
+- `COS_REGION` - Default region (optional)
+- `COS_CDN_DOMAINS` - Custom CDN domains as JSON (optional)
 
 ## Commands
 
@@ -23,26 +33,32 @@ npm run build
 
 # Run server in production mode (requires client build first)
 npm start
-
-# Lint client
-cd client && npm run lint
 ```
 
 ## Architecture
 
-- **Server** (`server/src/`): Fastify backend using TypeScript with tsx runtime
-  - Entry point: `server/src/index.ts`
-  - Routes: `server/src/routes/` - plugin-based route modules registered with `/api` prefix
-  - Serves client static files in production with SPA fallback
+### Server (`server/src/`)
+- **Entry point**: `server/src/index.ts` - Fastify app with CORS, multipart (1GB file limit), static file serving
+- **Routes**: Plugin-based modules in `server/src/routes/`, each registered with a prefix:
+  - `format.ts` → `/json` prefix: JSON format, Base64 encode/decode, timestamp
+  - `tencentCos.ts` → `/tencentCos` prefix: COS bucket/object operations
+- **Response pattern**: `Result<T>` class (`server/src/entity/Result.ts`) wraps all API responses with `code`, `message`, `result` fields
 
-- **Client** (`client/`): React 19 + Vite 8 frontend
-  - Single-page app with tabbed interface for different tools
-  - API calls go to `http://localhost:3000/api`
+### Client (`client/`)
+- **Tech**: React 19 + Vite 8 + Ant Design 6 + react-router-dom 7
+- **Structure**:
+  - `client/src/main.tsx` - Entry point with router setup
+  - `client/src/pages/` - Route components (HomePage, JsonToolsPage, TencentCosPage)
+  - `client/src/http/` - Axios instances and API modules
 
-- **Development**: Uses nodemon for server hot reload and concurrently to run both processes
+### Development Flow
+- Server runs on port 3000 with nodemon + tsx for hot reload
+- Client dev server proxies API calls to server
+- Production: server serves built client static files with SPA fallback
 
 ## Adding New Tools
 
-1. Add route handler(s) in `server/src/routes/format.ts` (or create a new route file)
-2. Register the route in `server/src/index.ts` if creating a new route file
-3. Add corresponding UI tab and handlers in `client/src/App.tsx`
+1. Create route module in `server/src/routes/newTool.ts` exporting `async function newToolRoutes(fastify: FastifyInstance)`
+2. Register route in `server/src/index.ts`: `await fastify.register(newToolRoutes, {prefix: "/newTool"})`
+3. Create page component in `client/src/pages/NewToolPage.tsx`
+4. Add route in `client/src/main.tsx` and link in `client/src/pages/HomePage.tsx` menuItems

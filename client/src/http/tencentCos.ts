@@ -13,7 +13,7 @@ function getService() {
  * 获取文件列表
  * @param options
  */
-function fileList(options: TencentCos.GetBucketParams) {
+function fileList(options: TencentCos.GetBucketParams & {SearchKeyword?: string}) {
 	return defaultInstance.post<TencentCos.GetBucketResult>(BASE_URL + "/list", options);
 }
 
@@ -80,11 +80,20 @@ function deleteFile(params: TencentCos.DeleteObjectParams) {
 	return defaultInstance.post<TencentCos.DeleteObjectResult>(BASE_URL + "/delete", params);
 }
 
+/**
+ * 创建文件夹
+ * @param params
+ */
+function createFolder(params: { Bucket: string; Region: string; Key: string }) {
+	return defaultInstance.post<TencentCos.PutObjectResult>(BASE_URL + "/createFolder", params);
+}
+
 export default {
 	getService,
 	fileList,
 	getBucketDomain,
 	getUrl,
 	uploadFile,
-	deleteFile
+	deleteFile,
+	createFolder
 };

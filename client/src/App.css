@@ -39,6 +39,10 @@ body {
 	min-height: 0;
 }
 
+.shrink-0 {
+	flex-shrink: 0;
+}
+
 h1 {
 	text-align: center;
 	margin-bottom: 30px;
@@ -263,14 +267,9 @@ textarea::placeholder {
 	background: var(--bg-secondary);
 	border: 1px solid var(--border);
 	border-radius: 6px;
-	padding: 15px;
-	margin-bottom: 10px;
+	padding: 0 15px;
 	flex-wrap: wrap;
 	gap: 10px;
-}
-
-.file-item:last-child {
-	margin-bottom: 0;
 }
 
 .file-info {
@@ -283,10 +282,10 @@ textarea::placeholder {
 	color: var(--text);
 	font-size: 14px;
 	word-break: break-all;
-	margin-bottom: 4px;
 }
 
 .file-meta {
+	margin-top: 4px;
 	color: var(--text-muted);
 	font-size: 12px;
 }
