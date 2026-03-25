@@ -2,36 +2,89 @@ import defaultInstance from "./defaultInstance.ts";
 
 const BASE_URL = "http://localhost:3000/tencentCos";
 
+/**
+ * 获取桶列表
+ */
 function getService() {
 	return defaultInstance.post<TencentCos.GetServiceResult>(BASE_URL + "/getService");
 }
 
-function fileList(options: {
-	bucket: string;
-	region: string;
-	prefix?: string;
-	delimiter?: string;
-}) {
-	return defaultInstance.get<TencentCos.GetBucketResult>(defaultInstance.formatUri(BASE_URL + "/list", options));
+/**
+ * 获取文件列表
+ * @param options
+ */
+function fileList(options: TencentCos.GetBucketParams) {
+	return defaultInstance.post<TencentCos.GetBucketResult>(BASE_URL + "/list", options);
 }
 
 /**
  * 获取桶域名
  */
-function getBucketDomain(options: {
-	bucket: string;
-	region: string;
-}) {
-	return defaultInstance.post<TencentCos.GetBucketDomainResult>(defaultInstance.formatUri(BASE_URL + "/getBucketDomain", options));
+function getBucketDomain(options: TencentCos.GetBucketDomainParams) {
+	return defaultInstance.post<TencentCos.GetBucketDomainResult>(BASE_URL + "/getBucketDomain", options);
 }
 
+/**
+ * 获取文件 url
+ * @param options
+ */
 function getUrl(options: TencentCos.GetObjectUrlParams) {
 	return defaultInstance.post<TencentCos.GetObjectUrlResult>(BASE_URL + "/url", options);
+}
+
+/**
+ * 上传文件
+ * @param params
+ */
+function uploadFile(params: {
+	files: Array<File>;
+	Bucket: string;
+	Region: string;
+	Prefix: string;
+	/**
+	 * 生成url配置
+	 */
+	urlConfig?: {
+		Sign?: boolean;
+		Expires?: number;
+		UseAccelerate?: boolean;
+		Domain?: string;
+	}
+}): Promise<AppClient.Result<TencentCos.UploadFileResult>> {
+	if (!params.files.length) {
+		return Promise.resolve({
+			code: 500,
+			message: "No file uploaded",
+			result: {} as TencentCos.UploadFileResult
+		});
+	}
+
+	const formData = new FormData();
+	formData.append("Bucket", params.Bucket);
+	formData.append("Region", params.Region);
+	formData.append("Prefix", params.Prefix);
+	params.urlConfig && formData.append("urlConfig", JSON.stringify(params.urlConfig));
+
+	for (const file of params.files) {
+		formData.append("file", file);
+	}
+
+	return defaultInstance.post<TencentCos.UploadFileResult>(BASE_URL + "/upload", formData);
+}
+
+/**
+ * 删除文件
+ * @param params
+ */
+function deleteFile(params: TencentCos.DeleteObjectParams) {
+	return defaultInstance.post<TencentCos.DeleteObjectResult>(BASE_URL + "/delete", params);
 }
 
 export default {
 	getService,
 	fileList,
 	getBucketDomain,
-	getUrl
+	getUrl,
+	uploadFile,
+	deleteFile
 };

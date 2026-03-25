@@ -8,6 +8,10 @@ const instance: AxiosInstance = axios.create({
 });
 
 instance.interceptors.request.use(function (config) {
+	// FormData 时删除 Content-Type，让浏览器自动设置 boundary
+	if (config.data instanceof FormData) {
+		config.headers.set("Content-Type", void 0);
+	}
 	return config;
 }, (error): AppClient.Result => {
 	return {

@@ -1,6 +1,7 @@
 import {FastifyInstance} from "fastify";
-import COS from "cos-nodejs-sdk-v5";
+import COS, {HeadObjectResult, UploadBody, UploadFileItemParams} from "cos-nodejs-sdk-v5";
 import {Result} from "../entity/Result";
+import {utils} from "../utils";
 
 // COS 配置 - 建议通过环境变量配置
 const cos = new COS({
@@ -12,226 +13,213 @@ const cos = new COS({
 const DEFAULT_BUCKET = process.env.COS_BUCKET || "";
 const DEFAULT_REGION = process.env.COS_REGION || "ap-guangzhou";
 
+interface UploadResultOtherInfo {
+	url?: string;
+	originalName: string;
+}
+
+interface UploadParams {
+	Prefix: string;
+	Bucket: string;
+	Region: string;
+	/**
+	 * 生成url配置
+	 */
+	urlConfig?: string;
+}
+
+interface UploadFileItem {
+	Body: Buffer;
+	OriginalName: string;
+	Key: string;
+	Bucket: string;
+	Region: string;
+	ContentLength: number;
+	ContentType: string;
+}
+
+function headObject(params: COS.HeadObjectParams): Promise<Result<COS.HeadObjectResult>> {
+	return new Promise((resolve) => {
+		cos.headObject(params, (err, data) => {
+			if (data) {
+				return resolve(Result.ok(data));
+			}
+
+			resolve(Result.errorMsg(err?.statusCode === 404 ? "对象不存在" : err?.statusCode === 413 ? "没有该对象读权限" : void 0));
+		});
+	});
+}
+
+function getUrl(params: COS.GetObjectUrlParams) {
+	return new Promise<Result<COS.GetObjectUrlResult>>(resolve => {
+		cos.getObjectUrl(params, (err, data) => {
+			if (data) {
+				return resolve(Result.ok(data));
+			}
+
+			resolve(Result.error(err?.statusCode, err?.message));
+		});
+	});
+}
+
 export async function tencentCosRoutes(fastify: FastifyInstance) {
 	fastify.post("/getService", async (req, reply) => {
-		const res = await cos.getService();
-		console.log("请求结果", res);
+		return new Promise(resolve => {
+			cos.getService({}, (err, data) => {
+				if (data) {
+					return resolve(Result.ok(data));
+				}
 
-		return reply.status(200).send(Result.ok(res));
+				resolve(Result.error(err?.statusCode || 500, err?.message));
+			});
+		});
 	});
 
 	// 上传文件（通过 Buffer）
 	fastify.post("/upload", async (request, reply) => {
-		const data = await request.file();
-		if (!data) {
-			return reply.status(400).send({success: false, error: "No file uploaded"});
+		const commonParams = {} as UploadParams;
+		const files: Array<UploadFileItem> = [];
+
+		// @ts-ignore
+		for await (const part of request.parts()) {
+			// 普通表单字段
+			if (part.type === "field") {
+				commonParams[part.fieldname as keyof UploadParams] = part.value;
+			} else if (part.type === "file") {
+				// 必须在循环内立即消费文件流
+				const buffer = await part.toBuffer() as Buffer;
+				const fileItem = {
+					Bucket: commonParams.Bucket,
+					Region: commonParams.Region,
+					Body: buffer,
+					OriginalName: part.filename as string,
+					ContentLength: buffer.length,
+					ContentType: part.mimetype as string
+				} as UploadFileItem;
+				const fileNameSplit = fileItem.OriginalName.split(".");
+				fileItem.Key = commonParams.Prefix + utils.randomFileName() + "." + fileNameSplit[fileNameSplit.length - 1];
+
+				let queryObj = await headObject({
+					Bucket: commonParams.Bucket,
+					Region: commonParams.Region,
+					Key: fileItem.Key
+				});
+				// 对象存在，重命名
+				while (queryObj.getCode() === 200) {
+					fileItem.Key = commonParams.Prefix + utils.randomFileName() + "." + fileNameSplit[fileNameSplit.length - 1];
+					queryObj = await headObject({
+						Bucket: commonParams.Bucket,
+						Region: commonParams.Region,
+						Key: fileItem.Key
+					});
+				}
+				files.push(fileItem);
+			}
 		}
 
-		const {filename, mimetype} = data;
-		const buffer = await data.toBuffer();
-
-		// 从 body 获取自定义配置，或使用默认值
-		const body = request.body as Record<string, string> || {};
-		const bucket = body.bucket || DEFAULT_BUCKET;
-		const region = body.region || DEFAULT_REGION;
-		const key = body.key || `uploads/${Date.now()}-${filename}`;
-
-		if (!bucket) {
-			return reply.status(400).send({success: false, error: "Bucket is required"});
-		}
+		console.log("commonParams.urlConfig", typeof commonParams.urlConfig, commonParams.urlConfig);
+		commonParams.Prefix = commonParams.Prefix === "string" ? commonParams.Prefix : "";
+		let urlConfig: COS.GetObjectUrlParams | null = null;
 
 		try {
-			const result = await cos.putObject({
-				Bucket: bucket,
-				Region: region,
-				Key: key,
-				Body: buffer,
-				ContentLength: buffer.length,
-				ContentType: mimetype
+			urlConfig = commonParams.urlConfig ? JSON.parse(commonParams.urlConfig as string) : null;
+			urlConfig = urlConfig && typeof urlConfig === "object" ? urlConfig : null;
+		} catch (err) {
+		}
+
+		for (const field of ["Bucket", "Region"] as Array<keyof UploadParams>) {
+			if (!commonParams[field] || typeof commonParams[field] !== "string") {
+				return Result.errorMsg(`${field} are required`);
+			}
+		}
+
+		return new Promise((resolve) => {
+			cos.uploadFiles({
+				files: files as unknown as Array<COS.UploadFileItemParams>,
+				// 5 MB分快传
+				SliceSize: 1024 * 1024 * 10
+			}, async (err, data) => {
+				if (data) {
+					const newFiles = [];
+
+					for (const fileInfo of data.files) {
+						const fileItem = {
+							...fileInfo,
+							data: fileInfo.data ? {
+								...fileInfo.data
+							} : null
+						};
+						newFiles.push(fileItem);
+						let url = "";
+
+						// 添加完整URL
+						if (fileItem.data) {
+							if (urlConfig) {
+								const getUrlRes = await getUrl({
+									...urlConfig,
+									Bucket: commonParams.Bucket,
+									Region: commonParams.Region,
+									Key: fileInfo.options.Key,
+									Method: "GET"
+								});
+								url = getUrlRes.getCode() === 200 ? getUrlRes.getResult()?.Url || "" : "";
+							}
+
+							(fileItem.data as Record<string, any>).url = url ? url : `https://${fileInfo.data.Location}`;
+						}
+					}
+
+					return resolve(Result.ok({
+						...data,
+						files: newFiles
+					}));
+				}
+
+				resolve(Result.errorMsg(err?.message));
 			});
-
-			return {
-				success: true,
-				data: {
-					key,
-					location: result.Location,
-					etag: result.ETag,
-					url: `https://${result.Location}`
-				}
-			};
-		} catch (err: any) {
-			fastify.log.error(err);
-			return reply.status(500).send({success: false, error: err.message || "Upload failed"});
-		}
-	});
-
-	// 高级上传（支持进度回调）
-	fastify.post("/upload-file", async (request, reply) => {
-		const data = await request.file();
-		if (!data) {
-			return reply.status(400).send({success: false, error: "No file uploaded"});
-		}
-
-		const {filename, mimetype, file} = data;
-
-		const body = request.body as Record<string, string> || {};
-		const bucket = body.bucket || DEFAULT_BUCKET;
-		const region = body.region || DEFAULT_REGION;
-		const key = body.key || `uploads/${Date.now()}-${filename}`;
-
-		if (!bucket) {
-			return reply.status(400).send({success: false, error: "Bucket is required"});
-		}
-
-		// 将流转换为 Buffer
-		const chunks: Buffer[] = [];
-		for await (const chunk of file) {
-			chunks.push(chunk);
-		}
-		const buffer = Buffer.concat(chunks);
-
-		try {
-			const result = await cos.putObject({
-				Bucket: bucket,
-				Region: region,
-				Key: key,
-				Body: buffer,
-				ContentLength: buffer.length,
-				ContentType: mimetype,
-				onProgress: (progressData: { percent: number }) => {
-					fastify.log.info(`Upload progress: ${(progressData.percent * 100).toFixed(2)}%`);
-				}
-			});
-
-			return {
-				success: true,
-				data: {
-					key,
-					location: result.Location,
-					etag: result.ETag,
-					url: `https://${result.Location}`
-				}
-			};
-		} catch (err: any) {
-			fastify.log.error(err);
-			return reply.status(500).send({success: false, error: err.message || "Upload failed"});
-		}
+		});
 	});
 
 	// 获取文件列表
-	fastify.get("/list", async (request, reply) => {
-		const query = request.query as Record<string, string>;
-		const bucket = query.bucket || DEFAULT_BUCKET;
-		const region = query.region || DEFAULT_REGION;
-		const prefix = query.prefix || "";
-		const delimiter = query.delimiter || "/";
+	fastify.post("/list", async (request, reply) => {
+		return new Promise(resolve => {
+			cos.getBucket(request.body as COS.GetBucketParams, (err, data) => {
+				if (data) {
+					return resolve(Result.ok(data));
+				}
 
-		if (!bucket) {
-			return Result.errorMsg("Bucket is required");
-		}
-
-		try {
-			const result = await cos.getBucket({
-				Bucket: bucket,
-				Region: region,
-				Prefix: prefix,
-				Delimiter: delimiter,
-				MaxKeys: 100
+				resolve(Result.error(err?.statusCode, err?.message));
 			});
-
-			return Result.ok(result);
-		} catch (err: any) {
-			fastify.log.error(err);
-			return Result.error();
-		}
+		});
 	});
 
 	// 删除文件
-	fastify.delete("/delete", async (request, reply) => {
-		const body = request.body as { bucket?: string; region?: string; key?: string };
+	fastify.post("/delete", async (request, reply) => {
+		return new Promise(resolve => {
+			cos.deleteObject(request.body as COS.DeleteObjectParams, (err, data) => {
+				if (data) {
+					return resolve(Result.ok(data));
+				}
 
-		const bucket = body.bucket || DEFAULT_BUCKET;
-		const region = body.region || DEFAULT_REGION;
-		const key = body.key;
-
-		if (!bucket || !key) {
-			return reply.status(400).send({success: false, error: "Bucket and key are required"});
-		}
-
-		try {
-			await cos.deleteObject({
-				Bucket: bucket,
-				Region: region,
-				Key: key
+				resolve(Result.error(err?.statusCode || 500, err?.message));
 			});
-
-			return {success: true, message: "File deleted"};
-		} catch (err: any) {
-			fastify.log.error(err);
-			return reply.status(500).send({success: false, error: err.message || "Delete failed"});
-		}
+		});
 	});
 
 	fastify.post("/getBucketDomain", async (request, reply) => {
-		const query = request.query as { bucket?: string; region?: string; key?: string; expires?: string };
-		const bucket = query.bucket || DEFAULT_BUCKET;
-		const region = query.region || DEFAULT_REGION;
+		return new Promise(resolve => {
+			cos.getBucketDomain(request.body as COS.GetBucketDomainParams, (err, data) => {
+				if (data) {
+					return resolve(Result.ok(data));
+				}
 
-		if (!bucket || !region) {
-			return reply.status(400).send({success: false, error: "Bucket and region are required"});
-		}
-
-		try {
-			return Result.ok(await cos.getBucketDomain({Bucket: bucket, Region: region}));
-		} catch (err: any) {
-			fastify.log.error(err);
-			return Result.error();
-		}
-	});
-
-	// 获取文件详情
-	fastify.get("/headObject", async (request, reply) => {
-		const query = request.query as { bucket?: string; region?: string; key?: string };
-		const bucket = query.bucket || DEFAULT_BUCKET;
-		const region = query.region || DEFAULT_REGION;
-		const key = query.key;
-
-		if (!bucket || !key) {
-			return reply.status(400).send({success: false, error: "Bucket and key are required"});
-		}
-
-		try {
-			const result = await cos.headObject({
-				Bucket: bucket,
-				Region: region,
-				Key: key
+				resolve(Result.error(err?.statusCode, err?.message));
 			});
-
-			return Result.ok({
-				size: result.headers?.["content-length"] || result.ContentLength,
-				contentType: result.headers?.["content-type"] || result.ContentType,
-				lastModified: result.headers?.["last-modified"] || result.LastModified,
-				etag: result.headers?.["etag"] || result.ETag,
-				storageClass: result.headers?.["x-cos-storage-class"] || result.StorageClass || "STANDARD",
-				metadata: result.headers || {}
-			});
-		} catch (err: any) {
-			fastify.log.error(err);
-			return Result.error();
-		}
+		});
 	});
 
 	// 获取文件访问 URL
 	fastify.post("/url", async (request, reply) => {
-		if (!request.body || typeof request.body !== "object") {
-			return Result.errorMsg("body are required");
-		}
-
-		try {
-			return Result.ok(cos.getObjectUrl(request.body as COS.GetObjectUrlParams));
-		} catch (err: any) {
-			fastify.log.error(err);
-			return Result.error();
-		}
+		return getUrl(request.body as COS.GetObjectUrlParams);
 	});
 }

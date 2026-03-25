@@ -1,79 +1,109 @@
 import {useState, useRef, useEffect, useCallback} from "react";
 import {Link} from "react-router-dom";
+import {
+	notification,
+	Modal,
+	Select,
+	Checkbox,
+	InputNumber,
+	Button,
+	Descriptions,
+	Input,
+	Space,
+	Progress,
+	Tag,
+	Popconfirm
+} from "antd";
+import {FileOutlined, DeleteOutlined, LockOutlined, UnlockOutlined} from "@ant-design/icons";
 import {tencentCos} from "../http";
-
-interface BucketItem {
-	Name: string;
-	Location: string;
-	CreationDate: string;
-}
-
-interface FileItem {
-	Key: string;
-	LastModified: string;
-	Size: string;
-	StorageClass: string;
-	ETag: string;
-}
-
-interface FolderItem {
-	Prefix: string;
-}
-
-interface FileDetail {
-	size: string;
-	contentType: string;
-	lastModified: string;
-	etag: string;
-	storageClass: string;
-}
-
-interface DomainRule {
-	Name: string;
-	Status: string;
-	Type: string;
-}
+import {utils} from "../utils";
 
 export default function TencentCosPage() {
 	// 存储桶相关
-	const [buckets, setBuckets] = useState<BucketItem[]>([]);
+	const [buckets, setBuckets] = useState<TencentCos.BucketItem[]>([]);
 	const [currentBucket, setCurrentBucket] = useState<string>("");
 	const [currentRegion, setCurrentRegion] = useState<string>("");
 
 	// 路径相关
 	const [prefix, setPrefix] = useState<string>(""); // 当前文件夹路径
-	const [folders, setFolders] = useState<FolderItem[]>([]);
-	const [files, setFiles] = useState<FileItem[]>([]);
+	const [folders, setFolders] = useState<TencentCos.CommonPrefixes[]>([]);
+	const [files, setFiles] = useState<TencentCos.CosObject[]>([]);
 
 	// UI 状态
 	const [loading, setLoading] = useState(false);
-	const [message, setMessage] = useState("");
-	const [error, setError] = useState("");
+	const deleteLockedStorageKey = "t_cos_delete_locked";
+	const [deleteLocked, setDeleteLocked] = useState(!(localStorage.getItem(deleteLockedStorageKey) === "false"));
 	const fileInputRef = useRef<HTMLInputElement>(null);
+
+	// 上传弹窗相关
+	const [uploadModalVisible, setUploadModalVisible] = useState(false);
+	const [uploadFiles, setUploadFiles] = useState<UploadFileItem[]>([]);
+	const [uploading, setUploading] = useState(false);
+	// 默认域名类型-名称
+	const DomainNameMap = Object.freeze({
+		REST: "默认域名",
+		ACCELERATE: "全球加速域名"
+	});
+	// 默认域名列表
+	const defaultDomains = Object.freeze([
+		{
+			Name: DomainNameMap.REST,
+			Status: "ENABLED",
+			Type: "REST"
+		},
+		{
+			Name: DomainNameMap.ACCELERATE,
+			Status: "ENABLED",
+			Type: "ACCELERATE"
+		}] as TencentCos.DomainRule[]);
+	const [uploadDomains, setUploadDomains] = useState<TencentCos.DomainRule[]>([]);
+	const [uploadSelectedDomain, setUploadSelectedDomain] = useState<string>(DomainNameMap.REST);
+	const [uploadWithSignature, setUploadWithSignature] = useState(false);
+	const [uploadExpireValue, setUploadExpireValue] = useState(30);
+	const [uploadExpireUnit, setUploadExpireUnit] = useState<"minutes" | "hours" | "days">("minutes");
+	const [previewImage, setPreviewImage] = useState<string | null>(null);
+
+	interface UploadFileItem {
+		id: string;
+		file: File;
+		preview: string;
+		status: "pending" | "uploading" | "success" | "error";
+		progress: number;
+		url?: string;
+		Bucket?: string;
+		Region?: string;
+		Key?: string;
+		errorMsg?: string;
+	}
 
 	// 弹窗相关
 	const [modalVisible, setModalVisible] = useState(false);
-	const [selectedFile, setSelectedFile] = useState<FileItem | null>(null);
-	const [fileDetail, setFileDetail] = useState<FileDetail | null>(null);
-	const [domains, setDomains] = useState<DomainRule[]>([]);
-	const [selectedDomain, setSelectedDomain] = useState("");
+	const [selectedFile, setSelectedFile] = useState<TencentCos.CosObject | null>(null);
+	const [domains, setDomains] = useState<TencentCos.DomainRule[]>([]);
+	const [selectedDomain, setSelectedDomain] = useState("default");
 	const [withSignature, setWithSignature] = useState(false);
 	const [expireValue, setExpireValue] = useState(30);
 	const [expireUnit, setExpireUnit] = useState<"minutes" | "hours" | "days">("minutes");
 	const [generatedUrl, setGeneratedUrl] = useState("");
-	const urlInputRef = useRef<HTMLInputElement>(null);
+
+	// 获取桶的生成链接域名缓存key
+	function getSelectedDomainStorageKey() {
+		return currentBucket + "_t_cos_selected_domain";
+	}
 
 	// 获取存储桶列表
 	const loadBuckets = useCallback(async () => {
 		setLoading(true);
-		setError("");
-		try {
-			const res = await tencentCos.getService();
-			setBuckets(res.result.Buckets || []);
-		} catch {
-			setError("获取存储桶列表失败");
-		} finally {
-			setLoading(false);
+
+		const res = await tencentCos.getService();
+		setBuckets(res?.result?.Buckets || []);
+		setLoading(false);
+
+		if (res.code !== 200) {
+			notification.error({
+				title: "提示",
+				description: res.message || "获取存储桶列表失败"
+			});
 		}
 	}, []);
 
@@ -83,7 +113,7 @@ export default function TencentCosPage() {
 	}, [loadBuckets]);
 
 	// 选择存储桶
-	const selectBucket = (bucket: BucketItem) => {
+	const selectBucket = (bucket: TencentCos.BucketItem) => {
 		setCurrentBucket(bucket.Name);
 		setCurrentRegion(bucket.Location);
 		setPrefix("");
@@ -95,24 +125,26 @@ export default function TencentCosPage() {
 	// 加载文件列表
 	const loadFiles = async (bucket: string, region: string, prefixPath: string) => {
 		setLoading(true);
-		setError("");
 		setFolders([]);
 		setFiles([]);
 
-		try {
-			const res = await tencentCos.fileList({
-				bucket,
-				region,
-				prefix: prefixPath,
-				delimiter: "/"
-			});
+		const res = await tencentCos.fileList({
+			Bucket: bucket,
+			Region: region,
+			Prefix: prefixPath,
+			MaxKeys: 100,
+			Delimiter: "/"
+		});
 
-			setFolders(res.result.CommonPrefixes || []);
-			setFiles(res.result.Contents || []);
-		} catch {
-			setError("获取文件列表失败");
-		} finally {
-			setLoading(false);
+		setFolders(res.result.CommonPrefixes || []);
+		setFiles(res.result.Contents || []);
+		setLoading(false);
+
+		if (res.code !== 200) {
+			notification.error({
+				title: "提示",
+				description: "获取文件列表失败"
+			});
 		}
 	};
 
@@ -160,106 +192,290 @@ export default function TencentCosPage() {
 		return prefix.split("/").filter(Boolean);
 	};
 
-	// 上传文件
-	const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-		const file = e.target.files?.[0];
-		if (!file || !currentBucket) return;
+	// 打开上传弹窗
+	const openUploadModal = async () => {
+		setUploadFiles([]);
+		setUploadWithSignature(false);
+		setUploadExpireValue(30);
+		setUploadExpireUnit("minutes");
+		setUploadModalVisible(true);
 
-		setLoading(true);
-		setError("");
-		setMessage("");
-
-		const formData = new FormData();
-		formData.append("file", file);
-		formData.append("bucket", currentBucket);
-		formData.append("region", currentRegion);
-		formData.append("key", prefix + file.name);
-
+		// 获取域名列表
 		try {
-			const res = await fetch("http://localhost:3000/tencentCos/upload", {
-				method: "POST",
-				body: formData
+			const res = await tencentCos.getBucketDomain({
+				Bucket: currentBucket,
+				Region: currentRegion
 			});
-			const data = await res.json();
-			if (data.success) {
-				setMessage(`上传成功: ${data.data.url}`);
-				loadFiles(currentBucket, currentRegion, prefix);
-			} else {
-				setError(data.error || "上传失败");
+			if (res.result?.DomainRule) {
+				const domainList = res.result.DomainRule.filter((item: TencentCos.DomainRule) => item.Status === "ENABLED");
+				setUploadDomains(domainList);
+				const cacheDomain = localStorage.getItem(getSelectedDomainStorageKey());
+				if (cacheDomain && [...defaultDomains, ...domainList].some(item => item.Name === cacheDomain)) {
+					setUploadSelectedDomain(cacheDomain);
+				} else {
+					setUploadSelectedDomain("default");
+				}
 			}
 		} catch {
-			setError("请求失败");
-		} finally {
-			setLoading(false);
-			if (fileInputRef.current) {
-				fileInputRef.current.value = "";
+			// ignore
+		}
+	};
+
+	// 关闭上传弹窗
+	const closeUploadModal = () => {
+		setUploadModalVisible(false);
+		setUploadFiles([]);
+		setUploadDomains([]);
+	};
+
+	// 格式化文件大小（数字）
+	const formatFileSize = (bytes: number) => {
+		if (bytes < 1024) return bytes + " B";
+		if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(2) + " KB";
+		return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+	};
+
+	// 判断是否为图片
+	const isImage = (type: string) => type.startsWith("image/")
+		&& !["vnd.adobe.photoshop"].some(item => type.includes(item));
+
+	// 处理文件选择
+	const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+		const files = e.target.files;
+		if (!files) return;
+
+		addFiles(Array.from(files));
+		e.target.value = "";
+	};
+
+	// 处理拖放
+	const handleDrop = (e: React.DragEvent) => {
+		e.preventDefault();
+		const files = Array.from(e.dataTransfer.files);
+		addFiles(files);
+	};
+
+	// 添加文件到列表
+	const addFiles = (files: File[]) => {
+		const newFiles: UploadFileItem[] = files.map(file => ({
+			id: Date.now().toString() + Math.random().toString(36).slice(2),
+			file,
+			preview: isImage(file.type) ? URL.createObjectURL(file) : "",
+			status: "pending" as const,
+			progress: 0
+		}));
+		setUploadFiles(prev => [...prev, ...newFiles]);
+	};
+
+	// 移除文件
+	const removeFile = (id: string) => {
+		setUploadFiles(prev => {
+			const file = prev.find(f => f.id === id);
+			if (file?.preview) {
+				URL.revokeObjectURL(file.preview);
+			}
+			return prev.filter(f => f.id !== id);
+		});
+	};
+
+	// 计算上传URL有效期秒数
+	const getUploadExpireSeconds = () => {
+		switch (uploadExpireUnit) {
+			case "minutes":
+				return uploadExpireValue * 60;
+			case "hours":
+				return uploadExpireValue * 3600;
+			case "days":
+				return uploadExpireValue * 86400;
+		}
+	};
+
+	// 构建上传URL配置
+	const buildUploadUrlConfig = (): {
+		Sign?: boolean;
+		Expires?: number;
+		UseAccelerate?: boolean;
+		Domain?: string;
+	} | undefined => {
+		return {
+			Sign: uploadWithSignature,
+			Expires: uploadWithSignature ? getUploadExpireSeconds() : void 0,
+			UseAccelerate: uploadSelectedDomain === DomainNameMap.ACCELERATE,
+			// @ts-ignore
+			Domain: [DomainNameMap.REST, DomainNameMap.ACCELERATE].includes(uploadSelectedDomain) ? void 0 : uploadSelectedDomain
+		};
+	};
+
+	// 执行上传
+	const doUpload = async () => {
+		const pendingFiles = uploadFiles.filter(f => f.status === "pending");
+		if (pendingFiles.length === 0) return;
+
+		setUploading(true);
+
+		for (const item of pendingFiles) {
+			// 更新状态为上传中
+			setUploadFiles(prev => prev.map(f =>
+				f.id === item.id ? {...f, status: "uploading", progress: 0} : f
+			));
+
+			try {
+				const res = await tencentCos.uploadFile({
+					Bucket: currentBucket,
+					Region: currentRegion,
+					Prefix: prefix,
+					files: [item.file],
+					urlConfig: buildUploadUrlConfig()
+				});
+
+				if (res.code === 200 && res.result?.files?.[0]) {
+					setUploadFiles(prev => prev.map(f =>
+						f.id === item.id ? {
+							...f,
+							status: "success",
+							progress: 100,
+							url: res.result.files[0].data.url || res.result.files[0].data.Location,
+							Bucket: res.result.files[0].options.Bucket,
+							Region: res.result.files[0].options.Region,
+							Key: res.result.files[0].options.Key
+						} : f
+					));
+				} else {
+					setUploadFiles(prev => prev.map(f =>
+						f.id === item.id ? {
+							...f,
+							status: "error",
+							errorMsg: res.message || "上传失败"
+						} : f
+					));
+				}
+			} catch (err: any) {
+				setUploadFiles(prev => prev.map(f =>
+					f.id === item.id ? {
+						...f,
+						status: "error",
+						errorMsg: err.message || "上传失败"
+					} : f
+				));
 			}
 		}
+
+		setUploading(false);
+		loadFiles(currentBucket, currentRegion, prefix);
+	};
+
+	// 复制上传后的URL
+	const copyUploadUrl = (url: string) => {
+		utils.copyToClipboard(url).then(() => {
+			notification.success({
+				title: "提示",
+				description: "已复制到剪贴板"
+			});
+		});
+	};
+
+	// 重新生成已上传文件的URL
+	const regenerateUrls = async () => {
+		const successFiles = uploadFiles.filter(f => f.status === "success" && f.Key);
+		if (successFiles.length === 0) {
+			notification.warning({
+				title: "提示",
+				description: "没有已上传成功的文件"
+			});
+			return;
+		}
+
+		setUploading(true);
+
+		for (const item of successFiles) {
+			try {
+				const res = await tencentCos.getUrl({
+					Bucket: item.Bucket!,
+					Region: item.Region!,
+					Key: item.Key!,
+					Sign: uploadWithSignature,
+					Expires: uploadWithSignature ? getUploadExpireSeconds() : void 0,
+					UseAccelerate: uploadSelectedDomain === DomainNameMap.ACCELERATE,
+					Method: "GET",
+					// @ts-ignore
+					Domain: [DomainNameMap.REST, DomainNameMap.ACCELERATE].includes(uploadSelectedDomain) ? void 0 : uploadSelectedDomain
+				});
+
+				if (res.code === 200 && res.result?.Url) {
+					setUploadFiles(prev => prev.map(f =>
+						f.id === item.id ? {...f, url: res.result.Url} : f
+					));
+				}
+			} catch {
+				// ignore
+			}
+		}
+
+		setUploading(false);
+		notification.success({
+			title: "提示",
+			description: "URL已重新生成"
+		});
+	};
+
+	// 获取上传按钮文本
+	const getUploadButtonText = () => {
+		const pendingCount = uploadFiles.filter(f => f.status === "pending").length;
+		const totalCount = uploadFiles.length;
+
+		if (totalCount === 0 || pendingCount === totalCount) {
+			return "开始上传";
+		}
+		return "继续上传";
 	};
 
 	// 删除文件
 	const handleDelete = async (key: string) => {
-		if (!confirm(`确定删除 ${key}?`)) return;
-
 		setLoading(true);
-		setError("");
-		try {
-			const res = await fetch("http://localhost:3000/tencentCos/delete", {
-				method: "DELETE",
-				headers: {"Content-Type": "application/json"},
-				body: JSON.stringify({bucket: currentBucket, region: currentRegion, key})
+		const res = await tencentCos.deleteFile({
+			Bucket: currentBucket,
+			Region: currentRegion,
+			Key: key
+		});
+		if (res.code === 200) {
+			notification.success({
+				title: "提示",
+				description: "删除成功"
 			});
-			const data = await res.json();
-			if (data.success) {
-				setMessage("删除成功");
-				loadFiles(currentBucket, currentRegion, prefix);
-			} else {
-				setError(data.error || "删除失败");
-			}
-		} catch {
-			setError("请求失败");
-		} finally {
-			setLoading(false);
+			loadFiles(currentBucket, currentRegion, prefix);
+		} else {
+			notification.error({
+				title: "提示",
+				description: res.message || "删除失败"
+			});
 		}
+		setLoading(false);
 	};
 
 	// 打开获取URL弹窗
-	const openUrlModal = async (file: FileItem) => {
+	const openUrlModal = async (file: TencentCos.CosObject) => {
 		setSelectedFile(file);
-		setFileDetail(null);
 		setDomains([]);
-		setSelectedDomain("");
 		setWithSignature(false);
 		setExpireValue(30);
 		setExpireUnit("minutes");
 		setGeneratedUrl("");
 		setModalVisible(true);
 
-		// 获取文件详情
-		try {
-			const res = await fetch(
-				`http://localhost:3000/tencentCos/headObject?bucket=${currentBucket}&region=${currentRegion}&key=${encodeURIComponent(file.Key)}`
-			);
-			const data = await res.json();
-			if (data.code === 0) {
-				console.log("setFileDetail",data.result);
-				setFileDetail(data.result);
-			}
-		} catch {
-			// ignore
-		}
-
 		// 获取域名列表
 		try {
 			const res = await tencentCos.getBucketDomain({
-				bucket: currentBucket,
-				region: currentRegion
+				Bucket: currentBucket,
+				Region: currentRegion
 			});
 			if (res.result?.DomainRule) {
-				const domainList = res.result.DomainRule.filter((item: DomainRule) => item.Status === "ENABLED");
+				const domainList = res.result.DomainRule.filter((item: TencentCos.DomainRule) => item.Status === "ENABLED");
 				setDomains(domainList);
-				if (domainList.length > 0) {
-					setSelectedDomain(domainList[0].Name);
+				const cacheDomain = localStorage.getItem(getSelectedDomainStorageKey());
+				if (cacheDomain && domainList.some(item => item.Name === cacheDomain)) {
+					setSelectedDomain(cacheDomain);
+				} else {
+					setSelectedDomain("default");
 				}
 			}
 		} catch {
@@ -271,7 +487,6 @@ export default function TencentCosPage() {
 	const closeModal = () => {
 		setModalVisible(false);
 		setSelectedFile(null);
-		setFileDetail(null);
 		setDomains([]);
 		setGeneratedUrl("");
 	};
@@ -290,42 +505,52 @@ export default function TencentCosPage() {
 
 	// 生成URL
 	const generateUrl = async () => {
-		if (!selectedFile) return;
+		if (!selectedFile) {
+			return "";
+		}
 
 		setLoading(true);
-		try {
-			const res = await fetch("http://localhost:3000/tencentCos/url", {
-				method: "POST",
-				headers: {"Content-Type": "application/json"},
-				body: JSON.stringify({
-					Bucket: currentBucket,
-					Region: currentRegion,
-					Key: selectedFile.Key,
-					Sign: withSignature,
-					Expires: withSignature ? getExpireSeconds() : undefined,
-					Domain: selectedDomain || undefined
-				})
+		const res = await tencentCos.getUrl({
+			Bucket: currentBucket,
+			Region: currentRegion,
+			Key: selectedFile.Key,
+			Sign: withSignature,
+			Expires: withSignature ? getExpireSeconds() : void 0,
+			UseAccelerate: selectedDomain === "useAccelerate",
+			Method: "GET",
+			Domain: ["default", "useAccelerate"].includes(selectedDomain) ? void 0 : selectedDomain || void 0
+		});
+
+		setLoading(false);
+		if (res.code === 200) {
+			setGeneratedUrl(res.result.Url);
+			return res.result.Url;
+		} else {
+			notification.error({
+				title: "提示",
+				description: res.message || "生成URL失败"
 			});
-			const data = await res.json();
-			if (data.code === 0) {
-				setGeneratedUrl(data.result);
-			} else {
-				setError(data.message || "生成URL失败");
-			}
-		} catch {
-			setError("请求失败");
-		} finally {
-			setLoading(false);
+
+			return "";
 		}
+	};
+
+	const generateUrlAndCopy = () => {
+		generateUrl().then(url => {
+			if (url) {
+				utils.copyToClipboard(url);
+			}
+		});
 	};
 
 	// 复制URL
 	const copyUrl = () => {
-		if (urlInputRef.current) {
-			urlInputRef.current.select();
-			document.execCommand("copy");
-			setMessage("已复制到剪贴板");
-		}
+		utils.copyToClipboard(generatedUrl).then(() => {
+			notification.success({
+				title: "提示",
+				description: "已复制到剪贴板"
+			});
+		});
 	};
 
 	// 格式化文件大小
@@ -357,6 +582,11 @@ export default function TencentCosPage() {
 	const getFileName = (key: string) => {
 		const parts = key.split("/");
 		return parts[parts.length - 1] || key;
+	};
+
+	const handleDomainChange = (value: string) => {
+		setSelectedDomain(value);
+		localStorage.setItem(getSelectedDomainStorageKey(), value);
 	};
 
 	return (
@@ -400,24 +630,29 @@ export default function TencentCosPage() {
 
 			{/* 操作按钮 */}
 			<div className="cos-actions">
-				<input
-					type="file"
-					ref={fileInputRef}
-					onChange={handleUpload}
-					style={{display: "none"}}
-				/>
 				{currentBucket && (
-					<button className="primary" onClick={() => fileInputRef.current?.click()} disabled={loading}>
+					<Button type="primary" onClick={openUploadModal} disabled={loading}>
 						上传文件
-					</button>
+					</Button>
 				)}
-				<button onClick={refreshList} disabled={loading}>
+				<Button type="primary" onClick={refreshList} disabled={loading}>
 					刷新列表
-				</button>
+				</Button>
+				{currentBucket && (
+					<Button
+						type={"primary"}
+						danger={deleteLocked}
+						icon={deleteLocked ? <LockOutlined/> : <UnlockOutlined/>}
+						onClick={() => {
+							localStorage.setItem(deleteLockedStorageKey, String(!deleteLocked));
+							setDeleteLocked(!deleteLocked);
+						}}
+					>
+						{deleteLocked ? "解锁删除" : "锁住删除"}
+					</Button>
+				)}
 			</div>
 
-			{error && <div className="error">{error}</div>}
-			{message && <div className="success">{message}</div>}
 			{loading && <div className="loading">加载中...</div>}
 
 			{/* 存储桶列表 */}
@@ -465,8 +700,19 @@ export default function TencentCosPage() {
 								</span>
 							</div>
 							<div className="file-actions">
-								<button onClick={() => openUrlModal(file)}>详情</button>
-								<button className="danger" onClick={() => handleDelete(file.Key)}>删除</button>
+								<Button type="primary" onClick={() => openUrlModal(file)}>详情</Button>
+								<Popconfirm
+									title="确认删除"
+									placement="topRight"
+									description={`确定删除 ${getFileName(file.Key)}?`}
+									onConfirm={() => handleDelete(file.Key)}
+									okText="确定"
+									cancelText="取消"
+									disabled={deleteLocked}
+								>
+									<Button type={deleteLocked ? "default" : "primary"} danger={!deleteLocked}
+									>删除</Button>
+								</Popconfirm>
 							</div>
 						</div>
 					))}
@@ -474,102 +720,359 @@ export default function TencentCosPage() {
 			)}
 
 			{/* 弹窗 */}
-			{modalVisible && selectedFile && (
-				<div className="modal-overlay" onClick={closeModal}>
-					<div className="modal" onClick={(e) => e.stopPropagation()}>
-						<div className="modal-header">
-							<h3>文件详情</h3>
-							<button className="modal-close" onClick={closeModal}>&times;</button>
+			<Modal
+				title="文件详情"
+				open={modalVisible}
+				onCancel={closeModal}
+				footer={null}
+				width={560}
+			>
+				{selectedFile && (
+					<>
+						<Descriptions column={1} size="small" bordered style={{marginBottom: 16}}>
+							<Descriptions.Item label="文件名">{getFileName(selectedFile.Key)}</Descriptions.Item>
+							<Descriptions.Item label="文件大小">{formatSize(selectedFile.Size)}</Descriptions.Item>
+							<Descriptions.Item
+								label="存储类型">{formatStorageClass(selectedFile.StorageClass) || "-"}</Descriptions.Item>
+							<Descriptions.Item
+								label="修改时间">{new Date(selectedFile.LastModified).toLocaleString()}</Descriptions.Item>
+							<Descriptions.Item label="ETag">
+								<code>{selectedFile.ETag.replace(/"/g, "")}</code>
+							</Descriptions.Item>
+						</Descriptions>
+
+						<div style={{marginBottom: 16}}>
+							<label style={{display: "block", marginBottom: 8}}>自定义域名</label>
+							<Select
+								value={selectedDomain}
+								onChange={handleDomainChange}
+								style={{width: "100%"}}
+								options={[
+									...defaultDomains.map(d => ({value: d.Name, label: d.Name})),
+									...domains.map(d => ({value: d.Name, label: d.Name}))
+								]}
+							/>
 						</div>
-						<div className="modal-body">
-							{/* 文件信息 */}
-							<div className="modal-section">
-								<div className="detail-row">
-									<span className="detail-label">文件名</span>
-									<span className="detail-value">{getFileName(selectedFile.Key)}</span>
-								</div>
-								<div className="detail-row">
-									<span className="detail-label">文件大小</span>
-									<span className="detail-value">{formatSize(selectedFile.Size)}</span>
-								</div>
-								<div className="detail-row">
-									<span className="detail-label">存储类型</span>
-									<span className="detail-value">{formatStorageClass(selectedFile.StorageClass) || "-"}</span>
-								</div>
-								<div className="detail-row">
-									<span className="detail-label">修改时间</span>
-									<span className="detail-value">{new Date(selectedFile.LastModified).toLocaleString()}</span>
-								</div>
-								<div className="detail-row">
-									<span className="detail-label">ETag</span>
-									<span className="detail-value code">{selectedFile.ETag.replace(/"/g, "")}</span>
-								</div>
-							</div>
 
-							{/* URL设置 */}
-							<div className="modal-section">
-								<div className="form-group">
-									<label>自定义域名</label>
-									<select value={selectedDomain} onChange={(e) => setSelectedDomain(e.target.value)}>
-										<option value="">默认域名</option>
-										{domains.map((domain) => (
-											<option key={domain.Name} value={domain.Name}>{domain.Name}</option>
-										))}
-									</select>
-								</div>
-
-								<div className="form-group">
-									<label className="checkbox-label">
-										<input
-											type="checkbox"
-											checked={withSignature}
-											onChange={(e) => setWithSignature(e.target.checked)}
-										/>
-										带签名访问
-									</label>
-								</div>
-
-								{withSignature && (
-									<div className="form-group expire-group">
-										<label>有效期</label>
-										<div className="expire-inputs">
-											<input
-												type="number"
-												value={expireValue}
-												onChange={(e) => setExpireValue(parseInt(e.target.value) || 1)}
-												min={1}
-											/>
-											<select value={expireUnit} onChange={(e) => setExpireUnit(e.target.value as typeof expireUnit)}>
-												<option value="minutes">分钟</option>
-												<option value="hours">小时</option>
-												<option value="days">天</option>
-											</select>
-										</div>
-									</div>
-								)}
-							</div>
-
-							{/* 生成URL */}
-							<div className="modal-section">
-								<button className="btn-primary btn-block" onClick={generateUrl} disabled={loading}>
-									生成URL
-								</button>
-								{generatedUrl && (
-									<div className="url-result">
-										<input
-											ref={urlInputRef}
-											type="text"
-											readOnly
-											value={generatedUrl}
-										/>
-										<button className="btn-copy" onClick={copyUrl}>复制</button>
-									</div>
-								)}
-							</div>
+						<div style={{marginBottom: 16}}>
+							<Checkbox
+								checked={withSignature}
+								onChange={(e) => setWithSignature(e.target.checked)}
+							>
+								带签名访问
+							</Checkbox>
 						</div>
-					</div>
+
+						{withSignature && (
+							<div style={{marginBottom: 16, display: "flex", alignItems: "center"}}>
+								<label style={{marginRight: 8}}>有效期</label>
+								<Space>
+									<InputNumber
+										value={expireValue}
+										onChange={(v) => setExpireValue(v || 1)}
+										min={1}
+										style={{width: 100}}
+									/>
+									<Select
+										value={expireUnit}
+										onChange={(v) => setExpireUnit(v)}
+										style={{width: 100}}
+										options={[
+											{value: "minutes", label: "分钟"},
+											{value: "hours", label: "小时"},
+											{value: "days", label: "天"}
+										]}
+									/>
+								</Space>
+							</div>
+						)}
+
+						<div style={{display: "flex", gap: "8px"}}>
+							<Button type="primary" block onClick={generateUrl} loading={loading}>
+								生成URL
+							</Button>
+							<Button type="primary" block onClick={generateUrlAndCopy} loading={loading}>
+								生成URL并复制
+							</Button>
+						</div>
+
+						{generatedUrl && (
+							<div style={{marginTop: 16, display: "flex", alignItems: "flex-start"}}>
+								<Input.TextArea
+									value={generatedUrl}
+									autoSize={{minRows: 2, maxRows: 4}}
+									readOnly
+								/>
+								<Button color="primary" variant="solid" onClick={copyUrl} style={{marginLeft: "8px"}}>
+									复制
+								</Button>
+							</div>
+						)}
+					</>
+				)}
+			</Modal>
+
+			{/* 上传弹窗 */}
+			<Modal
+				title="上传文件"
+				open={uploadModalVisible}
+				onCancel={closeUploadModal}
+				width={640}
+				centered
+				styles={{
+					body: {
+						maxHeight: "calc(95vh - 110px)",
+						overflow: "hidden",
+						display: "flex",
+						flexDirection: "column"
+					}
+				}}
+				mask={{enabled: true, closable: false}}
+				footer={[
+					<Button key="close" onClick={closeUploadModal}>
+						关闭
+					</Button>,
+					<Button
+						key="upload"
+						type="primary"
+						onClick={doUpload}
+						loading={uploading}
+						disabled={uploadFiles.filter(f => f.status === "pending").length === 0}
+					>
+						{getUploadButtonText()}
+					</Button>
+				]}
+			>
+				{/* 拖拽区域 */}
+				<div
+					className="upload-drop-zone"
+					onDrop={handleDrop}
+					onDragOver={(e) => e.preventDefault()}
+					onClick={() => fileInputRef.current?.click()}
+					style={{
+						border: "2px dashed #d9d9d9",
+						borderRadius: 8,
+						padding: "32px",
+						textAlign: "center",
+						cursor: "pointer",
+						marginBottom: 16,
+						transition: "border-color 0.3s",
+						flexShrink: 0
+					}}
+				>
+					<input
+						type="file"
+						ref={fileInputRef}
+						multiple
+						onChange={handleFileSelect}
+						style={{display: "none"}}
+					/>
+					<p style={{color: "#666", marginBottom: 8}}>点击或拖拽文件到此区域上传</p>
+					<p style={{color: "#999", fontSize: 12}}>支持多文件上传</p>
 				</div>
-			)}
+
+				{/* URL配置 */}
+				<div style={{marginBottom: 16, padding: 12, background: "#fafafa", borderRadius: 8, flexShrink: 0}}>
+					<div style={{marginBottom: 12, display: "flex", alignItems: "center", gap: 8}}>
+						<label style={{display: "block", fontWeight: 500, flexShrink: 0}}>自定义域名</label>
+						<Select
+							value={uploadSelectedDomain}
+							onChange={(value) => {
+								setUploadSelectedDomain(value);
+								localStorage.setItem(getSelectedDomainStorageKey(), value);
+							}}
+							style={{width: "100%"}}
+							options={[
+								...defaultDomains.map(d => ({value: d.Name, label: d.Name})),
+								...uploadDomains.map(d => ({value: d.Name, label: d.Name}))
+							]}
+						/>
+						{uploadFiles.filter(f => f.status === "success" && f.Key).length > 0 && (
+							<div style={{flexShrink: 0}}>
+								<Button
+									onClick={regenerateUrls}
+									loading={uploading}
+									disabled={uploading}
+								>
+									重新生成URL
+								</Button>
+							</div>
+						)}
+					</div>
+
+					<div style={{marginBottom: 12}}>
+						<Checkbox
+							checked={uploadWithSignature}
+							onChange={(e) => setUploadWithSignature(e.target.checked)}
+						>
+							带签名访问
+						</Checkbox>
+					</div>
+
+					{uploadWithSignature && (
+						<div style={{display: "flex", alignItems: "center"}}>
+							<label style={{marginRight: 8}}>有效期</label>
+							<Space>
+								<InputNumber
+									value={uploadExpireValue}
+									onChange={(v) => setUploadExpireValue(v || 1)}
+									min={1}
+									style={{width: 100}}
+								/>
+								<Select
+									value={uploadExpireUnit}
+									onChange={(v) => setUploadExpireUnit(v)}
+									style={{width: 100}}
+									options={[
+										{value: "minutes", label: "分钟"},
+										{value: "hours", label: "小时"},
+										{value: "days", label: "天"}
+									]}
+								/>
+							</Space>
+						</div>
+					)}
+				</div>
+
+				{/* 文件列表 */}
+				{uploadFiles.length > 0 && (
+					<div style={{display: "flex", flexDirection: "column", gap: 8, overflowY: "auto", flex: 1, minHeight: 0}}>
+						{uploadFiles.map((item) => (
+							<div
+								key={item.id}
+								style={{
+									display: "flex",
+									alignItems: "flex-start",
+									padding: "12px",
+									background: "#fafafa",
+									borderRadius: 8,
+									gap: 12
+								}}
+							>
+								{/* 缩略图 */}
+								{item.preview ? (
+									<img
+										src={item.preview}
+										alt={item.file.name}
+										onClick={() => setPreviewImage(item.preview)}
+										style={{
+											width: 48,
+											height: 48,
+											objectFit: "cover",
+											borderRadius: 4,
+											flexShrink: 0,
+											cursor: "pointer"
+										}}
+									/>
+								) : (
+									<div style={{
+										width: 48,
+										height: 48,
+										display: "flex",
+										alignItems: "center",
+										justifyContent: "center",
+										background: "#f5f5f5",
+										borderRadius: 4,
+										flexShrink: 0
+									}}>
+										<FileOutlined style={{fontSize: 24, color: "#999"}}/>
+									</div>
+								)}
+
+								{/* 文件信息 */}
+								<div style={{flex: 1, minWidth: 0}}>
+									<div style={{display: "flex", alignItems: "center", gap: 8}}>
+										<span style={{
+											overflow: "hidden",
+											textOverflow: "ellipsis",
+											whiteSpace: "nowrap",
+											maxWidth: 200
+										}}>
+											{item.file.name}
+										</span>
+										{item.status === "success" && (
+											<Tag color="success">上传成功</Tag>
+										)}
+										{item.status === "error" && (
+											<Tag color="error">上传失败</Tag>
+										)}
+										{item.status === "uploading" && (
+											<Tag color="processing">上传中</Tag>
+										)}
+									</div>
+
+									<div style={{marginTop: 4}}>
+										<div style={{color: "#999"}}>{formatFileSize(item.file.size)}</div>
+										{item.status === "uploading" && (
+											<Progress percent={item.progress} size="small"/>
+										)}
+										{item.status === "success" && item.url && (
+											<div style={{
+												display: "flex",
+												alignItems: "center",
+												gap: 8,
+												marginTop: 4
+											}}>
+												<span style={{
+													color: "#1890ff",
+													fontSize: 12,
+													overflow: "hidden",
+													textOverflow: "ellipsis",
+													whiteSpace: "nowrap",
+													maxWidth: 300,
+													display: "inline-block"
+												}}>
+													{item.url}
+												</span>
+												<Button
+													size="small"
+													type="link"
+													onClick={() => copyUploadUrl(item.url!)}
+													style={{padding: 0}}
+												>
+													复制
+												</Button>
+											</div>
+										)}
+										{item.status === "error" && item.errorMsg && (
+											<div style={{color: "#ff4d4f", fontSize: 12}}>
+												{item.errorMsg}
+											</div>
+										)}
+									</div>
+								</div>
+
+								{/* 操作按钮 */}
+								{item.status === "pending" && (
+									<Button
+										type="text"
+										danger
+										icon={<DeleteOutlined/>}
+										onClick={() => removeFile(item.id)}
+									/>
+								)}
+							</div>
+						))}
+					</div>
+				)}
+			</Modal>
+
+			{/* 图片预览弹窗 */}
+			<Modal
+				open={!!previewImage}
+				closable={false}
+				onCancel={() => setPreviewImage(null)}
+				footer={null}
+				centered
+				width="auto"
+				style={{maxWidth: "90vw", maxHeight: "90vh"}}
+				styles={{body: {padding: 0}}}
+			>
+				<img
+					src={previewImage || ""}
+					style={{maxWidth: "90vw", maxHeight: "85vh", display: "block"}}
+				/>
+			</Modal>
 		</div>
 	);
 }

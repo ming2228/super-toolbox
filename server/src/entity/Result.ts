@@ -6,7 +6,7 @@ export class Result<T> {
 	private message: string;
 	private result: T | null;
 
-	static ok<T>(result: T): Result<T> {
+	static ok<T>(result: T | null = null): Result<T> {
 		return new Result<T>(200, "success", result);
 	}
 
@@ -22,7 +22,7 @@ export class Result<T> {
 		return new Result(0);
 	}
 
-	constructor(code: number, message?: string, result?: T) {
+	constructor(code: number, message?: string, result?: T | null) {
 		this.code = code;
 		this.message = message || Result.MSG_SUCCESS;
 		this.result = result || null;
