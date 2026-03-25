@@ -18,6 +18,7 @@ import {FileOutlined, DeleteOutlined, LockOutlined, UnlockOutlined} from "@ant-d
 import {tencentCos} from "../http";
 import {utils} from "../utils";
 
+
 export default function TencentCosPage() {
 	// 存储桶相关
 	const [buckets, setBuckets] = useState<TencentCos.BucketItem[]>([]);
@@ -80,7 +81,7 @@ export default function TencentCosPage() {
 	const [modalVisible, setModalVisible] = useState(false);
 	const [selectedFile, setSelectedFile] = useState<TencentCos.CosObject | null>(null);
 	const [domains, setDomains] = useState<TencentCos.DomainRule[]>([]);
-	const [selectedDomain, setSelectedDomain] = useState("default");
+	const [selectedDomain, setSelectedDomain] = useState(DomainNameMap.REST);
 	const [withSignature, setWithSignature] = useState(false);
 	const [expireValue, setExpireValue] = useState(30);
 	const [expireUnit, setExpireUnit] = useState<"minutes" | "hours" | "days">("minutes");
@@ -213,7 +214,7 @@ export default function TencentCosPage() {
 				if (cacheDomain && [...defaultDomains, ...domainList].some(item => item.Name === cacheDomain)) {
 					setUploadSelectedDomain(cacheDomain);
 				} else {
-					setUploadSelectedDomain("default");
+					setUploadSelectedDomain(DomainNameMap.REST);
 				}
 			}
 		} catch {
@@ -473,9 +474,10 @@ export default function TencentCosPage() {
 				setDomains(domainList);
 				const cacheDomain = localStorage.getItem(getSelectedDomainStorageKey());
 				if (cacheDomain && domainList.some(item => item.Name === cacheDomain)) {
+					// @ts-ignore
 					setSelectedDomain(cacheDomain);
 				} else {
-					setSelectedDomain("default");
+					setSelectedDomain(DomainNameMap.REST);
 				}
 			}
 		} catch {
@@ -516,9 +518,10 @@ export default function TencentCosPage() {
 			Key: selectedFile.Key,
 			Sign: withSignature,
 			Expires: withSignature ? getExpireSeconds() : void 0,
-			UseAccelerate: selectedDomain === "useAccelerate",
+			// @ts-ignore
+			UseAccelerate: selectedDomain === DomainNameMap.ACCELERATE,
 			Method: "GET",
-			Domain: ["default", "useAccelerate"].includes(selectedDomain) ? void 0 : selectedDomain || void 0
+			Domain: [DomainNameMap.REST, DomainNameMap.ACCELERATE].includes(selectedDomain) ? void 0 : selectedDomain || void 0
 		});
 
 		setLoading(false);
@@ -585,6 +588,7 @@ export default function TencentCosPage() {
 	};
 
 	const handleDomainChange = (value: string) => {
+		// @ts-ignore
 		setSelectedDomain(value);
 		localStorage.setItem(getSelectedDomainStorageKey(), value);
 	};
@@ -800,7 +804,7 @@ export default function TencentCosPage() {
 							<div style={{marginTop: 16, display: "flex", alignItems: "flex-start"}}>
 								<Input.TextArea
 									value={generatedUrl}
-									autoSize={{minRows: 2, maxRows: 4}}
+									autoSize={{minRows: 1, maxRows: 4}}
 									readOnly
 								/>
 								<Button color="primary" variant="solid" onClick={copyUrl} style={{marginLeft: "8px"}}>

@@ -1,5 +1,5 @@
 import {FastifyInstance} from "fastify";
-import COS, {HeadObjectResult, UploadBody, UploadFileItemParams} from "cos-nodejs-sdk-v5";
+import COS, {DomainRule} from "cos-nodejs-sdk-v5";
 import {Result} from "../entity/Result";
 import {utils} from "../utils";
 
@@ -9,9 +9,29 @@ const cos = new COS({
 	SecretKey: process.env.COS_SECRET_KEY || ""
 });
 
-// 默认存储桶配置
-const DEFAULT_BUCKET = process.env.COS_BUCKET || "";
-const DEFAULT_REGION = process.env.COS_REGION || "ap-guangzhou";
+interface CustomCdnDomain {
+	[key: string]: Array<string>;
+}
+
+/**
+ * 自定义CND域名
+ */
+const CUSTOM_CDN_DOMAINS_MAP = ((): Readonly<Record<string, COS.DomainRule[]>> => {
+	try {
+		const obj = (process.env.COS_CDN_DOMAINS ? JSON.parse(process.env.COS_CDN_DOMAINS) : {}) as CustomCdnDomain;
+
+		if (obj && typeof obj === "object") {
+			return Object.freeze(Object.keys(obj).reduce((r, key) => {
+				r[key] = obj[key].map(item => ({Status: "ENABLED", Name: item, Type: "REST"}));
+				return r;
+			}, {} as Record<string, COS.DomainRule[]>));
+		}
+	} catch (e) {
+	}
+
+	return Object.freeze({});
+})();
+
 
 interface UploadResultOtherInfo {
 	url?: string;
@@ -65,7 +85,9 @@ function getUrl(params: COS.GetObjectUrlParams) {
 export async function tencentCosRoutes(fastify: FastifyInstance) {
 	fastify.post("/getService", async (req, reply) => {
 		return new Promise(resolve => {
-			cos.getService({}, (err, data) => {
+			cos.getService({
+				Region: process.env.COS_REGION || void 0
+			} as COS.GetServiceParams, (err, data) => {
 				if (data) {
 					return resolve(Result.ok(data));
 				}
@@ -208,9 +230,17 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 
 	fastify.post("/getBucketDomain", async (request, reply) => {
 		return new Promise(resolve => {
-			cos.getBucketDomain(request.body as COS.GetBucketDomainParams, (err, data) => {
+			const params = request.body as COS.GetBucketDomainParams;
+			cos.getBucketDomain(params, (err, data) => {
+				const customCdnDomains = Array.isArray(CUSTOM_CDN_DOMAINS_MAP[params.Bucket]) ? CUSTOM_CDN_DOMAINS_MAP[params.Bucket] : [];
+
 				if (data) {
+					data.DomainRule = [...data.DomainRule, ...customCdnDomains.map(item => ({...item}))];
 					return resolve(Result.ok(data));
+				} else if (customCdnDomains.length) {
+					return resolve(Result.ok({
+						DomainRule: customCdnDomains.map(item => ({...item}))
+					}));
 				}
 
 				resolve(Result.error(err?.statusCode, err?.message));
