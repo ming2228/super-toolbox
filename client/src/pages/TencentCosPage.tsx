@@ -1407,16 +1407,15 @@ function VirtualFileList({
                   </div>
                   <div className="file-actions">
                     <Button type="primary" onClick={() => onOpenUrlModal(item.data)}>详情</Button>
-                    {Number.parseInt(item.data.Size) > 0 && (<Popconfirm
+                    {!deleteLocked && Number.parseInt(item.data.Size) > 0 && (<Popconfirm
                       title="确认删除"
                       placement="topRight"
-                      description={`确定删除 ${getFileName(item.data.Key)}?`}
+                      description={`删除操作不能恢复，确定删除 ${getFileName(item.data.Key)} ？`}
                       onConfirm={() => onDelete(item.data.Key)}
                       okText="确定"
                       cancelText="取消"
-                      disabled={deleteLocked}
                     >
-                      <Button type={deleteLocked ? "default" : "primary"} danger={!deleteLocked}>
+                      <Button type="primary" danger={true}>
                         删除
                       </Button>
                     </Popconfirm>)}
