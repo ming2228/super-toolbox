@@ -131,7 +131,7 @@ function getFiles(params: CustomGetObjectUrlParams) {
     if (firstRes.success) {
       let lastResData = firstRes.data;
 
-      while (lastResData.IsTruncated === "true" && firstRes.data.CommonPrefixes.length + firstRes.data.Contents.length < params.MaxKeys) {
+      while (lastResData.IsTruncated === "true" && params.MaxKeys && firstRes.data.CommonPrefixes.length + firstRes.data.Contents.length < params.MaxKeys) {
         const tempRes = await getData({
           ...params,
           Marker: lastResData.NextMarker
