@@ -13,7 +13,7 @@ function getService() {
  * 获取文件列表
  * @param options
  */
-function fileList(options: TencentCos.GetBucketParams & {SearchKeyword?: string}) {
+function fileList(options: TencentCos.GetBucketParams & { SearchKeyword?: string }) {
 	return defaultInstance.post<TencentCos.GetBucketResult>(BASE_URL + "/list", options);
 }
 
@@ -41,6 +41,7 @@ function uploadFile(params: {
 	Bucket: string;
 	Region: string;
 	Prefix: string;
+	renamePrefix?: string;
 	/**
 	 * 生成url配置
 	 */
@@ -63,6 +64,7 @@ function uploadFile(params: {
 	formData.append("Bucket", params.Bucket);
 	formData.append("Region", params.Region);
 	formData.append("Prefix", params.Prefix);
+	params.renamePrefix && formData.append("renamePrefix", params.renamePrefix);
 	params.urlConfig && formData.append("urlConfig", JSON.stringify(params.urlConfig));
 
 	for (const file of params.files) {

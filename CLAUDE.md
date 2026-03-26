@@ -42,10 +42,11 @@ npm start
 - **Routes**: Plugin-based modules in `server/src/routes/`, each registered with a prefix:
   - `format.ts` → `/json` prefix: JSON format, Base64 encode/decode, timestamp
   - `tencentCos.ts` → `/tencentCos` prefix: COS bucket/object operations
-- **Response pattern**: `Result<T>` class (`server/src/entity/Result.ts`) wraps all API responses with `code`, `message`, `result` fields
+- **Response pattern**: `Result<T>` class (`server/src/entity/Result.ts`) wraps most API responses with `code`, `message`, `result` fields. Note: `format.ts` routes return `{success, result/error}` directly instead of using Result class
 
 ### Client (`client/`)
 - **Tech**: React 19 + Vite 8 + Ant Design 6 + react-router-dom 7
+- **tsconfig**: Separate `client/tsconfig.json` (root tsconfig is server-only)
 - **Structure**:
   - `client/src/main.tsx` - Entry point with router setup
   - `client/src/pages/` - Route components (HomePage, JsonToolsPage, TencentCosPage)
@@ -53,7 +54,7 @@ npm start
 
 ### Development Flow
 - Server runs on port 3000 with nodemon + tsx for hot reload
-- Client dev server proxies API calls to server
+- Client connects directly to `http://localhost:3000` for API calls (no Vite proxy)
 - Production: server serves built client static files with SPA fallback
 
 ## Adding New Tools

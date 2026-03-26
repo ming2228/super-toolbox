@@ -36,6 +36,8 @@ interface UploadParams {
   Prefix: string;
   Bucket: string;
   Region: string;
+  // 命名前缀
+  renamePrefix?: string;
   /**
    * 生成url配置
    */
@@ -192,7 +194,7 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
           ContentType: part.mimetype as string
         } as UploadFileItem;
         const fileNameSplit = fileItem.OriginalName.split(".");
-        fileItem.Key = commonParams.Prefix + utils.randomFileName() + "." + fileNameSplit[fileNameSplit.length - 1];
+        fileItem.Key = commonParams.Prefix + utils.randomFileName(commonParams.renamePrefix) + "." + fileNameSplit[fileNameSplit.length - 1];
 
         let queryObj = await headObject({
           Bucket: commonParams.Bucket,
@@ -201,7 +203,7 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
         });
         // 对象存在，重命名
         while (queryObj.getCode() === 200) {
-          fileItem.Key = commonParams.Prefix + utils.randomFileName() + "." + fileNameSplit[fileNameSplit.length - 1];
+          fileItem.Key = commonParams.Prefix + utils.randomFileName(commonParams.renamePrefix) + "." + fileNameSplit[fileNameSplit.length - 1];
           queryObj = await headObject({
             Bucket: commonParams.Bucket,
             Region: commonParams.Region,
