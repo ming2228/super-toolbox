@@ -1,7 +1,13 @@
 declare namespace AppClient {
-	export interface Result<T = any> {
-		code: number;
-		message: string;
-		result: T;
-	}
+  export type Result<T = any> = {
+    code: number;
+    message: string;
+    success: true;
+    result: T;
+  } | {
+    code: number;
+    message: string;
+    success: false;
+    result?: T;
+  }
 }

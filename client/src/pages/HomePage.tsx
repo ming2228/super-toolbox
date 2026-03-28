@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 const menuItems = [
   {
     path: '/json-tools',
-    title: 'JSON 工具',
+    title: '字符串 工具',
     description: 'JSON 格式化、Base64 编解码、时间戳转换',
   },
   {
