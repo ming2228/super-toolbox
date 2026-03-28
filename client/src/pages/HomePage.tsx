@@ -1,31 +1,50 @@
+import { Card, Typography, Space, Flex } from 'antd'
 import { Link } from 'react-router-dom'
+import { CodeOutlined, CloudOutlined } from '@ant-design/icons'
+
+const { Title, Text } = Typography
 
 const menuItems = [
   {
     path: '/json-tools',
-    title: '字符串 工具',
+    title: '字符串工具',
     description: 'JSON 格式化、Base64 编解码、时间戳转换',
+    icon: CodeOutlined,
   },
   {
     path: '/tencent-cos',
     title: '腾讯 COS',
     description: '腾讯云对象存储管理，文件上传、列表、删除',
+    icon: CloudOutlined,
   },
 ]
 
 export default function HomePage() {
   return (
-    <div className="container">
-      <h1>Node Tools</h1>
-      <p className="subtitle">工具集</p>
-      <div className="menu-list">
-        {menuItems.map((item) => (
-          <Link to={item.path} key={item.path} className="menu-item">
-            <h2>{item.title}</h2>
-            <p>{item.description}</p>
-          </Link>
-        ))}
-      </div>
+    <div className="page-container">
+      <Flex vertical align="center" gap="large" style={{ paddingTop: 40 }}>
+        <Title level={2}>Node Tools</Title>
+        <Text type="secondary">工具集</Text>
+
+        <Space direction="vertical" size="large" style={{ width: '100%', maxWidth: 600 }}>
+          {menuItems.map((item) => (
+            <Link to={item.path} key={item.path} style={{ textDecoration: 'none' }}>
+              <Card
+                hoverable
+                style={{ cursor: 'pointer' }}
+              >
+                <Flex align="center" gap="middle">
+                  <item.icon style={{ fontSize: 32, color: '#1677ff' }} />
+                  <Flex vertical gap={4}>
+                    <Text strong style={{ fontSize: 18 }}>{item.title}</Text>
+                    <Text type="secondary">{item.description}</Text>
+                  </Flex>
+                </Flex>
+              </Card>
+            </Link>
+          ))}
+        </Space>
+      </Flex>
     </div>
   )
 }

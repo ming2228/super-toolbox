@@ -13,9 +13,12 @@ import {
 	Progress,
 	Tag,
 	Popconfirm,
-	Spin
+	Spin,
+	Flex,
+	Typography,
+	Breadcrumb
 } from "antd";
-import {FileOutlined, DeleteOutlined, LockOutlined, UnlockOutlined, PlayCircleOutlined} from "@ant-design/icons";
+import {FileOutlined, DeleteOutlined, LockOutlined, UnlockOutlined, PlayCircleOutlined, ArrowLeftOutlined, FolderOutlined, HomeOutlined} from "@ant-design/icons";
 import {useVirtualizer} from "@tanstack/react-virtual";
 import {tencentCos} from "../http";
 import {utils} from "../utils";
@@ -810,43 +813,45 @@ export default function TencentCosPage() {
 	};
 
 	return (
-		<div className="container">
-			<div className="page-header">
-				<Link to="/" className="back-link">&larr; 返回</Link>
-				<h1>腾讯 COS</h1>
-			</div>
+		<div className="page-container">
+			<Flex align="center" gap="small" style={{ marginBottom: 16 }}>
+				<Link to="/">
+					<Button icon={<ArrowLeftOutlined />}>返回</Button>
+				</Link>
+				<Typography.Title level={4} style={{ margin: 0 }}>腾讯 COS</Typography.Title>
+			</Flex>
 
 			{/* 面包屑导航 */}
-			<div className="breadcrumb">
-				<span
-					className={`breadcrumb-item ${!currentBucket ? "active" : ""}`}
-					onClick={() => currentBucket ? navigateTo(-1) : void 0}
-				>
-					存储桶
-				</span>
+			<Breadcrumb style={{ marginBottom: 16 }}>
+				<Breadcrumb.Item>
+					<span
+						style={{ cursor: currentBucket ? 'pointer' : 'default' }}
+						onClick={() => currentBucket ? navigateTo(-1) : void 0}
+					>
+						<HomeOutlined /> 存储桶
+					</span>
+				</Breadcrumb.Item>
 				{currentBucket && (
-					<>
-						<span className="breadcrumb-sep">/</span>
+					<Breadcrumb.Item>
 						<span
-							className={`breadcrumb-item ${prefix === "" ? "active" : ""}`}
+							style={{ cursor: prefix === '' ? 'default' : 'pointer' }}
 							onClick={() => getBreadcrumbPaths().length ? navigateTo(-2) : void 0}
 						>
 							{currentBucket}
 						</span>
-					</>
+					</Breadcrumb.Item>
 				)}
 				{getBreadcrumbPaths().map((path, index) => (
-					<span key={index}>
-						<span className="breadcrumb-sep">/</span>
+					<Breadcrumb.Item key={index}>
 						<span
-							className={`breadcrumb-item ${index === getBreadcrumbPaths().length - 1 ? "active" : ""}`}
+							style={{ cursor: index === getBreadcrumbPaths().length - 1 ? 'default' : 'pointer' }}
 							onClick={() => index === getBreadcrumbPaths().length - 1 ? void 0 : navigateTo(index)}
 						>
-							{path}
+							<FolderOutlined /> {path}
 						</span>
-					</span>
+					</Breadcrumb.Item>
 				))}
-			</div>
+			</Breadcrumb>
 
 			{/* 操作按钮 */}
 			<div className="cos-actions">
@@ -877,8 +882,8 @@ export default function TencentCosPage() {
 				<div style={{display: "flex", alignItems: "center", gap: "10px"}}>
 					{currentBucket && (
 						<div style={{display: "flex", alignItems: "center"}}>
-							<label className="shrink-0">名称：</label>
-							<Input value={searchKeyword} placeholder="模糊搜索" allowClear
+							<Typography.Text style={{marginRight: 8}}>名称：</Typography.Text>
+							<Input value={searchKeyword} placeholder="模糊搜索" allowClear style={{width: 150}}
 										 onKeyDown={e => e.keyCode === 13 && refreshList()}
 										 onChange={e => setSearchKeyword(e.target.value)}/>
 						</div>
@@ -889,7 +894,7 @@ export default function TencentCosPage() {
 				</div>
 			</div>
 
-			{loading && <div className="loading">加载中...</div>}
+			{loading && <Spin style={{ display: 'block', margin: '20px auto' }} />}
 
 			{/* 存储桶列表 */}
 			{!currentBucket && (
@@ -954,7 +959,7 @@ export default function TencentCosPage() {
 						</Descriptions>
 
 						<div style={{marginBottom: 16}}>
-							<label style={{display: "block", marginBottom: 8}}>自定义域名</label>
+							<Typography.Text style={{display: "block", marginBottom: 8}}>自定义域名</Typography.Text>
 							<Select
 								value={selectedDomain}
 								onChange={handleDomainChange}
@@ -977,7 +982,7 @@ export default function TencentCosPage() {
 
 						{withSignature && (
 							<div style={{marginBottom: 16, display: "flex", alignItems: "center"}}>
-								<label style={{marginRight: 8}}>有效期</label>
+								<Typography.Text style={{marginRight: 8}}>有效期</Typography.Text>
 								<Space>
 									<InputNumber
 										value={expireValue}
@@ -1084,9 +1089,9 @@ export default function TencentCosPage() {
 				</div>
 
 				{/* URL配置 */}
-				<div style={{marginBottom: 16, padding: 12, background: "#fafafa", borderRadius: 8, flexShrink: 0}}>
+				<div style={{marginBottom: 16, padding: 12, background: "#1f1f1f", borderRadius: 8, flexShrink: 0}}>
 					<div style={{marginBottom: 12, display: "flex", alignItems: "center", gap: 8}}>
-						<label style={{display: "block", fontWeight: 500, flexShrink: 0}}>自定义域名</label>
+						<Typography.Text style={{display: "block", fontWeight: 500, flexShrink: 0}}>自定义域名</Typography.Text>
 						<Select
 							value={uploadSelectedDomain}
 							onChange={(value) => {
@@ -1123,7 +1128,7 @@ export default function TencentCosPage() {
 
 					{uploadWithSignature && (
 						<div style={{display: "flex", alignItems: "center"}}>
-							<label style={{marginRight: 8}}>有效期</label>
+							<Typography.Text style={{marginRight: 8}}>有效期</Typography.Text>
 							<Space>
 								<InputNumber
 									value={uploadExpireValue}
@@ -1150,13 +1155,13 @@ export default function TencentCosPage() {
 				<div style={{
 					marginBottom: 16,
 					padding: 12,
-					background: "#fafafa",
+					background: "#1f1f1f",
 					borderRadius: 8,
 					flexShrink: 0,
 					display: "flex",
 					alignItems: "center"
 				}}>
-					<label className="shrink-0">随机命名前缀：</label>
+					<Typography.Text style={{marginRight: 8}}>随机命名前缀：</Typography.Text>
 					<Input value={renamePrefix} placeholder="文件上传后会随机命名，命名前缀可方便于文件搜索"
 								 onChange={(e) => setRenamePrefix(e.target.value)}/>
 				</div>
@@ -1171,7 +1176,7 @@ export default function TencentCosPage() {
 									display: "flex",
 									alignItems: "flex-start",
 									padding: "12px",
-									background: "#fafafa",
+									background: "#1f1f1f",
 									borderRadius: 8,
 									gap: 12
 								}}
@@ -1244,7 +1249,7 @@ export default function TencentCosPage() {
 										display: "flex",
 										alignItems: "center",
 										justifyContent: "center",
-										background: "#f5f5f5",
+										background: "#303030",
 										borderRadius: 4,
 										flexShrink: 0
 									}}>
@@ -1387,7 +1392,7 @@ export default function TencentCosPage() {
 				centered
 			>
 				<div style={{marginBottom: 8}}>
-					<label style={{display: "block", marginBottom: 8}}>文件夹名称</label>
+					<Typography.Text style={{display: "block", marginBottom: 8}}>文件夹名称</Typography.Text>
 					<Input
 						value={createFolderName}
 						onChange={e => setCreateFolderName(e.target.value)}
@@ -1397,8 +1402,8 @@ export default function TencentCosPage() {
 					/>
 				</div>
 				{prefix && (
-					<div style={{color: "#999", fontSize: 12}}>
-						将在 <code style={{background: "#f5f5f5", padding: "2px 6px", borderRadius: 4}}>{prefix}</code> 下创建
+					<div style={{color: "#666", fontSize: 12}}>
+						将在 <code style={{background: "#303030", padding: "2px 6px", borderRadius: 4}}>{prefix}</code> 下创建
 					</div>
 				)}
 			</Modal>

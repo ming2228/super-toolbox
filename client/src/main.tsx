@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { ConfigProvider, theme } from 'antd'
 import 'antd/dist/reset.css'
 import './index.css'
 import './App.css'
@@ -10,12 +11,22 @@ import TencentCosPage from './pages/TencentCosPage'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/json-tools" element={<JsonToolsPage />} />
-        <Route path="/tencent-cos" element={<TencentCosPage />} />
-      </Routes>
-    </BrowserRouter>
+    <ConfigProvider
+      theme={{
+        algorithm: theme.darkAlgorithm,
+        token: {
+          colorPrimary: '#1677ff',
+          borderRadius: 6,
+        },
+      }}
+    >
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/json-tools" element={<JsonToolsPage />} />
+          <Route path="/tencent-cos" element={<TencentCosPage />} />
+        </Routes>
+      </BrowserRouter>
+    </ConfigProvider>
   </StrictMode>,
 )

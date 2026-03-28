@@ -10,6 +10,8 @@ A Node.js tools web application with a Fastify backend and React frontend. Provi
 
 ## Environment Variables
 
+Server auto-creates `.env` from `.env.example` if `.env` doesn't exist on startup.
+
 Required for Tencent COS features (set in `.env`):
 - `COS_SECRET_ID` - Tencent Cloud SecretId
 - `COS_SECRET_KEY` - Tencent Cloud SecretKey
@@ -42,11 +44,13 @@ npm start
 - **Routes**: Plugin-based modules in `server/src/routes/`, each registered with a prefix:
   - `format.ts` → `/json` prefix: JSON format, Base64 encode/decode, timestamp
   - `tencentCos.ts` → `/tencentCos` prefix: COS bucket/object operations
-- **Response pattern**: `Result<T>` class (`server/src/entity/Result.ts`) wraps most API responses with `code`, `message`, `result` fields. Note: `format.ts` routes return `{success, result/error}` directly instead of using Result class
+- **Response pattern**: `Result<T>` class (`server/src/entity/Result.ts`) wraps API responses with `code`, `message`, `result` fields
 
 ### Client (`client/`)
 - **Tech**: React 19 + Vite 8 + Ant Design 6 + react-router-dom 7
-- **tsconfig**: Separate `client/tsconfig.json` (root tsconfig is server-only)
+- **Theme**: Dark mode via `theme.darkAlgorithm` in ConfigProvider. Custom dark colors in `App.css`: background `#141414`, card background `#1f1f1f`, border `#303030`
+- **UI Components**: Always use Ant Design components (Typography.Text, Button, Input, etc.) instead of native HTML elements (label, button, input) for consistent theming
+- **tsconfig**: Separate `client/tsconfig.json` with strict linting (noUnusedLocals, noUnusedParameters). Root tsconfig excludes `client/` directory
 - **Structure**:
   - `client/src/main.tsx` - Entry point with router setup
   - `client/src/pages/` - Route components (HomePage, JsonToolsPage, TencentCosPage)
