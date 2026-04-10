@@ -17,6 +17,7 @@ instance.interceptors.request.use(function (config) {
 	return {
 		result: null,
 		code: 500,
+		success: false,
 		message: typeof error === "string" ? error : typeof error.message === "string" ? error.message : "fail"
 	};
 });
@@ -31,6 +32,7 @@ instance.interceptors.response.use(function (response) {
 	return {
 		result: null,
 		code: 500,
+		success: false,
 		message: typeof error === "string" ? error : typeof error.message === "string" ? error.message : "fail"
 	};
 });

@@ -56,6 +56,7 @@ function uploadFile(params: {
 		return Promise.resolve({
 			code: 500,
 			message: "No file uploaded",
+			success: false,
 			result: {} as TencentCos.UploadFileResult
 		});
 	}

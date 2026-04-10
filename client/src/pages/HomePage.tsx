@@ -16,7 +16,7 @@ const menuItems = [
     title: '腾讯 COS',
     description: '腾讯云对象存储管理，文件上传、列表、删除',
     icon: CloudOutlined,
-  },
+  }
 ]
 
 export default function HomePage() {

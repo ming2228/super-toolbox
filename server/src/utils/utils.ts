@@ -9,7 +9,7 @@ function randomStr(digit: number = 8) {
 
 function randomFileName(prefix?: string) {
 	prefix = ["string", "number", "boolean"].includes(typeof prefix) ? prefix + "" : "";
-	prefix = prefix.length && ["-", "_"].includes(prefix[prefix.length - 1]) ? prefix : prefix + "_";
+	prefix = prefix.length && ["-", "_"].includes(prefix[prefix.length - 1]) ? prefix : prefix ? prefix + "_" : "";
 
 	return prefix + Date.now().toString() + "_" + randomStr(8);
 }

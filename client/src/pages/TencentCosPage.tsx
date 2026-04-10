@@ -215,7 +215,7 @@ export default function TencentCosPage() {
 			SearchKeyword: keyword?.trim() || void 0
 		});
 
-		if (res.code === 200) {
+		if (res.success) {
 			const newFolders = res.result.CommonPrefixes || [];
 			const newFiles = res.result.Contents || [];
 			const isTruncated = res.result.IsTruncated === "true";
@@ -361,7 +361,6 @@ export default function TencentCosPage() {
 	const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
 		const files = e.target.files;
 		if (!files) return;
-
 		addFiles(Array.from(files));
 		e.target.value = "";
 	};
@@ -487,7 +486,7 @@ export default function TencentCosPage() {
 					urlConfig: buildUploadUrlConfig()
 				});
 
-				if (res.code === 200 && res.result?.files?.[0]) {
+				if (res.success && res.result?.files?.[0]) {
 					setUploadFiles(prev => prev.map(f =>
 						f.id === item.id ? {
 							...f,
@@ -560,7 +559,7 @@ export default function TencentCosPage() {
 					Domain: [DomainNameMap.REST, DomainNameMap.ACCELERATE].includes(uploadSelectedDomain) ? void 0 : uploadSelectedDomain
 				});
 
-				if (res.code === 200 && res.result?.Url) {
+				if (res.success && res.result?.Url) {
 					setUploadFiles(prev => prev.map(f =>
 						f.id === item.id ? {...f, url: res.result.Url} : f
 					));
@@ -739,7 +738,7 @@ export default function TencentCosPage() {
 		});
 
 		setLoading(false);
-		if (res.code === 200) {
+		if (res.success) {
 			setGeneratedUrl(res.result.Url);
 			return res.result.Url;
 		} else {
@@ -1161,7 +1160,7 @@ export default function TencentCosPage() {
 					display: "flex",
 					alignItems: "center"
 				}}>
-					<Typography.Text style={{marginRight: 8}}>随机命名前缀：</Typography.Text>
+					<Typography.Text style={{marginRight: 8, flexShrink: 0}}>随机命名前缀：</Typography.Text>
 					<Input value={renamePrefix} placeholder="文件上传后会随机命名，命名前缀可方便于文件搜索"
 								 onChange={(e) => setRenamePrefix(e.target.value)}/>
 				</div>
