@@ -1,369 +1,502 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <title>Title</title>
-  <style type="text/css">
-    html,
-    body,
-    .container {
-      width: 100vw;
-      height: 100vh;
-      padding: 0;
-      margin: 0;
-    }
+	<meta charset="UTF-8">
+	<title>Title</title>
+	<style type="text/css">
+		html,
+		body,
+		.container {
+			width: 100vw;
+			height: 100vh;
+			padding: 0;
+			margin: 0;
+		}
 
-    .container {
-      display: flex;
-      flex-direction: column;
-    }
+		.container {
+			display: flex;
+			flex-direction: column;
+		}
 
-    .header {
-      width: 100%;
-      height: 64px;
-      display: flex;
-      flex: 0 0 auto;
-      align-items: center;
-      justify-content: center;
-    }
+		.header {
+			width: 100%;
+			height: 64px;
+			display: flex;
+			flex: 0 0 auto;
+			align-items: center;
+			justify-content: center;
+		}
 
-    .clear-file {
-      padding: 4px 8px;
-      margin: 0 0 0 8px;
-      outline: none;
-    }
+		.clear-file {
+			padding: 4px 8px;
+			margin: 0 0 0 8px;
+			outline: none;
+		}
 
-    .long-list {
-      flex: 1 1 auto;
-      overflow: hidden auto;
-    }
+		.long-list {
+			flex: 1 1 auto;
+			overflow: hidden;
+		}
 
-    .long-list-content {
-      word-break: break-all;
-      text-align: justify;
-    }
+		.long-list-content {
+			word-break: break-all;
+			text-align: justify;
+		}
 
-    .long-list-padding-top {
-    }
+		.long-list-padding-top {
+		}
 
-    .long-list-item {
-      padding: 0 8px;
-      display: flex;
-      align-items: flex-start;
-    }
+		.long-list-item {
+			padding: 0 8px;
+			display: flex;
+			align-items: flex-start;
+		}
 
-    .number-label {
-      padding: 0 8px;
-      flex: 0 0 auto;
-      user-select: none;
-      text-align: right;
-    }
+		.number-label {
+			padding: 0 8px;
+			flex: 0 0 auto;
+			user-select: none;
+			text-align: right;
+		}
 
-    .log-line {
-      padding: 0 8px;
-      margin: 0;
-    }
-  </style>
+		.log-line {
+			padding: 0 8px;
+			margin: 0;
+		}
+	</style>
 </head>
 <body>
 <div class="container">
-  <div class="header">
-    <input type="file" class="file-input" placeholder="选择文件">
-    <button class="clear-file">清空文件</button>
-  </div>
+	<div class="header">
+		<input type="file" class="file-input" placeholder="选择文件">
+		<button class="clear-file">清空文件</button>
+	</div>
 
-  <div class="long-list">
-    <div class="long-list-content"></div>
-  </div>
+	<div class="long-list">
+		<div class="long-list-content"></div>
+	</div>
 </div>
 
 <script typeof="text/javascript">
-  class RenderManager {
-    /**
-     *
-     * @param {string[]} textList
-     */
-    constructor(textList) {
-      this._timer = 0;
-      /**
-       * 0 待渲染、1 渲染中、2 停止渲染
-       * @type {0|1|2}
-       */
-      this._state = 0;
-      /**
-       * 渲染方案
-       * @type {"requestIdleCallback"|"requestAnimationFrame"|"setTimeout"}
-       */
-      this._renderType = typeof window.requestIdleCallback === "function" ? "requestIdleCallback" : typeof window.requestAnimationFrame === "function" ? "requestAnimationFrame" : "setTimeout";
-      /**
-       * 文本列表
-       * @type {string[]|number}
-       * @private
-       */
-      this._textList = textList;
-      this._renderIndex = 0;
-      this._scrollDiv = null;
-      this._parentDiv = null;
-      this._scrollDivHeight = 0;
-      this._onResize = false;
-      this._onScroll = false;
-      /**
-       * 文本行高列表
-       * @type {Map<number, number>}
-       * @private
-       */
-      this._textHeightMap = new Map();
-      this._startIndex = 0;
-      this._endIndex = 0;
-      this._lineMinHeight = 0;
-      this._labelMaxWidth = 0;
-    }
+	class RenderManager {
+		/**
+		 *
+		 * @param {string[]} textList
+		 */
+		constructor(textList) {
+			/**
+			 * 0 待渲染、1 渲染中、2 停止渲染
+			 * @type {0|1|2}
+			 */
+			this._state = 0;
+			/**
+			 * 文本列表
+			 * @type {string[]|number}
+			 * @private
+			 */
+			this._textList = textList;
+			this._renderIndex = 0;
+			this._scrollDiv = null;
+			this._parentDiv = null;
+			this._scrollDivHeight = 0;
+			/**
+			 * 文本行高列表
+			 * @type {Map<number, number>}
+			 * @private
+			 */
+			this._textHeightMap = new Map();
+			this._startIndex = 0;
+			this._endIndex = 0;
+			this._lineMinHeight = 0;
+			this._labelMaxWidth = 0;
+			this._onScrollRefreshTimer = 0;
 
-    render() {
-      this._state = 1;
-      this._renderIndex = this._startIndex;
-      this._updateScrollDivHeight();
-      this._renderBefore();
-      this._render();
+			this._handleResizeListener = () => {
+				this._updateScrollDivHeight();
+			};
+			this._handleScrollListener = (e) => {
+				this._handleScroll(e);
+			};
+			this._handleWheelListener = (e) => {
+				this._handleWheel(e);
+			};
+		}
 
-      if (!this._onResize) {
-        document.body.addEventListener("resize", () => {
-          this._updateScrollDivHeight();
-        });
-        this._onResize = true;
-      }
+		/**
+		 * 处理滚轮
+		 * @param e
+		 * @private
+		 */
+		_handleWheel(e) {
+			console.log(e.deltaMode, e.deltaY, e.wheelDelta);
+		}
 
-      if (!this._onScroll) {
-        const scroll = this._getListContainer();
+		/**
+		 * 设置事件监听
+		 * @param {boolean} listener true 监听、false 取消监听
+		 * @private
+		 */
+		_setEventListener(listener = true) {
+			const scroll = this._getListContainer();
+			const eventData = [
+				[document.body, "resize", this._handleResizeListener],
+				[scroll, "scroll", this._handleScrollListener],
+				[scroll, "wheel", this._handleWheelListener]
+			];
+			eventData.forEach((item) => {
+				if (item[0]) {
+					if (listener) {
+						item[0].addEventListener(item[1], item[2]);
+					} else {
+						item[0].removeEventListener(item[1], item[2]);
+					}
+				}
+			});
+		}
 
-        if (scroll) {
-          scroll.addEventListener("scroll", (e) => {
-            this._handleScroll(e);
-          });
-        }
-      }
-    }
+		_handleElScrollInfo() {
+			const scrollEl = this._getListContainer(),
+				contentEl = this._getContentContainer(),
+				scrollElHeight = this._calcElHeight(scrollEl),
+				contentElHeight = this._calcElHeight(contentEl),
+				scrollHeight = contentElHeight - scrollElHeight;
+			console.log(scrollEl);
+			console.log(contentEl);
 
-    /**
-     *
-     * @param {Event} e
-     * @private
-     */
-    _handleScroll(e) {
-      /**
-       * 滚动容器
-       * @type {HTMLDivElement}
-       */
-      const div = e.target || e.srcElement;
-      console.log(div.scrollHeight, div.scrollTop);
-    }
+			console.log(scrollElHeight, contentElHeight, scrollHeight);
 
-    _updateScrollDivHeight() {
-      const el = this._getListContainer();
+		}
 
-      if (el) {
-        this._scrollDivHeight = this._calcElHeight(el);
-      } else {
-        this._scrollDivHeight = 0;
-      }
-    }
+		render() {
+			this._setEventListener();
+			this._updateScrollDivHeight();
+			this._renderBefore();
+			this._execRender();
+			this._handleElScrollInfo();
+		}
 
-    /**
-     * 获取内容容器
-     * @returns {HTMLDivElement|undefined}
-     * @private
-     */
-    _getContentContainer() {
-      return this._parentDiv || (this._parentDiv = document.querySelector(".long-list-content"));
-    }
+		/**
+		 *
+		 * @param {Event} e
+		 * @private
+		 */
+		_handleScroll(e) {
+			/**
+			 * 滚动容器
+			 * @type {HTMLDivElement}
+			 */
+			const div = e.target || e.srcElement,
+				scrollTop = Math.max(div.scrollTop - this._scrollDivHeight, 0);
+			let height = 0;
+			let renderStartIndex = 0;
 
-    /**
-     * 获取滚动容器
-     * @returns {HTMLDivElement|undefined}
-     * @private
-     */
-    _getListContainer() {
-      return this._scrollDiv || (this._scrollDiv = document.querySelector(".long-list"));
-    }
+			if (scrollTop > 0) {
+				for (let i = 0; i < this._textList.length; i++) {
+					height += this._textHeightMap.get(i) || this._lineMinHeight;
 
-    _calcElWidth(el) {
-      if (el instanceof HTMLElement) {
-        const s = window.getComputedStyle(el);
-        return Number.parseInt(s.width) + Number.parseInt(s.paddingLeft) + Number.parseInt(s.paddingRight);
-      }
+					if (height >= scrollTop) {
+						renderStartIndex = Math.max(i - 1, 0);
+						break;
+					}
+				}
+			}
 
-      return 0;
-    }
+			this._onScrollRefreshTimer && clearTimeout(this._onScrollRefreshTimer);
+			this._onScrollRefreshTimer = setTimeout(() => {
+				this._execRender(renderStartIndex);
+			}, 100);
 
-    _calcElHeight(el) {
-      if (el instanceof HTMLElement) {
-        const s = window.getComputedStyle(el);
-        return Number.parseInt(s.height) + Number.parseInt(s.paddingTop) + Number.parseInt(s.paddingBottom);
-      }
+		}
 
-      return 0;
-    }
+		_updateScrollDivHeight() {
+			const el = this._getListContainer();
 
-    _renderBefore() {
-      const {div, numberLabel} = this._createLineElement(this._textList.length, "renderTest");
-      div.style.position = "fixed";
-      div.style.top = "0";
-      div.style.left = "0";
-      div.style.opacity = "0";
-      div.style.pointerEvents = "none";
-      document.body.appendChild(div);
-      this._labelMaxWidth = this._calcElWidth(numberLabel);
-      this._lineMinHeight = this._calcElHeight(div);
-      document.body.removeChild(div);
-    }
+			if (el) {
+				this._scrollDivHeight = this._calcElHeight(el);
+			} else {
+				this._scrollDivHeight = 0;
+			}
+		}
 
-    /**
-     * 创建行元素
-     * @param {number} lineNumber
-     * @param {string} textContent
-     * @returns {{div: HTMLDivElement, numberLabel: HTMLLabelElement, p: HTMLParagraphElement}}
-     * @private
-     */
-    _createLineElement(lineNumber, textContent) {
-      const div = document.createElement("div");
-      div.className = "long-list-item";
-      const numberLabel = document.createElement("label");
-      numberLabel.className = "number-label";
-      numberLabel.style.minWidth = `${this._labelMaxWidth}px`;
-      numberLabel.innerText = String(lineNumber);
-      const p = document.createElement("p");
-      p.className = "log-line";
-      p.innerText = textContent;
-      div.append(numberLabel);
-      div.append(p);
-      return {
-        div,
-        numberLabel,
-        p
-      };
-    }
+		/**
+		 * 获取内容容器
+		 * @returns {HTMLDivElement|undefined}
+		 * @private
+		 */
+		_getContentContainer() {
+			return this._parentDiv || (this._parentDiv = document.querySelector(".long-list-content"));
+		}
 
-    _calcLineAreaHeight(startIndex, endIndex) {
-      let height = 0;
+		/**
+		 * 获取滚动容器
+		 * @returns {HTMLDivElement|undefined}
+		 * @private
+		 */
+		_getListContainer() {
+			return this._scrollDiv || (this._scrollDiv = document.querySelector(".long-list"));
+		}
 
-      for (let i = startIndex; i <= endIndex; i++) {
-        height += this._textHeightMap.get(i) || this._lineMinHeight;
-      }
+		_calcElWidth(el) {
+			if (el instanceof HTMLElement) {
+				// 强制更新
+				window.getComputedStyle(el);
+				return el.offsetWidth;
+			}
 
-      return height;
-    }
+			return 0;
+		}
 
-    _render() {
-      if (this._state !== 1 || !this._textList) {
-        return;
-      }
+		_calcElHeight(el) {
+			if (el instanceof HTMLElement) {
+				// 强制更新
+				window.getComputedStyle(el);
+				return el.offsetHeight;
+			}
 
-      const content = this._getContentContainer();
+			return 0;
+		}
 
-      if (!content) {
-        return;
-      }
-
-
-      this._timer = window.requestAnimationFrame(() => {
-        this._timer = 0;
-        this._endIndex = this._renderIndex;
-        console.log(`当前渲染行：${this._renderIndex + 1}，总行数：${this._textList.length}`);
-
-        const div = this._createLineElement(this._renderIndex + 1, this._textList[this._renderIndex]).div;
-        content.append(div);
-        this._textHeightMap.set(this._renderIndex, this._calcElHeight(div));
+		_renderBefore() {
+			const {div, numberLabel} = this._createLineElement(this._textList.length, "renderTest");
+			div.style.position = "fixed";
+			div.style.top = "0";
+			div.style.left = "0";
+			div.style.opacity = "0";
+			div.style.pointerEvents = "none";
+			document.body.appendChild(div);
+			this._labelMaxWidth = this._calcElWidth(numberLabel);
+			this._lineMinHeight = this._calcElHeight(div);
+			document.body.removeChild(div);
+		}
 
 
-        content.style.paddingTop = `${this._calcLineAreaHeight(0, this._startIndex - 1)}px`;
-        content.style.paddingBottom = `${this._calcLineAreaHeight(this._renderIndex + 1, this._textList.length - 1)}px`;
-        const totalHeight = this._calcLineAreaHeight(this._startIndex, this._renderIndex);
-        console.log(totalHeight, this._scrollDivHeight, this._startIndex, this._renderIndex);
-        // 如果单行高度超过了滚动容器的高度，则不再继续渲染，避免性能问题
-        if (totalHeight >= this._scrollDivHeight) {
-          return;
-        }
+		/**
+		 * 创建行元素
+		 * @param {HTMLDivElement} el
+		 * @param {number} lineNumber
+		 * @param {string} textContent
+		 * @returns {{div: HTMLDivElement, numberLabel: HTMLLabelElement, p: HTMLParagraphElement}|null}
+		 * @private
+		 */
+		_updateLineElement(el, lineNumber, textContent) {
+			if (el instanceof HTMLElement && el.classList.contains("long-list-item")) {
+				/**
+				 *
+				 * @type {HTMLLabelElement}
+				 */
+				const numberLabel = el.querySelector("label.number-label");
+				/**
+				 *
+				 * @type {HTMLParagraphElement}
+				 */
+				const p = el.querySelector("p.log-line");
 
-        this._renderIndex += 1;
+				if (numberLabel && p) {
+					numberLabel.innerText = String(lineNumber);
+					p.innerText = textContent;
 
-        if (this._renderIndex < this._textList.length) {
-          this._render();
-        }
-      });
-    }
+					return {
+						div: el,
+						numberLabel,
+						p
+					};
+				}
+			}
 
-    stop() {
-      this._state = 2;
-      this._timer && window.cancelAnimationFrame(this._timer);
-    }
+			return null;
+		}
 
-    destroy() {
-      this._state = 0;
-      this._timer && window.cancelAnimationFrame(this._timer);
-      this._textList = null;
+		/**
+		 * 创建行元素
+		 * @param {number} lineNumber
+		 * @param {string} textContent
+		 * @returns {{div: HTMLDivElement, numberLabel: HTMLLabelElement, p: HTMLParagraphElement}}
+		 * @private
+		 */
+		_createLineElement(lineNumber, textContent) {
+			const div = document.createElement("div");
+			div.className = "long-list-item";
+			const numberLabel = document.createElement("label");
+			numberLabel.className = "number-label";
+			numberLabel.style.minWidth = `${this._labelMaxWidth}px`;
+			numberLabel.innerText = String(lineNumber);
+			const p = document.createElement("p");
+			p.className = "log-line";
+			p.innerText = textContent;
+			div.append(numberLabel);
+			div.append(p);
+			return {
+				div,
+				numberLabel,
+				p
+			};
+		}
+
+		_calcLineAreaHeight(startIndex, endIndex) {
+			let height = 0;
+
+			for (let i = startIndex; i <= endIndex; i++) {
+				height += this._textHeightMap.get(i) || this._lineMinHeight;
+			}
+
+			return height;
+		}
+
+		/**
+		 *
+		 * @param {number} startIndex
+		 * @private
+		 */
+		_execRender(startIndex = 0) {
+			const content = this._getContentContainer();
+
+			if (this._startIndex === startIndex && content.children.length) {
+				return;
+			}
+
+			this._state = 1;
+			this._startIndex = startIndex;
+			this._renderIndex = this._startIndex;
+			this._render();
+		}
+
+		_render() {
+			if (this._state !== 1 || !this._textList) {
+				return;
+			}
+
+			const content = this._getContentContainer();
+
+			if (!content) {
+				return;
+			}
 
 
-      const content = this._parentDiv || (this._parentDiv = document.querySelector(".long-list-content"));
+			const currentIndex = this._renderIndex - this._startIndex;
+			this._endIndex = this._renderIndex;
+			const lineNumber = this._renderIndex + 1, lineContent = this._textList[this._renderIndex];
 
-      if (content) {
-        try {
-          content.replaceChildren();
-        } catch (_) {
-          content.innerHTML = "";
-        }
-      }
-    }
-  }
+			let {div} = this._updateLineElement(content.children[currentIndex], lineNumber, lineContent) || {
+				div: null
+			};
+
+			if (!div) {
+				div = this._createLineElement(lineNumber, lineContent).div;
+				content.append(div);
+			}
+
+			this._textHeightMap.set(this._renderIndex, this._calcElHeight(div));
+
+			const totalHeight = this._calcLineAreaHeight(this._startIndex, this._renderIndex);
+			// 如果单行高度超过了滚动容器的高度，则不再继续渲染，避免性能问题
+			if (totalHeight >= this._scrollDivHeight * 3) {
+				this._rmExtraLine();
+				content.style.paddingTop = `${this._calcLineAreaHeight(0, this._startIndex - 1)}px`;
+				content.style.paddingBottom = `${this._calcLineAreaHeight(this._renderIndex + 1, this._textList.length - 1)}px`;
+				return;
+			}
+
+			if (this._renderIndex < this._textList.length - 1) {
+				this._renderIndex += 1;
+				this._render();
+			} else {
+				this._rmExtraLine();
+				content.style.paddingTop = `${this._calcLineAreaHeight(0, this._startIndex - 1)}px`;
+				content.style.paddingBottom = `${this._calcLineAreaHeight(this._renderIndex + 1, this._textList.length - 1)}px`;
+			}
+		}
+
+		/**
+		 * 删除多余的渲染
+		 * @private
+		 */
+		_rmExtraLine() {
+			const content = this._getContentContainer();
+
+			if (content) {
+				const renderCount = this._endIndex - this._startIndex + 1;
+				if (content.children.length > renderCount) {
+					for (let i = content.children.length - 1; i > renderCount - 1; i--) {
+						content.children[i].remove();
+					}
+				}
+			}
+		}
+
+		stop() {
+			this._state = 2;
+			this._onScrollRefreshTimer && clearTimeout(this._onScrollRefreshTimer);
+		}
+
+		destroy() {
+			this.stop();
+			this._state = 0;
+			this._textList = null;
+
+
+			const content = this._parentDiv || (this._parentDiv = document.querySelector(".long-list-content"));
+
+			if (content) {
+				try {
+					content.replaceChildren();
+				} catch (_) {
+					content.innerHTML = "";
+				}
+			}
+
+			this._setEventListener(false);
+		}
+	}
 </script>
 <script type="text/javascript">
-  let file = null;
-  /**
-   * 渲染管理器
-   * @type {null|RenderManager}
-   */
-  let renderManager = null;
+	let file = null;
+	/**
+	 * 渲染管理器
+	 * @type {null|RenderManager}
+	 */
+	let renderManager = null;
 
-  window.onload = function () {
-    document.querySelector(".file-input").addEventListener("change", function () {
-      console.log(this.files);
-      file = this.files[0] || null;
-      file && readText(file);
-    });
+	window.onload = function () {
+		document.querySelector(".file-input").addEventListener("change", function () {
+			console.log(this.files);
+			file = this.files[0] || null;
+			file && readText(file);
+		});
 
-    document.querySelector(".clear-file").addEventListener("click", function () {
-      document.querySelector(".file-input").value = "";
-      file = null;
-      destroyRender();
-    });
-  };
+		document.querySelector(".clear-file").addEventListener("click", function () {
+			document.querySelector(".file-input").value = "";
+			file = null;
+			destroyRender();
+		});
+	};
 
 
-  /**
-   * 读取文本文件
-   * @param {Blob|File} f
-   */
-  function readText(f) {
-    const reader = new FileReader();
-    reader.addEventListener("loadend", function () {
-      const textList = (reader.result || "").split("\n");
-      renderText(textList);
-    });
-    reader.readAsText(f);
-  }
+	/**
+	 * 读取文本文件
+	 * @param {Blob|File} f
+	 */
+	function readText(f) {
+		const reader = new FileReader();
+		reader.addEventListener("loadend", function () {
+			const textList = (reader.result || "").split("\n");
+			renderText(textList);
+		});
+		reader.readAsText(f);
+	}
 
-  /**
-   *
-   * @param {Array<string>} textList
-   */
-  function renderText(textList) {
-    destroyRender();
-    renderManager = new RenderManager(textList);
-    renderManager.render();
-  }
+	/**
+	 *
+	 * @param {Array<string>} textList
+	 */
+	function renderText(textList) {
+		destroyRender();
+		renderManager = new RenderManager(textList);
+		renderManager.render();
+	}
 
-  function destroyRender() {
-    renderManager && renderManager.destroy();
-  }
+	function destroyRender() {
+		renderManager && renderManager.destroy();
+	}
 
 </script>
 </body>
