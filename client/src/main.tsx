@@ -8,6 +8,7 @@ import './App.css'
 import HomePage from './pages/HomePage'
 import JsonToolsPage from './pages/JsonToolsPage'
 import TencentCosPage from './pages/TencentCosPage'
+import IconfontPage from './pages/IconfontPage'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -25,6 +26,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/" element={<HomePage />} />
           <Route path="/json-tools" element={<JsonToolsPage />} />
           <Route path="/tencent-cos" element={<TencentCosPage />} />
+          <Route path="/iconfont" element={<IconfontPage />} />
         </Routes>
       </BrowserRouter>
     </ConfigProvider>

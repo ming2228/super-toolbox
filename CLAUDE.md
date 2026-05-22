@@ -7,6 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A Node.js tools web application with a Fastify backend and React frontend. Provides utilities for:
 - JSON formatting, Base64 encoding/decoding, Unix timestamp conversion
 - Tencent COS (Cloud Object Storage) management: file upload, listing, deletion
+- SVG → Iconfont: batch convert SVG icons to web font packages (CLI + web UI)
 
 ## Environment Variables
 
@@ -35,6 +36,10 @@ npm run build
 
 # Run server in production mode (requires client build first)
 npm start
+
+# SVG → Iconfont CLI (local build, no server required)
+npm run iconfont -- -i ./icons -o ./dist/iconfont
+npm run iconfont -- -i ./icons -o ./dist/iconfont --name myfont --prefix ic --unicode e600
 ```
 
 ## Architecture
@@ -44,6 +49,9 @@ npm start
 - **Routes**: Plugin-based modules in `server/src/routes/`, each registered with a prefix:
   - `format.ts` → `/json` prefix: JSON format, Base64 encode/decode, timestamp
   - `tencentCos.ts` → `/tencentCos` prefix: COS bucket/object operations
+  - `iconfont.ts` → `/iconfont` prefix: SVG upload → iconfont zip / CSS preview
+- **Utils**: `server/src/utils/svgToIconfont.ts` - core pipeline (svgicons2svgfont → ttf → woff/woff2)
+- **Scripts**: `scripts/svg-to-iconfont.ts` - CLI wrapper for local builds
 - **Response pattern**: `Result<T>` class (`server/src/entity/Result.ts`) wraps API responses with `code`, `message`, `result` fields
 
 ### Client (`client/`)
@@ -53,13 +61,15 @@ npm start
 - **tsconfig**: Separate `client/tsconfig.json` with strict linting (noUnusedLocals, noUnusedParameters). Root tsconfig excludes `client/` directory
 - **Structure**:
   - `client/src/main.tsx` - Entry point with router setup
-  - `client/src/pages/` - Route components (HomePage, JsonToolsPage, TencentCosPage)
+  - `client/src/pages/` - Route components (HomePage, JsonToolsPage, TencentCosPage, IconfontPage)
   - `client/src/http/` - Axios instances and API modules
 
 ### Development Flow
 - Server runs on port 3000 with nodemon + tsx for hot reload
-- Client connects directly to `http://localhost:3000` for API calls (no Vite proxy)
-- Production: server serves built client static files with SPA fallback
+- Client (Vite) runs on port 5173; connects directly to `http://localhost:3000` for API calls (no Vite proxy)
+- Dev mode does **not** require `client/dist`; static files are only registered when `client/dist` exists
+- Production: run `npm run build` first, then `npm start` — server serves `client/dist` with SPA fallback
+- If port 3000 is in use: `lsof -i :3000` then `kill <PID>`, or `PORT=3001 npm run dev:server`
 
 ## Adding New Tools
 

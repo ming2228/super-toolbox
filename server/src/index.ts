@@ -19,6 +19,7 @@ import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import {formatRoutes} from "./routes/format.js";
 import {tencentCosRoutes} from "./routes/tencentCos.js";
+import {iconfontRoutes} from "./routes/iconfont.js";
 
 const fastify = Fastify({
 	logger: {
@@ -45,27 +46,58 @@ await fastify.register(multipart, {
 // 注册路由
 await fastify.register(formatRoutes, {prefix: "/json"});
 await fastify.register(tencentCosRoutes, {prefix: "/tencentCos"});
+await fastify.register(iconfontRoutes, {prefix: "/iconfont"});
 
-// 静态文件服务（生产环境）
-import fastifyStatic from "@fastify/static";
+// 静态文件服务：仅当 client/dist 存在时注册（生产或已 build）
+const clientDist = path.join(rootDir, "client/dist");
+const isProduction = process.env.NODE_ENV === "production";
 
-await fastify.register(fastifyStatic, {
-	root: path.join(path.dirname(fileURLToPath(import.meta.url)), "../../client/dist"),
-	prefix: "/"
-});
+if (fs.existsSync(clientDist)) {
+	const fastifyStatic = (await import("@fastify/static")).default;
 
-// SPA fallback
-fastify.setNotFoundHandler((request, reply) => {
-	reply.sendFile("index.html");
-});
+	await fastify.register(fastifyStatic, {
+		root: clientDist,
+		prefix: "/"
+	});
+
+	// SPA fallback（仅非 API 路径）
+	fastify.setNotFoundHandler((request, reply) => {
+		const url = request.url.split("?")[0];
+		if (
+			url.startsWith("/json") ||
+			url.startsWith("/tencentCos") ||
+			url.startsWith("/iconfont")
+		) {
+			return reply.status(404).send({code: 404, message: "Not Found"});
+		}
+		return reply.sendFile("index.html");
+	});
+} else if (isProduction) {
+	console.warn(
+		"[node-tools] client/dist 不存在，请先执行 npm run build"
+	);
+} else {
+	console.log(
+		"[node-tools] 开发模式：API http://localhost:3000 ，前端 http://localhost:5173"
+	);
+}
+
+const PORT = Number(process.env.PORT) || 3000;
 
 // 启动服务器
 const start = async () => {
 	try {
-		await fastify.listen({port: 3000, host: "0.0.0.0"});
-		console.log("Server running on http://localhost:3000");
+		await fastify.listen({port: PORT, host: "0.0.0.0"});
+		console.log(`Server running on http://localhost:${PORT}`);
 	} catch (err) {
-		fastify.log.error(err);
+		const error = err as NodeJS.ErrnoException;
+		if (error.code === "EADDRINUSE") {
+			console.error(
+				`\n端口 ${PORT} 已被占用。可先释放端口：\n  lsof -i :${PORT}\n  kill <PID>\n\n或指定其他端口：PORT=3001 npm run dev:server\n`
+			);
+		} else {
+			fastify.log.error(err);
+		}
 		process.exit(1);
 	}
 };

@@ -3,3 +3,6 @@
 .env
 package-lock.json
 node_modules
+dist/iconfont
+client/pnpm-lock.yaml
+pnpm-lock.yaml
