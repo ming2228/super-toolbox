@@ -20,7 +20,7 @@ const menuItems = [
   {
     path: '/iconfont',
     title: 'SVG → Iconfont',
-    description: '批量将 SVG 图标转换为 iconfont 字体包（woff2/woff/ttf/css）',
+    description: 'SVG 转 iconfont；中文文字转 path 版 SVG（opentype.js）',
     icon: FontSizeOutlined,
   }
 ]

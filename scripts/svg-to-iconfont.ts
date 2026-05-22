@@ -123,8 +123,8 @@ async function main() {
 		console.log(`  字体名: ${result.fontName}`);
 		console.log(`  图标数: ${Object.keys(result.codepoints).length}`);
 		console.log("  码点映射:");
-		for (const [name, code] of Object.entries(result.codepoints)) {
-			console.log(`    ${name}: \\u${code.toString(16).padStart(4, "0")}`);
+		for (const [name, hex] of Object.entries(result.codepoints)) {
+			console.log(`    ${name}: U+${hex.toUpperCase()}  (CSS: \\${hex})`);
 		}
 	} catch (err) {
 		console.error("生成失败:", err instanceof Error ? err.message : err);

@@ -22,7 +22,8 @@ export interface IconfontBuildResult {
 	files: Record<string, Buffer>;
 	css: string;
 	html: string;
-	codepoints: Record<string, number>;
+	/** 图标文件名 → Unicode 十六进制（如 "e600"，对应 CSS \\e600） */
+	codepoints: Record<string, string>;
 	warnings: string[];
 }
 
@@ -268,7 +269,7 @@ export async function buildIconfontFromSvgPaths(
 	const {woff, woff2, warnings} = convertTtfFormats(ttf);
 
 	const codepoints = Object.fromEntries(
-		entries.map(({name, code}) => [name, code])
+		entries.map(({name, code}) => [name, toCssUnicode(code)])
 	);
 
 	const css = buildCssWithFormats(opts.fontName, opts.prefix, entries, {

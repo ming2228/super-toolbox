@@ -5,7 +5,7 @@ const BASE_URL = "http://localhost:3000/iconfont";
 export interface IconfontPreviewResult {
 	fontName: string;
 	css: string;
-	codepoints: Record<string, number>;
+	codepoints: Record<string, string>;
 	fileList: string[];
 	warnings?: string[];
 }
@@ -66,7 +66,92 @@ export async function downloadIconfontZip(
 	return {blob: res.data, filename};
 }
 
+export type TextToSvgCanvasMode = "auto" | "fixed-height" | "fixed";
+export type CanvasSizeRound = "exact" | "ceil";
+
+export interface TextToSvgResult {
+	svg: string;
+	viewBox: string;
+	width: number;
+	height: number;
+	pathWidth: number;
+	pathHeight: number;
+	scale?: number;
+	canvasMode: TextToSvgCanvasMode;
+	fontName: string;
+	filename: string;
+	hasDefaultFont: boolean;
+}
+
+export interface BundledFontItem {
+	id: string;
+	name: string;
+	filename: string;
+}
+
+export interface BundledFontsResult {
+	fonts: BundledFontItem[];
+	defaultFontId: string | null;
+	fontsDir: string;
+}
+
+export interface TextToSvgStatus {
+	hasDefaultFont: boolean;
+	defaultFontPath: string | null;
+	fonts?: BundledFontItem[];
+}
+
+export function getBundledFonts() {
+	return axios
+		.get<AppClient.Result<BundledFontsResult>>(`${BASE_URL}/fonts`)
+		.then((res) => res.data);
+}
+
+export function getTextToSvgStatus() {
+	return axios
+		.get<AppClient.Result<TextToSvgStatus>>(`${BASE_URL}/text-to-svg/status`)
+		.then((res) => res.data);
+}
+
+export function convertTextToSvg(options: {
+	text: string;
+	fontSize?: number;
+	fill?: string;
+	canvasMode?: TextToSvgCanvasMode;
+	width?: number;
+	height?: number;
+	fitInCanvas?: boolean;
+	padding?: number;
+	canvasSizeRound?: CanvasSizeRound;
+	bundledFont?: string;
+	fontFile?: File;
+}) {
+	const formData = new FormData();
+	formData.append("text", options.text);
+	if (options.fontSize != null) formData.append("fontSize", String(options.fontSize));
+	if (options.fill) formData.append("fill", options.fill);
+	if (options.canvasMode) formData.append("canvasMode", options.canvasMode);
+	if (options.width != null) formData.append("width", String(options.width));
+	if (options.height != null) formData.append("height", String(options.height));
+	if (options.fitInCanvas != null) {
+		formData.append("fitInCanvas", options.fitInCanvas ? "true" : "false");
+	}
+	if (options.padding != null) formData.append("padding", String(options.padding));
+	if (options.canvasSizeRound) formData.append("canvasSizeRound", options.canvasSizeRound);
+	if (options.bundledFont) formData.append("bundledFont", options.bundledFont);
+	if (options.fontFile) formData.append("font", options.fontFile);
+
+	return axios
+		.post<AppClient.Result<TextToSvgResult>>(`${BASE_URL}/text-to-svg`, formData, {
+			timeout: 120000
+		})
+		.then((res) => res.data);
+}
+
 export default {
 	previewIconfont,
-	downloadIconfontZip
+	downloadIconfontZip,
+	getBundledFonts,
+	getTextToSvgStatus,
+	convertTextToSvg
 };

@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
-import { ConfigProvider, theme } from 'antd'
+import { App, ConfigProvider, theme } from 'antd'
 import 'antd/dist/reset.css'
 import './index.css'
 import './App.css'
@@ -21,14 +21,16 @@ createRoot(document.getElementById('root')!).render(
         },
       }}
     >
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/json-tools" element={<JsonToolsPage />} />
-          <Route path="/tencent-cos" element={<TencentCosPage />} />
-          <Route path="/iconfont" element={<IconfontPage />} />
-        </Routes>
-      </BrowserRouter>
+      <App>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/json-tools" element={<JsonToolsPage />} />
+            <Route path="/tencent-cos" element={<TencentCosPage />} />
+            <Route path="/iconfont" element={<IconfontPage />} />
+          </Routes>
+        </BrowserRouter>
+      </App>
     </ConfigProvider>
   </StrictMode>,
 )

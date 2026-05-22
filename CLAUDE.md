@@ -8,6 +8,7 @@ A Node.js tools web application with a Fastify backend and React frontend. Provi
 - JSON formatting, Base64 encoding/decoding, Unix timestamp conversion
 - Tencent COS (Cloud Object Storage) management: file upload, listing, deletion
 - SVG → Iconfont: batch convert SVG icons to web font packages (CLI + web UI)
+- Text → SVG Path: convert Chinese/text to path-only SVG via opentype.js (for iconfont pipeline)
 
 ## Environment Variables
 
@@ -49,8 +50,10 @@ npm run iconfont -- -i ./icons -o ./dist/iconfont --name myfont --prefix ic --un
 - **Routes**: Plugin-based modules in `server/src/routes/`, each registered with a prefix:
   - `format.ts` → `/json` prefix: JSON format, Base64 encode/decode, timestamp
   - `tencentCos.ts` → `/tencentCos` prefix: COS bucket/object operations
-  - `iconfont.ts` → `/iconfont` prefix: SVG upload → iconfont zip / CSS preview
+  - `iconfont.ts` → `/iconfont` prefix: SVG upload → iconfont zip / CSS preview; `POST /text-to-svg` text → path SVG
 - **Utils**: `server/src/utils/svgToIconfont.ts` - core pipeline (svgicons2svgfont → ttf → woff/woff2)
+- **Utils**: `server/src/utils/textToSvg.ts` - opentype.js text → path SVG
+- **Fonts**: `server/assets/fonts/` - bundled TTF/OTF selectable in UI or via upload (see README)
 - **Scripts**: `scripts/svg-to-iconfont.ts` - CLI wrapper for local builds
 - **Response pattern**: `Result<T>` class (`server/src/entity/Result.ts`) wraps API responses with `code`, `message`, `result` fields
 
