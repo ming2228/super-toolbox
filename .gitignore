@@ -11,3 +11,4 @@ server/assets/fonts/*.woff2
 !server/assets/fonts/README.md
 client/pnpm-lock.yaml
 pnpm-lock.yaml
+server/data/

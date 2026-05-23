@@ -59,9 +59,11 @@ function IconfontBuildPanel() {
 	const [loading, setLoading] = useState(false);
 
 	const getSvgFiles = (): File[] => {
-		return fileList
-			.map((f) => f.originFileObj ?? f)
-			.filter((f): f is File => f instanceof File);
+		const files: File[] = [];
+		for (const item of fileList) {
+			if (item.originFileObj instanceof File) files.push(item.originFileObj);
+		}
+		return files;
 	};
 
 	const handlePreview = async () => {

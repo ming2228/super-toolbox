@@ -9,6 +9,7 @@ import HomePage from './pages/HomePage'
 import JsonToolsPage from './pages/JsonToolsPage'
 import TencentCosPage from './pages/TencentCosPage'
 import IconfontPage from './pages/IconfontPage'
+import RedisPage from './pages/RedisPage'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -28,6 +29,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/json-tools" element={<JsonToolsPage />} />
             <Route path="/tencent-cos" element={<TencentCosPage />} />
             <Route path="/iconfont" element={<IconfontPage />} />
+            <Route path="/redis" element={<RedisPage />} />
           </Routes>
         </BrowserRouter>
       </App>

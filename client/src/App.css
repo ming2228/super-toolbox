@@ -25,6 +25,60 @@ body {
   flex-shrink: 0;
 }
 
+/* Redis 管理页：三栏固定高度，列表区域内部滚动 */
+.redis-page {
+  padding: 16px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.redis-page-header {
+  flex-shrink: 0;
+  margin-bottom: 12px;
+}
+
+.redis-page-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  align-items: stretch;
+}
+
+.redis-panel-card {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.redis-panel-card .ant-card-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.redis-panel-card.redis-keys-card {
+  width: 300px;
+  flex-shrink: 0;
+}
+
+.redis-panel-card:first-child {
+  width: 260px;
+  flex-shrink: 0;
+}
+
+.redis-panel-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.redis-keys-scroll {
+  overscroll-behavior: contain;
+}
+
 /* 页面容器 */
 .page-container {
   max-width: 900px;

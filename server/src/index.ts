@@ -20,6 +20,7 @@ import multipart from "@fastify/multipart";
 import {formatRoutes} from "./routes/format.js";
 import {tencentCosRoutes} from "./routes/tencentCos.js";
 import {iconfontRoutes} from "./routes/iconfont.js";
+import {redisRoutes} from "./routes/redis.js";
 
 const fastify = Fastify({
 	logger: {
@@ -47,6 +48,7 @@ await fastify.register(multipart, {
 await fastify.register(formatRoutes, {prefix: "/json"});
 await fastify.register(tencentCosRoutes, {prefix: "/tencentCos"});
 await fastify.register(iconfontRoutes, {prefix: "/iconfont"});
+await fastify.register(redisRoutes, {prefix: "/redis"});
 
 // 静态文件服务：仅当 client/dist 存在时注册（生产或已 build）
 const clientDist = path.join(rootDir, "client/dist");
@@ -66,7 +68,8 @@ if (fs.existsSync(clientDist)) {
 		if (
 			url.startsWith("/json") ||
 			url.startsWith("/tencentCos") ||
-			url.startsWith("/iconfont")
+			url.startsWith("/iconfont") ||
+			url.startsWith("/redis")
 		) {
 			return reply.status(404).send({code: 404, message: "Not Found"});
 		}

@@ -1,6 +1,6 @@
 import { Card, Typography, Space, Flex } from 'antd'
 import { Link } from 'react-router-dom'
-import { CodeOutlined, CloudOutlined, FontSizeOutlined } from '@ant-design/icons'
+import { CodeOutlined, CloudOutlined, FontSizeOutlined, DatabaseOutlined } from '@ant-design/icons'
 
 const { Title, Text } = Typography
 
@@ -22,6 +22,12 @@ const menuItems = [
     title: 'SVG → Iconfont',
     description: 'SVG 转 iconfont；中文文字转 path 版 SVG（opentype.js）',
     icon: FontSizeOutlined,
+  },
+  {
+    path: '/redis',
+    title: 'Redis 管理',
+    description: 'Redis 连接管理，五种数据类型增删改查',
+    icon: DatabaseOutlined,
   }
 ]
 
