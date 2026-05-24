@@ -271,7 +271,7 @@ function TextToSvgPanel() {
 			return;
 		}
 		if (fontSource === "bundled" && !selectedBundledFont) {
-			setError("请选择项目内置字体，或将字体放入 server/assets/fonts/");
+			setError("请选择项目内置字体，或将字体放入 server/src/assets/fonts/");
 			return;
 		}
 
@@ -348,7 +348,7 @@ function TextToSvgPanel() {
 
 					{fontSource === "bundled" && bundledFonts.length > 0 && (
 						<Flex vertical gap={4}>
-							<Text type="secondary">目录：server/assets/fonts</Text>
+							<Text type="secondary">目录：server/src/assets/fonts；HTTP：/assets/fonts/</Text>
 							<Select
 								style={{width: "100%", maxWidth: 480}}
 								placeholder="选择内置字体"
@@ -367,7 +367,7 @@ function TextToSvgPanel() {
 							type="info"
 							showIcon
 							title="暂无内置字体"
-							description="请将 .ttf/.otf 放入 server/assets/fonts/（见该目录 README），或改用上传字体"
+							description="请将 .ttf/.otf 放入 server/src/assets/fonts/（见该目录 README），或通过 /static/fonts/ 引用；亦可上传字体文件"
 						/>
 					)}
 

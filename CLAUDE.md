@@ -46,14 +46,14 @@ npm run iconfont -- -i ./icons -o ./dist/iconfont --name myfont --prefix ic --un
 ## Architecture
 
 ### Server (`server/src/`)
-- **Entry point**: `server/src/index.ts` - Fastify app with CORS, multipart (1GB file limit), static file serving
+- **Entry point**: `server/src/index.ts` - Fastify app with CORS, multipart (1GB file limit), static serving of `server/src/assets` at `/static/`, and SPA static when built
 - **Routes**: Plugin-based modules in `server/src/routes/`, each registered with a prefix:
   - `format.ts` → `/json` prefix: JSON format, Base64 encode/decode, timestamp
   - `tencentCos.ts` → `/tencentCos` prefix: COS bucket/object operations
   - `iconfont.ts` → `/iconfont` prefix: SVG upload → iconfont zip / CSS preview; `POST /text-to-svg` text → path SVG
 - **Utils**: `server/src/utils/svgToIconfont.ts` - core pipeline (svgicons2svgfont → ttf → woff/woff2)
 - **Utils**: `server/src/utils/textToSvg.ts` - opentype.js text → path SVG
-- **Fonts**: `server/assets/fonts/` - bundled TTF/OTF selectable in UI or via upload (see README)
+- **Fonts**: `server/src/assets/fonts/` - bundled TTF/OTF for Text→SVG; also HTTP `http://localhost:3000/static/fonts/<filename>` when server runs (see README in that folder)
 - **Scripts**: `scripts/svg-to-iconfont.ts` - CLI wrapper for local builds
 - **Response pattern**: `Result<T>` class (`server/src/entity/Result.ts`) wraps API responses with `code`, `message`, `result` fields
 

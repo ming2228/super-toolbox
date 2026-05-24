@@ -4,8 +4,8 @@ import {fileURLToPath} from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-/** 项目内置字体目录：server/assets/fonts */
-export const BUNDLED_FONTS_DIR = path.join(__dirname, "../../assets/fonts");
+/** 项目内置字体目录：server/src/assets/fonts */
+export const BUNDLED_FONTS_DIR = path.join(__dirname, "../assets/fonts");
 
 const FONT_EXT = /\.(ttf|otf|woff2?)$/i;
 
@@ -21,7 +21,7 @@ export function getBundledFontsDir(): string {
 	return BUNDLED_FONTS_DIR;
 }
 
-/** 扫描 server/assets/fonts 下的字体文件 */
+/** 扫描 server/src/assets/fonts 下的字体文件 */
 export function listBundledFonts(): BundledFontItem[] {
 	if (!fs.existsSync(BUNDLED_FONTS_DIR)) {
 		fs.mkdirSync(BUNDLED_FONTS_DIR, {recursive: true});

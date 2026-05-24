@@ -192,14 +192,15 @@ export async function iconfontRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	// 内置字体列表（server/assets/fonts）
+	// 内置字体列表（server/src/assets/fonts）；HTTP 见 /assets/fonts/
 	fastify.get("/fonts", async () => {
 		const fonts = listBundledFonts();
 		const defaultFont = getDefaultFontPath();
 		return Result.ok({
 			fonts,
 			defaultFontId: fonts.find((f) => defaultFont?.endsWith(f.filename))?.id ?? null,
-			fontsDir: "server/assets/fonts"
+			fontsDir: "server/src/assets/fonts",
+			assetsUrlPrefix: "/assets"
 		});
 	});
 

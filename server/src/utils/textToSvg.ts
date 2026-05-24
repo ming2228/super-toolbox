@@ -78,7 +78,7 @@ function loadFont(buffer?: Buffer, filePath?: string): Font {
 	}
 	if (!data) {
 		throw new Error(
-			"未找到字体文件：请上传 .ttf/.otf，或将中文字体放到 assets/fonts/NotoSansSC-Regular.otf（见 assets/fonts/README.md）"
+			"未找到字体文件：请上传 .ttf/.otf，或将中文字体放到 server/src/assets/fonts/NotoSansSC-Regular.otf（见 server/src/assets/fonts/README.md）"
 		);
 	}
 	return opentype.parse(data);

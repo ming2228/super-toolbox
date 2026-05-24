@@ -4,11 +4,10 @@
 package-lock.json
 node_modules
 dist/iconfont
-server/assets/fonts/*.ttf
-server/assets/fonts/*.otf
-server/assets/fonts/*.woff
-server/assets/fonts/*.woff2
-!server/assets/fonts/README.md
+server/src/assets/fonts/*.ttf
+server/src/assets/fonts/*.otf
+server/src/assets/fonts/*.woff
+server/src/assets/fonts/*.woff2
 client/pnpm-lock.yaml
 pnpm-lock.yaml
 server/data/

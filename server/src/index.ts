@@ -50,6 +50,19 @@ await fastify.register(tencentCosRoutes, {prefix: "/tencentCos"});
 await fastify.register(iconfontRoutes, {prefix: "/iconfont"});
 await fastify.register(redisRoutes, {prefix: "/redis"});
 
+// 服务端公共资源目录：挂载为 /static/（先于 client SPA 静态目录注册）
+const serverAssetsDir = path.join(__dirname, "assets");
+
+if (fs.existsSync(serverAssetsDir)) {
+	const fastifyStatic = (await import("@fastify/static")).default;
+
+	await fastify.register(fastifyStatic, {
+		root: serverAssetsDir,
+		prefix: "/assets/",
+		decorateReply: false
+	});
+}
+
 // 静态文件服务：仅当 client/dist 存在时注册（生产或已 build）
 const clientDist = path.join(rootDir, "client/dist");
 const isProduction = process.env.NODE_ENV === "production";
@@ -69,7 +82,8 @@ if (fs.existsSync(clientDist)) {
 			url.startsWith("/json") ||
 			url.startsWith("/tencentCos") ||
 			url.startsWith("/iconfont") ||
-			url.startsWith("/redis")
+			url.startsWith("/redis") ||
+			url.startsWith("/static")
 		) {
 			return reply.status(404).send({code: 404, message: "Not Found"});
 		}
