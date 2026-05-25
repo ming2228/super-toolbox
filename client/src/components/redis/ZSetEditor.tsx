@@ -1,62 +1,118 @@
-import {useState} from "react";
-import {Button, Input, InputNumber, Popconfirm, Space, Table, message} from "antd";
+import {useCallback, useEffect, useRef, useState} from "react";
+import {message} from "antd";
 import {redis} from "../../http";
+import JsonPreviewModal from "./JsonPreviewModal.tsx";
+import RedisCollectionEditor from "./RedisCollectionEditor.tsx";
+import ZSetEditModal from "./ZSetEditModal.tsx";
+import {ZSetFieldAddRow, ZSetFieldTable} from "./zsetFieldTable.tsx";
 
 interface Props {
 	connectionId: string;
 	redisKey: string;
-	value: { member: string; score: number }[];
+	value: {member: string; score: number}[];
 	readOnly?: boolean;
 	onRefresh: () => void;
 }
 
 export default function ZSetEditor({connectionId, redisKey, value, readOnly, onRefresh}: Props) {
-	const [member, setMember] = useState("");
-	const [score, setScore] = useState(0);
+	const valueRef = useRef<Record<string, string>>({});
+	const scoresRef = useRef<Record<string, number>>({});
 
-	const saveMember = async () => {
-		if (!member) return;
-		const res = await redis.upsertZSetMember(connectionId, {key: redisKey, member, score});
-		if (res.code === 200) {
-			message.success("已保存");
-			setMember("");
-			onRefresh();
-		} else message.error(res.message);
+	useEffect(() => {
+		const texts: Record<string, string> = {};
+		const scores: Record<string, number> = {};
+		for (const row of value) {
+			texts[row.member] = row.member;
+			scores[row.member] = row.score;
+		}
+		valueRef.current = texts;
+		scoresRef.current = scores;
+	}, [value]);
+
+	const [editMember, setEditMember] = useState<string | null>(null);
+	const [previewMember, setPreviewMember] = useState<string | null>(null);
+	const [saving, setSaving] = useState(false);
+
+	const upsertMember = useCallback(
+		async (member: string, score: number) => {
+			const res = await redis.upsertZSetMember(connectionId, {key: redisKey, member, score});
+			if (res.code === 200) {
+				message.success("已保存");
+				onRefresh();
+			} else message.error(res.message);
+		},
+		[connectionId, redisKey, onRefresh]
+	);
+
+	const removeMember = useCallback(
+		async (member: string) => {
+			const res = await redis.deleteZSetMember(connectionId, {key: redisKey, member});
+			if (res.code === 200) {
+				message.success("已删除");
+				onRefresh();
+			} else message.error(res.message);
+		},
+		[connectionId, redisKey, onRefresh]
+	);
+
+	const submitEdit = async (nextMember: string, score: number) => {
+		if (!editMember) return;
+		setSaving(true);
+		try {
+			if (nextMember !== editMember) {
+				const del = await redis.deleteZSetMember(connectionId, {key: redisKey, member: editMember});
+				if (del.code !== 200) {
+					message.error(del.message);
+					throw new Error(del.message);
+				}
+			}
+			await upsertMember(nextMember, score);
+		} catch {
+			throw new Error("save failed");
+		} finally {
+			setSaving(false);
+		}
 	};
 
-	const removeMember = async (m: string) => {
-		const res = await redis.deleteZSetMember(connectionId, {key: redisKey, member: m});
-		if (res.code === 200) {
-			message.success("已删除");
-			onRefresh();
-		} else message.error(res.message);
-	};
+	const openEdit = useCallback((member: string) => setEditMember(member), []);
+	const openPreview = useCallback((member: string) => setPreviewMember(member), []);
 
 	return (
-		<Space orientation="vertical" style={{width: "100%"}}>
-			<Table
-				size="small"
-				pagination={false}
-				dataSource={value.map((row) => ({...row, key: row.member}))}
-				columns={[
-					{title: "Score", dataIndex: "score", width: 100},
-					{title: "Member", dataIndex: "member"},
-					{
-						title: "操作",
-						width: 80,
-						render: (_, row) => (
-							<Popconfirm title="删除?" onConfirm={() => removeMember(row.member)} disabled={readOnly}>
-								<Button size="small" danger disabled={readOnly}>删除</Button>
-							</Popconfirm>
-						)
-					}
-				]}
-			/>
-			<Space>
-				<InputNumber value={score} onChange={(v) => setScore(v ?? 0)} disabled={readOnly} />
-				<Input placeholder="member" value={member} onChange={(e) => setMember(e.target.value)} style={{width: 200}} disabled={readOnly} />
-				<Button type="primary" onClick={saveMember} disabled={readOnly}>添加/更新</Button>
-			</Space>
-		</Space>
+		<>
+			<RedisCollectionEditor
+				footer={<ZSetFieldAddRow readOnly={readOnly} onAdd={upsertMember} />}
+			>
+				{(scrollY) => (
+					<ZSetFieldTable
+						rows={value}
+						readOnly={readOnly}
+						scrollY={scrollY}
+						onEdit={openEdit}
+						onPreviewJson={openPreview}
+						onDelete={removeMember}
+					/>
+				)}
+			</RedisCollectionEditor>
+
+			{editMember && !readOnly && (
+				<ZSetEditModal
+					key={editMember}
+					member={editMember}
+					valueRef={valueRef}
+					scoresRef={scoresRef}
+					confirmLoading={saving}
+					onSave={submitEdit}
+					onClose={() => setEditMember(null)}
+				/>
+			)}
+			{previewMember && (
+				<JsonPreviewModal
+					key={previewMember}
+					itemKey={previewMember}
+					valueRef={valueRef}
+					onClose={() => setPreviewMember(null)}
+				/>
+			)}
+		</>
 	);
 }

@@ -35,7 +35,10 @@ const fastify = Fastify({
 
 // 注册插件
 await fastify.register(cors, {
-	origin: true
+	origin: true,
+	methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+	allowedHeaders: ["Content-Type", "Authorization", "X-Config-Unlock-Token"],
+	exposedHeaders: ["Content-Type"]
 });
 await fastify.register(multipart, {
 	limits: {
@@ -63,8 +66,8 @@ if (fs.existsSync(serverAssetsDir)) {
 	});
 }
 
-// 静态文件服务：仅当 client/dist 存在时注册（生产或已 build）
-const clientDist = path.join(rootDir, "client/dist");
+// 前端 SPA：npm run build 输出到 server/src/assets/html/dist
+const clientDist = path.join(__dirname, "assets/html/dist");
 const isProduction = process.env.NODE_ENV === "production";
 
 if (fs.existsSync(clientDist)) {
@@ -75,23 +78,32 @@ if (fs.existsSync(clientDist)) {
 		prefix: "/"
 	});
 
-	// SPA fallback（仅非 API 路径）
+	// SPA fallback：区分前端路由与 API 前缀（/redis、/iconfont 等既可能是页面也可能是 API）
+	const SPA_ROUTES = new Set(["/", "/json-tools", "/tencent-cos", "/iconfont", "/redis"]);
+	const API_PREFIXES = ["/json", "/tencentCos", "/iconfont", "/redis", "/assets"];
+
 	fastify.setNotFoundHandler((request, reply) => {
 		const url = request.url.split("?")[0];
-		if (
-			url.startsWith("/json") ||
-			url.startsWith("/tencentCos") ||
-			url.startsWith("/iconfont") ||
-			url.startsWith("/redis") ||
-			url.startsWith("/static")
-		) {
+		const isHtmlNavigation =
+			request.method === "GET" && (request.headers.accept?.includes("text/html") ?? false);
+
+		if (isHtmlNavigation && SPA_ROUTES.has(url)) {
+			return reply.sendFile("index.html");
+		}
+
+		if (API_PREFIXES.some((p) => url === p || url.startsWith(p + "/"))) {
 			return reply.status(404).send({code: 404, message: "Not Found"});
 		}
-		return reply.sendFile("index.html");
+
+		if (isHtmlNavigation) {
+			return reply.sendFile("index.html");
+		}
+
+		return reply.status(404).send({code: 404, message: "Not Found"});
 	});
 } else if (isProduction) {
 	console.warn(
-		"[node-tools] client/dist 不存在，请先执行 npm run build"
+		"[node-tools] server/src/assets/html/dist 不存在，请先执行 npm run build"
 	);
 } else {
 	console.log(

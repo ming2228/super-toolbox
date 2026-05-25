@@ -1,6 +1,7 @@
 import defaultInstance from "./defaultInstance.ts";
+import {apiUrl} from "./apiBase.ts";
 
-const BASE_URL = "http://localhost:3000/redis";
+const BASE_URL = apiUrl("/redis");
 const TOKEN_KEY = "redis_unlock_token";
 
 function authHeaders(): Record<string, string> {
@@ -72,6 +73,17 @@ function testEphemeralConnection(data: RedisTool.ConnectionInput) {
 function scanKeys(connectionId: string, body: { pattern?: string; cursor?: string; count?: number }) {
 	return defaultInstance.post<RedisTool.ScanResult>(
 		BASE_URL + "/connections/" + connectionId + "/keys/scan",
+		body,
+		{headers: authHeaders()}
+	);
+}
+
+function scanKeyTree(
+	connectionId: string,
+	body: {filterPattern?: string; prefixPath?: string[]; cursor?: string; pageSize?: number}
+) {
+	return defaultInstance.post<RedisTool.ScanTreeResult>(
+		BASE_URL + "/connections/" + connectionId + "/keys/scan-tree",
 		body,
 		{headers: authHeaders()}
 	);
@@ -190,6 +202,7 @@ export default {
 	testConnection,
 	testEphemeralConnection,
 	scanKeys,
+	scanKeyTree,
 	getKeyDetail,
 	getKeyTtl,
 	createKey,

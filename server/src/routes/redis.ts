@@ -125,6 +125,17 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
+	fastify.post("/connections/:id/keys/scan-tree", async (request) => {
+		try {
+			configStore.ensureAccess(getUnlockToken(request));
+			const {id} = request.params as {id: string};
+			const body = request.body as redisService.ScanTreeRequest;
+			return Result.ok(await redisService.scanKeyTree(id, body));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
 	fastify.get("/connections/:id/keys/detail", async (request) => {
 		try {
 			configStore.ensureAccess(getUnlockToken(request));

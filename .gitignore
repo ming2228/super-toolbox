@@ -4,6 +4,8 @@
 package-lock.json
 node_modules
 dist/iconfont
+server/src/assets/html/dist
+client/dist
 server/src/assets/fonts/*.ttf
 server/src/assets/fonts/*.otf
 server/src/assets/fonts/*.woff

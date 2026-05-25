@@ -9,7 +9,6 @@
     "dev:client": "npm run dev --prefix client",
     "build": "npm run build --prefix client",
     "start": "tsx server/src/index.ts",
-    "iconfont": "tsx scripts/svg-to-iconfont.ts",
     "test": "node --import tsx --test server/tests/**/*.test.ts"
   },
   "keywords": [

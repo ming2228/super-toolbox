@@ -10,6 +10,7 @@ declare namespace RedisTool {
 		username: string;
 		hasPassword: boolean;
 		tls: boolean;
+		keyDelimiter?: string;
 		createdAt: string;
 		updatedAt: string;
 	}
@@ -22,6 +23,7 @@ declare namespace RedisTool {
 		username?: string;
 		password?: string;
 		tls?: boolean;
+		keyDelimiter?: string;
 	}
 
 	interface ConfigStatus {
@@ -35,6 +37,16 @@ declare namespace RedisTool {
 	interface ScanResult {
 		cursor: string;
 		keys: string[];
+		hasMore: boolean;
+	}
+
+	type ScanTreeNode =
+		| {type: "folder"; name: string}
+		| {type: "leaf"; key: string};
+
+	interface ScanTreeResult {
+		nodes: ScanTreeNode[];
+		cursor: string;
 		hasMore: boolean;
 	}
 

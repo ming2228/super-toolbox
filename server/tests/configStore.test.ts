@@ -42,4 +42,28 @@ describe("configStore", () => {
 		updateRedisConnection(created.id, {name: "a", host: "127.0.0.1", port: 6379});
 		assert.equal(getRedisConnectionPassword(created.id), "old");
 	});
+
+	it("omits keyDelimiter when colon default", async () => {
+		const {createRedisConnection, listRedisConnections} = await import("../src/utils/configStore.js");
+		const conn = createRedisConnection({
+			name: "delim-default",
+			host: "127.0.0.1",
+			port: 6379,
+			keyDelimiter: ":"
+		});
+		const listed = listRedisConnections().find(c => c.id === conn.id);
+		assert.equal(listed?.keyDelimiter, undefined);
+	});
+
+	it("stores non-default keyDelimiter", async () => {
+		const {createRedisConnection, listRedisConnections} = await import("../src/utils/configStore.js");
+		const conn = createRedisConnection({
+			name: "delim-slash",
+			host: "127.0.0.1",
+			port: 6379,
+			keyDelimiter: "/"
+		});
+		const listed = listRedisConnections().find(c => c.id === conn.id);
+		assert.equal(listed?.keyDelimiter, "/");
+	});
 });

@@ -1,6 +1,8 @@
 import defaultInstance from "./defaultInstance.ts";
 
-const BASE_URL = "http://localhost:3000/json";
+import {apiUrl} from "./apiBase.ts";
+
+const BASE_URL = apiUrl("/json");
 
 export function formatJson(options: { input: string, space?: number }) {
   return defaultInstance.post<string>(BASE_URL + "/jsonFormat", options);

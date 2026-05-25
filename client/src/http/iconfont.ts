@@ -1,6 +1,8 @@
 import axios from "axios";
 
-const BASE_URL = "http://localhost:3000/iconfont";
+import {apiUrl} from "./apiBase.ts";
+
+const BASE_URL = apiUrl("/iconfont");
 
 export interface IconfontPreviewResult {
 	fontName: string;

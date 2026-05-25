@@ -17,6 +17,21 @@ export function canUseJsonPretty(raw: string): boolean {
 	return parsed.data !== null && typeof parsed.data === "object";
 }
 
+/** Hash JSON 预览：只 parse 一次，超大内容截断避免卡 UI */
+export function formatJsonPreview(raw: string, maxChars = 200_000): string {
+	const trimmed = raw.trim();
+	if (!trimmed) return raw;
+	const parsed = tryParseJson(trimmed);
+	if (!parsed.ok) {
+		return raw.length > maxChars ? `${raw.slice(0, maxChars)}\n…(已截断)` : raw;
+	}
+	if (parsed.data === null || typeof parsed.data !== "object") {
+		return raw.length > maxChars ? `${raw.slice(0, maxChars)}\n…(已截断)` : raw;
+	}
+	const pretty = JSON.stringify(parsed.data, null, 2);
+	return pretty.length > maxChars ? `${pretty.slice(0, maxChars)}\n…(已截断预览)` : pretty;
+}
+
 export function formatStringView(raw: string, mode: StringViewMode, encoding: "utf8" | "binary" = "utf8"): string {
 	if (encoding === "binary" || mode === "hex") return raw;
 	if (mode === "text") return raw;

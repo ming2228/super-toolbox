@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A Node.js tools web application with a Fastify backend and React frontend. Provides utilities for:
 - JSON formatting, Base64 encoding/decoding, Unix timestamp conversion
 - Tencent COS (Cloud Object Storage) management: file upload, listing, deletion
-- SVG → Iconfont: batch convert SVG icons to web font packages (CLI + web UI)
+- SVG → Iconfont: batch convert SVG icons to web font packages (web UI)
 - Text → SVG Path: convert Chinese/text to path-only SVG via opentype.js (for iconfont pipeline)
 
 ## Environment Variables
@@ -37,10 +37,6 @@ npm run build
 
 # Run server in production mode (requires client build first)
 npm start
-
-# SVG → Iconfont CLI (local build, no server required)
-npm run iconfont -- -i ./icons -o ./dist/iconfont
-npm run iconfont -- -i ./icons -o ./dist/iconfont --name myfont --prefix ic --unicode e600
 ```
 
 ## Architecture
@@ -53,8 +49,7 @@ npm run iconfont -- -i ./icons -o ./dist/iconfont --name myfont --prefix ic --un
   - `iconfont.ts` → `/iconfont` prefix: SVG upload → iconfont zip / CSS preview; `POST /text-to-svg` text → path SVG
 - **Utils**: `server/src/utils/svgToIconfont.ts` - core pipeline (svgicons2svgfont → ttf → woff/woff2)
 - **Utils**: `server/src/utils/textToSvg.ts` - opentype.js text → path SVG
-- **Fonts**: `server/src/assets/fonts/` - bundled TTF/OTF for Text→SVG; also HTTP `http://localhost:3000/static/fonts/<filename>` when server runs (see README in that folder)
-- **Scripts**: `scripts/svg-to-iconfont.ts` - CLI wrapper for local builds
+- **Fonts**: `server/src/assets/fonts/` - bundled TTF/OTF for Text→SVG; also HTTP `http://localhost:3000/assets/fonts/<filename>` when server runs
 - **Response pattern**: `Result<T>` class (`server/src/entity/Result.ts`) wraps API responses with `code`, `message`, `result` fields
 
 ### Client (`client/`)
@@ -70,8 +65,8 @@ npm run iconfont -- -i ./icons -o ./dist/iconfont --name myfont --prefix ic --un
 ### Development Flow
 - Server runs on port 3000 with nodemon + tsx for hot reload
 - Client (Vite) runs on port 5173; connects directly to `http://localhost:3000` for API calls (no Vite proxy)
-- Dev mode does **not** require `client/dist`; static files are only registered when `client/dist` exists
-- Production: run `npm run build` first, then `npm start` — server serves `client/dist` with SPA fallback
+- Dev mode does **not** require `server/src/assets/html/dist`; static files are only registered when that directory exists
+- Production: run `npm run build` first, then `npm start` — server serves `server/src/assets/html/dist` with SPA fallback (JS/CSS under `/bundled/`)
 - If port 3000 is in use: `lsof -i :3000` then `kill <PID>`, or `PORT=3001 npm run dev:server`
 
 ## Adding New Tools

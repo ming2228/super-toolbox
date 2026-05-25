@@ -59,14 +59,48 @@ body {
   overflow: hidden;
 }
 
-.redis-panel-card.redis-keys-card {
+.redis-panel-card.redis-conn-card {
   width: 300px;
   flex-shrink: 0;
 }
 
-.redis-panel-card:first-child {
-  width: 260px;
+.redis-panel-card.redis-keys-card {
+  width: 380px;
   flex-shrink: 0;
+}
+
+.redis-conn-item {
+  display: block !important;
+}
+
+.redis-conn-item .ant-list-item-action {
+  margin-top: 4px;
+}
+
+.redis-conn-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+}
+
+.redis-conn-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.redis-conn-item-name {
+  min-width: 0;
+  flex: 1;
+}
+
+.redis-conn-item-addr {
+  font-size: 12px;
+  word-break: break-all;
 }
 
 .redis-panel-scroll {
@@ -75,8 +109,124 @@ body {
   overflow: auto;
 }
 
+/* 右栏 Key 预览：占满 Card body 剩余高度 */
+.redis-key-detail {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.redis-key-detail--fill {
+  overflow: hidden;
+}
+
+.redis-key-detail__meta {
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+  margin-bottom: 12px;
+}
+
+.redis-key-detail__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.redis-key-detail--fill .redis-key-detail__scroll {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.redis-key-detail__body {
+  min-height: 0;
+}
+
+.redis-key-detail--fill .redis-key-detail__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.redis-collection-editor {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  width: 100%;
+}
+
+.redis-collection-editor__table-wrap {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.redis-collection-editor__footer {
+  padding-top: 8px;
+  background: #1f1f1f;
+}
+
 .redis-keys-scroll {
   overscroll-behavior: contain;
+}
+
+.redis-keys-scroll .ant-list-item {
+  min-width: 0;
+}
+
+.redis-key-item-text {
+  display: block;
+  max-width: 100%;
+}
+
+.redis-key-tooltip-content {
+  max-width: min(480px, 70vw);
+  word-break: break-all;
+  user-select: all;
+  cursor: text;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.redis-keys-breadcrumb {
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.redis-collapse-folders-icon {
+  width: 1em;
+  height: 1em;
+  display: block;
+}
+
+.redis-keys-tree {
+  font-size: 13px;
+}
+
+.redis-keys-tree .ant-tree-node-content-wrapper {
+  min-width: 0;
+}
+
+.redis-folder-title {
+  width: 100%;
+  min-width: 0;
+}
+
+.redis-folder-title__name {
+  flex: 1;
+  min-width: 0;
+}
+
+.redis-folder-title__btn {
+  flex-shrink: 0;
+  width: 24px !important;
+  height: 24px !important;
+  padding: 0 !important;
 }
 
 /* 页面容器 */

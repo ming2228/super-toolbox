@@ -85,6 +85,13 @@ export function requireUnlocked() {
 	}
 }
 
+function normalizeKeyDelimiter(input?: string): string | undefined {
+	const d = input?.trim();
+	if (!d || d === ":") return undefined;
+	if (d.length > 4) throw new Error("Key 分隔符长度不能超过 4");
+	return d;
+}
+
 function toPublic(conn: RedisConnectionStored): RedisConnectionPublic {
 	return {
 		id: conn.id,
@@ -95,6 +102,7 @@ function toPublic(conn: RedisConnectionStored): RedisConnectionPublic {
 		username: conn.username,
 		hasPassword: Boolean(conn.passwordEnc),
 		tls: conn.tls,
+		keyDelimiter: conn.keyDelimiter,
 		createdAt: conn.createdAt,
 		updatedAt: conn.updatedAt
 	};
@@ -234,6 +242,7 @@ export function createRedisConnection(input: RedisConnectionInput): RedisConnect
 		username: input.username?.trim() || "",
 		passwordEnc: encryptText(input.password || "", getMasterPasswordForCrypto()),
 		tls: Boolean(input.tls),
+		keyDelimiter: normalizeKeyDelimiter(input.keyDelimiter),
 		createdAt: now,
 		updatedAt: now
 	};
@@ -260,6 +269,9 @@ export function updateRedisConnection(id: string, input: RedisConnectionInput): 
 		prev.passwordEnc = encryptText(input.password, getMasterPasswordForCrypto());
 	}
 	prev.tls = Boolean(input.tls);
+	const nextDelimiter = normalizeKeyDelimiter(input.keyDelimiter);
+	if (nextDelimiter) prev.keyDelimiter = nextDelimiter;
+	else delete prev.keyDelimiter;
 	prev.updatedAt = new Date().toISOString();
 	saveConfigFile(cfg);
 	return toPublic(prev);

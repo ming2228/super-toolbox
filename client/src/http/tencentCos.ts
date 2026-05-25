@@ -1,6 +1,8 @@
 import defaultInstance from "./defaultInstance.ts";
 
-const BASE_URL = "http://localhost:3000/tencentCos";
+import {apiUrl} from "./apiBase.ts";
+
+const BASE_URL = apiUrl("/tencentCos");
 
 /**
  * 获取桶列表

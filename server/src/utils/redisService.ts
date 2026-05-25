@@ -115,13 +115,8 @@ export async function testEphemeralConnection(input: {
 	}
 }
 
-/** Redis SCAN 使用 glob 通配符（非正则）。无通配符的纯文本按「包含」匹配。 */
-export function normalizeScanPattern(pattern: string): string {
-	const p = pattern.trim();
-	if (!p) return "*";
-	if (/[*?[\]]/.test(p)) return p;
-	return `*${p}*`;
-}
+export {normalizeScanPattern} from "./redisPattern.js";
+import {normalizeScanPattern} from "./redisPattern.js";
 
 export async function scanKeys(connectionId: string, pattern = "*", cursor = "0", count = 50): Promise<ScanResult> {
 	const client = await getClient(connectionId);
@@ -380,4 +375,11 @@ export async function deleteZSetMember(connectionId: string, key: string, member
 	const client = await getClient(connectionId);
 	await assertKeyType(client, key, "zset");
 	await client.zrem(key, member);
+}
+
+export type {ScanTreeRequest, ScanTreeResponse} from "./redisKeyTreeScan.js";
+import {scanKeyTree as scanKeyTreeImpl, type ScanTreeRequest, type ScanTreeResponse} from "./redisKeyTreeScan.js";
+
+export function scanKeyTree(connectionId: string, body: ScanTreeRequest): Promise<ScanTreeResponse> {
+	return scanKeyTreeImpl(getClient, connectionId, body);
 }

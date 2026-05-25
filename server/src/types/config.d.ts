@@ -13,6 +13,7 @@ export interface RedisConnectionStored {
 	username: string;
 	passwordEnc: string;
 	tls: boolean;
+	keyDelimiter?: string;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -34,6 +35,7 @@ export interface RedisConnectionPublic {
 	username: string;
 	hasPassword: boolean;
 	tls: boolean;
+	keyDelimiter?: string;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -46,4 +48,5 @@ export interface RedisConnectionInput {
 	username?: string;
 	password?: string;
 	tls?: boolean;
+	keyDelimiter?: string;
 }

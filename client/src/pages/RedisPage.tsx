@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useId, useMemo, useRef, useState, type Key} from "react";
 import {Link} from "react-router-dom";
 import {
 	Alert,
@@ -11,11 +11,13 @@ import {
 	List,
 	Modal,
 	Popconfirm,
+	Popover,
 	Select,
 	Space,
 	Spin,
 	Switch,
 	Tag,
+	Tree,
 	Typography,
 	message
 } from "antd";
@@ -28,7 +30,21 @@ import {
 	ReloadOutlined,
 	SettingOutlined
 } from "@ant-design/icons";
+import type {DataNode} from "antd/es/tree";
 import redis, {saveUnlockToken} from "../http/redis.ts";
+import {
+	LOAD_MORE_KEY_PREFIX,
+	collectFolderKeysInTree,
+	getExpandedDescendantFolderKeys,
+	isDescendantFolderNodeKey,
+	pruneExpandedKeysAfterSubtreeReload,
+	mergeAppendTreeChildren,
+	parseFolderNodeKey,
+	rootLoadMoreKey,
+	scanNodesToDataNodes,
+	updateNodeChildren
+} from "../utils/redisTreeUi.ts";
+import contractUpDownIcon from "../assets/icon/contract-up-down-line.svg";
 import StringEditor from "../components/redis/StringEditor.tsx";
 import HashEditor from "../components/redis/HashEditor.tsx";
 import ListEditor from "../components/redis/ListEditor.tsx";
@@ -36,6 +52,180 @@ import SetEditor from "../components/redis/SetEditor.tsx";
 import ZSetEditor from "../components/redis/ZSetEditor.tsx";
 
 const {Title, Text} = Typography;
+
+const KEY_TOOLTIP_HIDE_DELAY_MS = 280;
+
+type TreeMeta = {cursor: string; hasMore: boolean};
+
+function RedisFolderTitle({
+	name,
+	nodeKey,
+	loading,
+	onRefresh
+}: {
+	name: string;
+	nodeKey: string;
+	loading: boolean;
+	onRefresh: (nodeKey: string) => void;
+}) {
+	return (
+		<Flex align="center" justify="space-between" gap={4} className="redis-folder-title">
+			<Text ellipsis className="redis-folder-title__name">
+				{name}
+			</Text>
+			<Button
+				type="text"
+				size="small"
+				className="redis-folder-title__btn"
+				icon={<ReloadOutlined />}
+				loading={loading}
+				title="刷新文件夹"
+				aria-label={`刷新文件夹 ${name}`}
+				onClick={(e) => {
+					e.stopPropagation();
+					onRefresh(nodeKey);
+				}}
+			/>
+		</Flex>
+	);
+}
+
+function decorateTreeTitles(
+	nodes: DataNode[],
+	opts: {
+		refreshingFolderKey: string | null;
+		onRefreshFolder: (nodeKey: string) => void;
+	}
+): DataNode[] {
+	return nodes.map((n) => {
+		const key = String(n.key);
+		if (key.startsWith("leaf:")) {
+			return {...n, title: <RedisKeyLabel value={key.slice(5)} />};
+		}
+		if (key.startsWith("folder:")) {
+			const parsed = parseFolderNodeKey(key);
+			return {
+				...n,
+				title: (
+					<RedisFolderTitle
+						name={parsed?.name ?? key}
+						nodeKey={key}
+						loading={opts.refreshingFolderKey === key}
+						onRefresh={opts.onRefreshFolder}
+					/>
+				),
+				children: n.children
+					? decorateTreeTitles(n.children as DataNode[], opts)
+					: n.children
+			};
+		}
+		return n;
+	});
+}
+
+function isKeyTextTruncated(el: HTMLElement | null): boolean {
+	if (!el) return false;
+	return el.scrollWidth > el.clientWidth;
+}
+
+/** Keys 列表：省略显示，右侧可悬停进入的气泡展示完整 key 便于复制 */
+function RedisKeyLabel({value}: {value: string}) {
+	const popoverUid = useId().replace(/:/g, "");
+	const popoverRootClass = `redis-key-popover-${popoverUid}`;
+	const textRef = useRef<HTMLSpanElement>(null);
+	const [open, setOpen] = useState(false);
+	const hideTimerRef = useRef<number | undefined>(undefined);
+
+	const clearHideTimer = useCallback(() => {
+		if (hideTimerRef.current !== undefined) {
+			window.clearTimeout(hideTimerRef.current);
+			hideTimerRef.current = undefined;
+		}
+	}, []);
+
+	const scheduleHide = useCallback(() => {
+		clearHideTimer();
+		hideTimerRef.current = window.setTimeout(() => setOpen(false), KEY_TOOLTIP_HIDE_DELAY_MS);
+	}, [clearHideTimer]);
+
+	const syncTruncation = useCallback(() => {
+		const truncated = isKeyTextTruncated(textRef.current);
+		if (!truncated) {
+			clearHideTimer();
+			setOpen(false);
+		}
+		return truncated;
+	}, [clearHideTimer]);
+
+	const showIfTruncated = useCallback(() => {
+		const truncated = syncTruncation();
+		if (!truncated) return;
+		clearHideTimer();
+		setOpen(true);
+	}, [syncTruncation, clearHideTimer]);
+
+	useEffect(() => () => clearHideTimer(), [clearHideTimer]);
+
+	useEffect(() => {
+		const el = textRef.current;
+		if (!el) return;
+
+		syncTruncation();
+		const observer = new ResizeObserver(() => syncTruncation());
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [value, syncTruncation]);
+
+	useEffect(() => {
+		if (!open) return;
+		let cleanup: (() => void) | undefined;
+		const frame = requestAnimationFrame(() => {
+			const popup = document.querySelector<HTMLElement>(`.${popoverRootClass}`);
+			if (!popup) return;
+			const onEnter = () => clearHideTimer();
+			const onLeave = () => scheduleHide();
+			popup.addEventListener("mouseenter", onEnter);
+			popup.addEventListener("mouseleave", onLeave);
+			cleanup = () => {
+				popup.removeEventListener("mouseenter", onEnter);
+				popup.removeEventListener("mouseleave", onLeave);
+			};
+		});
+		return () => {
+			cancelAnimationFrame(frame);
+			cleanup?.();
+		};
+	}, [open, popoverRootClass, clearHideTimer, scheduleHide]);
+
+	return (
+		<Popover
+			open={open}
+			trigger={[]}
+			placement="right"
+			arrow={false}
+			align={{offset: [-6, 0]}}
+			classNames={{root: popoverRootClass}}
+			content={
+				<div
+					className="redis-key-tooltip-content"
+					onClick={(e) => e.stopPropagation()}
+				>
+					{value}
+				</div>
+			}
+		>
+			<Text
+				ref={textRef}
+				ellipsis
+				className="redis-key-item-text"
+				onMouseEnter={showIfTruncated}
+				onMouseLeave={scheduleHide}
+			>
+				{value}
+			</Text>
+		</Popover>
+	);
+}
 
 function getDetailValue(detail: RedisTool.KeyDetail): unknown {
 	switch (detail.type) {
@@ -57,15 +247,17 @@ export default function RedisPage() {
 	const [loading, setLoading] = useState(true);
 	const [connections, setConnections] = useState<RedisTool.Connection[]>([]);
 	const [activeId, setActiveId] = useState("");
-	const [pattern, setPattern] = useState("*");
-	const [cursor, setCursor] = useState("0");
-	const [keys, setKeys] = useState<string[]>([]);
-	const [hasMore, setHasMore] = useState(false);
+	const [filterInput, setFilterInput] = useState("");
+	const [treeData, setTreeData] = useState<DataNode[]>([]);
+	const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
+	const [rootMeta, setRootMeta] = useState<TreeMeta>({cursor: "0", hasMore: false});
+	const [treeLoading, setTreeLoading] = useState(false);
+	const [refreshingFolderKey, setRefreshingFolderKey] = useState<string | null>(null);
+	const treeMetaRef = useRef<Map<string, TreeMeta>>(new Map());
+	const treeDataRef = useRef<DataNode[]>([]);
 	const [selectedKey, setSelectedKey] = useState("");
 	const [keyDetail, setKeyDetail] = useState<RedisTool.KeyDetail | null>(null);
 	const [detailLoading, setDetailLoading] = useState(false);
-	const [scanLoading, setScanLoading] = useState(false);
-	const keysScrollRef = useRef<HTMLDivElement>(null);
 
 	const [unlockOpen, setUnlockOpen] = useState(false);
 	const [unlockPwd, setUnlockPwd] = useState("");
@@ -76,6 +268,7 @@ export default function RedisPage() {
 	const [ttlEdit, setTtlEdit] = useState<number | null>(null);
 	const [keyExpired, setKeyExpired] = useState(false);
 	const [valueRefreshing, setValueRefreshing] = useState(false);
+	const [valueRefreshKey, setValueRefreshKey] = useState(0);
 
 	const [connForm] = Form.useForm<RedisTool.ConnectionInput>();
 	const [keyForm] = Form.useForm<{ key: string; type: RedisTool.KeyType; value: string; ttl?: number }>();
@@ -119,16 +312,31 @@ export default function RedisPage() {
 			db: conn.db,
 			username: conn.username,
 			tls: conn.tls,
-			password: ""
-		} : {name: "", host: "127.0.0.1", port: 6379, db: 0, username: "", tls: false});
+			password: "",
+			keyDelimiter: conn.keyDelimiter ?? ":"
+		} : {
+			name: "",
+			host: "127.0.0.1",
+			port: 6379,
+			db: 0,
+			username: "",
+			tls: false,
+			keyDelimiter: ":"
+		});
 		setConnModalOpen(true);
 	};
 
 	const saveConnection = async () => {
 		const values = await connForm.validateFields();
+		const payload: RedisTool.ConnectionInput = {...values};
+		if ((payload.keyDelimiter ?? ":").trim() === ":") {
+			delete payload.keyDelimiter;
+		} else {
+			payload.keyDelimiter = payload.keyDelimiter!.trim();
+		}
 		const res = editingConn
-			? await redis.updateConnection(editingConn.id, values)
-			: await redis.createConnection(values);
+			? await redis.updateConnection(editingConn.id, payload)
+			: await redis.createConnection(payload);
 		if (res.code === 200) {
 			message.success("已保存");
 			setConnModalOpen(false);
@@ -155,53 +363,153 @@ export default function RedisPage() {
 		} else message.error(res.message);
 	};
 
-	const runScan = useCallback(async (reset = true, appendCursor?: string) => {
+	const fetchTreePage = useCallback(async (opts: {
+		prefixPath: string[];
+		cursor?: string;
+		append?: boolean;
+		parentNodeKey?: string | null;
+		filterOverride?: string;
+	}) => {
 		if (!activeId) return;
-		setScanLoading(true);
-		try {
-			const res = await redis.scanKeys(activeId, {
-				pattern: pattern || "*",
-				cursor: reset ? "0" : (appendCursor ?? "0"),
-				count: 50
-			});
-			if (res.code === 200 && res.result) {
-				if (reset) setKeys(res.result.keys);
-				else setKeys((prev) => [...prev, ...res.result!.keys]);
-				setCursor(res.result.cursor);
-				setHasMore(res.result.hasMore);
-			} else message.error(res.message);
-		} finally {
-			setScanLoading(false);
+		const isRoot = !opts.parentNodeKey;
+		if (isRoot) setTreeLoading(true);
+
+		const res = await redis.scanKeyTree(activeId, {
+			filterPattern: opts.filterOverride ?? filterInput,
+			prefixPath: opts.prefixPath,
+			cursor: opts.cursor ?? "0",
+			pageSize: 100
+		});
+
+		if (isRoot) setTreeLoading(false);
+		if (res.code !== 200 || !res.result) {
+			message.error(res.message);
+			return;
 		}
-	}, [activeId, pattern]);
 
-	const loadMoreKeys = useCallback(() => {
-		if (!hasMore || scanLoading || !activeId) return;
-		void runScan(false, cursor);
-	}, [hasMore, scanLoading, activeId, cursor, runScan]);
+		const loadMoreKey = isRoot
+			? rootLoadMoreKey()
+			: `${LOAD_MORE_KEY_PREFIX}${opts.parentNodeKey}`;
 
-	const handleKeysScroll = useCallback(() => {
-		const el = keysScrollRef.current;
-		if (!el) return;
-		const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-		if (distanceToBottom <= 80) loadMoreKeys();
-	}, [loadMoreKeys]);
+		let newChildren = scanNodesToDataNodes(res.result.nodes, opts.prefixPath, {
+			hasMore: res.result.hasMore,
+			loadMoreKey: res.result.hasMore ? loadMoreKey : undefined
+		});
+		const meta: TreeMeta = {cursor: res.result.cursor, hasMore: res.result.hasMore};
 
-	// 列表高度不足一屏时继续加载，直到可滚动或无更多数据
-	useEffect(() => {
-		if (!hasMore || scanLoading) return;
-		const el = keysScrollRef.current;
-		if (!el) return;
-		if (el.scrollHeight <= el.clientHeight + 1) loadMoreKeys();
-	}, [keys.length, hasMore, scanLoading, loadMoreKeys]);
+		if (isRoot) {
+			if (opts.append) {
+				setTreeData((prev) => {
+					const next = mergeAppendTreeChildren(prev, newChildren, loadMoreKey);
+					treeDataRef.current = next;
+					return next;
+				});
+			} else {
+				treeDataRef.current = newChildren;
+				setTreeData(newChildren);
+			}
+			setRootMeta(meta);
+		} else {
+			setTreeData((prev) => {
+				const next = updateNodeChildren(
+					prev,
+					opts.parentNodeKey!,
+					newChildren,
+					!!opts.append,
+					loadMoreKey
+				);
+				treeDataRef.current = next;
+				return next;
+			});
+			treeMetaRef.current.set(opts.parentNodeKey!, meta);
+		}
+	}, [activeId, filterInput]);
+
+	const reloadRootTree = useCallback((filterOverride?: string) => {
+		treeMetaRef.current.clear();
+		setExpandedKeys([]);
+		void fetchTreePage({
+			prefixPath: [],
+			cursor: "0",
+			append: false,
+			parentNodeKey: null,
+			filterOverride
+		});
+	}, [fetchTreePage]);
+
+	const collapseAllFolders = useCallback(() => {
+		setExpandedKeys([]);
+	}, []);
+
+	const loadFolderChildren = useCallback(
+		async (nodeKey: string, append = false, cursor = "0") => {
+			const parsed = parseFolderNodeKey(nodeKey);
+			if (!parsed) return;
+			const prefixPath = [...parsed.prefixPath, parsed.name];
+			await fetchTreePage({
+				prefixPath,
+				cursor,
+				append,
+				parentNodeKey: nodeKey
+			});
+		},
+		[fetchTreePage]
+	);
+
+	const reloadFolderChildren = useCallback(
+		async (nodeKey: string) => {
+			setRefreshingFolderKey(nodeKey);
+			try {
+				const descendantKeys = getExpandedDescendantFolderKeys(nodeKey, expandedKeys);
+				for (const k of [...treeMetaRef.current.keys()]) {
+					if (k === nodeKey || isDescendantFolderNodeKey(nodeKey, k)) {
+						treeMetaRef.current.delete(k);
+					}
+				}
+
+				await loadFolderChildren(nodeKey, false, "0");
+
+				// 按深度从浅到深依次刷新；勿用「是否已在树中」过滤——深层文件夹要等父层加载后才出现
+				let pending = [...descendantKeys];
+				while (pending.length > 0) {
+					const inTree = collectFolderKeysInTree(treeDataRef.current);
+					const batch = pending.filter((k) => inTree.has(k));
+					const deferred = pending.filter((k) => !inTree.has(k));
+					for (const childKey of batch) {
+						await loadFolderChildren(childKey, false, "0");
+					}
+					if (deferred.length === 0) break;
+					if (deferred.length === pending.length) break;
+					pending = deferred;
+				}
+
+				setExpandedKeys((prev) =>
+					pruneExpandedKeysAfterSubtreeReload(prev, treeDataRef.current, nodeKey)
+				);
+			} finally {
+				setRefreshingFolderKey(null);
+			}
+		},
+		[loadFolderChildren, expandedKeys]
+	);
+
+	const displayTreeData = useMemo(
+		() =>
+			decorateTreeTitles(treeData, {
+				refreshingFolderKey,
+				onRefreshFolder: (nodeKey) => void reloadFolderChildren(nodeKey)
+			}),
+		[treeData, refreshingFolderKey, reloadFolderChildren]
+	);
 
 	useEffect(() => {
 		if (loading || !activeId) return;
 		if (status?.masterPasswordEnabled && !status.unlocked) return;
 		setSelectedKey("");
 		setKeyDetail(null);
-		void runScan(true);
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- 仅连接切换/解锁后自动扫描
+		setFilterInput("");
+		reloadRootTree();
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- 仅连接切换/解锁后自动加载
 	}, [activeId, loading, status?.masterPasswordEnabled, status?.unlocked]);
 
 	const resolveTtlForSave = useCallback((): number | undefined => {
@@ -259,14 +567,16 @@ export default function RedisPage() {
 	}, [activeId]);
 
 	const refreshValue = useCallback(async () => {
-		if (!activeId || !selectedKey) return;
+		const key = keyDetail?.key ?? selectedKey;
+		if (!activeId || !key) return;
 		setValueRefreshing(true);
 		try {
-			const res = await redis.getKeyDetail(activeId, selectedKey);
+			const res = await redis.getKeyDetail(activeId, key);
 			if (res.code === 200 && res.result) {
 				setKeyExpired(false);
 				setKeyDetail(res.result);
 				setTtlEdit(null);
+				setValueRefreshKey((k) => k + 1);
 				message.success("值已刷新");
 			} else if (res.code === 404) {
 				setKeyExpired(true);
@@ -277,7 +587,7 @@ export default function RedisPage() {
 		} finally {
 			setValueRefreshing(false);
 		}
-	}, [activeId, selectedKey]);
+	}, [activeId, selectedKey, keyDetail?.key]);
 
 	useEffect(() => {
 		if (!activeId || !selectedKey || !keyDetail || keyExpired) return;
@@ -328,7 +638,7 @@ export default function RedisPage() {
 			message.success("Key 已创建");
 			setKeyModalOpen(false);
 			keyForm.resetFields();
-			runScan(true);
+			reloadRootTree();
 		} else message.error(res.message);
 	};
 
@@ -340,7 +650,7 @@ export default function RedisPage() {
 			setSelectedKey("");
 			setKeyDetail(null);
 			setKeyExpired(false);
-			runScan(true);
+			reloadRootTree();
 		} else message.error(res.message);
 	};
 
@@ -393,7 +703,7 @@ export default function RedisPage() {
 				<Card
 					title="连接"
 					size="small"
-					className="redis-panel-card"
+					className="redis-panel-card redis-conn-card"
 					styles={{body: {display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden"}}}
 				>
 					<Button type="dashed" block icon={<PlusOutlined />} onClick={() => openConnModal()} style={{marginBottom: 8}}>
@@ -405,26 +715,29 @@ export default function RedisPage() {
 						dataSource={connections}
 						renderItem={(item) => (
 							<List.Item
+								className="redis-conn-item"
 								style={{
 									cursor: "pointer",
 									background: item.id === activeId ? "rgba(22,119,255,0.15)" : undefined,
 									borderRadius: 6,
-									padding: "8px 8px"
+									padding: "8px"
 								}}
 								onClick={() => setActiveId(item.id)}
-								actions={[
-									<Button key="e" type="text" size="small" icon={<EditOutlined />} onClick={(e) => {
-										e.stopPropagation();
-										openConnModal(item);
-									}} />,
-									<Popconfirm key="d" title="删除连接?" onConfirm={() => removeConnection(item.id)}>
-										<Button type="text" size="small" danger icon={<DeleteOutlined />} onClick={(e) => e.stopPropagation()} />
-									</Popconfirm>
-								]}
 							>
-								<Text strong>{item.name}</Text>
-								<br />
-								<Text type="secondary" style={{fontSize: 12}}>{item.host}:{item.port}/{item.db}</Text>
+								<div className="redis-conn-item-body">
+									<div className="redis-conn-item-head">
+										<Text strong ellipsis className="redis-conn-item-name">{item.name}</Text>
+										<Space size={0} onClick={(e) => e.stopPropagation()}>
+											<Button type="text" size="small" icon={<EditOutlined />} onClick={() => openConnModal(item)} />
+											<Popconfirm title="删除连接?" onConfirm={() => removeConnection(item.id)}>
+												<Button type="text" size="small" danger icon={<DeleteOutlined />} />
+											</Popconfirm>
+										</Space>
+									</div>
+									<Text type="secondary" className="redis-conn-item-addr">
+										{item.host}:{item.port}/{item.db}
+									</Text>
+								</div>
 							</List.Item>
 						)}
 					/>
@@ -438,52 +751,106 @@ export default function RedisPage() {
 					className="redis-panel-card redis-keys-card"
 					styles={{body: {display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden"}}}
 				>
-					<Space.Compact style={{width: "100%", marginBottom: 4}}>
+					<Space.Compact style={{width: "100%", marginBottom: 8}}>
 						<Input
-							placeholder="包含: session  前缀: user:*  全部: *"
-							value={pattern}
-							onChange={(e) => setPattern(e.target.value)}
-							onPressEnter={() => runScan(true)}
+							allowClear
+							placeholder="过滤 key，留空显示全部"
+							value={filterInput}
+							onChange={(e) => setFilterInput(e.target.value)}
+							onClear={() => {
+								setFilterInput("");
+								reloadRootTree("");
+							}}
+							onPressEnter={() => reloadRootTree()}
 						/>
-						<Button icon={<ReloadOutlined />} loading={scanLoading} onClick={() => runScan(true)}>扫描</Button>
+						<Button icon={<ReloadOutlined />} loading={treeLoading} onClick={() => reloadRootTree()} />
 					</Space.Compact>
-					<Text type="secondary" style={{fontSize: 12, marginBottom: 8, display: "block"}}>
-						glob 通配符：* 任意长度，? 单字符。非正则；输入 s 即匹配含 s 的 key
-					</Text>
-					<Button block style={{marginBottom: 8}} onClick={() => {
-						keyForm.resetFields();
-						keyForm.setFieldsValue({type: "string", value: ""});
-						setKeyModalOpen(true);
-					}}>新建 Key</Button>
-					<div
-						ref={keysScrollRef}
-						className="redis-panel-scroll redis-keys-scroll"
-						onScroll={handleKeysScroll}
-					>
-						<List
-							size="small"
-							dataSource={keys}
-							renderItem={(k) => (
-								<List.Item
-									style={{
-										cursor: "pointer",
-										background: k === selectedKey ? "rgba(22,119,255,0.15)" : undefined
-									}}
-									onClick={() => loadDetail(k)}
-								>
-									<Text ellipsis style={{maxWidth: 240}}>{k}</Text>
-								</List.Item>
-							)}
+					<Flex gap={8} style={{marginBottom: 8}}>
+						<Button
+							type="primary"
+							style={{flex: 1}}
+							onClick={() => {
+								keyForm.resetFields();
+								keyForm.setFieldsValue({type: "string", value: ""});
+								setKeyModalOpen(true);
+							}}
+						>
+							新建 Key
+						</Button>
+						<Button
+							icon={
+								<img
+									src={contractUpDownIcon}
+									className="redis-collapse-folders-icon"
+									alt=""
+								/>
+							}
+							title="关闭所有文件夹"
+							aria-label="关闭所有文件夹"
+							onClick={collapseAllFolders}
 						/>
-						{scanLoading && keys.length > 0 && (
+					</Flex>
+					<div className="redis-panel-scroll redis-keys-scroll">
+						{treeData.length === 0 && !treeLoading && (
+							<Text type="secondary">无匹配 Key，可调整过滤条件</Text>
+						)}
+						<Tree
+							className="redis-keys-tree"
+							treeData={displayTreeData}
+							blockNode
+							expandedKeys={expandedKeys}
+							onExpand={(keys, info) => {
+								setExpandedKeys(keys);
+								if (!info.expanded) return;
+								const nodeKey = String(info.node.key);
+								if (!parseFolderNodeKey(nodeKey)) return;
+								const hasLoadedChildren = (info.node.children ?? []).some((child) => {
+									const k = String(child.key);
+									return k.startsWith("folder:") || k.startsWith("leaf:");
+								});
+								if (!hasLoadedChildren) {
+									void loadFolderChildren(nodeKey);
+								}
+							}}
+							selectedKeys={selectedKey ? [`leaf:${selectedKey}`] : []}
+							loadData={async (node) => {
+								const nodeKey = String(node.key);
+								if (!parseFolderNodeKey(nodeKey)) return;
+								const hasLoadedChildren = (node.children ?? []).some((child) => {
+									const k = String(child.key);
+									return k.startsWith("folder:") || k.startsWith("leaf:");
+								});
+								if (hasLoadedChildren) return;
+								await loadFolderChildren(nodeKey);
+							}}
+							onSelect={(_, info) => {
+								const nodeKey = String(info.node.key);
+								if (nodeKey.startsWith(LOAD_MORE_KEY_PREFIX)) {
+									const parentKey = nodeKey.slice(LOAD_MORE_KEY_PREFIX.length);
+									const isRoot = parentKey === "root";
+									const meta = isRoot ? rootMeta : treeMetaRef.current.get(parentKey);
+									if (!meta?.hasMore) return;
+									const parsed = isRoot ? null : parseFolderNodeKey(parentKey);
+									const prefixPath = isRoot
+										? []
+										: [...parsed!.prefixPath, parsed!.name];
+									void fetchTreePage({
+										prefixPath,
+										cursor: meta.cursor,
+										append: true,
+										parentNodeKey: isRoot ? null : parentKey
+									});
+									return;
+								}
+								if (nodeKey.startsWith("leaf:")) {
+									void loadDetail(nodeKey.slice(5));
+								}
+							}}
+						/>
+						{treeLoading && (
 							<Flex justify="center" style={{padding: 8}}>
 								<Spin size="small" />
 							</Flex>
-						)}
-						{!hasMore && keys.length > 0 && (
-							<Text type="secondary" style={{display: "block", textAlign: "center", padding: "8px 0", fontSize: 12}}>
-								已加载全部
-							</Text>
 						)}
 					</div>
 				</Card>
@@ -500,103 +867,123 @@ export default function RedisPage() {
 						</Popconfirm>
 					)}
 				>
-					<div className="redis-panel-scroll">
 					{!activeId && <Text type="secondary">请选择连接</Text>}
 					{activeId && !selectedKey && <Text type="secondary">请选择 Key</Text>}
 					{detailLoading && <Spin />}
 					{keyDetail && !detailLoading && (
-						<Space orientation="vertical" style={{width: "100%"}} size="middle">
-							{keyExpired && (
-								<Alert
-									type="warning"
-									showIcon
-									message="Key 已过期"
-									description="Redis 中该 Key 已被删除，当前为过期前预览。更新 TTL 或保存将按预览数据重新创建；TTL 留空表示永不过期。"
-									action={
-										keyDetail.type !== "string" ? (
-											<Button
-												size="small"
-												type="primary"
-												onClick={() => recreateKey(getDetailValue(keyDetail), resolveTtlForSave())}
-											>
-												按预览重建 Key
-											</Button>
-										) : undefined
-									}
-								/>
-							)}
-							<Space wrap>
-								<Tag color="blue">{keyDetail.type}</Tag>
-								{keyExpired && <Tag color="error">已过期</Tag>}
-								{!keyExpired && keyDetail.ttl > 0 && (
-									<Tag color="orange">剩余 {keyDetail.ttl}s</Tag>
-								)}
-								{!keyExpired && keyDetail.ttl === -1 && <Tag>永不过期</Tag>}
-								<Text type="secondary">设置 TTL (秒):</Text>
-								<InputNumber
-									min={0}
-									value={ttlEdit !== null && ttlEdit >= 0 ? ttlEdit : undefined}
-									placeholder="留空=永不过期"
-									onChange={(v) => setTtlEdit(v == null ? null : v)}
-									style={{width: 140}}
-								/>
-								<Button size="small" onClick={saveTtl}>更新 TTL</Button>
-								<Button
-									size="small"
-									icon={<ReloadOutlined />}
-									loading={valueRefreshing}
-									onClick={refreshValue}
-								>
-									刷新值
-								</Button>
-							</Space>
-							{keyDetail.type === "string" && (
-								<StringEditor
-									key={keyExpired ? `${keyDetail.key}-expired` : `${keyDetail.key}-${keyDetail.value.length}`}
-									value={keyDetail.value}
-									encoding={keyDetail.encoding}
-									onSave={saveString}
-								/>
-							)}
-							{keyDetail.type === "hash" && (
-								<HashEditor
-									connectionId={activeId}
-									redisKey={selectedKey}
-									value={keyDetail.value}
-									readOnly={keyExpired}
-									onRefresh={refreshValue}
-								/>
-							)}
-							{keyDetail.type === "list" && (
-								<ListEditor
-									connectionId={activeId}
-									redisKey={selectedKey}
-									value={keyDetail.value}
-									readOnly={keyExpired}
-									onRefresh={refreshValue}
-								/>
-							)}
-							{keyDetail.type === "set" && (
-								<SetEditor
-									connectionId={activeId}
-									redisKey={selectedKey}
-									value={keyDetail.value}
-									readOnly={keyExpired}
-									onRefresh={refreshValue}
-								/>
-							)}
-							{keyDetail.type === "zset" && (
-								<ZSetEditor
-									connectionId={activeId}
-									redisKey={selectedKey}
-									value={keyDetail.value}
-									readOnly={keyExpired}
-									onRefresh={refreshValue}
-								/>
-							)}
-						</Space>
+						<div
+							className={
+								keyDetail.type === "hash" || keyDetail.type === "zset"
+									? "redis-key-detail redis-key-detail--fill"
+									: "redis-key-detail"
+							}
+						>
+							<div className="redis-key-detail__meta">
+								<Space orientation="vertical" style={{width: "100%"}} size="middle">
+									{keyExpired && (
+										<Alert
+											type="warning"
+											showIcon
+											message="Key 已过期"
+											description="Redis 中该 Key 已被删除，当前为过期前预览。更新 TTL 或保存将按预览数据重新创建；TTL 留空表示永不过期。"
+											action={
+												keyDetail.type !== "string" ? (
+													<Button
+														size="small"
+														type="primary"
+														onClick={() => recreateKey(getDetailValue(keyDetail), resolveTtlForSave())}
+													>
+														按预览重建 Key
+													</Button>
+												) : undefined
+											}
+										/>
+									)}
+									<Space wrap>
+										<Tag color="blue">{keyDetail.type}</Tag>
+										{keyExpired && <Tag color="error">已过期</Tag>}
+										{!keyExpired && keyDetail.ttl > 0 && (
+											<Tag color="orange">剩余 {keyDetail.ttl}s</Tag>
+										)}
+										{!keyExpired && keyDetail.ttl === -1 && <Tag>永不过期</Tag>}
+										<Text type="secondary">设置 TTL (秒):</Text>
+										<InputNumber
+											min={0}
+											value={ttlEdit !== null && ttlEdit >= 0 ? ttlEdit : undefined}
+											placeholder="留空=永不过期"
+											onChange={(v) => setTtlEdit(v == null ? null : v)}
+											style={{width: 140}}
+										/>
+										<Button size="small" onClick={saveTtl}>更新 TTL</Button>
+										<Button
+											size="small"
+											icon={<ReloadOutlined />}
+											loading={valueRefreshing}
+											onClick={() => void refreshValue()}
+										>
+											刷新值
+										</Button>
+									</Space>
+								</Space>
+							</div>
+							<div className="redis-key-detail__scroll">
+								<div className="redis-key-detail__body">
+									{keyDetail.type === "string" && (
+										<StringEditor
+											key={
+												keyExpired
+													? `${keyDetail.key}-expired-${valueRefreshKey}`
+													: `${keyDetail.key}-${keyDetail.value.length}-${valueRefreshKey}`
+											}
+											value={keyDetail.value}
+											encoding={keyDetail.encoding}
+											onSave={saveString}
+										/>
+									)}
+									{keyDetail.type === "hash" && (
+										<HashEditor
+											key={`${keyDetail.key}-${valueRefreshKey}`}
+											connectionId={activeId}
+											redisKey={keyDetail.key}
+											value={keyDetail.value}
+											readOnly={keyExpired}
+											onRefresh={refreshValue}
+										/>
+									)}
+									{keyDetail.type === "list" && (
+										<ListEditor
+											key={`${keyDetail.key}-${valueRefreshKey}`}
+											connectionId={activeId}
+											redisKey={keyDetail.key}
+											value={keyDetail.value}
+											readOnly={keyExpired}
+											onRefresh={refreshValue}
+										/>
+									)}
+									{keyDetail.type === "set" && (
+										<SetEditor
+											key={`${keyDetail.key}-${valueRefreshKey}`}
+											connectionId={activeId}
+											redisKey={keyDetail.key}
+											value={keyDetail.value}
+											readOnly={keyExpired}
+											onRefresh={refreshValue}
+										/>
+									)}
+									{keyDetail.type === "zset" && (
+										<ZSetEditor
+											key={`${keyDetail.key}-${valueRefreshKey}`}
+											connectionId={activeId}
+											redisKey={keyDetail.key}
+											value={keyDetail.value}
+											readOnly={keyExpired}
+											onRefresh={refreshValue}
+										/>
+									)}
+								</div>
+							</div>
+						</div>
 					)}
-					</div>
 				</Card>
 			</Flex>
 
@@ -618,6 +1005,18 @@ export default function RedisPage() {
 					<Form.Item name="username" label="Username"><Input /></Form.Item>
 					<Form.Item name="password" label="Password" extra={editingConn ? "留空则不修改" : undefined}><Input.Password /></Form.Item>
 					<Form.Item name="tls" label="TLS" valuePropName="checked"><Switch /></Form.Item>
+					<Form.Item
+						name="keyDelimiter"
+						label="Key 分隔符"
+						rules={[
+							{required: true},
+							{max: 4, message: "最多 4 个字符"},
+							{whitespace: true, message: "不能为空"}
+						]}
+						extra="树形浏览分组用，默认 : ；仅非默认值会保存"
+					>
+						<Input placeholder=":" maxLength={4} />
+					</Form.Item>
 				</Form>
 			</Modal>
 

@@ -1,0 +1,25 @@
+import type {IncomingMessage} from "node:http";
+
+/** 浏览器地址栏打开的前端路由，勿转发到 API */
+const SPA_HTML_ROUTES = new Set(["/iconfont", "/redis"]);
+
+function isBrowserPageNavigation(req: IncomingMessage): boolean {
+	if (req.method !== "GET") return false;
+	const accept = req.headers.accept ?? "";
+	return accept.includes("text/html");
+}
+
+/** Vite 代理：API 请求走后端，直接访问 /redis 等前端路由仍由 SPA 处理 */
+export function apiProxy(target = "http://localhost:3000") {
+	return {
+		target,
+		changeOrigin: true,
+		bypass(req: IncomingMessage) {
+			const url = (req.url ?? "").split("?")[0];
+			if (isBrowserPageNavigation(req) && SPA_HTML_ROUTES.has(url)) {
+				return "/index.html";
+			}
+			return undefined;
+		}
+	};
+}

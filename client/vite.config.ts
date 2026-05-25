@@ -1,7 +1,28 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+import {defineConfig} from "vite";
+import react from "@vitejs/plugin-react";
+import {apiProxy} from "./vite.proxy.ts";
+
+const clientDir = path.dirname(fileURLToPath(import.meta.url));
+const clientDistDir = path.resolve(clientDir, "../server/src/assets/html/dist");
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
-})
+	plugins: [react()],
+	build: {
+		outDir: clientDistDir,
+		emptyOutDir: true,
+		// 避免与 server /assets/fonts 静态目录冲突
+		assetsDir: "bundled"
+	},
+	server: {
+		proxy: {
+			"/redis": apiProxy(),
+			"/iconfont": apiProxy(),
+			"/json": apiProxy(),
+			"/tencentCos": apiProxy(),
+			"/assets/fonts": apiProxy()
+		}
+	}
+});
