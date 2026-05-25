@@ -43,7 +43,7 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.delete("/config/master-password", async (request) => {
+	fastify.post("/config/master-password/remove", async (request) => {
 		try {
 			const {currentPassword} = request.body as {currentPassword: string};
 			return Result.ok(configStore.removeMasterPassword(currentPassword));
@@ -70,7 +70,7 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.put("/connections/:id", async (request) => {
+	fastify.post("/connections/:id/update", async (request) => {
 		try {
 			configStore.ensureAccess(getUnlockToken(request));
 			const {id} = request.params as {id: string};
@@ -81,7 +81,7 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.delete("/connections/:id", async (request) => {
+	fastify.post("/connections/:id/delete", async (request) => {
 		try {
 			configStore.ensureAccess(getUnlockToken(request));
 			const {id} = request.params as {id: string};
@@ -169,7 +169,7 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.put("/connections/:id/keys", async (request) => {
+	fastify.post("/connections/:id/keys/update", async (request) => {
 		try {
 			configStore.ensureAccess(getUnlockToken(request));
 			const {id} = request.params as {id: string};
@@ -192,11 +192,11 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.delete("/connections/:id/keys", async (request) => {
+	fastify.post("/connections/:id/keys/delete", async (request) => {
 		try {
 			configStore.ensureAccess(getUnlockToken(request));
 			const {id} = request.params as {id: string};
-			const {key} = request.query as {key: string};
+			const {key} = request.body as {key: string};
 			await redisService.deleteKey(id, key);
 			return Result.ok(null);
 		} catch (e) {
@@ -216,7 +216,7 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.delete("/connections/:id/keys/hash/field", async (request) => {
+	fastify.post("/connections/:id/keys/hash/field/delete", async (request) => {
 		try {
 			configStore.ensureAccess(getUnlockToken(request));
 			const {id} = request.params as {id: string};
@@ -240,7 +240,7 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.delete("/connections/:id/keys/list/item", async (request) => {
+	fastify.post("/connections/:id/keys/list/item/delete", async (request) => {
 		try {
 			configStore.ensureAccess(getUnlockToken(request));
 			const {id} = request.params as {id: string};
@@ -264,7 +264,7 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.delete("/connections/:id/keys/set/member", async (request) => {
+	fastify.post("/connections/:id/keys/set/member/delete", async (request) => {
 		try {
 			configStore.ensureAccess(getUnlockToken(request));
 			const {id} = request.params as {id: string};
@@ -288,7 +288,7 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.delete("/connections/:id/keys/zset/member", async (request) => {
+	fastify.post("/connections/:id/keys/zset/member/delete", async (request) => {
 		try {
 			configStore.ensureAccess(getUnlockToken(request));
 			const {id} = request.params as {id: string};

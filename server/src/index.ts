@@ -36,7 +36,7 @@ const fastify = Fastify({
 // 注册插件
 await fastify.register(cors, {
 	origin: true,
-	methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+	methods: ["GET", "POST"],
 	allowedHeaders: ["Content-Type", "Authorization", "X-Config-Unlock-Token"],
 	exposedHeaders: ["Content-Type"]
 });

@@ -40,10 +40,11 @@ function setMasterPassword(masterPassword: string, confirmPassword: string) {
 }
 
 function removeMasterPassword(currentPassword: string) {
-	return defaultInstance.del<{ success: boolean }>(BASE_URL + "/config/master-password", {
-		headers: authHeaders(),
-		data: {currentPassword}
-	});
+	return defaultInstance.post<{ success: boolean }>(
+		BASE_URL + "/config/master-password/remove",
+		{currentPassword},
+		{headers: authHeaders()}
+	);
 }
 
 function listConnections() {
@@ -55,11 +56,15 @@ function createConnection(data: RedisTool.ConnectionInput) {
 }
 
 function updateConnection(id: string, data: RedisTool.ConnectionInput) {
-	return defaultInstance.put<RedisTool.Connection>(BASE_URL + "/connections/" + id, data, {headers: authHeaders()});
+	return defaultInstance.post<RedisTool.Connection>(
+		BASE_URL + "/connections/" + id + "/update",
+		data,
+		{headers: authHeaders()}
+	);
 }
 
 function deleteConnection(id: string) {
-	return defaultInstance.del<null>(BASE_URL + "/connections/" + id, {headers: authHeaders()});
+	return defaultInstance.post<null>(BASE_URL + "/connections/" + id + "/delete", {}, {headers: authHeaders()});
 }
 
 function testConnection(id: string) {
@@ -110,7 +115,11 @@ function createKey(connectionId: string, body: { key: string; type: RedisTool.Ke
 }
 
 function updateKey(connectionId: string, body: { key: string; value?: unknown; ttl?: number }) {
-	return defaultInstance.put<null>(BASE_URL + "/connections/" + connectionId + "/keys", body, {headers: authHeaders()});
+	return defaultInstance.post<null>(
+		BASE_URL + "/connections/" + connectionId + "/keys/update",
+		body,
+		{headers: authHeaders()}
+	);
 }
 
 function updateKeyTtl(connectionId: string, body: { key: string; ttl: number }) {
@@ -122,8 +131,9 @@ function updateKeyTtl(connectionId: string, body: { key: string; ttl: number }) 
 }
 
 function deleteKey(connectionId: string, key: string) {
-	return defaultInstance.del<null>(
-		defaultInstance.formatUri(BASE_URL + "/connections/" + connectionId + "/keys", {key}),
+	return defaultInstance.post<null>(
+		BASE_URL + "/connections/" + connectionId + "/keys/delete",
+		{key},
 		{headers: authHeaders()}
 	);
 }
@@ -137,10 +147,11 @@ function upsertHashField(connectionId: string, body: { key: string; field: strin
 }
 
 function deleteHashField(connectionId: string, body: { key: string; field: string }) {
-	return defaultInstance.del<null>(BASE_URL + "/connections/" + connectionId + "/keys/hash/field", {
-		headers: authHeaders(),
-		data: body
-	});
+	return defaultInstance.post<null>(
+		BASE_URL + "/connections/" + connectionId + "/keys/hash/field/delete",
+		body,
+		{headers: authHeaders()}
+	);
 }
 
 function pushListItem(connectionId: string, body: { key: string; value: string; position?: "left" | "right" }) {
@@ -152,10 +163,11 @@ function pushListItem(connectionId: string, body: { key: string; value: string; 
 }
 
 function deleteListItem(connectionId: string, body: { key: string; value?: string; index?: number }) {
-	return defaultInstance.del<null>(BASE_URL + "/connections/" + connectionId + "/keys/list/item", {
-		headers: authHeaders(),
-		data: body
-	});
+	return defaultInstance.post<null>(
+		BASE_URL + "/connections/" + connectionId + "/keys/list/item/delete",
+		body,
+		{headers: authHeaders()}
+	);
 }
 
 function addSetMember(connectionId: string, body: { key: string; member: string }) {
@@ -167,10 +179,11 @@ function addSetMember(connectionId: string, body: { key: string; member: string 
 }
 
 function deleteSetMember(connectionId: string, body: { key: string; member: string }) {
-	return defaultInstance.del<null>(BASE_URL + "/connections/" + connectionId + "/keys/set/member", {
-		headers: authHeaders(),
-		data: body
-	});
+	return defaultInstance.post<null>(
+		BASE_URL + "/connections/" + connectionId + "/keys/set/member/delete",
+		body,
+		{headers: authHeaders()}
+	);
 }
 
 function upsertZSetMember(connectionId: string, body: { key: string; member: string; score: number }) {
@@ -182,10 +195,11 @@ function upsertZSetMember(connectionId: string, body: { key: string; member: str
 }
 
 function deleteZSetMember(connectionId: string, body: { key: string; member: string }) {
-	return defaultInstance.del<null>(BASE_URL + "/connections/" + connectionId + "/keys/zset/member", {
-		headers: authHeaders(),
-		data: body
-	});
+	return defaultInstance.post<null>(
+		BASE_URL + "/connections/" + connectionId + "/keys/zset/member/delete",
+		body,
+		{headers: authHeaders()}
+	);
 }
 
 export default {
