@@ -69,6 +69,15 @@ body {
   flex-shrink: 0;
 }
 
+.redis-conn-card .ant-list-items .ant-list-item.redis-conn-item {
+  margin-bottom: 8px;
+  border-block-end: none;
+}
+
+.redis-conn-card .ant-list-items .ant-list-item.redis-conn-item:last-child {
+  margin-bottom: 0;
+}
+
 .redis-conn-item {
   display: block !important;
 }

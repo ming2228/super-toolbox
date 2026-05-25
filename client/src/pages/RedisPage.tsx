@@ -712,6 +712,7 @@ export default function RedisPage() {
 					<div className="redis-panel-scroll">
 					<List
 						size="small"
+						split={false}
 						dataSource={connections}
 						renderItem={(item) => (
 							<List.Item
