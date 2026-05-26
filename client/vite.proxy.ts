@@ -1,7 +1,12 @@
 import type {IncomingMessage} from "node:http";
 
-/** 浏览器地址栏打开的前端路由，勿转发到 API */
-const SPA_HTML_ROUTES = new Set(["/iconfont", "/redis"]);
+/** 浏览器地址栏打开的前端路由，勿转发到 API（勿与 /json API 前缀混淆） */
+const SPA_HTML_ROUTES = new Set([
+	"/iconfont",
+	"/redis",
+	"/json-tools",
+	"/json-editor"
+]);
 
 function isBrowserPageNavigation(req: IncomingMessage): boolean {
 	if (req.method !== "GET") return false;

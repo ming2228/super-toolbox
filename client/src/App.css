@@ -339,3 +339,212 @@ body {
   scrollbar-width: thin;
   scrollbar-color: #434343 transparent;
 }
+
+/* JSON 编辑器页 */
+.json-editor-page {
+  padding: 16px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.json-editor-page-body {
+  min-height: 0;
+}
+
+.json-editor-file-panel {
+  width: 280px;
+  border: 1px solid #303030;
+  border-radius: 6px;
+  background: #1f1f1f;
+  padding: 12px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.json-editor-file-panel--drag {
+  border-color: #1677ff;
+  box-shadow: 0 0 0 1px #1677ff;
+}
+
+.json-editor-file-list {
+  margin-top: 12px;
+  overflow: auto;
+}
+
+.json-editor-file-item {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 4px 8px !important;
+}
+
+.json-editor-file-item.active {
+  background: rgba(22, 119, 255, 0.15);
+}
+
+.json-editor-dirty-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #faad14;
+}
+
+.json-editor-panel {
+  min-height: 0;
+  border: 1px solid #303030;
+  border-radius: 6px;
+  background: #1f1f1f;
+  padding: 12px;
+}
+
+.json-editor-container {
+  min-height: 0;
+}
+
+.json-editor-container .jsoneditor {
+  border: 1px solid #303030;
+  background: #141414;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.json-editor-container .jsoneditor-menu {
+  background: #1f1f1f;
+  border-bottom: 1px solid #303030;
+}
+
+.json-editor-container .ace-jsoneditor,
+.json-editor-container textarea.jsoneditor-text {
+  background: #141414 !important;
+  color: rgba(255, 255, 255, 0.85) !important;
+}
+
+/* jsoneditor 树形模式暗色：覆盖 field/value 及类型色（高于库内 #1a1a1a） */
+.json-editor-container {
+  --je-text: rgba(255, 255, 255, 0.85);
+  --je-muted: rgba(255, 255, 255, 0.45);
+  --je-string: #95de64;
+  --je-number: #ff9c6e;
+  --je-boolean: #ffc069;
+  --je-null: #69b1ff;
+  --je-url: #69b1ff;
+  --je-selection: rgba(22, 119, 255, 0.2);
+  --je-highlight: rgba(255, 255, 255, 0.08);
+}
+
+.json-editor-container .jsoneditor-tree,
+.json-editor-container .jsoneditor-navigation-bar {
+  background: #141414;
+  color: var(--je-text);
+}
+
+.json-editor-container div.jsoneditor-field,
+.json-editor-container div.jsoneditor-value,
+.json-editor-container a.jsoneditor-value,
+.json-editor-container div.jsoneditor td,
+.json-editor-container div.jsoneditor th,
+.json-editor-container pre.jsoneditor-preview {
+  color: var(--je-text);
+}
+
+.json-editor-container div.jsoneditor-readonly,
+.json-editor-container div.jsoneditor-default,
+.json-editor-container div.jsoneditor td.jsoneditor-separator,
+.json-editor-container div.jsoneditor-field.jsoneditor-empty::after,
+.json-editor-container div.jsoneditor-value.jsoneditor-empty::after {
+  color: var(--je-muted);
+}
+
+.json-editor-container div.jsoneditor-value.jsoneditor-string,
+.json-editor-container a.jsoneditor-value.jsoneditor-string {
+  color: var(--je-string);
+}
+
+.json-editor-container div.jsoneditor-value.jsoneditor-number {
+  color: var(--je-number);
+}
+
+.json-editor-container div.jsoneditor-value.jsoneditor-boolean {
+  color: var(--je-boolean);
+}
+
+.json-editor-container div.jsoneditor-value.jsoneditor-null {
+  color: var(--je-null);
+}
+
+.json-editor-container div.jsoneditor-value.jsoneditor-url,
+.json-editor-container a.jsoneditor-value.jsoneditor-url {
+  color: var(--je-url);
+}
+
+.json-editor-container div.jsoneditor-value.jsoneditor-invalid,
+.json-editor-container div.jsoneditor-value.jsoneditor-color-value {
+  color: var(--je-text);
+}
+
+.json-editor-container div.jsoneditor-value.jsoneditor-object,
+.json-editor-container div.jsoneditor-value.jsoneditor-array {
+  color: var(--je-muted);
+}
+
+.json-editor-container div.jsoneditor-tree div.jsoneditor-show-more,
+.json-editor-container div.jsoneditor-tree div.jsoneditor-show-more a {
+  color: var(--je-muted);
+  background-color: #303030;
+}
+
+.json-editor-container div.jsoneditor-tree div.jsoneditor-show-more a:hover,
+.json-editor-container div.jsoneditor-tree div.jsoneditor-show-more a:focus {
+  color: #1677ff;
+}
+
+.json-editor-container tr.jsoneditor-selected,
+.json-editor-container tr.jsoneditor-highlight {
+  background-color: var(--je-selection);
+}
+
+.json-editor-container div.jsoneditor-field[contenteditable="true"]:focus,
+.json-editor-container div.jsoneditor-field[contenteditable="true"]:hover,
+.json-editor-container div.jsoneditor-value[contenteditable="true"]:focus,
+.json-editor-container div.jsoneditor-value[contenteditable="true"]:hover,
+.json-editor-container div.jsoneditor-field.jsoneditor-highlight,
+.json-editor-container div.jsoneditor-value.jsoneditor-highlight {
+  background-color: var(--je-highlight);
+  border-color: #434343;
+}
+
+.json-editor-container div.jsoneditor-field.jsoneditor-highlight-active,
+.json-editor-container div.jsoneditor-value.jsoneditor-highlight-active {
+  background-color: var(--je-selection);
+  border-color: #1677ff;
+}
+
+.json-editor-container .jsoneditor-search input {
+  background: #141414;
+  color: var(--je-text);
+  border-color: #434343;
+}
+
+.json-editor-container .jsoneditor-search button {
+  filter: invert(0.85);
+}
+
+.json-editor-container .jsoneditor-treepath {
+  background-color: #1f1f1f;
+  color: var(--je-muted);
+}
+
+.json-editor-container .jsoneditor-treepath .jsoneditor-treepath-element,
+.json-editor-container .jsoneditor-treepath .jsoneditor-treepath-seperator {
+  color: var(--je-muted);
+}
+
+.json-editor-container .jsoneditor-treepath span.jsoneditor-treepath-element:hover,
+.json-editor-container .jsoneditor-treepath span.jsoneditor-treepath-seperator:hover {
+  color: var(--je-text);
+}
+
+.json-editor-container div.jsoneditor-empty {
+  border-color: #434343;
+}

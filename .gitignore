@@ -13,3 +13,4 @@ server/src/assets/fonts/*.woff2
 client/pnpm-lock.yaml
 pnpm-lock.yaml
 server/data/
+temp/

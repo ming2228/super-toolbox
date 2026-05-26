@@ -79,7 +79,14 @@ if (fs.existsSync(clientDist)) {
 	});
 
 	// SPA fallback：区分前端路由与 API 前缀（/redis、/iconfont 等既可能是页面也可能是 API）
-	const SPA_ROUTES = new Set(["/", "/json-tools", "/tencent-cos", "/iconfont", "/redis"]);
+	const SPA_ROUTES = new Set([
+		"/",
+		"/json-tools",
+		"/json-editor",
+		"/tencent-cos",
+		"/iconfont",
+		"/redis"
+	]);
 	const API_PREFIXES = ["/json", "/tencentCos", "/iconfont", "/redis", "/assets"];
 
 	fastify.setNotFoundHandler((request, reply) => {

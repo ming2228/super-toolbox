@@ -1,6 +1,6 @@
 import { Card, Typography, Space, Flex } from 'antd'
 import { Link } from 'react-router-dom'
-import { CodeOutlined, CloudOutlined, FontSizeOutlined, DatabaseOutlined } from '@ant-design/icons'
+import { CodeOutlined, CloudOutlined, FontSizeOutlined, DatabaseOutlined, EditOutlined } from '@ant-design/icons'
 
 const { Title, Text } = Typography
 
@@ -10,6 +10,12 @@ const menuItems = [
     title: '字符串工具',
     description: 'JSON 格式化、Base64 编解码、时间戳转换',
     icon: CodeOutlined,
+  },
+  {
+    path: '/json-editor',
+    title: 'JSON 编辑器',
+    description: '树形/文本双模式编辑，导入导出，IndexedDB 持久化',
+    icon: EditOutlined,
   },
   {
     path: '/tencent-cos',
