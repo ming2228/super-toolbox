@@ -5,7 +5,8 @@ const SPA_HTML_ROUTES = new Set([
 	"/iconfont",
 	"/redis",
 	"/json-tools",
-	"/json-editor"
+	"/json-editor",
+	"/code-convert"
 ]);
 
 function isBrowserPageNavigation(req: IncomingMessage): boolean {

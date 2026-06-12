@@ -11,6 +11,7 @@ import JsonEditorPage from './pages/JsonEditorPage'
 import TencentCosPage from './pages/TencentCosPage'
 import IconfontPage from './pages/IconfontPage'
 import RedisPage from './pages/RedisPage'
+import CodeConvertPage from './pages/CodeConvertPage'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -32,6 +33,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/tencent-cos" element={<TencentCosPage />} />
             <Route path="/iconfont" element={<IconfontPage />} />
             <Route path="/redis" element={<RedisPage />} />
+            <Route path="/code-convert" element={<CodeConvertPage />} />
           </Routes>
         </BrowserRouter>
       </App>

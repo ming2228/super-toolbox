@@ -22,6 +22,7 @@ export default defineConfig({
 			"/iconfont": apiProxy(),
 			"/json": apiProxy(),
 			"/tencentCos": apiProxy(),
+			"/codeConvert": apiProxy(),
 			"/assets/fonts": apiProxy()
 		}
 	}

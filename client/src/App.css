@@ -548,3 +548,41 @@ body {
 .json-editor-container div.jsoneditor-empty {
   border-color: #434343;
 }
+
+/* 代码转换页 */
+.code-convert-page {
+  padding: 16px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.code-convert-page-body {
+  min-height: 0;
+}
+
+.code-convert-menu {
+  width: 200px;
+  border: 1px solid #303030;
+  border-radius: 6px;
+  background: #1f1f1f;
+  padding: 8px 0;
+}
+
+.code-convert-workspace {
+  min-height: 0;
+  min-width: 0;
+}
+
+.code-convert-editor-pane {
+  min-height: 0;
+  flex: 1;
+}
+
+.code-convert-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  resize: none !important;
+  min-height: 180px;
+}

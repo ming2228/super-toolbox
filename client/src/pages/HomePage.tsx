@@ -1,6 +1,6 @@
 import { Card, Typography, Space, Flex } from 'antd'
 import { Link } from 'react-router-dom'
-import { CodeOutlined, CloudOutlined, FontSizeOutlined, DatabaseOutlined, EditOutlined } from '@ant-design/icons'
+import { CodeOutlined, CloudOutlined, FontSizeOutlined, DatabaseOutlined, EditOutlined, SwapOutlined } from '@ant-design/icons'
 
 const { Title, Text } = Typography
 
@@ -34,6 +34,12 @@ const menuItems = [
     title: 'Redis 管理',
     description: 'Redis 连接管理，五种数据类型增删改查',
     icon: DatabaseOutlined,
+  },
+  {
+    path: '/code-convert',
+    title: '代码转换',
+    description: 'Java 源码转换为 TypeScript 声明文件（.d.ts）',
+    icon: SwapOutlined,
   }
 ]
 
