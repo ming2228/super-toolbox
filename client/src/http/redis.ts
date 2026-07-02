@@ -138,6 +138,17 @@ function deleteKey(connectionId: string, key: string) {
 	);
 }
 
+function deleteKeysByFolder(
+	connectionId: string,
+	body: {prefixPath: string[]; filterPattern?: string}
+) {
+	return defaultInstance.post<{deleted: number}>(
+		BASE_URL + "/connections/" + connectionId + "/keys/delete-folder",
+		body,
+		{headers: authHeaders()}
+	);
+}
+
 function upsertHashField(connectionId: string, body: { key: string; field: string; value: string }) {
 	return defaultInstance.post<null>(
 		BASE_URL + "/connections/" + connectionId + "/keys/hash/field",
@@ -223,6 +234,7 @@ export default {
 	updateKey,
 	updateKeyTtl,
 	deleteKey,
+	deleteKeysByFolder,
 	upsertHashField,
 	deleteHashField,
 	pushListItem,

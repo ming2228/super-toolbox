@@ -35,6 +35,7 @@ import redis, {saveUnlockToken} from "../http/redis.ts";
 import {
 	LOAD_MORE_KEY_PREFIX,
 	collectFolderKeysInTree,
+	folderNodeKey,
 	getExpandedDescendantFolderKeys,
 	isDescendantFolderNodeKey,
 	pruneExpandedKeysAfterSubtreeReload,
@@ -55,37 +56,72 @@ const {Title, Text} = Typography;
 
 const KEY_TOOLTIP_HIDE_DELAY_MS = 280;
 
+function buildFolderRawPrefix(prefixPath: string[], delimiter: string): string {
+	if (prefixPath.length === 0) return "";
+	return prefixPath.join(delimiter) + delimiter;
+}
+
+function keyIsUnderFolder(key: string, folderPath: string[], delimiter: string): boolean {
+	const rawPrefix = buildFolderRawPrefix(folderPath, delimiter);
+	return rawPrefix ? key.startsWith(rawPrefix) : false;
+}
+
 type TreeMeta = {cursor: string; hasMore: boolean};
 
 function RedisFolderTitle({
 	name,
 	nodeKey,
 	loading,
-	onRefresh
+	deleting,
+	onRefresh,
+	onDelete
 }: {
 	name: string;
 	nodeKey: string;
 	loading: boolean;
+	deleting: boolean;
 	onRefresh: (nodeKey: string) => void;
+	onDelete: (nodeKey: string) => void;
 }) {
 	return (
 		<Flex align="center" justify="space-between" gap={4} className="redis-folder-title">
 			<Text ellipsis className="redis-folder-title__name">
 				{name}
 			</Text>
-			<Button
-				type="text"
-				size="small"
-				className="redis-folder-title__btn"
-				icon={<ReloadOutlined />}
-				loading={loading}
-				title="刷新文件夹"
-				aria-label={`刷新文件夹 ${name}`}
-				onClick={(e) => {
-					e.stopPropagation();
-					onRefresh(nodeKey);
-				}}
-			/>
+			<Space size={0} onClick={(e) => e.stopPropagation()}>
+				<Button
+					type="text"
+					size="small"
+					className="redis-folder-title__btn"
+					icon={<ReloadOutlined />}
+					loading={loading}
+					title="刷新文件夹"
+					aria-label={`刷新文件夹 ${name}`}
+					onClick={(e) => {
+						e.stopPropagation();
+						onRefresh(nodeKey);
+					}}
+				/>
+				<Popconfirm
+					title={`删除文件夹「${name}」及其下所有 Key？`}
+					description="此操作不可恢复"
+					okText="删除"
+					okButtonProps={{danger: true}}
+					onConfirm={() => onDelete(nodeKey)}
+				>
+					<Button
+						type="text"
+						size="small"
+						danger
+						className="redis-folder-title__btn"
+						icon={<DeleteOutlined />}
+						loading={deleting}
+						title="删除文件夹"
+						aria-label={`删除文件夹 ${name}`}
+						onClick={(e) => e.stopPropagation()}
+					/>
+				</Popconfirm>
+			</Space>
 		</Flex>
 	);
 }
@@ -94,7 +130,9 @@ function decorateTreeTitles(
 	nodes: DataNode[],
 	opts: {
 		refreshingFolderKey: string | null;
+		deletingFolderKey: string | null;
 		onRefreshFolder: (nodeKey: string) => void;
+		onDeleteFolder: (nodeKey: string) => void;
 	}
 ): DataNode[] {
 	return nodes.map((n) => {
@@ -111,7 +149,9 @@ function decorateTreeTitles(
 						name={parsed?.name ?? key}
 						nodeKey={key}
 						loading={opts.refreshingFolderKey === key}
+						deleting={opts.deletingFolderKey === key}
 						onRefresh={opts.onRefreshFolder}
+						onDelete={opts.onDeleteFolder}
 					/>
 				),
 				children: n.children
@@ -253,6 +293,7 @@ export default function RedisPage() {
 	const [rootMeta, setRootMeta] = useState<TreeMeta>({cursor: "0", hasMore: false});
 	const [treeLoading, setTreeLoading] = useState(false);
 	const [refreshingFolderKey, setRefreshingFolderKey] = useState<string | null>(null);
+	const [deletingFolderKey, setDeletingFolderKey] = useState<string | null>(null);
 	const treeMetaRef = useRef<Map<string, TreeMeta>>(new Map());
 	const treeDataRef = useRef<DataNode[]>([]);
 	const [selectedKey, setSelectedKey] = useState("");
@@ -493,13 +534,79 @@ export default function RedisPage() {
 		[loadFolderChildren, expandedKeys]
 	);
 
+	const deleteFolder = useCallback(
+		async (nodeKey: string) => {
+			const parsed = parseFolderNodeKey(nodeKey);
+			if (!parsed || !activeId) return;
+			const folderPath = [...parsed.prefixPath, parsed.name];
+			const delimiter = connections.find((c) => c.id === activeId)?.keyDelimiter ?? ":";
+
+			setDeletingFolderKey(nodeKey);
+			try {
+				const res = await redis.deleteKeysByFolder(activeId, {
+					prefixPath: folderPath,
+					filterPattern: filterInput
+				});
+				if (res.code !== 200) {
+					message.error(res.message);
+					return;
+				}
+
+				const deleted = res.result?.deleted ?? 0;
+				message.success(deleted > 0 ? `已删除 ${deleted} 个 Key` : "文件夹下无匹配 Key");
+
+				if (selectedKey && keyIsUnderFolder(selectedKey, folderPath, delimiter)) {
+					setSelectedKey("");
+					setKeyDetail(null);
+					setKeyExpired(false);
+				}
+
+				setExpandedKeys((prev) =>
+					prev.filter((k) => {
+						const s = String(k);
+						return s !== nodeKey && !isDescendantFolderNodeKey(nodeKey, s);
+					})
+				);
+
+				for (const k of [...treeMetaRef.current.keys()]) {
+					if (k === nodeKey || isDescendantFolderNodeKey(nodeKey, k)) {
+						treeMetaRef.current.delete(k);
+					}
+				}
+
+				if (parsed.prefixPath.length === 0) {
+					reloadRootTree();
+				} else {
+					const parentName = parsed.prefixPath[parsed.prefixPath.length - 1];
+					const parentKey = folderNodeKey(
+						parsed.prefixPath.slice(0, -1),
+						parentName
+					);
+					await reloadFolderChildren(parentKey);
+				}
+			} finally {
+				setDeletingFolderKey(null);
+			}
+		},
+		[
+			activeId,
+			connections,
+			filterInput,
+			selectedKey,
+			reloadRootTree,
+			reloadFolderChildren
+		]
+	);
+
 	const displayTreeData = useMemo(
 		() =>
 			decorateTreeTitles(treeData, {
 				refreshingFolderKey,
-				onRefreshFolder: (nodeKey) => void reloadFolderChildren(nodeKey)
+				deletingFolderKey,
+				onRefreshFolder: (nodeKey) => void reloadFolderChildren(nodeKey),
+				onDeleteFolder: (nodeKey) => void deleteFolder(nodeKey)
 			}),
-		[treeData, refreshingFolderKey, reloadFolderChildren]
+		[treeData, refreshingFolderKey, deletingFolderKey, reloadFolderChildren, deleteFolder]
 	);
 
 	useEffect(() => {

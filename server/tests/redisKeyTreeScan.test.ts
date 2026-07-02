@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
 	aggregateKeysToTreePage,
 	buildLayerPrefix,
+	filterKeysForFolderDelete,
 	matchRedisGlob,
 	resolveScanMatchPattern,
 	TreePageBuilder
@@ -14,6 +15,24 @@ describe("buildLayerPrefix", () => {
 	});
 	it("nested path", () => {
 		assert.equal(buildLayerPrefix(["user", "1001"], ":"), "user:1001:");
+	});
+});
+
+describe("filterKeysForFolderDelete", () => {
+	it("keeps keys under folder prefix and matching filter", () => {
+		const keys = ["user:profile:name", "user:profile", "user:other:name", "other:key"];
+		assert.deepEqual(
+			filterKeysForFolderDelete(keys, "user:profile:", "*"),
+			["user:profile:name"]
+		);
+	});
+
+	it("respects active filter pattern", () => {
+		const keys = ["user:session:1", "user:session:history", "user:cache:1"];
+		assert.deepEqual(
+			filterKeysForFolderDelete(keys, "user:session:", "*session*"),
+			["user:session:1", "user:session:history"]
+		);
 	});
 });
 

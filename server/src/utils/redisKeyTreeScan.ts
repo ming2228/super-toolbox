@@ -108,6 +108,15 @@ function keyPassesFilter(key: string, rawPrefix: string, filterPattern: string):
 	return matchRedisGlob(key, filterPattern);
 }
 
+/** 文件夹删除：仅保留位于该文件夹前缀下且符合过滤条件的 key */
+export function filterKeysForFolderDelete(
+	keys: string[],
+	rawPrefix: string,
+	filterPattern: string
+): string[] {
+	return keys.filter((key) => keyPassesFilter(key, rawPrefix, filterPattern));
+}
+
 function sortTreeNodes(nodes: ScanTreeNode[]): ScanTreeNode[] {
 	const leaves = nodes.filter((n): n is Extract<ScanTreeNode, {type: "leaf"}> => n.type === "leaf");
 	const folders = nodes.filter((n): n is Extract<ScanTreeNode, {type: "folder"}> => n.type === "folder");

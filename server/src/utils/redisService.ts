@@ -317,6 +317,52 @@ export async function deleteKey(connectionId: string, key: string) {
 	if (!n) throw Object.assign(new Error("Key 不存在"), {statusCode: 404});
 }
 
+export interface DeleteFolderKeysRequest {
+	prefixPath: string[];
+	filterPattern?: string;
+}
+
+export interface DeleteFolderKeysResult {
+	deleted: number;
+}
+
+export async function deleteKeysByFolderPrefix(
+	connectionId: string,
+	body: DeleteFolderKeysRequest
+): Promise<DeleteFolderKeysResult> {
+	const cfg = getRedisConnectionConfig(connectionId);
+	const delimiter = resolveDelimiter(cfg.keyDelimiter);
+	const prefixPath = body.prefixPath ?? [];
+	if (prefixPath.length === 0) {
+		throw Object.assign(new Error("无效的文件夹路径"), {statusCode: 400});
+	}
+	const rawPrefix = buildRawPrefix(prefixPath, delimiter);
+	const filterInput = body.filterPattern ?? "";
+	const matchPattern = buildScanMatchForLayer(filterInput, prefixPath, delimiter);
+	const filterPattern = normalizeScanPattern(filterInput.trim() || "*");
+
+	const client = await getClient(connectionId);
+	let cursor = "0";
+	let deleted = 0;
+	const maxLoops = 10000;
+	const delBatch = 500;
+
+	for (let loop = 0; loop < maxLoops; loop++) {
+		const [nextCursor, batch] = await client.scan(cursor, "MATCH", matchPattern, "COUNT", 500);
+		cursor = String(nextCursor);
+
+		const toDelete = filterKeysForFolderDelete(batch, rawPrefix, filterPattern);
+		for (let i = 0; i < toDelete.length; i += delBatch) {
+			const chunk = toDelete.slice(i, i + delBatch);
+			if (chunk.length) deleted += await client.del(...chunk);
+		}
+
+		if (cursor === "0") break;
+	}
+
+	return {deleted};
+}
+
 async function assertKeyType(client: Redis, key: string, expected: RedisKeyType) {
 	const type = await client.type(key);
 	if (type === "none") throw Object.assign(new Error("Key 不存在"), {statusCode: 404});
@@ -378,7 +424,15 @@ export async function deleteZSetMember(connectionId: string, key: string, member
 }
 
 export type {ScanTreeRequest, ScanTreeResponse} from "./redisKeyTreeScan.js";
-import {scanKeyTree as scanKeyTreeImpl, type ScanTreeRequest, type ScanTreeResponse} from "./redisKeyTreeScan.js";
+import {
+	scanKeyTree as scanKeyTreeImpl,
+	buildRawPrefix,
+	buildScanMatchForLayer,
+	filterKeysForFolderDelete,
+	resolveDelimiter,
+	type ScanTreeRequest,
+	type ScanTreeResponse
+} from "./redisKeyTreeScan.js";
 
 export function scanKeyTree(connectionId: string, body: ScanTreeRequest): Promise<ScanTreeResponse> {
 	return scanKeyTreeImpl(getClient, connectionId, body);

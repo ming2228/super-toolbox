@@ -13,6 +13,7 @@ function handleError(err: unknown) {
 	const e = err as Error & {statusCode?: number};
 	if (e.statusCode === 403) return Result.error(403, e.message);
 	if (e.statusCode === 404) return Result.error(404, e.message);
+	if (e.statusCode === 400) return Result.error(400, e.message);
 	if (e.statusCode === 429) return Result.error(429, e.message);
 	return Result.errorMsg(e.message || "操作失败");
 }
@@ -199,6 +200,17 @@ export async function redisRoutes(fastify: FastifyInstance) {
 			const {key} = request.body as {key: string};
 			await redisService.deleteKey(id, key);
 			return Result.ok(null);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/connections/:id/keys/delete-folder", async (request) => {
+		try {
+			configStore.ensureAccess(getUnlockToken(request));
+			const {id} = request.params as {id: string};
+			const body = request.body as redisService.DeleteFolderKeysRequest;
+			return Result.ok(await redisService.deleteKeysByFolderPrefix(id, body));
 		} catch (e) {
 			return handleError(e);
 		}
