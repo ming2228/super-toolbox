@@ -1,6 +1,6 @@
 import { Card, Typography, Space, Flex } from 'antd'
 import { Link } from 'react-router-dom'
-import { CodeOutlined, CloudOutlined, FontSizeOutlined, DatabaseOutlined, EditOutlined, SwapOutlined } from '@ant-design/icons'
+import { CodeOutlined, CloudOutlined, CloudSyncOutlined, FontSizeOutlined, DatabaseOutlined, EditOutlined, SwapOutlined } from '@ant-design/icons'
 
 const { Title, Text } = Typography
 
@@ -40,7 +40,13 @@ const menuItems = [
     title: '代码转换',
     description: 'Java 源码转换为 TypeScript 声明文件（.d.ts）',
     icon: SwapOutlined,
-  }
+  },
+  {
+    path: '/db-migrate',
+    title: '数据库迁移',
+    description: 'MySQL 架构与表数据迁移，支持按表筛选与后台进度',
+    icon: CloudSyncOutlined,
+  },
 ]
 
 export default function HomePage() {
