@@ -53,9 +53,12 @@ describe("isDuplicateObjectError", () => {
 		assert.equal(isDuplicateObjectError({errno: 9999}), false);
 	});
 
-	it("matches already exists / duplicate message patterns", () => {
+	it("matches already exists messages; rejects bare Duplicate column", () => {
+		assert.equal(isDuplicateObjectError({message: "Table 't' already exists"}), true);
 		assert.equal(isDuplicateObjectError({message: "Table 'x' already exists"}), true);
-		assert.equal(isDuplicateObjectError({message: "Duplicate key name"}), true);
+		assert.equal(isDuplicateObjectError({errno: 1050}), true);
+		assert.equal(isDuplicateObjectError({message: "Duplicate column name 'x'"}), false);
+		assert.equal(isDuplicateObjectError({message: "Duplicate key name"}), false);
 		assert.equal(isDuplicateObjectError({message: "syntax error"}), false);
 	});
 });

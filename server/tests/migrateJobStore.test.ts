@@ -28,10 +28,23 @@ describe("migrateJobStore", () => {
 
 	it("hasRunningJob tracks single runner", () => {
 		const a = store.createJob();
+		assert.equal(store.hasRunningJob(), true); // pending blocks
 		store.markRunning(a.id);
 		assert.equal(store.hasRunningJob(), true);
 		store.markCompleted(a.id);
 		assert.equal(store.hasRunningJob(), false);
+	});
+
+	it("tryBeginJob enforces single runner (TOCTOU-safe)", () => {
+		const first = store.tryBeginJob();
+		assert.ok(first);
+		assert.equal(first.status, "running");
+		assert.equal(store.tryBeginJob(), null);
+		store.markCompleted(first.id);
+		const second = store.tryBeginJob();
+		assert.ok(second);
+		assert.equal(second.status, "running");
+		assert.notEqual(second.id, first.id);
 	});
 
 	it("requestCancel sets flag", () => {

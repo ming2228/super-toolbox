@@ -33,20 +33,21 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 	});
 
 	fastify.post("/jobs", async (request) => {
+		const job = jobStore.tryBeginJob();
+		if (!job) {
+			return Result.error(429, "已有迁移任务正在运行");
+		}
 		try {
-			if (jobStore.hasRunningJob()) {
-				return Result.error(429, "已有迁移任务正在运行");
-			}
 			const body = request.body as {
 				source?: MysqlConnectionConfig;
 				target?: MysqlConnectionConfig;
 				selection?: MigrationSelection;
 			};
 			if (!isConn(body.source) || !isConn(body.target) || !body.selection) {
+				jobStore.markFailed(job.id, "参数不完整");
 				return Result.error(400, "参数不完整");
 			}
 			const {selection, autoSchemaTables} = await migrate.normalizeSelection(body.selection, body.target);
-			const job = jobStore.createJob();
 			if (autoSchemaTables.length) {
 				jobStore.appendLog(
 					job.id,
@@ -57,7 +58,9 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 			migrate.startMigrationJob(job.id, body.source, body.target, selection);
 			return Result.ok({jobId: job.id, autoSchemaTables});
 		} catch (e) {
-			return Result.errorMsg(e instanceof Error ? e.message : "创建任务失败");
+			const msg = e instanceof Error ? e.message : "创建任务失败";
+			jobStore.markFailed(job.id, msg);
+			return Result.errorMsg(msg);
 		}
 	});
 

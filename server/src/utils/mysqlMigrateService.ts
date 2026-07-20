@@ -181,11 +181,12 @@ export function isDuplicateObjectError(e: unknown): boolean {
 	if (!e || typeof e !== "object") return false;
 	const err = e as {errno?: number; code?: string; message?: string};
 	const errno = err.errno ?? 0;
-	// 1050 table exists, 1304 routine exists, 1359 trigger exists, 1539 event exists,
-	// 1053/1826 FK name conflicts vary by version — also match message.
+	// 1050 table/view exists, 1304 routine exists, 1359 trigger exists, 1539 event exists,
+	// 1826 FK name conflict, 1061 duplicate key name, 121 duplicate key (legacy).
 	if ([1050, 1304, 1359, 1539, 1826, 121, 1061].includes(errno)) return true;
 	const msg = (err.message ?? "").toLowerCase();
-	return /already exists|duplicate/.test(msg);
+	// Object-exists phrasing only — do not match bare "duplicate" (e.g. Duplicate column name).
+	return msg.includes("already exists");
 }
 
 async function objectExists(

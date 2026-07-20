@@ -39,6 +39,14 @@ export function createJob(): MigrateJob {
 	return job;
 }
 
+/** Sync single-runner acquire: creates job already `running`, or null if slot taken. */
+export function tryBeginJob(): MigrateJob | null {
+	if (hasRunningJob()) return null;
+	const job = createJob();
+	job.status = "running";
+	return job;
+}
+
 export function getJob(id: string): MigrateJob | undefined {
 	return jobs.get(id);
 }
@@ -52,7 +60,7 @@ export function getPublicJob(id: string, after = -1): MigrateJobPublic | undefin
 }
 
 export function hasRunningJob(): boolean {
-	return [...jobs.values()].some((j) => j.status === "running");
+	return [...jobs.values()].some((j) => j.status === "pending" || j.status === "running");
 }
 
 export function appendLog(id: string, level: MigrateLogLevel, message: string) {
@@ -93,6 +101,7 @@ export function isCancelRequested(id: string): boolean {
 	return jobs.get(id)?.cancelRequested === true;
 }
 
+/** Idempotent: safe if job is already running. */
 export function markRunning(id: string) {
 	const job = requireJob(id);
 	job.status = "running";
