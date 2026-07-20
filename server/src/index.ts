@@ -22,6 +22,7 @@ import {tencentCosRoutes} from "./routes/tencentCos.js";
 import {iconfontRoutes} from "./routes/iconfont.js";
 import {redisRoutes} from "./routes/redis.js";
 import {codeConvertRoutes} from "./routes/codeConvert.js";
+import {dbMigrateRoutes} from "./routes/dbMigrate.js";
 
 const fastify = Fastify({
 	logger: {
@@ -54,6 +55,7 @@ await fastify.register(tencentCosRoutes, {prefix: "/tencentCos"});
 await fastify.register(iconfontRoutes, {prefix: "/iconfont"});
 await fastify.register(redisRoutes, {prefix: "/redis"});
 await fastify.register(codeConvertRoutes, {prefix: "/codeConvert"});
+await fastify.register(dbMigrateRoutes, {prefix: "/dbMigrate"});
 
 // 服务端公共资源目录：挂载为 /static/（先于 client SPA 静态目录注册）
 const serverAssetsDir = path.join(__dirname, "assets");
@@ -88,9 +90,10 @@ if (fs.existsSync(clientDist)) {
 		"/tencent-cos",
 		"/iconfont",
 		"/redis",
-		"/code-convert"
+		"/code-convert",
+		"/db-migrate"
 	]);
-	const API_PREFIXES = ["/json", "/tencentCos", "/iconfont", "/redis", "/codeConvert", "/assets"];
+	const API_PREFIXES = ["/json", "/tencentCos", "/iconfont", "/redis", "/codeConvert", "/dbMigrate", "/assets"];
 
 	fastify.setNotFoundHandler((request, reply) => {
 		const url = request.url.split("?")[0];
