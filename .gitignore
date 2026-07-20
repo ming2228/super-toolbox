@@ -15,3 +15,5 @@ pnpm-lock.yaml
 server/data/
 temp/
 dump.rdb
+
+.worktrees/
