@@ -36,4 +36,19 @@ describe("splitCreateTableAndForeignKeys", () => {
 		assert.match(createTable, /PRIMARY KEY/);
 		assert.match(createTable, /KEY `fk_parent`/);
 	});
+
+	it("captures ON DELETE SET NULL fully in ALTER statement", () => {
+		const ddl = `CREATE TABLE \`child\` (
+  \`id\` int NOT NULL,
+  \`parent_id\` int DEFAULT NULL,
+  PRIMARY KEY (\`id\`),
+  CONSTRAINT \`fk_parent\` FOREIGN KEY (\`parent_id\`) REFERENCES \`parent\` (\`id\`) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB`;
+		const {createTable, foreignKeys} = splitCreateTableAndForeignKeys(ddl);
+		assert.doesNotMatch(createTable, /FOREIGN KEY/);
+		assert.doesNotMatch(createTable, /ON DELETE/);
+		assert.equal(foreignKeys.length, 1);
+		assert.match(foreignKeys[0], /ON DELETE SET NULL/);
+		assert.match(foreignKeys[0], /ON UPDATE CASCADE/);
+	});
 });

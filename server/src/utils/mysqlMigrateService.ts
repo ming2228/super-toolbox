@@ -145,6 +145,14 @@ export function computeWorkTotal(selection: MigrationSelection): number {
 	);
 }
 
+/** Serialize plain objects/arrays for INSERT binding; leave Date/Buffer/null/primitives alone. */
+export function serializeCellValue(v: unknown): unknown {
+	if (v === null || v === undefined) return v;
+	if (v instanceof Date || Buffer.isBuffer(v)) return v;
+	if (typeof v === "object") return JSON.stringify(v);
+	return v;
+}
+
 function quoteIdent(name: string): string {
 	return `\`${name.replace(/`/g, "``")}\``;
 }
@@ -153,7 +161,7 @@ function errMessage(e: unknown): string {
 	return e instanceof Error ? e.message : String(e);
 }
 
-function isFatalConnectionError(e: unknown): boolean {
+export function isFatalConnectionError(e: unknown): boolean {
 	if (!e || typeof e !== "object") return false;
 	const err = e as {fatal?: boolean; code?: string};
 	if (err.fatal === true) return true;
@@ -169,7 +177,7 @@ function isFatalConnectionError(e: unknown): boolean {
 	);
 }
 
-function isDuplicateObjectError(e: unknown): boolean {
+export function isDuplicateObjectError(e: unknown): boolean {
 	if (!e || typeof e !== "object") return false;
 	const err = e as {errno?: number; code?: string; message?: string};
 	const errno = err.errno ?? 0;
@@ -521,7 +529,7 @@ async function insertIgnoreBatch(
 	const placeholders = rows.map(() => `(${cols.map(() => "?").join(",")})`).join(",");
 	const values: unknown[] = [];
 	for (const row of rows) {
-		for (const col of cols) values.push(row[col]);
+		for (const col of cols) values.push(serializeCellValue(row[col]));
 	}
 	const [result] = await targetConn.query<ResultSetHeader>(
 		`INSERT IGNORE INTO ${quoteIdent(table)} (${colList}) VALUES ${placeholders}`,

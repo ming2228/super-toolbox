@@ -21,8 +21,13 @@ export function splitCreateTableAndForeignKeys(createTableSql: string): {
 
 	const foreignKeys: string[] = [];
 	// Match optional leading comma + CONSTRAINT ... FOREIGN KEY ... REFERENCES ...
-	const fkRe =
-		/,?\s*(CONSTRAINT\s+`[^`]+`\s+)?FOREIGN\s+KEY\s*\([^)]+\)\s*REFERENCES\s+`[^`]+`\s*\([^)]+\)(?:\s+ON\s+DELETE\s+\w+)?(?:\s+ON\s+UPDATE\s+\w+)?/gi;
+	// ON DELETE/UPDATE may be multi-word: SET NULL, SET DEFAULT, NO ACTION
+	const onAction = String.raw`(?:\s+ON\s+(?:DELETE|UPDATE)\s+(?:CASCADE|RESTRICT|SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION))*`;
+	const fkRe = new RegExp(
+		String.raw`,?\s*(CONSTRAINT\s+\`[^\`]+\`\s+)?FOREIGN\s+KEY\s*\([^)]+\)\s*REFERENCES\s+\`[^\`]+\`\s*\([^)]+\)` +
+			onAction,
+		"gi"
+	);
 
 	const createTable = createTableSql.replace(fkRe, (full, _constraintPrefix: string | undefined) => {
 		const clause = full.replace(/^,\s*/, "").trim();
