@@ -169,6 +169,7 @@ export default function DbMigratePage() {
 	const [cancelling, setCancelling] = useState(false);
 	const lastLogIndexRef = useRef(-1);
 	const logBoxRef = useRef<HTMLDivElement>(null);
+	const loadObjectsGenRef = useRef(0);
 
 	const updateSource = (next: MysqlConnectionConfig) => {
 		setSource(next);
@@ -203,9 +204,11 @@ export default function DbMigratePage() {
 	};
 
 	const loadObjects = async () => {
+		const gen = ++loadObjectsGenRef.current;
 		setObjectsLoading(true);
 		try {
 			const res = await dbMigrate.listObjects(normalizeConn(source));
+			if (gen !== loadObjectsGenRef.current) return;
 			if (res.code === 200 && res.result) {
 				setObjects(res.result);
 				setTableSel((prev) => {
@@ -221,19 +224,23 @@ export default function DbMigratePage() {
 				});
 			} else {
 				message.error(res.message || "获取对象列表失败");
-				setCurrent(0);
 			}
 		} catch {
+			if (gen !== loadObjectsGenRef.current) return;
 			message.error("请求失败");
-			setCurrent(0);
 		} finally {
-			setObjectsLoading(false);
+			if (gen === loadObjectsGenRef.current) {
+				setObjectsLoading(false);
+			}
 		}
 	};
 
 	useEffect(() => {
 		if (current !== 1) return;
 		void loadObjects();
+		return () => {
+			loadObjectsGenRef.current++;
+		};
 		// Reload objects whenever the user enters step 1
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [current]);
@@ -727,7 +734,7 @@ export default function DbMigratePage() {
 							<Button onClick={() => setCurrent(0)}>上一步</Button>
 							<Button
 								type="primary"
-								disabled={!hasAnySelection}
+								disabled={objectsLoading || !objects || !hasAnySelection}
 								onClick={() => setCurrent(2)}
 							>
 								下一步
