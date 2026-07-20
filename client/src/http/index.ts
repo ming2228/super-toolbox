@@ -5,6 +5,7 @@ import json from "./json.ts";
 import iconfont from "./iconfont.ts";
 import redis from "./redis.ts";
 import codeConvert from "./codeConvert.ts";
+import dbMigrate from "./dbMigrate.ts";
 
 export {
 	http,
@@ -12,5 +13,6 @@ export {
 	json,
 	iconfont,
 	redis,
-	codeConvert
+	codeConvert,
+	dbMigrate
 };
