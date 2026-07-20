@@ -1,0 +1,780 @@
+import mysql, {type Connection, type ResultSetHeader, type RowDataPacket} from "mysql2/promise";
+import type {
+	MigrationSelection,
+	MysqlConnectionConfig,
+	SourceObjects,
+	TableInfo
+} from "../types/dbMigrate.js";
+import * as jobStore from "./migrateJobStore.js";
+import {splitCreateTableAndForeignKeys, stripDefiner} from "./mysqlDdlNormalize.js";
+
+const DATA_BATCH_SIZE = 1000;
+const VIEW_MAX_ROUNDS = 3;
+
+type SchemaObjectType = "table" | "view" | "function" | "procedure" | "trigger" | "event";
+
+export function toPoolOptions(cfg: MysqlConnectionConfig) {
+	return {
+		host: cfg.host,
+		port: cfg.port ?? 3306,
+		user: cfg.user,
+		password: cfg.password,
+		database: cfg.database,
+		multipleStatements: false
+	};
+}
+
+async function createConnection(cfg: MysqlConnectionConfig): Promise<Connection> {
+	return mysql.createConnection(toPoolOptions(cfg));
+}
+
+export async function testConnection(cfg: MysqlConnectionConfig): Promise<{version: string}> {
+	const conn = await createConnection(cfg);
+	try {
+		const [rows] = await conn.query<RowDataPacket[]>("SELECT VERSION() AS version");
+		return {version: String(rows[0]?.version ?? "")};
+	} finally {
+		await conn.end();
+	}
+}
+
+export async function listObjects(cfg: MysqlConnectionConfig): Promise<SourceObjects> {
+	const conn = await createConnection(cfg);
+	try {
+		const db = cfg.database;
+		const [tables] = await conn.query<RowDataPacket[]>(
+			`SELECT TABLE_NAME AS name, ENGINE AS engine, TABLE_ROWS AS tableRows,
+			        DATA_LENGTH AS dataLength, INDEX_LENGTH AS indexLength, TABLE_COMMENT AS comment
+			 FROM INFORMATION_SCHEMA.TABLES
+			 WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
+			 ORDER BY TABLE_NAME`,
+			[db]
+		);
+		const [views] = await conn.query<RowDataPacket[]>(
+			`SELECT TABLE_NAME AS name FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME`,
+			[db]
+		);
+		const [procedures] = await conn.query<RowDataPacket[]>(
+			`SELECT ROUTINE_NAME AS name FROM INFORMATION_SCHEMA.ROUTINES
+			 WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'PROCEDURE' ORDER BY ROUTINE_NAME`,
+			[db]
+		);
+		const [functions] = await conn.query<RowDataPacket[]>(
+			`SELECT ROUTINE_NAME AS name FROM INFORMATION_SCHEMA.ROUTINES
+			 WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION' ORDER BY ROUTINE_NAME`,
+			[db]
+		);
+		const [triggers] = await conn.query<RowDataPacket[]>(
+			`SELECT TRIGGER_NAME AS name, EVENT_OBJECT_TABLE AS tableName
+			 FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = ? ORDER BY TRIGGER_NAME`,
+			[db]
+		);
+		const [events] = await conn.query<RowDataPacket[]>(
+			`SELECT EVENT_NAME AS name FROM INFORMATION_SCHEMA.EVENTS WHERE EVENT_SCHEMA = ? ORDER BY EVENT_NAME`,
+			[db]
+		);
+
+		return {
+			tables: tables.map((t) => ({
+				name: String(t.name),
+				engine: t.engine == null ? null : String(t.engine),
+				tableRows: Number(t.tableRows ?? 0),
+				dataLength: Number(t.dataLength ?? 0),
+				indexLength: Number(t.indexLength ?? 0),
+				comment: String(t.comment ?? "")
+			})) satisfies TableInfo[],
+			views: views.map((v) => ({name: String(v.name)})),
+			procedures: procedures.map((p) => ({name: String(p.name)})),
+			functions: functions.map((f) => ({name: String(f.name)})),
+			triggers: triggers.map((t) => ({name: String(t.name), tableName: String(t.tableName)})),
+			events: events.map((e) => ({name: String(e.name)}))
+		};
+	} finally {
+		await conn.end();
+	}
+}
+
+export async function targetHasTable(conn: Connection, database: string, table: string): Promise<boolean> {
+	const [rows] = await conn.query<RowDataPacket[]>(
+		`SELECT 1 AS ok FROM INFORMATION_SCHEMA.TABLES
+		 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND TABLE_TYPE = 'BASE TABLE' LIMIT 1`,
+		[database, table]
+	);
+	return rows.length > 0;
+}
+
+/** Auto-enable migrateSchema when migrateData and target missing table. Returns selection + notes. */
+export async function normalizeSelection(
+	sel: MigrationSelection,
+	targetCfg: MysqlConnectionConfig
+): Promise<{selection: MigrationSelection; autoSchemaTables: string[]}> {
+	const conn = await createConnection(targetCfg);
+	const autoSchemaTables: string[] = [];
+	try {
+		const tables = [];
+		for (const t of sel.tables) {
+			let migrateSchema = t.migrateSchema;
+			if (t.migrateData && !migrateSchema) {
+				const exists = await targetHasTable(conn, targetCfg.database, t.name);
+				if (!exists) {
+					migrateSchema = true;
+					autoSchemaTables.push(t.name);
+				}
+			}
+			if (migrateSchema || t.migrateData) {
+				tables.push({...t, migrateSchema});
+			}
+		}
+		return {selection: {...sel, tables}, autoSchemaTables};
+	} finally {
+		await conn.end();
+	}
+}
+
+export function computeWorkTotal(selection: MigrationSelection): number {
+	const schemaTables = selection.tables.filter((t) => t.migrateSchema).length;
+	const dataTables = selection.tables.filter((t) => t.migrateData).length;
+	return (
+		schemaTables +
+		selection.views.length +
+		selection.functions.length +
+		selection.procedures.length +
+		selection.triggers.length +
+		selection.events.length +
+		dataTables
+	);
+}
+
+/** Serialize plain objects/arrays for INSERT binding; leave Date/Buffer/null/primitives alone. */
+export function serializeCellValue(v: unknown): unknown {
+	if (v === null || v === undefined) return v;
+	if (v instanceof Date || Buffer.isBuffer(v)) return v;
+	if (typeof v === "object") return JSON.stringify(v);
+	return v;
+}
+
+function quoteIdent(name: string): string {
+	return `\`${name.replace(/`/g, "``")}\``;
+}
+
+function errMessage(e: unknown): string {
+	return e instanceof Error ? e.message : String(e);
+}
+
+export function isFatalConnectionError(e: unknown): boolean {
+	if (!e || typeof e !== "object") return false;
+	const err = e as {fatal?: boolean; code?: string};
+	if (err.fatal === true) return true;
+	const code = err.code ?? "";
+	return (
+		code === "PROTOCOL_CONNECTION_LOST" ||
+		code === "PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR" ||
+		code === "ECONNRESET" ||
+		code === "ECONNREFUSED" ||
+		code === "ETIMEDOUT" ||
+		code === "ENOTFOUND" ||
+		code === "ER_SERVER_SHUTDOWN"
+	);
+}
+
+export function isDuplicateObjectError(e: unknown): boolean {
+	if (!e || typeof e !== "object") return false;
+	const err = e as {errno?: number; code?: string; message?: string};
+	const errno = err.errno ?? 0;
+	// 1050 table/view exists, 1304 routine exists, 1359 trigger exists, 1539 event exists,
+	// 1826 FK name conflict, 1061 duplicate key name, 121 duplicate key (legacy).
+	if ([1050, 1304, 1359, 1539, 1826, 121, 1061].includes(errno)) return true;
+	const msg = (err.message ?? "").toLowerCase();
+	// Object-exists phrasing only — do not match bare "duplicate" (e.g. Duplicate column name).
+	return msg.includes("already exists");
+}
+
+async function objectExists(
+	conn: Connection,
+	database: string,
+	type: SchemaObjectType,
+	name: string
+): Promise<boolean> {
+	let sql: string;
+	let params: string[];
+	switch (type) {
+		case "table":
+			sql = `SELECT 1 AS ok FROM INFORMATION_SCHEMA.TABLES
+			       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND TABLE_TYPE = 'BASE TABLE' LIMIT 1`;
+			params = [database, name];
+			break;
+		case "view":
+			sql = `SELECT 1 AS ok FROM INFORMATION_SCHEMA.VIEWS
+			       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? LIMIT 1`;
+			params = [database, name];
+			break;
+		case "function":
+			sql = `SELECT 1 AS ok FROM INFORMATION_SCHEMA.ROUTINES
+			       WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = ? AND ROUTINE_TYPE = 'FUNCTION' LIMIT 1`;
+			params = [database, name];
+			break;
+		case "procedure":
+			sql = `SELECT 1 AS ok FROM INFORMATION_SCHEMA.ROUTINES
+			       WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = ? AND ROUTINE_TYPE = 'PROCEDURE' LIMIT 1`;
+			params = [database, name];
+			break;
+		case "trigger":
+			sql = `SELECT 1 AS ok FROM INFORMATION_SCHEMA.TRIGGERS
+			       WHERE TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ? LIMIT 1`;
+			params = [database, name];
+			break;
+		case "event":
+			sql = `SELECT 1 AS ok FROM INFORMATION_SCHEMA.EVENTS
+			       WHERE EVENT_SCHEMA = ? AND EVENT_NAME = ? LIMIT 1`;
+			params = [database, name];
+			break;
+	}
+	const [rows] = await conn.query<RowDataPacket[]>(sql, params);
+	return rows.length > 0;
+}
+
+async function fetchCreateSql(conn: Connection, type: SchemaObjectType, name: string): Promise<string> {
+	const q = quoteIdent(name);
+	let showSql: string;
+	let preferredKey: string;
+	switch (type) {
+		case "table":
+			showSql = `SHOW CREATE TABLE ${q}`;
+			preferredKey = "Create Table";
+			break;
+		case "view":
+			showSql = `SHOW CREATE VIEW ${q}`;
+			preferredKey = "Create View";
+			break;
+		case "function":
+			showSql = `SHOW CREATE FUNCTION ${q}`;
+			preferredKey = "Create Function";
+			break;
+		case "procedure":
+			showSql = `SHOW CREATE PROCEDURE ${q}`;
+			preferredKey = "Create Procedure";
+			break;
+		case "trigger":
+			showSql = `SHOW CREATE TRIGGER ${q}`;
+			preferredKey = "SQL Original Statement";
+			break;
+		case "event":
+			showSql = `SHOW CREATE EVENT ${q}`;
+			preferredKey = "Create Event";
+			break;
+	}
+	const [rows] = await conn.query<RowDataPacket[]>(showSql);
+	const row = rows[0];
+	if (!row) throw new Error(`SHOW CREATE returned no row for ${type} ${name}`);
+	if (preferredKey in row && row[preferredKey] != null) return String(row[preferredKey]);
+	const fallbackKey = Object.keys(row).find(
+		(k) => /create|statement/i.test(k) && k.toLowerCase() !== "table" && !/name/i.test(k)
+	);
+	if (fallbackKey && row[fallbackKey] != null) return String(row[fallbackKey]);
+	throw new Error(`Could not parse CREATE SQL for ${type} ${name}`);
+}
+
+function bumpDone(jobId: string, doneRef: {done: number; total: number}) {
+	doneRef.done += 1;
+	jobStore.setProgress(jobId, doneRef.done, doneRef.total);
+}
+
+function finishSkip(jobId: string, type: string, name: string, doneRef: {done: number; total: number}) {
+	jobStore.appendLog(jobId, "skip", `SKIP existing ${type} ${name}`);
+	jobStore.bumpCount(jobId, "skip");
+	bumpDone(jobId, doneRef);
+}
+
+function finishSuccess(jobId: string, message: string, doneRef: {done: number; total: number}) {
+	jobStore.appendLog(jobId, "success", message);
+	jobStore.bumpCount(jobId, "success");
+	bumpDone(jobId, doneRef);
+}
+
+function finishFail(jobId: string, message: string, doneRef: {done: number; total: number}) {
+	jobStore.appendLog(jobId, "error", message);
+	jobStore.bumpCount(jobId, "fail");
+	bumpDone(jobId, doneRef);
+}
+
+function cancelled(jobId: string): boolean {
+	if (!jobStore.isCancelRequested(jobId)) return false;
+	jobStore.markCancelled(jobId);
+	jobStore.appendLog(jobId, "warn", "任务已取消");
+	return true;
+}
+
+async function migrateTableSchemas(
+	jobId: string,
+	sourceConn: Connection,
+	targetConn: Connection,
+	targetDb: string,
+	tableNames: string[],
+	doneRef: {done: number; total: number},
+	foreignKeys: string[]
+): Promise<"ok" | "cancelled"> {
+	jobStore.setPhase(jobId, "tables");
+	for (const name of tableNames) {
+		if (cancelled(jobId)) return "cancelled";
+		try {
+			if (await objectExists(targetConn, targetDb, "table", name)) {
+				finishSkip(jobId, "table", name, doneRef);
+				continue;
+			}
+			const raw = await fetchCreateSql(sourceConn, "table", name);
+			const {sql: stripped, changed} = stripDefiner(raw);
+			if (changed) {
+				jobStore.appendLog(jobId, "info", `已剥离 DEFINER: table ${name}`);
+			}
+			const {createTable, foreignKeys: fks} = splitCreateTableAndForeignKeys(stripped);
+			await targetConn.query(createTable);
+			foreignKeys.push(...fks);
+			finishSuccess(jobId, `创建表 ${name}`, doneRef);
+		} catch (e) {
+			if (isFatalConnectionError(e)) throw e;
+			if (isDuplicateObjectError(e)) {
+				finishSkip(jobId, "table", name, doneRef);
+				continue;
+			}
+			finishFail(jobId, `FAIL table ${name}: ${errMessage(e)}`, doneRef);
+		}
+	}
+	return "ok";
+}
+
+async function migrateViews(
+	jobId: string,
+	sourceConn: Connection,
+	targetConn: Connection,
+	targetDb: string,
+	viewNames: string[],
+	doneRef: {done: number; total: number}
+): Promise<"ok" | "cancelled"> {
+	jobStore.setPhase(jobId, "views");
+	let remaining = [...viewNames];
+	for (let round = 1; round <= VIEW_MAX_ROUNDS && remaining.length > 0; round++) {
+		const nextRemaining: string[] = [];
+		for (const name of remaining) {
+			if (cancelled(jobId)) return "cancelled";
+			try {
+				if (await objectExists(targetConn, targetDb, "view", name)) {
+					finishSkip(jobId, "view", name, doneRef);
+					continue;
+				}
+				const raw = await fetchCreateSql(sourceConn, "view", name);
+				const {sql: stripped, changed} = stripDefiner(raw);
+				if (changed) {
+					jobStore.appendLog(jobId, "info", `已剥离 DEFINER: view ${name}`);
+				}
+				await targetConn.query(stripped);
+				finishSuccess(jobId, `创建视图 ${name}`, doneRef);
+			} catch (e) {
+				if (isFatalConnectionError(e)) throw e;
+				if (isDuplicateObjectError(e)) {
+					finishSkip(jobId, "view", name, doneRef);
+					continue;
+				}
+				nextRemaining.push(name);
+				jobStore.appendLog(
+					jobId,
+					"warn",
+					`视图 ${name} 第 ${round} 轮创建失败，将重试: ${errMessage(e)}`
+				);
+			}
+		}
+		remaining = nextRemaining;
+	}
+	for (const name of remaining) {
+		if (cancelled(jobId)) return "cancelled";
+		finishFail(jobId, `FAIL view ${name}: 依赖未满足（已重试 ${VIEW_MAX_ROUNDS} 轮）`, doneRef);
+	}
+	return "ok";
+}
+
+async function migrateNamedObjects(
+	jobId: string,
+	sourceConn: Connection,
+	targetConn: Connection,
+	targetDb: string,
+	type: "function" | "procedure" | "event",
+	names: string[],
+	phase: string,
+	doneRef: {done: number; total: number}
+): Promise<"ok" | "cancelled"> {
+	jobStore.setPhase(jobId, phase);
+	for (const name of names) {
+		if (cancelled(jobId)) return "cancelled";
+		try {
+			if (await objectExists(targetConn, targetDb, type, name)) {
+				finishSkip(jobId, type, name, doneRef);
+				continue;
+			}
+			const raw = await fetchCreateSql(sourceConn, type, name);
+			const {sql: stripped, changed} = stripDefiner(raw);
+			if (changed) {
+				jobStore.appendLog(jobId, "info", `已剥离 DEFINER: ${type} ${name}`);
+			}
+			await targetConn.query(stripped);
+			finishSuccess(jobId, `创建${type} ${name}`, doneRef);
+		} catch (e) {
+			if (isFatalConnectionError(e)) throw e;
+			if (isDuplicateObjectError(e)) {
+				finishSkip(jobId, type, name, doneRef);
+				continue;
+			}
+			finishFail(jobId, `FAIL ${type} ${name}: ${errMessage(e)}`, doneRef);
+		}
+	}
+	return "ok";
+}
+
+async function fetchTriggerTable(
+	sourceConn: Connection,
+	sourceDb: string,
+	triggerName: string
+): Promise<string | null> {
+	const [rows] = await sourceConn.query<RowDataPacket[]>(
+		`SELECT EVENT_OBJECT_TABLE AS tableName FROM INFORMATION_SCHEMA.TRIGGERS
+		 WHERE TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ? LIMIT 1`,
+		[sourceDb, triggerName]
+	);
+	return rows[0]?.tableName != null ? String(rows[0].tableName) : null;
+}
+
+async function migrateTriggers(
+	jobId: string,
+	sourceConn: Connection,
+	targetConn: Connection,
+	sourceDb: string,
+	targetDb: string,
+	names: string[],
+	doneRef: {done: number; total: number}
+): Promise<"ok" | "cancelled"> {
+	jobStore.setPhase(jobId, "triggers");
+	for (const name of names) {
+		if (cancelled(jobId)) return "cancelled";
+		try {
+			if (await objectExists(targetConn, targetDb, "trigger", name)) {
+				finishSkip(jobId, "trigger", name, doneRef);
+				continue;
+			}
+			const baseTable = await fetchTriggerTable(sourceConn, sourceDb, name);
+			if (!baseTable) {
+				finishFail(jobId, `FAIL trigger ${name}: 源库未找到触发器`, doneRef);
+				continue;
+			}
+			if (!(await targetHasTable(targetConn, targetDb, baseTable))) {
+				finishFail(
+					jobId,
+					`FAIL trigger ${name}: 目标缺少基表 ${baseTable}`,
+					doneRef
+				);
+				continue;
+			}
+			const raw = await fetchCreateSql(sourceConn, "trigger", name);
+			const {sql: stripped, changed} = stripDefiner(raw);
+			if (changed) {
+				jobStore.appendLog(jobId, "info", `已剥离 DEFINER: trigger ${name}`);
+			}
+			await targetConn.query(stripped);
+			finishSuccess(jobId, `创建触发器 ${name}`, doneRef);
+		} catch (e) {
+			if (isFatalConnectionError(e)) throw e;
+			if (isDuplicateObjectError(e)) {
+				finishSkip(jobId, "trigger", name, doneRef);
+				continue;
+			}
+			finishFail(jobId, `FAIL trigger ${name}: ${errMessage(e)}`, doneRef);
+		}
+	}
+	return "ok";
+}
+
+async function applyForeignKeys(
+	jobId: string,
+	targetConn: Connection,
+	foreignKeys: string[],
+	doneRef: {done: number; total: number}
+): Promise<"ok" | "cancelled"> {
+	if (foreignKeys.length === 0) return "ok";
+	jobStore.setPhase(jobId, "foreignKeys");
+	doneRef.total += foreignKeys.length;
+	jobStore.setProgress(jobId, doneRef.done, doneRef.total);
+	for (const alterSql of foreignKeys) {
+		if (cancelled(jobId)) return "cancelled";
+		try {
+			await targetConn.query(alterSql);
+			finishSuccess(jobId, `外键已应用: ${alterSql.slice(0, 120)}`, doneRef);
+		} catch (e) {
+			if (isFatalConnectionError(e)) throw e;
+			if (isDuplicateObjectError(e)) {
+				jobStore.appendLog(jobId, "skip", `SKIP existing foreignKey (${alterSql.slice(0, 80)}…)`);
+				jobStore.bumpCount(jobId, "skip");
+				bumpDone(jobId, doneRef);
+				continue;
+			}
+			finishFail(jobId, `FAIL foreignKey: ${errMessage(e)}`, doneRef);
+		}
+	}
+	return "ok";
+}
+
+async function insertIgnoreBatch(
+	targetConn: Connection,
+	table: string,
+	rows: RowDataPacket[]
+): Promise<number> {
+	if (rows.length === 0) return 0;
+	const cols = Object.keys(rows[0]);
+	const colList = cols.map(quoteIdent).join(",");
+	const placeholders = rows.map(() => `(${cols.map(() => "?").join(",")})`).join(",");
+	const values: unknown[] = [];
+	for (const row of rows) {
+		for (const col of cols) values.push(serializeCellValue(row[col]));
+	}
+	const [result] = await targetConn.query<ResultSetHeader>(
+		`INSERT IGNORE INTO ${quoteIdent(table)} (${colList}) VALUES ${placeholders}`,
+		values
+	);
+	return result.affectedRows;
+}
+
+async function migrateTableData(
+	jobId: string,
+	sourceConn: Connection,
+	targetConn: Connection,
+	targetDb: string,
+	tableNames: string[],
+	doneRef: {done: number; total: number}
+): Promise<"ok" | "cancelled"> {
+	jobStore.setPhase(jobId, "data");
+	await targetConn.query("SET FOREIGN_KEY_CHECKS=0");
+	for (const name of tableNames) {
+		if (cancelled(jobId)) return "cancelled";
+		try {
+			if (!(await targetHasTable(targetConn, targetDb, name))) {
+				finishFail(jobId, `FAIL data ${name}: 目标不存在表`, doneRef);
+				continue;
+			}
+			let offset = 0;
+			let copied = 0;
+			let ignored = 0;
+			let tableFailed = false;
+			for (;;) {
+				if (cancelled(jobId)) return "cancelled";
+				const [batch] = await sourceConn.query<RowDataPacket[]>(
+					`SELECT * FROM ${quoteIdent(name)} LIMIT ? OFFSET ?`,
+					[DATA_BATCH_SIZE, offset]
+				);
+				if (batch.length === 0) break;
+
+				let affected = 0;
+				let attemptError: unknown = null;
+				for (let attempt = 0; attempt < 2; attempt++) {
+					try {
+						affected = await insertIgnoreBatch(targetConn, name, batch);
+						attemptError = null;
+						break;
+					} catch (e) {
+						attemptError = e;
+						if (isFatalConnectionError(e)) throw e;
+						if (attempt === 0) {
+							jobStore.appendLog(
+								jobId,
+								"warn",
+								`表 ${name} 批次 offset=${offset} 失败，重试一次: ${errMessage(e)}`
+							);
+						}
+					}
+				}
+				if (attemptError) {
+					finishFail(
+						jobId,
+						`FAIL data ${name}: 批次失败 ${errMessage(attemptError)}`,
+						doneRef
+					);
+					tableFailed = true;
+					break;
+				}
+
+				const skipped = batch.length - affected;
+				if (skipped > 0) {
+					ignored += skipped;
+					jobStore.appendLog(
+						jobId,
+						"warn",
+						`表 ${name} 批次忽略 ${skipped} 行（INSERT IGNORE，offset=${offset}）`
+					);
+				}
+				copied += affected;
+				offset += batch.length;
+				if (batch.length < DATA_BATCH_SIZE) break;
+			}
+			if (!tableFailed) {
+				const ignoreNote = ignored > 0 ? `，忽略冲突 ${ignored} 行` : "";
+				finishSuccess(jobId, `表数据 ${name}: 写入 ${copied} 行${ignoreNote}`, doneRef);
+			}
+		} catch (e) {
+			if (isFatalConnectionError(e)) throw e;
+			finishFail(jobId, `FAIL data ${name}: ${errMessage(e)}`, doneRef);
+		}
+	}
+	try {
+		await targetConn.query("SET FOREIGN_KEY_CHECKS=1");
+	} catch {
+		/* ignore restore errors */
+	}
+	return "ok";
+}
+
+/**
+ * Fire-and-forget async migration runner. Updates migrateJobStore for status/logs/counts.
+ * Never logs passwords.
+ */
+export function startMigrationJob(
+	jobId: string,
+	source: MysqlConnectionConfig,
+	target: MysqlConnectionConfig,
+	selection: MigrationSelection
+): void {
+	void (async () => {
+		jobStore.markRunning(jobId);
+		const total = computeWorkTotal(selection);
+		const doneRef = {done: 0, total};
+		jobStore.setProgress(jobId, 0, total);
+		jobStore.appendLog(
+			jobId,
+			"info",
+			`开始迁移 ${source.host}/${source.database} → ${target.host}/${target.database}`
+		);
+
+		let sourceConn: Connection | null = null;
+		let targetConn: Connection | null = null;
+		try {
+			sourceConn = await mysql.createConnection(toPoolOptions(source));
+			targetConn = await mysql.createConnection(toPoolOptions(target));
+
+			const foreignKeys: string[] = [];
+			const schemaTables = selection.tables.filter((t) => t.migrateSchema).map((t) => t.name);
+			const dataTables = selection.tables.filter((t) => t.migrateData).map((t) => t.name);
+
+			if (
+				(await migrateTableSchemas(
+					jobId,
+					sourceConn,
+					targetConn,
+					target.database,
+					schemaTables,
+					doneRef,
+					foreignKeys
+				)) === "cancelled"
+			) {
+				return;
+			}
+
+			if (
+				(await migrateViews(
+					jobId,
+					sourceConn,
+					targetConn,
+					target.database,
+					selection.views,
+					doneRef
+				)) === "cancelled"
+			) {
+				return;
+			}
+
+			if (
+				(await migrateNamedObjects(
+					jobId,
+					sourceConn,
+					targetConn,
+					target.database,
+					"function",
+					selection.functions,
+					"functions",
+					doneRef
+				)) === "cancelled"
+			) {
+				return;
+			}
+
+			if (
+				(await migrateNamedObjects(
+					jobId,
+					sourceConn,
+					targetConn,
+					target.database,
+					"procedure",
+					selection.procedures,
+					"procedures",
+					doneRef
+				)) === "cancelled"
+			) {
+				return;
+			}
+
+			if (
+				(await migrateTriggers(
+					jobId,
+					sourceConn,
+					targetConn,
+					source.database,
+					target.database,
+					selection.triggers,
+					doneRef
+				)) === "cancelled"
+			) {
+				return;
+			}
+
+			if (
+				(await migrateNamedObjects(
+					jobId,
+					sourceConn,
+					targetConn,
+					target.database,
+					"event",
+					selection.events,
+					"events",
+					doneRef
+				)) === "cancelled"
+			) {
+				return;
+			}
+
+			if ((await applyForeignKeys(jobId, targetConn, foreignKeys, doneRef)) === "cancelled") {
+				return;
+			}
+
+			if (
+				(await migrateTableData(
+					jobId,
+					sourceConn,
+					targetConn,
+					target.database,
+					dataTables,
+					doneRef
+				)) === "cancelled"
+			) {
+				return;
+			}
+
+			if (jobStore.isCancelRequested(jobId)) {
+				jobStore.markCancelled(jobId);
+				jobStore.appendLog(jobId, "warn", "任务已取消");
+				return;
+			}
+			jobStore.markCompleted(jobId);
+			jobStore.appendLog(jobId, "success", "迁移完成");
+		} catch (e) {
+			const msg = errMessage(e);
+			jobStore.appendLog(jobId, "error", msg);
+			jobStore.markFailed(jobId, msg);
+		} finally {
+			await sourceConn?.end().catch(() => undefined);
+			await targetConn?.end().catch(() => undefined);
+		}
+	})();
+}

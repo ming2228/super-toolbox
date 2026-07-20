@@ -12,6 +12,7 @@ import TencentCosPage from './pages/TencentCosPage'
 import IconfontPage from './pages/IconfontPage'
 import RedisPage from './pages/RedisPage'
 import CodeConvertPage from './pages/CodeConvertPage'
+import DbMigratePage from './pages/DbMigratePage'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -34,6 +35,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/iconfont" element={<IconfontPage />} />
             <Route path="/redis" element={<RedisPage />} />
             <Route path="/code-convert" element={<CodeConvertPage />} />
+            <Route path="/db-migrate" element={<DbMigratePage />} />
           </Routes>
         </BrowserRouter>
       </App>
