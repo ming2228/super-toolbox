@@ -6,7 +6,8 @@ const SPA_HTML_ROUTES = new Set([
 	"/redis",
 	"/json-tools",
 	"/json-editor",
-	"/code-convert"
+	"/code-convert",
+	"/db-migrate"
 ]);
 
 function isBrowserPageNavigation(req: IncomingMessage): boolean {

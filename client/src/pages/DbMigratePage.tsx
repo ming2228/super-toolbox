@@ -10,6 +10,7 @@ import {
 	Input,
 	InputNumber,
 	Progress,
+	Select,
 	Space,
 	Steps,
 	Table,
@@ -18,7 +19,7 @@ import {
 	Typography,
 	message
 } from "antd";
-import type {ColumnsType} from "antd/es/table";
+import type {ColumnsType, TableProps} from "antd/es/table";
 import {
 	ArrowLeftOutlined,
 	CopyOutlined,
@@ -38,6 +39,19 @@ const {Title, Text, Paragraph} = Typography;
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
 
+const LOG_LEVEL_OPTIONS = [
+	{value: "info", label: "info"},
+	{value: "success", label: "success"},
+	{value: "skip", label: "skip"},
+	{value: "warn", label: "warn"},
+	{value: "error", label: "error"}
+] as const;
+
+function formatLogLine(l: MigrateLogEntry): string {
+	const time = new Date(l.ts).toLocaleTimeString();
+	return `[${time}] [${l.level}] ${l.message}`;
+}
+
 const emptyConn = (): MysqlConnectionConfig => ({
 	host: "127.0.0.1",
 	port: 3306,
@@ -51,6 +65,24 @@ function formatBytes(n: number) {
 	if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
 	if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
 	return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
+
+type TableSortField = "name" | "engine" | "tableRows" | "dataLength" | "indexLength";
+type TableSortOrder = "ascend" | "descend";
+
+function compareTables(a: TableInfo, b: TableInfo, field: TableSortField): number {
+	switch (field) {
+		case "name":
+			return a.name.localeCompare(b.name);
+		case "engine":
+			return (a.engine || "").localeCompare(b.engine || "");
+		case "tableRows":
+			return Number(a.tableRows) - Number(b.tableRows);
+		case "dataLength":
+			return Number(a.dataLength) - Number(b.dataLength);
+		case "indexLength":
+			return Number(a.indexLength) - Number(b.indexLength);
+	}
 }
 
 function normalizeConn(c: MysqlConnectionConfig): MysqlConnectionConfig {
@@ -153,6 +185,8 @@ export default function DbMigratePage() {
 	const [objects, setObjects] = useState<SourceObjects | null>(null);
 	const [objectsLoading, setObjectsLoading] = useState(false);
 	const [tableFilter, setTableFilter] = useState("");
+	const [tableSortField, setTableSortField] = useState<TableSortField | null>(null);
+	const [tableSortOrder, setTableSortOrder] = useState<TableSortOrder | null>(null);
 	const [tableSel, setTableSel] = useState<Record<string, TableSelection>>({});
 	const [views, setViews] = useState<string[]>([]);
 	const [procedures, setProcedures] = useState<string[]>([]);
@@ -166,6 +200,8 @@ export default function DbMigratePage() {
 	const [jobId, setJobId] = useState<string | null>(null);
 	const [job, setJob] = useState<MigrateJobPublic | null>(null);
 	const [logs, setLogs] = useState<MigrateLogEntry[]>([]);
+	const [logLevelFilter, setLogLevelFilter] = useState<string[]>([]);
+	const [logSearch, setLogSearch] = useState("");
 	const [cancelling, setCancelling] = useState(false);
 	const lastLogIndexRef = useRef(-1);
 	const logBoxRef = useRef<HTMLDivElement>(null);
@@ -252,6 +288,27 @@ export default function DbMigratePage() {
 		return list.filter((t) => t.name.toLowerCase().includes(q));
 	}, [objects, tableFilter]);
 
+	const displayedTables = useMemo(() => {
+		if (!tableSortField || !tableSortOrder) return filteredTables;
+		const dir = tableSortOrder === "ascend" ? 1 : -1;
+		return [...filteredTables].sort(
+			(a, b) => compareTables(a, b, tableSortField) * dir
+		);
+	}, [filteredTables, tableSortField, tableSortOrder]);
+
+	const onTableChange: TableProps<TableInfo>["onChange"] = (_pagination, _filters, sorter) => {
+		const s = Array.isArray(sorter) ? sorter[0] : sorter;
+		const key = (s?.columnKey ?? s?.field) as TableSortField | undefined;
+		const order = (s?.order ?? null) as TableSortOrder | null;
+		if (!key || !order) {
+			setTableSortField(null);
+			setTableSortOrder(null);
+			return;
+		}
+		setTableSortField(key);
+		setTableSortOrder(order);
+	};
+
 	const setAllSchema = (checked: boolean) => {
 		setTableSel((prev) => {
 			const next = {...prev};
@@ -310,76 +367,105 @@ export default function DbMigratePage() {
 			selectionCounts.events >
 		0;
 
-	const tableColumns: ColumnsType<TableInfo> = [
-		{title: "表名", dataIndex: "name", key: "name", ellipsis: true},
-		{title: "引擎", dataIndex: "engine", key: "engine", width: 90, render: (v: string | null) => v || "-"},
-		{
-			title: "行数",
-			dataIndex: "tableRows",
-			key: "tableRows",
-			width: 90,
-			align: "right",
-			render: (v: number) => v.toLocaleString()
-		},
-		{
-			title: "数据大小",
-			dataIndex: "dataLength",
-			key: "dataLength",
-			width: 110,
-			align: "right",
-			render: (v: number) => formatBytes(v)
-		},
-		{
-			title: "索引大小",
-			dataIndex: "indexLength",
-			key: "indexLength",
-			width: 110,
-			align: "right",
-			render: (v: number) => formatBytes(v)
-		},
-		{
-			title: "迁结构",
-			key: "migrateSchema",
-			width: 80,
-			align: "center",
-			render: (_, row) => (
-				<Checkbox
-					checked={tableSel[row.name]?.migrateSchema ?? false}
-					onChange={(e) =>
-						setTableSel((prev) => ({
-							...prev,
-							[row.name]: {
-								name: row.name,
-								migrateSchema: e.target.checked,
-								migrateData: prev[row.name]?.migrateData ?? false
-							}
-						}))
-					}
-				/>
-			)
-		},
-		{
-			title: "迁数据",
-			key: "migrateData",
-			width: 80,
-			align: "center",
-			render: (_, row) => (
-				<Checkbox
-					checked={tableSel[row.name]?.migrateData ?? false}
-					onChange={(e) =>
-						setTableSel((prev) => ({
-							...prev,
-							[row.name]: {
-								name: row.name,
-								migrateSchema: prev[row.name]?.migrateSchema ?? false,
-								migrateData: e.target.checked
-							}
-						}))
-					}
-				/>
-			)
-		}
-	];
+	const tableColumns: ColumnsType<TableInfo> = useMemo(
+		() => [
+			{
+				title: "表名",
+				dataIndex: "name",
+				key: "name",
+				ellipsis: true,
+				sorter: true,
+				sortOrder: tableSortField === "name" ? tableSortOrder : null,
+				sortDirections: ["ascend", "descend"]
+			},
+			{
+				title: "引擎",
+				dataIndex: "engine",
+				key: "engine",
+				width: 90,
+				render: (v: string | null) => v || "-",
+				sorter: true,
+				sortOrder: tableSortField === "engine" ? tableSortOrder : null,
+				sortDirections: ["ascend", "descend"]
+			},
+			{
+				title: "行数",
+				dataIndex: "tableRows",
+				key: "tableRows",
+				width: 90,
+				align: "right",
+				render: (v: number) => Number(v).toLocaleString(),
+				sorter: true,
+				sortOrder: tableSortField === "tableRows" ? tableSortOrder : null,
+				sortDirections: ["ascend", "descend"]
+			},
+			{
+				title: "数据大小",
+				dataIndex: "dataLength",
+				key: "dataLength",
+				width: 110,
+				align: "right",
+				render: (v: number) => formatBytes(Number(v)),
+				sorter: true,
+				sortOrder: tableSortField === "dataLength" ? tableSortOrder : null,
+				sortDirections: ["ascend", "descend"]
+			},
+			{
+				title: "索引大小",
+				dataIndex: "indexLength",
+				key: "indexLength",
+				width: 110,
+				align: "right",
+				render: (v: number) => formatBytes(Number(v)),
+				sorter: true,
+				sortOrder: tableSortField === "indexLength" ? tableSortOrder : null,
+				sortDirections: ["ascend", "descend"]
+			},
+			{
+				title: "迁结构",
+				key: "migrateSchema",
+				width: 80,
+				align: "center",
+				render: (_, row) => (
+					<Checkbox
+						checked={tableSel[row.name]?.migrateSchema ?? false}
+						onChange={(e) =>
+							setTableSel((prev) => ({
+								...prev,
+								[row.name]: {
+									name: row.name,
+									migrateSchema: e.target.checked,
+									migrateData: prev[row.name]?.migrateData ?? false
+								}
+							}))
+						}
+					/>
+				)
+			},
+			{
+				title: "迁数据",
+				key: "migrateData",
+				width: 80,
+				align: "center",
+				render: (_, row) => (
+					<Checkbox
+						checked={tableSel[row.name]?.migrateData ?? false}
+						onChange={(e) =>
+							setTableSel((prev) => ({
+								...prev,
+								[row.name]: {
+									name: row.name,
+									migrateSchema: prev[row.name]?.migrateSchema ?? false,
+									migrateData: e.target.checked
+								}
+							}))
+						}
+					/>
+				)
+			}
+		],
+		[tableSel, tableSortField, tableSortOrder]
+	);
 
 	const handleStart = async () => {
 		if (!hasAnySelection) {
@@ -405,6 +491,8 @@ export default function DbMigratePage() {
 				setJobId(res.result.jobId);
 				setAutoSchemaTables(res.result.autoSchemaTables ?? []);
 				setLogs([]);
+				setLogLevelFilter([]);
+				setLogSearch("");
 				setJob(null);
 				lastLogIndexRef.current = -1;
 				setCurrent(3);
@@ -468,7 +556,7 @@ export default function DbMigratePage() {
 	useEffect(() => {
 		const el = logBoxRef.current;
 		if (el) el.scrollTop = el.scrollHeight;
-	}, [logs]);
+	}, [logs, logLevelFilter, logSearch]);
 
 	const handleCancel = async () => {
 		if (!jobId) return;
@@ -487,33 +575,48 @@ export default function DbMigratePage() {
 		}
 	};
 
+	const filteredLogs = useMemo(() => {
+		const q = logSearch.trim().toLowerCase();
+		return logs.filter((l) => {
+			if (logLevelFilter.length > 0 && !logLevelFilter.includes(l.level)) {
+				return false;
+			}
+			if (!q) return true;
+			return formatLogLine(l).toLowerCase().includes(q);
+		});
+	}, [logs, logLevelFilter, logSearch]);
+
 	const logText = useMemo(
-		() =>
-			logs
-				.map((l) => {
-					const time = new Date(l.ts).toLocaleTimeString();
-					return `[${time}] [${l.level}] ${l.message}`;
-				})
-				.join("\n"),
-		[logs]
+		() => filteredLogs.map(formatLogLine).join("\n"),
+		[filteredLogs]
 	);
 
+	const hasLogFilter = logLevelFilter.length > 0 || logSearch.trim().length > 0;
+
 	const handleCopyLogs = async () => {
-		if (!logText) {
+		if (!logs.length) {
 			message.warning("暂无日志");
+			return;
+		}
+		if (hasLogFilter && !filteredLogs.length) {
+			message.warning("当前筛选无匹配日志");
 			return;
 		}
 		try {
 			await navigator.clipboard.writeText(logText);
-			message.success("已复制日志");
+			message.success(hasLogFilter ? "已复制筛选后的日志" : "已复制日志");
 		} catch {
 			message.error("复制失败");
 		}
 	};
 
 	const handleDownloadLogs = () => {
-		if (!logText) {
+		if (!logs.length) {
 			message.warning("暂无日志");
+			return;
+		}
+		if (hasLogFilter && !filteredLogs.length) {
+			message.warning("当前筛选无匹配日志");
 			return;
 		}
 		const blob = new Blob([logText], {type: "text/plain;charset=utf-8"});
@@ -667,7 +770,8 @@ export default function DbMigratePage() {
 							rowKey="name"
 							loading={objectsLoading}
 							columns={tableColumns}
-							dataSource={filteredTables}
+							dataSource={displayedTables}
+							onChange={onTableChange}
 							pagination={{pageSize: 10, showSizeChanger: true}}
 							scroll={{x: 720}}
 						/>
@@ -829,7 +933,14 @@ export default function DbMigratePage() {
 
 						<Card
 							size="small"
-							title="日志"
+							title={
+								<Flex align="center" gap="small" wrap="wrap">
+									<span>日志</span>
+									<Text type="secondary" style={{fontSize: 12, fontWeight: 400}}>
+										显示 {filteredLogs.length}/{logs.length}
+									</Text>
+								</Flex>
+							}
 							extra={
 								<Space>
 									<Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopyLogs()}>
@@ -841,30 +952,55 @@ export default function DbMigratePage() {
 								</Space>
 							}
 						>
-							<div
-								ref={logBoxRef}
-								style={{
-									maxHeight: 320,
-									overflow: "auto",
-									background: "#141414",
-									border: "1px solid #303030",
-									borderRadius: 6,
-									padding: 12
-								}}
-							>
-								<pre
+							<Flex vertical gap="small">
+								<Flex wrap="wrap" gap="small" align="center">
+									<Select
+										mode="multiple"
+										allowClear
+										placeholder="按等级筛选"
+										value={logLevelFilter}
+										onChange={setLogLevelFilter}
+										options={[...LOG_LEVEL_OPTIONS]}
+										style={{minWidth: 220, flex: 1, maxWidth: 360}}
+										maxTagCount="responsive"
+									/>
+									<Input
+										allowClear
+										placeholder="模糊搜索日志内容"
+										value={logSearch}
+										onChange={(e) => setLogSearch(e.target.value)}
+										style={{minWidth: 200, flex: 1, maxWidth: 360}}
+									/>
+								</Flex>
+								<div
+									ref={logBoxRef}
 									style={{
-										margin: 0,
-										whiteSpace: "pre-wrap",
-										wordBreak: "break-word",
-										fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-										fontSize: 12,
-										lineHeight: 1.5
+										maxHeight: 320,
+										overflow: "auto",
+										background: "#141414",
+										border: "1px solid #303030",
+										borderRadius: 6,
+										padding: 12
 									}}
 								>
-									{logText || "等待日志…"}
-								</pre>
-							</div>
+									<pre
+										style={{
+											margin: 0,
+											whiteSpace: "pre-wrap",
+											wordBreak: "break-word",
+											fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+											fontSize: 12,
+											lineHeight: 1.5
+										}}
+									>
+										{logs.length === 0
+											? "等待日志…"
+											: filteredLogs.length === 0
+												? "无匹配日志"
+												: logText}
+									</pre>
+								</div>
+							</Flex>
 						</Card>
 
 						<Flex justify="space-between">
@@ -874,6 +1010,8 @@ export default function DbMigratePage() {
 									setJobId(null);
 									setJob(null);
 									setLogs([]);
+									setLogLevelFilter([]);
+									setLogSearch("");
 									setAutoSchemaTables([]);
 									lastLogIndexRef.current = -1;
 								}}
