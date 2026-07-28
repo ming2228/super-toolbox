@@ -24,6 +24,7 @@ export default defineConfig({
 			"/tencentCos": apiProxy(),
 			"/codeConvert": apiProxy(),
 			"/dbMigrate": apiProxy(),
+			"/localFiles": apiProxy(),
 			"/assets/fonts": apiProxy()
 		}
 	}

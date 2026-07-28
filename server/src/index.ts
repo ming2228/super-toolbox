@@ -23,6 +23,7 @@ import {iconfontRoutes} from "./routes/iconfont.js";
 import {redisRoutes} from "./routes/redis.js";
 import {codeConvertRoutes} from "./routes/codeConvert.js";
 import {dbMigrateRoutes} from "./routes/dbMigrate.js";
+import {localFilesRoutes} from "./routes/localFiles.js";
 
 const fastify = Fastify({
 	logger: {
@@ -38,9 +39,9 @@ const fastify = Fastify({
 // 注册插件
 await fastify.register(cors, {
 	origin: true,
-	methods: ["GET", "POST"],
-	allowedHeaders: ["Content-Type", "Authorization", "X-Config-Unlock-Token"],
-	exposedHeaders: ["Content-Type"]
+	methods: ["GET", "HEAD", "POST", "PUT", "DELETE"],
+	allowedHeaders: ["Content-Type", "Authorization", "X-Config-Unlock-Token", "Range"],
+	exposedHeaders: ["Content-Type", "Accept-Ranges", "Content-Range", "Content-Length"]
 });
 await fastify.register(multipart, {
 	limits: {
@@ -56,6 +57,7 @@ await fastify.register(iconfontRoutes, {prefix: "/iconfont"});
 await fastify.register(redisRoutes, {prefix: "/redis"});
 await fastify.register(codeConvertRoutes, {prefix: "/codeConvert"});
 await fastify.register(dbMigrateRoutes, {prefix: "/dbMigrate"});
+await fastify.register(localFilesRoutes, {prefix: "/localFiles"});
 
 // 服务端公共资源目录：挂载为 /static/（先于 client SPA 静态目录注册）
 const serverAssetsDir = path.join(__dirname, "assets");
@@ -91,9 +93,19 @@ if (fs.existsSync(clientDist)) {
 		"/iconfont",
 		"/redis",
 		"/code-convert",
-		"/db-migrate"
+		"/db-migrate",
+		"/lan-share"
 	]);
-	const API_PREFIXES = ["/json", "/tencentCos", "/iconfont", "/redis", "/codeConvert", "/dbMigrate", "/assets"];
+	const API_PREFIXES = [
+		"/json",
+		"/tencentCos",
+		"/iconfont",
+		"/redis",
+		"/codeConvert",
+		"/dbMigrate",
+		"/localFiles",
+		"/assets"
+	];
 
 	fastify.setNotFoundHandler((request, reply) => {
 		const url = request.url.split("?")[0];

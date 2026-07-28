@@ -7,7 +7,9 @@ const SPA_HTML_ROUTES = new Set([
 	"/json-tools",
 	"/json-editor",
 	"/code-convert",
-	"/db-migrate"
+	"/db-migrate",
+	"/lan-share",
+	"/tencent-cos"
 ]);
 
 function isBrowserPageNavigation(req: IncomingMessage): boolean {
@@ -24,6 +26,10 @@ export function apiProxy(target = "http://localhost:3000") {
 		bypass(req: IncomingMessage) {
 			const url = (req.url ?? "").split("?")[0];
 			if (isBrowserPageNavigation(req) && SPA_HTML_ROUTES.has(url)) {
+				return "/index.html";
+			}
+			// /share/:project 浏览页：仅 HTML 导航走 SPA，勿转发到 API
+			if (isBrowserPageNavigation(req) && (url === "/share" || url.startsWith("/share/"))) {
 				return "/index.html";
 			}
 			return undefined;

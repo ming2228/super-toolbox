@@ -586,3 +586,75 @@ body {
   resize: none !important;
   min-height: 180px;
 }
+
+/* ??????Plyr ???????? * reset????????? */
+.plyr-player-wrap {
+  --plyr-color-main: #1677ff;
+  --plyr-video-control-color: #fff;
+  --plyr-video-controls-background: linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.75));
+  width: 100%;
+  min-height: 240px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #000;
+}
+
+.plyr-player-wrap .plyr,
+.plyr-player-wrap .plyr__video-wrapper,
+.plyr-player-wrap video {
+  width: 100%;
+  max-height: 70vh;
+}
+
+.plyr-player-wrap .plyr__controls,
+.plyr-player-wrap .plyr__control,
+.plyr-player-wrap .plyr__control svg,
+.plyr-player-wrap .plyr__poster {
+  box-sizing: border-box;
+}
+
+.plyr-player-wrap .plyr__control {
+  padding: 7px !important;
+}
+
+.plyr-player-wrap .plyr__controls {
+  padding: 10px !important;
+}
+
+.plyr-player-wrap .plyr__control--overlaid {
+  padding: 20px !important;
+  background: var(--plyr-color-main) !important;
+  opacity: 1 !important;
+  display: flex !important;
+}
+
+/* ????????????? */
+.plyr-player-wrap .plyr__control--back {
+  display: none !important;
+}
+
+.plyr-player-wrap {
+  touch-action: pan-y;
+  position: relative;
+}
+
+.plyr-player-wrap .plyr {
+  position: relative;
+  touch-action: none;
+}
+
+.plyr-gesture-tip {
+  position: absolute;
+  left: 50%;
+  top: 18%;
+  transform: translateX(-50%);
+  z-index: 6;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 14px;
+  line-height: 1.2;
+  pointer-events: none;
+  white-space: nowrap;
+}

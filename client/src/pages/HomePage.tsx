@@ -1,6 +1,6 @@
 import { Card, Typography, Space, Flex } from 'antd'
 import { Link } from 'react-router-dom'
-import { CodeOutlined, CloudOutlined, CloudSyncOutlined, FontSizeOutlined, DatabaseOutlined, EditOutlined, SwapOutlined } from '@ant-design/icons'
+import { CodeOutlined, CloudOutlined, CloudSyncOutlined, FontSizeOutlined, DatabaseOutlined, EditOutlined, SwapOutlined, ShareAltOutlined } from '@ant-design/icons'
 
 const { Title, Text } = Typography
 
@@ -46,6 +46,12 @@ const menuItems = [
     title: '数据库迁移',
     description: 'MySQL 架构与表数据迁移，支持按表筛选与后台进度',
     icon: CloudSyncOutlined,
+  },
+  {
+    path: '/lan-share',
+    title: '局域网共享',
+    description: '按项目配置本地目录与访问路由，供局域网浏览与视频播放',
+    icon: ShareAltOutlined,
   },
 ]
 

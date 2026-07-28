@@ -41,8 +41,16 @@ function defaultConfig(): ConfigFile {
 			masterPasswordSalt: "",
 			masterPasswordVerifier: ""
 		},
-		redis: {connections: []}
+		redis: {connections: []},
+		localFiles: {projects: []}
 	};
+}
+
+function ensureLocalFiles(cfg: ConfigFile): ConfigFile {
+	if (!cfg.localFiles || !Array.isArray(cfg.localFiles.projects)) {
+		cfg.localFiles = {projects: []};
+	}
+	return cfg;
 }
 
 function ensureDataDir() {
@@ -56,12 +64,19 @@ export function loadConfigFile(): ConfigFile {
 		fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
 		return cfg;
 	}
-	return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")) as ConfigFile;
+	return ensureLocalFiles(JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")) as ConfigFile);
 }
 
 function saveConfigFile(config: ConfigFile) {
 	ensureDataDir();
-	fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), "utf8");
+	fs.writeFileSync(CONFIG_PATH, JSON.stringify(ensureLocalFiles(config), null, 2), "utf8");
+}
+
+/** 供 localFiles 等模块原子读写 configs.json */
+export function saveConfigFileMutate(mutator: (cfg: ConfigFile) => void) {
+	const cfg = loadConfigFile();
+	mutator(cfg);
+	saveConfigFile(cfg);
 }
 
 export function assertEncryptionKeyConfigured() {
