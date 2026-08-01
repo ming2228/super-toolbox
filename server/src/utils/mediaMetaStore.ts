@@ -1,0 +1,234 @@
+import Database from "better-sqlite3";
+import fs from "fs";
+import path from "path";
+import {fileURLToPath} from "url";
+import {md5File} from "./fileContentHash.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export interface MediaItemRow {
+	projectId: string;
+	contentMd5: string;
+	lastPath: string;
+	size: number;
+	mtimeMs: number;
+	duration: number | null;
+	position: number;
+	positionUpdatedAt: string | null;
+	hasCover: boolean;
+}
+
+interface DbRow {
+	project_id: string;
+	content_md5: string;
+	last_path: string;
+	size: number;
+	mtime_ms: number;
+	duration: number | null;
+	position: number;
+	position_updated_at: string | null;
+	has_cover: number;
+}
+
+let db: Database.Database | null = null;
+
+export function getLocalFilesDataDir(): string {
+	const root = process.env.CONFIG_STORE_DIR || path.join(__dirname, "../../data");
+	return path.join(root, "localFiles");
+}
+
+export function getCoverAbsPath(contentMd5: string): string {
+	return path.join(getLocalFilesDataDir(), "covers", `${contentMd5}.jpg`);
+}
+
+function nowIso(): string {
+	return new Date().toISOString();
+}
+
+function rowToMediaItem(row: DbRow): MediaItemRow {
+	return {
+		projectId: row.project_id,
+		contentMd5: row.content_md5,
+		lastPath: row.last_path,
+		size: row.size,
+		mtimeMs: row.mtime_ms,
+		duration: row.duration,
+		position: row.position,
+		positionUpdatedAt: row.position_updated_at,
+		hasCover: row.has_cover === 1
+	};
+}
+
+function syncHasCoverWithDisk(row: MediaItemRow): MediaItemRow {
+	const coverExists = fs.existsSync(getCoverAbsPath(row.contentMd5));
+	if (coverExists === row.hasCover) {
+		return row;
+	}
+	const database = getDb();
+	const updatedAt = nowIso();
+	database
+		.prepare(
+			`UPDATE media_item SET has_cover = ?, updated_at = ? WHERE project_id = ? AND content_md5 = ?`
+		)
+		.run(coverExists ? 1 : 0, updatedAt, row.projectId, row.contentMd5);
+	return {...row, hasCover: coverExists};
+}
+
+function getDb(): Database.Database {
+	if (db) {
+		return db;
+	}
+	const dir = getLocalFilesDataDir();
+	fs.mkdirSync(dir, {recursive: true});
+	db = new Database(path.join(dir, "media-meta.db"));
+	db.pragma("journal_mode = WAL");
+	db.exec(`
+		CREATE TABLE IF NOT EXISTS media_item (
+			project_id TEXT NOT NULL,
+			content_md5 TEXT NOT NULL,
+			last_path TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			mtime_ms INTEGER NOT NULL,
+			duration REAL,
+			position REAL NOT NULL DEFAULT 0,
+			position_updated_at TEXT,
+			has_cover INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (project_id, content_md5)
+		);
+		CREATE INDEX IF NOT EXISTS idx_media_path ON media_item(project_id, last_path);
+		CREATE INDEX IF NOT EXISTS idx_media_recent ON media_item(project_id, position_updated_at DESC);
+	`);
+	return db;
+}
+
+function selectByPath(projectId: string, lastPath: string): DbRow | undefined {
+	return getDb()
+		.prepare(`SELECT * FROM media_item WHERE project_id = ? AND last_path = ?`)
+		.get(projectId, lastPath) as DbRow | undefined;
+}
+
+function selectByMd5(projectId: string, contentMd5: string): DbRow | undefined {
+	return getDb()
+		.prepare(`SELECT * FROM media_item WHERE project_id = ? AND content_md5 = ?`)
+		.get(projectId, contentMd5) as DbRow | undefined;
+}
+
+export async function resolveMediaItem(input: {
+	projectId: string;
+	lastPath: string;
+	absPath: string;
+	size: number;
+	mtimeMs: number;
+}): Promise<MediaItemRow> {
+	const cached = selectByPath(input.projectId, input.lastPath);
+	if (cached && cached.size === input.size && cached.mtime_ms === input.mtimeMs) {
+		return syncHasCoverWithDisk(rowToMediaItem(cached));
+	}
+
+	const contentMd5 = await md5File(input.absPath);
+	const database = getDb();
+	const now = nowIso();
+	database
+		.prepare(
+			`INSERT INTO media_item (
+				project_id, content_md5, last_path, size, mtime_ms,
+				duration, position, position_updated_at, has_cover, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, NULL, 0, NULL, 0, ?, ?)
+			ON CONFLICT(project_id, content_md5) DO UPDATE SET
+				last_path = excluded.last_path,
+				size = excluded.size,
+				mtime_ms = excluded.mtime_ms,
+				updated_at = excluded.updated_at`
+		)
+		.run(
+			input.projectId,
+			contentMd5,
+			input.lastPath,
+			input.size,
+			input.mtimeMs,
+			now,
+			now
+		);
+
+	const row = selectByMd5(input.projectId, contentMd5)!;
+	return syncHasCoverWithDisk(rowToMediaItem(row));
+}
+
+export function updateProgress(input: {
+	projectId: string;
+	contentMd5: string;
+	lastPath: string;
+	position: number;
+	duration?: number | null;
+}): MediaItemRow {
+	const database = getDb();
+	const now = nowIso();
+	database
+		.prepare(
+			`INSERT INTO media_item (
+				project_id, content_md5, last_path, size, mtime_ms,
+				duration, position, position_updated_at, has_cover, created_at, updated_at
+			) VALUES (?, ?, ?, 0, 0, ?, ?, ?, 0, ?, ?)
+			ON CONFLICT(project_id, content_md5) DO UPDATE SET
+				last_path = excluded.last_path,
+				position = excluded.position,
+				duration = COALESCE(excluded.duration, media_item.duration),
+				position_updated_at = excluded.position_updated_at,
+				updated_at = excluded.updated_at`
+		)
+		.run(
+			input.projectId,
+			input.contentMd5,
+			input.lastPath,
+			input.duration ?? null,
+			input.position,
+			now,
+			now,
+			now
+		);
+
+	const row = selectByMd5(input.projectId, input.contentMd5)!;
+	return rowToMediaItem(row);
+}
+
+export function markHasCover(projectId: string, contentMd5: string): void {
+	getDb()
+		.prepare(
+			`UPDATE media_item SET has_cover = 1, updated_at = ? WHERE project_id = ? AND content_md5 = ?`
+		)
+		.run(nowIso(), projectId, contentMd5);
+}
+
+export function batchByPaths(projectId: string, paths: string[]): MediaItemRow[] {
+	if (paths.length === 0) {
+		return [];
+	}
+	const placeholders = paths.map(() => "?").join(", ");
+	const rows = getDb()
+		.prepare(
+			`SELECT * FROM media_item WHERE project_id = ? AND last_path IN (${placeholders})`
+		)
+		.all(projectId, ...paths) as DbRow[];
+	return rows.map(rowToMediaItem);
+}
+
+export function listRecent(projectId: string, limit: number): MediaItemRow[] {
+	const rows = getDb()
+		.prepare(
+			`SELECT * FROM media_item
+			 WHERE project_id = ? AND position_updated_at IS NOT NULL
+			 ORDER BY position_updated_at DESC
+			 LIMIT ?`
+		)
+		.all(projectId, limit) as DbRow[];
+	return rows.map(rowToMediaItem);
+}
+
+export function closeMediaMetaDb(): void {
+	if (db) {
+		db.close();
+		db = null;
+	}
+}

@@ -1,0 +1,67 @@
+import {describe, it, beforeEach, afterEach} from "node:test";
+import assert from "node:assert/strict";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+let tmpDir: string;
+let mediaFile: string;
+
+beforeEach(() => {
+	tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "media-meta-"));
+	process.env.CONFIG_STORE_DIR = tmpDir;
+	mediaFile = path.join(tmpDir, "clip.mp4");
+	fs.writeFileSync(mediaFile, "video-bytes-aaa");
+});
+
+afterEach(async () => {
+	const {closeMediaMetaDb} = await import("../src/utils/mediaMetaStore.js");
+	closeMediaMetaDb();
+	delete process.env.CONFIG_STORE_DIR;
+	fs.rmSync(tmpDir, {recursive: true, force: true});
+});
+
+describe("mediaMetaStore", () => {
+	it("keeps progress after path rename when content md5 matches", async () => {
+		const {
+			resolveMediaItem,
+			updateProgress,
+			batchByPaths
+		} = await import("../src/utils/mediaMetaStore.js");
+
+		const st = fs.statSync(mediaFile);
+		const a = await resolveMediaItem({
+			projectId: "p1",
+			lastPath: "movies/old-name.mp4",
+			absPath: mediaFile,
+			size: st.size,
+			mtimeMs: st.mtimeMs
+		});
+		updateProgress({
+			projectId: "p1",
+			contentMd5: a.contentMd5,
+			lastPath: "movies/old-name.mp4",
+			position: 123.5,
+			duration: 600
+		});
+
+		const renamed = path.join(tmpDir, "clip-renamed.mp4");
+		fs.renameSync(mediaFile, renamed);
+		mediaFile = renamed;
+		const st2 = fs.statSync(mediaFile);
+		const b = await resolveMediaItem({
+			projectId: "p1",
+			lastPath: "movies/new-name.mp4",
+			absPath: mediaFile,
+			size: st2.size,
+			mtimeMs: st2.mtimeMs
+		});
+		assert.equal(b.contentMd5, a.contentMd5);
+		assert.equal(b.position, 123.5);
+		assert.equal(b.lastPath, "movies/new-name.mp4");
+
+		const batch = batchByPaths("p1", ["movies/new-name.mp4"]);
+		assert.equal(batch.length, 1);
+		assert.equal(batch[0].position, 123.5);
+	});
+});
