@@ -1,0 +1,108 @@
+﻿BASE: 0f6ec2421d074c6339b11c97f17e7cb6e072cbc1
+HEAD: a2c2682033ffcac9508a5c8f247c2339f1643cc4
+
+=== COMMITS ===
+a2c2682 feat(lan-share): add file MD5 helper and better-sqlite3
+
+=== STAT ===
+ package.json                         |  2 ++
+ server/src/utils/fileContentHash.ts  | 12 ++++++++++++
+ server/tests/fileContentHash.test.ts | 29 +++++++++++++++++++++++++++++
+ 3 files changed, 43 insertions(+)
+
+=== DIFF ===
+diff --git a/package.json b/package.json
+index 2d8341a..83987ea 100644
+--- a/package.json
++++ b/package.json
+@@ -16,33 +16,35 @@
+     "nodejs",
+     "react"
+   ],
+   "author": "",
+   "license": "MIT",
+   "dependencies": {
+     "@fastify/cors": "^11.2.0",
+     "@fastify/multipart": "^9.4.0",
+     "@fastify/static": "^8.3.0",
+     "archiver": "^7.0.1",
++    "better-sqlite3": "^13.0.2",
+     "cos-nodejs-sdk-v5": "^2.15.4",
+     "dotenv": "^17.3.1",
+     "fastify": "^5.8.2",
+     "ioredis": "^5.10.1",
+     "java-parser": "^3.0.1",
+     "mysql2": "^3.23.1",
+     "opentype.js": "^1.3.4",
+     "pino-pretty": "^13.1.3",
+     "svg2ttf": "^6.0.3",
+     "svgicons2svgfont": "^15.0.0",
+     "ttf2woff": "^3.0.0",
+     "ttf2woff2": "^8.0.0"
+   },
+   "devDependencies": {
+     "@types/archiver": "^6.0.3",
++    "@types/better-sqlite3": "^7.6.13",
+     "@types/node": "^25.5.0",
+     "@types/opentype.js": "^1.3.8",
+     "concurrently": "^9.2.1",
+     "nodemon": "^3.1.14",
+     "tsx": "^4.21.0",
+     "typescript": "^5.9.3"
+   }
+ }
+diff --git a/server/src/utils/fileContentHash.ts b/server/src/utils/fileContentHash.ts
+new file mode 100644
+index 0000000..fbcb1ba
+--- /dev/null
++++ b/server/src/utils/fileContentHash.ts
+@@ -0,0 +1,12 @@
++import crypto from "crypto";
++import fs from "fs";
++
++export function md5File(absPath: string): Promise<string> {
++	return new Promise((resolve, reject) => {
++		const hash = crypto.createHash("md5");
++		const stream = fs.createReadStream(absPath);
++		stream.on("data", (chunk) => hash.update(chunk));
++		stream.on("error", reject);
++		stream.on("end", () => resolve(hash.digest("hex")));
++	});
++}
+diff --git a/server/tests/fileContentHash.test.ts b/server/tests/fileContentHash.test.ts
+new file mode 100644
+index 0000000..3f79eb1
+--- /dev/null
++++ b/server/tests/fileContentHash.test.ts
+@@ -0,0 +1,29 @@
++import {describe, it, beforeEach, afterEach} from "node:test";
++import assert from "node:assert/strict";
++import fs from "fs";
++import os from "os";
++import path from "path";
++
++let tmp: string;
++
++beforeEach(() => {
++	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "md5-"));
++});
++
++afterEach(() => {
++	fs.rmSync(tmp, {recursive: true, force: true});
++});
++
++describe("md5File", () => {
++	it("hashes file contents and changes when content changes", async () => {
++		const {md5File} = await import("../src/utils/fileContentHash.js");
++		const f = path.join(tmp, "a.bin");
++		fs.writeFileSync(f, "hello");
++		const h1 = await md5File(f);
++		assert.equal(h1.length, 32);
++		assert.equal(h1, h1.toLowerCase());
++		fs.writeFileSync(f, "hello!");
++		const h2 = await md5File(f);
++		assert.notEqual(h1, h2);
++	});
++});
+
+
