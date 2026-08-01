@@ -115,6 +115,20 @@ function selectByMd5(projectId: string, contentMd5: string): DbRow | undefined {
 		.get(projectId, contentMd5) as DbRow | undefined;
 }
 
+/** Path-cache hit when size+mtime still match; skips content hashing. */
+export function lookupMediaItemByPathCache(input: {
+	projectId: string;
+	lastPath: string;
+	size: number;
+	mtimeMs: number;
+}): MediaItemRow | null {
+	const cached = selectByPath(input.projectId, input.lastPath);
+	if (!cached || cached.size !== input.size || cached.mtime_ms !== input.mtimeMs) {
+		return null;
+	}
+	return syncHasCoverWithDisk(rowToMediaItem(cached));
+}
+
 export async function resolveMediaItem(input: {
 	projectId: string;
 	lastPath: string;
@@ -122,9 +136,9 @@ export async function resolveMediaItem(input: {
 	size: number;
 	mtimeMs: number;
 }): Promise<MediaItemRow> {
-	const cached = selectByPath(input.projectId, input.lastPath);
-	if (cached && cached.size === input.size && cached.mtime_ms === input.mtimeMs) {
-		return syncHasCoverWithDisk(rowToMediaItem(cached));
+	const cached = lookupMediaItemByPathCache(input);
+	if (cached) {
+		return cached;
 	}
 
 	const contentMd5 = await md5File(input.absPath);
@@ -211,7 +225,7 @@ export function batchByPaths(projectId: string, paths: string[]): MediaItemRow[]
 			`SELECT * FROM media_item WHERE project_id = ? AND last_path IN (${placeholders})`
 		)
 		.all(projectId, ...paths) as DbRow[];
-	return rows.map(rowToMediaItem);
+	return rows.map((row) => syncHasCoverWithDisk(rowToMediaItem(row)));
 }
 
 export function listRecent(projectId: string, limit: number): MediaItemRow[] {
@@ -223,7 +237,7 @@ export function listRecent(projectId: string, limit: number): MediaItemRow[] {
 			 LIMIT ?`
 		)
 		.all(projectId, limit) as DbRow[];
-	return rows.map(rowToMediaItem);
+	return rows.map((row) => syncHasCoverWithDisk(rowToMediaItem(row)));
 }
 
 export function closeMediaMetaDb(): void {

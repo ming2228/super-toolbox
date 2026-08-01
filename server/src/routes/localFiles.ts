@@ -18,6 +18,7 @@ import {
 	batchByPaths,
 	getCoverAbsPath,
 	listRecent,
+	lookupMediaItemByPathCache,
 	markHasCover,
 	resolveMediaItem,
 	updateProgress,
@@ -362,16 +363,30 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 			}
 			const {project, located, st} = assertProjectFile(body.projectId, body.path);
 			const lastPath = normalizeRelPath(body.path);
-			const resolved = await resolveMediaItem({
+			const size = st.size;
+			const mtimeMs = Math.trunc(st.mtimeMs);
+			const md5 = body.contentMd5.toLowerCase();
+			const cached = lookupMediaItemByPathCache({
 				projectId: project.id,
 				lastPath,
-				absPath: located.absPath,
-				size: st.size,
-				mtimeMs: Math.trunc(st.mtimeMs)
+				size,
+				mtimeMs
 			});
-			const md5 = body.contentMd5.toLowerCase();
-			if (resolved.contentMd5 !== md5) {
-				return Result.error(409, "contentMd5 与文件不匹配，请重新 resolve");
+			if (cached) {
+				if (cached.contentMd5 !== md5) {
+					return Result.error(409, "contentMd5 与文件不匹配，请重新 resolve");
+				}
+			} else {
+				const resolved = await resolveMediaItem({
+					projectId: project.id,
+					lastPath,
+					absPath: located.absPath,
+					size,
+					mtimeMs
+				});
+				if (resolved.contentMd5 !== md5) {
+					return Result.error(409, "contentMd5 与文件不匹配，请重新 resolve");
+				}
 			}
 			const row = updateProgress({
 				projectId: project.id,

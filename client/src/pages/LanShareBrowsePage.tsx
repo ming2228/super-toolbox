@@ -61,19 +61,23 @@ function formatProgressHint(meta?: MediaMeta): string {
 }
 
 function CoverThumb({meta}: {meta?: MediaMeta}) {
-	if (meta?.hasCover) {
+	const [failedMd5, setFailedMd5] = useState<string | null>(null);
+	const showCover =
+		Boolean(meta?.hasCover) && meta != null && failedMd5 !== meta.contentMd5;
+	if (showCover && meta) {
 		return (
 			<img
 				className="lan-share-cover-thumb"
 				src={mediaCoverUrl(meta.contentMd5)}
 				alt=""
 				loading="lazy"
+				onError={() => setFailedMd5(meta.contentMd5)}
 			/>
 		);
 	}
 	return (
 		<div className="lan-share-cover-placeholder">
-			<PlayCircleOutlined />
+			{meta?.hasCover ? <FileOutlined /> : <PlayCircleOutlined />}
 		</div>
 	);
 }

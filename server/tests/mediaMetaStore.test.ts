@@ -64,4 +64,75 @@ describe("mediaMetaStore", () => {
 		assert.equal(batch.length, 1);
 		assert.equal(batch[0].position, 123.5);
 	});
+
+	it("lookupMediaItemByPathCache hits without rehash when size+mtime match", async () => {
+		const {
+			resolveMediaItem,
+			lookupMediaItemByPathCache
+		} = await import("../src/utils/mediaMetaStore.js");
+
+		const st = fs.statSync(mediaFile);
+		const resolved = await resolveMediaItem({
+			projectId: "p1",
+			lastPath: "movies/clip.mp4",
+			absPath: mediaFile,
+			size: st.size,
+			mtimeMs: Math.trunc(st.mtimeMs)
+		});
+		const cached = lookupMediaItemByPathCache({
+			projectId: "p1",
+			lastPath: "movies/clip.mp4",
+			size: st.size,
+			mtimeMs: Math.trunc(st.mtimeMs)
+		});
+		assert.ok(cached);
+		assert.equal(cached!.contentMd5, resolved.contentMd5);
+		assert.equal(
+			lookupMediaItemByPathCache({
+				projectId: "p1",
+				lastPath: "movies/clip.mp4",
+				size: st.size + 1,
+				mtimeMs: Math.trunc(st.mtimeMs)
+			}),
+			null
+		);
+	});
+
+	it("batch/recent sync hasCover with disk", async () => {
+		const {
+			resolveMediaItem,
+			markHasCover,
+			getCoverAbsPath,
+			batchByPaths,
+			listRecent,
+			updateProgress
+		} = await import("../src/utils/mediaMetaStore.js");
+
+		const st = fs.statSync(mediaFile);
+		const row = await resolveMediaItem({
+			projectId: "p1",
+			lastPath: "movies/clip.mp4",
+			absPath: mediaFile,
+			size: st.size,
+			mtimeMs: Math.trunc(st.mtimeMs)
+		});
+		updateProgress({
+			projectId: "p1",
+			contentMd5: row.contentMd5,
+			lastPath: "movies/clip.mp4",
+			position: 10,
+			duration: 100
+		});
+		markHasCover("p1", row.contentMd5);
+		const coverPath = getCoverAbsPath(row.contentMd5);
+		fs.mkdirSync(path.dirname(coverPath), {recursive: true});
+		fs.writeFileSync(coverPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+
+		assert.equal(batchByPaths("p1", ["movies/clip.mp4"])[0].hasCover, true);
+		assert.equal(listRecent("p1", 5)[0].hasCover, true);
+
+		fs.unlinkSync(coverPath);
+		assert.equal(batchByPaths("p1", ["movies/clip.mp4"])[0].hasCover, false);
+		assert.equal(listRecent("p1", 5)[0].hasCover, false);
+	});
 });

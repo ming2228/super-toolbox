@@ -103,6 +103,7 @@ export default function PlyrPlayer({
 		let unbindGestures: (() => void) | undefined;
 		let contentMd5: string | null = null;
 		let coverUploaded = false;
+		let coverCaptureInFlight = false;
 		let lastSent = 0;
 		let coverCaptureBound = false;
 		let cancelled = false;
@@ -118,8 +119,39 @@ export default function PlyrPlayer({
 			});
 		};
 
+		const onTimeUpdate = () => {
+			if (!player) return;
+			const now = Date.now();
+			if (now - lastSent < 5000) return;
+			lastSent = now;
+			report(player.currentTime, player.duration || null);
+		};
+
+		const onPause = () => {
+			if (!player) return;
+			report(player.currentTime, player.duration || null);
+		};
+
+		let onPlayingCapture: () => void = () => undefined;
+
+		const unbindCoverCapture = () => {
+			if (!coverCaptureBound) return;
+			coverCaptureBound = false;
+			player?.off("playing", onPlayingCapture);
+		};
+
 		const tryCaptureCover = async (videoEl: HTMLVideoElement) => {
-			if (!projectId || !contentMd5 || coverUploaded || cancelled) return;
+			if (
+				!projectId ||
+				!contentMd5 ||
+				coverUploaded ||
+				coverCaptureInFlight ||
+				cancelled
+			) {
+				return;
+			}
+			coverCaptureInFlight = true;
+			unbindCoverCapture();
 			try {
 				const w = videoEl.videoWidth;
 				const h = videoEl.videoHeight;
@@ -143,20 +175,8 @@ export default function PlyrPlayer({
 			}
 		};
 
-		const onTimeUpdate = () => {
-			if (!player) return;
-			const now = Date.now();
-			if (now - lastSent < 5000) return;
-			lastSent = now;
-			report(player.currentTime, player.duration || null);
-		};
-
-		const onPause = () => {
-			if (!player) return;
-			report(player.currentTime, player.duration || null);
-		};
-
-		const onPlayingCapture = () => {
+		onPlayingCapture = () => {
+			if (coverUploaded || coverCaptureInFlight) return;
 			window.setTimeout(() => void tryCaptureCover(video), 400);
 		};
 
@@ -289,9 +309,7 @@ export default function PlyrPlayer({
 			try {
 				player?.off("timeupdate", onTimeUpdate);
 				player?.off("pause", onPause);
-				if (coverCaptureBound) {
-					player?.off("playing", onPlayingCapture);
-				}
+				unbindCoverCapture();
 				player?.destroy();
 			} catch {
 				// ignore
