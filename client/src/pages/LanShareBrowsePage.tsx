@@ -198,7 +198,13 @@ export default function LanShareBrowsePage() {
 					<Spin spinning={loading}>
 						{playing ? (
 							<Flex vertical gap="small" style={{marginBottom: 16}}>
-								<PlyrPlayer key={playing} src={fileUrl(project, playing)} autoPlay />
+								<PlyrPlayer
+									key={playing}
+									src={fileUrl(project, playing)}
+									autoPlay
+									projectId={project}
+									relPath={playing}
+								/>
 								<Text type="secondary">{playing}</Text>
 								{!singleFile ? (
 									<Button onClick={() => setPlaying(null)}>关闭播放</Button>
