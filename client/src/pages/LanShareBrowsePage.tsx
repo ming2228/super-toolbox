@@ -6,6 +6,7 @@ import {
 	Button,
 	Empty,
 	Flex,
+	List,
 	Spin,
 	Table,
 	Typography
@@ -19,7 +20,9 @@ import {
 } from "@ant-design/icons";
 import localFiles, {
 	type LocalFilesDirEntry,
+	type MediaMeta,
 	fileUrl,
+	mediaCoverUrl,
 	sharePagePath
 } from "../http/localFiles.ts";
 import PlyrPlayer from "../components/PlyrPlayer.tsx";
@@ -35,6 +38,44 @@ function formatSize(n: number): string {
 
 function joinPath(base: string, name: string): string {
 	return [base, name].filter(Boolean).join("/");
+}
+
+function formatClock(sec: number): string {
+	const s = Math.max(0, Math.floor(sec));
+	const h = Math.floor(s / 3600);
+	const m = Math.floor((s % 3600) / 60);
+	const r = s % 60;
+	if (h > 0) {
+		return `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+	}
+	return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function formatProgressHint(meta?: MediaMeta): string {
+	if (!meta || !(meta.position > 0)) return "";
+	if (meta.duration && meta.duration > 0) {
+		const pct = Math.min(100, Math.round((meta.position / meta.duration) * 100));
+		return `${formatClock(meta.position)} / ${formatClock(meta.duration)} · ${pct}%`;
+	}
+	return formatClock(meta.position);
+}
+
+function CoverThumb({meta}: {meta?: MediaMeta}) {
+	if (meta?.hasCover) {
+		return (
+			<img
+				className="lan-share-cover-thumb"
+				src={mediaCoverUrl(meta.contentMd5)}
+				alt=""
+				loading="lazy"
+			/>
+		);
+	}
+	return (
+		<div className="lan-share-cover-placeholder">
+			<PlayCircleOutlined />
+		</div>
+	);
 }
 
 export default function LanShareBrowsePage() {
@@ -62,6 +103,8 @@ export default function LanShareBrowsePage() {
 	const [entries, setEntries] = useState<LocalFilesDirEntry[]>([]);
 	const [error, setError] = useState("");
 	const [playing, setPlaying] = useState<string | null>(null);
+	const [metaByPath, setMetaByPath] = useState<Record<string, MediaMeta>>({});
+	const [recent, setRecent] = useState<MediaMeta[]>([]);
 	const [singleFile, setSingleFile] = useState<{
 		name: string;
 		size: number;
@@ -75,6 +118,8 @@ export default function LanShareBrowsePage() {
 		setError("");
 		setPlaying(null);
 		setSingleFile(null);
+		setMetaByPath({});
+		setRecent([]);
 		try {
 			const res = await localFiles.listDir(project, relPath);
 			if (res.code === 200 && res.result) {
@@ -96,7 +141,29 @@ export default function LanShareBrowsePage() {
 					});
 					if (data.isVideo) setPlaying(data.path || relPath);
 				} else {
-					setEntries(data.entries || []);
+					const list = data.entries || [];
+					setEntries(list);
+
+					const filePaths = list
+						.filter((e) => e.type === "file")
+						.map((e) => joinPath(relPath, e.name));
+					if (filePaths.length) {
+						const metaRes = await localFiles.batchMediaMeta(project, filePaths);
+						if (metaRes.code === 200 && Array.isArray(metaRes.result)) {
+							const map: Record<string, MediaMeta> = {};
+							for (const m of metaRes.result) {
+								if (m?.lastPath) map[m.lastPath] = m;
+							}
+							setMetaByPath(map);
+						}
+					}
+
+					if (!relPath) {
+						const recentRes = await localFiles.listRecentMedia(project, 12);
+						if (recentRes.code === 200 && Array.isArray(recentRes.result)) {
+							setRecent(recentRes.result);
+						}
+					}
 				}
 			} else {
 				setEntries([]);
@@ -223,6 +290,45 @@ export default function LanShareBrowsePage() {
 							</Flex>
 						) : null}
 
+						{!singleFile && !relPath && recent.length > 0 ? (
+							<Flex vertical gap="small" style={{marginBottom: 8}}>
+								<Title level={5} style={{margin: 0}}>
+									最近播放
+								</Title>
+								<List
+									size="small"
+									bordered
+									dataSource={recent}
+									renderItem={(item) => {
+										const hint = formatProgressHint(item);
+										const label = item.lastPath.split("/").filter(Boolean).pop() || item.lastPath;
+										return (
+											<List.Item
+												className="lan-share-recent-item"
+												onClick={() => navigate(sharePagePath(project, item.lastPath))}
+											>
+												<Flex align="center" gap={12} style={{width: "100%"}}>
+													<CoverThumb meta={item} />
+													<Flex vertical gap={0} style={{minWidth: 0, flex: 1}}>
+														<Text ellipsis={{tooltip: item.lastPath}}>{label}</Text>
+														{hint ? (
+															<Text type="secondary" style={{fontSize: 12}}>
+																{hint}
+															</Text>
+														) : (
+															<Text type="secondary" style={{fontSize: 12}} ellipsis>
+																{item.lastPath}
+															</Text>
+														)}
+													</Flex>
+												</Flex>
+											</List.Item>
+										);
+									}}
+								/>
+							</Flex>
+						) : null}
+
 						{!singleFile ? (
 							<Table
 								rowKey="name"
@@ -238,25 +344,39 @@ export default function LanShareBrowsePage() {
 									{
 										title: "名称",
 										dataIndex: "name",
-										render: (name: string, row) => (
-											<Flex align="center" gap={8}>
-												{row.type === "dir" ? (
-													<FolderOutlined style={{color: "#faad14"}} />
-												) : row.isVideo ? (
-													<PlayCircleOutlined style={{color: "#1677ff"}} />
-												) : (
-													<FileOutlined />
-												)}
-												<Flex vertical gap={0}>
-													<Text>{row.displayName || name}</Text>
-													{row.displayName && row.displayName !== name ? (
-														<Text type="secondary" style={{fontSize: 12}}>
-															{name}
-														</Text>
-													) : null}
+										render: (name: string, row) => {
+											const path = joinPath(relPath, name);
+											const meta = row.type === "file" ? metaByPath[path] : undefined;
+											const progress = formatProgressHint(meta);
+											return (
+												<Flex align="center" gap={12}>
+													{row.type === "file" && row.isVideo ? (
+														<CoverThumb meta={meta} />
+													) : row.type === "dir" ? (
+														<div className="lan-share-cover-placeholder lan-share-cover-dir">
+															<FolderOutlined style={{color: "#faad14"}} />
+														</div>
+													) : (
+														<div className="lan-share-cover-placeholder">
+															<FileOutlined />
+														</div>
+													)}
+													<Flex vertical gap={0} style={{minWidth: 0}}>
+														<Text>{row.displayName || name}</Text>
+														{row.displayName && row.displayName !== name ? (
+															<Text type="secondary" style={{fontSize: 12}}>
+																{name}
+															</Text>
+														) : null}
+														{progress ? (
+															<Text type="secondary" style={{fontSize: 12}}>
+																{progress}
+															</Text>
+														) : null}
+													</Flex>
 												</Flex>
-											</Flex>
-										)
+											);
+										}
 									},
 									{
 										title: "大小",
