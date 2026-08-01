@@ -9,6 +9,7 @@ import {
 	deleteLocalFilesProject,
 	getLocalFilesProjectById,
 	getLocalFilesProjectByRoute,
+	listLanIpv4Addresses,
 	listLocalFilesProjects,
 	resolveProjectLocation,
 	updateLocalFilesProject
@@ -309,6 +310,14 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 		try {
 			const q = request.query as {path?: string};
 			return Result.ok(browseHostDirectory(q.path));
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.get("/fs/lan", async () => {
+		try {
+			return Result.ok({addresses: listLanIpv4Addresses()});
 		} catch (err) {
 			return wrapError(err);
 		}

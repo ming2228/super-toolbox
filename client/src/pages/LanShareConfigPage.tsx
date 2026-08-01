@@ -10,6 +10,7 @@ import {
 	List,
 	Modal,
 	Popconfirm,
+	Popover,
 	Space,
 	Spin,
 	Table,
@@ -33,6 +34,12 @@ import localFiles, {
 	type LocalFilesProjectInput,
 	sharePagePath
 } from "../http/localFiles.ts";
+
+function buildShareUrl(host: string, sharePath: string): string {
+	const {protocol, port} = window.location;
+	const portPart = port ? `:${port}` : "";
+	return `${protocol}//${host}${portPart}${sharePath}`;
+}
 
 const {Title, Text, Paragraph} = Typography;
 
@@ -58,6 +65,8 @@ export default function LanShareConfigPage() {
 	const [pickerLoading, setPickerLoading] = useState(false);
 	const [pickerFolderIndex, setPickerFolderIndex] = useState<number | null>(null);
 	const [browse, setBrowse] = useState<HostFsBrowseResult | null>(null);
+	const [lanAddresses, setLanAddresses] = useState<string[]>([]);
+	const [copyPopoverKey, setCopyPopoverKey] = useState<string | null>(null);
 
 	const load = useCallback(async () => {
 		setLoading(true);
@@ -78,6 +87,19 @@ export default function LanShareConfigPage() {
 	useEffect(() => {
 		void load();
 	}, [load]);
+
+	useEffect(() => {
+		void (async () => {
+			try {
+				const res = await localFiles.getLanAddresses();
+				if (res.code === 200 && res.result?.addresses) {
+					setLanAddresses(res.result.addresses);
+				}
+			} catch {
+				// 复制局域网链接时再提示
+			}
+		})();
+	}, []);
 
 	const loadBrowse = useCallback(async (dirPath?: string) => {
 		setPickerLoading(true);
@@ -197,9 +219,36 @@ export default function LanShareConfigPage() {
 		try {
 			await navigator.clipboard.writeText(text);
 			message.success("已复制");
+			setCopyPopoverKey(null);
 		} catch {
 			message.error("复制失败");
 		}
+	};
+
+	const copyLocalLink = (sharePath: string) => {
+		void copyText(buildShareUrl("localhost", sharePath));
+	};
+
+	const copyLanLink = async (sharePath: string) => {
+		let addresses = lanAddresses;
+		if (!addresses.length) {
+			try {
+				const res = await localFiles.getLanAddresses();
+				if (res.code === 200 && res.result?.addresses) {
+					addresses = res.result.addresses;
+					setLanAddresses(addresses);
+				}
+			} catch {
+				message.error("获取局域网地址失败");
+				return;
+			}
+		}
+		const ip = addresses[0];
+		if (!ip) {
+			message.warning("未检测到局域网 IP");
+			return;
+		}
+		await copyText(buildShareUrl(ip, sharePath));
 	};
 
 	return (
@@ -268,7 +317,6 @@ export default function LanShareConfigPage() {
 							width: 280,
 							render: (_, row) => {
 								const sharePath = sharePagePath(row.route);
-								const shareFull = `${window.location.origin}${sharePath}`;
 								return (
 									<Space wrap>
 										<Button
@@ -279,13 +327,25 @@ export default function LanShareConfigPage() {
 										>
 											打开
 										</Button>
-										<Button
-											size="small"
-											icon={<CopyOutlined />}
-											onClick={() => void copyText(shareFull)}
+										<Popover
+											trigger="click"
+											open={copyPopoverKey === row.id}
+											onOpenChange={(open) => setCopyPopoverKey(open ? row.id : null)}
+											content={
+												<Space>
+													<Button size="small" onClick={() => copyLocalLink(sharePath)}>
+														本地
+													</Button>
+													<Button size="small" onClick={() => void copyLanLink(sharePath)}>
+														局域网
+													</Button>
+												</Space>
+											}
 										>
-											复制链接
-										</Button>
+											<Button size="small" icon={<CopyOutlined />}>
+												复制链接
+											</Button>
+										</Popover>
 										<Button size="small" icon={<EditOutlined />} onClick={() => openEdit(row)}>
 											编辑
 										</Button>

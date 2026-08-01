@@ -17,6 +17,8 @@ export default defineConfig({
 		assetsDir: "bundled"
 	},
 	server: {
+		// 监听所有网卡，便于局域网用本机 IP 访问（复制链接「局域网」）
+		host: true,
 		proxy: {
 			"/redis": apiProxy(),
 			"/iconfont": apiProxy(),
