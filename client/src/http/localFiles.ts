@@ -53,6 +53,15 @@ export interface HostFsBrowseResult {
 	entries: {name: string; path: string}[];
 }
 
+export interface MediaMeta {
+	contentMd5: string;
+	lastPath: string;
+	position: number;
+	duration: number | null;
+	hasCover: boolean;
+	coverUrl?: string;
+}
+
 export function listProjects() {
 	return defaultInstance.get<LocalFilesProject[]>(BASE + "/projects");
 }
@@ -72,6 +81,46 @@ export function deleteProject(id: string) {
 export function browseHostFs(dirPath?: string) {
 	const q = dirPath ? `?path=${encodeURIComponent(dirPath)}` : "";
 	return defaultInstance.get<HostFsBrowseResult>(BASE + "/fs/browse" + q);
+}
+
+export function getLanAddresses() {
+	return defaultInstance.get<{addresses: string[]}>(BASE + "/fs/lan");
+}
+
+export function resolveMediaMeta(projectId: string, path: string) {
+	return defaultInstance.post<MediaMeta>(BASE + "/meta/resolve", {projectId, path});
+}
+
+export function saveMediaProgress(body: {
+	projectId: string;
+	contentMd5: string;
+	path: string;
+	position: number;
+	duration?: number | null;
+}) {
+	return defaultInstance.post<MediaMeta>(BASE + "/meta/progress", body);
+}
+
+export function uploadMediaCover(projectId: string, contentMd5: string, blob: Blob) {
+	const fd = new FormData();
+	fd.append("projectId", projectId);
+	fd.append("contentMd5", contentMd5);
+	fd.append("file", blob, "cover.jpg");
+	return defaultInstance.post<{ok: boolean}>(BASE + "/meta/cover", fd);
+}
+
+export function batchMediaMeta(projectId: string, paths: string[]) {
+	return defaultInstance.post<MediaMeta[]>(BASE + "/meta/batch", {projectId, paths});
+}
+
+export function listRecentMedia(projectId: string, limit = 20) {
+	return defaultInstance.get<MediaMeta[]>(
+		BASE + `/meta/recent?projectId=${encodeURIComponent(projectId)}&limit=${limit}`
+	);
+}
+
+export function mediaCoverUrl(contentMd5: string): string {
+	return apiUrl(`/localFiles/meta/cover/${encodeURIComponent(contentMd5)}`);
 }
 
 /** 列出项目目录；空 path 为项目根（文件夹列表） */
@@ -110,6 +159,13 @@ export default {
 	updateProject,
 	deleteProject,
 	browseHostFs,
+	getLanAddresses,
+	resolveMediaMeta,
+	saveMediaProgress,
+	uploadMediaCover,
+	batchMediaMeta,
+	listRecentMedia,
+	mediaCoverUrl,
 	listDir,
 	fileUrl,
 	sharePagePath
