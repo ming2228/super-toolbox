@@ -7,6 +7,7 @@ import redis from "./redis.ts";
 import codeConvert from "./codeConvert.ts";
 import dbMigrate from "./dbMigrate.ts";
 import localFiles from "./localFiles.ts";
+import documentViewer from "./documentViewer.ts";
 
 export {
 	http,
@@ -16,5 +17,6 @@ export {
 	redis,
 	codeConvert,
 	dbMigrate,
-	localFiles
+	localFiles,
+	documentViewer
 };

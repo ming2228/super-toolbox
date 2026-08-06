@@ -27,6 +27,7 @@ export default defineConfig({
 			"/codeConvert": apiProxy(),
 			"/dbMigrate": apiProxy(),
 			"/localFiles": apiProxy(),
+			"/documentViewer": apiProxy(),
 			"/assets/fonts": apiProxy()
 		}
 	}

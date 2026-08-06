@@ -1,6 +1,6 @@
 import { Card, Typography, Space, Flex } from 'antd'
 import { Link } from 'react-router-dom'
-import { CodeOutlined, CloudOutlined, CloudSyncOutlined, FontSizeOutlined, DatabaseOutlined, EditOutlined, SwapOutlined, ShareAltOutlined } from '@ant-design/icons'
+import { CodeOutlined, CloudOutlined, CloudSyncOutlined, FontSizeOutlined, DatabaseOutlined, EditOutlined, SwapOutlined, ShareAltOutlined, FileTextOutlined } from '@ant-design/icons'
 
 const { Title, Text } = Typography
 
@@ -52,6 +52,12 @@ const menuItems = [
     title: '局域网共享',
     description: '按项目配置本地目录与访问路由，供局域网浏览与视频播放',
     icon: ShareAltOutlined,
+  },
+  {
+    path: '/document-viewer',
+    title: '文档阅读',
+    description: 'PDF / DOCX / DOC 本地预览（DOC 走服务端转换）',
+    icon: FileTextOutlined,
   },
 ]
 
