@@ -8,6 +8,29 @@ export interface DocToHtmlResult {
 	filename: string;
 }
 
+export type DocumentDocType = "pdf" | "docx" | "doc";
+
+export interface DocumentProgress {
+	contentMd5: string;
+	fileName: string;
+	docType: DocumentDocType;
+	pageNumber: number;
+	numPages: number;
+	zoom: number;
+	scrollRatio: number;
+	updatedAt: string;
+}
+
+export type DocumentProgressInput = {
+	contentMd5: string;
+	fileName: string;
+	docType: DocumentDocType;
+	pageNumber?: number;
+	numPages?: number;
+	zoom?: number;
+	scrollRatio?: number;
+};
+
 export function docToHtml(file: File) {
 	const formData = new FormData();
 	formData.append("file", file);
@@ -16,4 +39,14 @@ export function docToHtml(file: File) {
 	});
 }
 
-export default {docToHtml};
+export function getProgress(contentMd5: string) {
+	return defaultInstance.get<DocumentProgress | null>(
+		`${BASE_URL}/progress/${encodeURIComponent(contentMd5)}`
+	);
+}
+
+export function saveProgress(body: DocumentProgressInput) {
+	return defaultInstance.post<DocumentProgress>(`${BASE_URL}/progress`, body);
+}
+
+export default {docToHtml, getProgress, saveProgress};

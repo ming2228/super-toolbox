@@ -1,8 +1,15 @@
 import type {FastifyInstance} from "fastify";
 import WordExtractor from "word-extractor";
 import {Result} from "../entity/Result.js";
+import {
+	getDocumentProgress,
+	isValidContentMd5,
+	upsertDocumentProgress,
+	type DocumentDocType
+} from "../utils/documentProgressStore.js";
 
 const extractor = new WordExtractor();
+const DOC_TYPES = new Set<DocumentDocType>(["pdf", "docx", "doc"]);
 
 function escapeHtml(text: string): string {
 	return text
@@ -55,6 +62,59 @@ export async function documentViewerRoutes(fastify: FastifyInstance) {
 			return Result.ok({html, filename: data.filename});
 		} catch (err) {
 			const message = err instanceof Error ? err.message : "DOC 转换失败";
+			return Result.errorMsg(message);
+		}
+	});
+
+	/** 按文件内容 MD5 读取阅读进度 */
+	fastify.get<{Params: {contentMd5: string}}>("/progress/:contentMd5", async (request) => {
+		const md5 = (request.params.contentMd5 || "").toLowerCase();
+		if (!isValidContentMd5(md5)) {
+			return Result.errorMsg("无效的 contentMd5");
+		}
+		const progress = getDocumentProgress(md5);
+		return Result.ok(progress);
+	});
+
+	/** 保存 / 更新阅读进度 */
+	fastify.post<{
+		Body: {
+			contentMd5?: string;
+			fileName?: string;
+			docType?: string;
+			pageNumber?: number;
+			numPages?: number;
+			zoom?: number;
+			scrollRatio?: number;
+		};
+	}>("/progress", async (request) => {
+		const body = request.body || {};
+		const md5 = (body.contentMd5 || "").toLowerCase();
+		if (!isValidContentMd5(md5)) {
+			return Result.errorMsg("无效的 contentMd5");
+		}
+		const fileName = typeof body.fileName === "string" ? body.fileName.trim() : "";
+		if (!fileName) {
+			return Result.errorMsg("fileName 不能为空");
+		}
+		const docType = body.docType as DocumentDocType;
+		if (!DOC_TYPES.has(docType)) {
+			return Result.errorMsg("docType 须为 pdf / docx / doc");
+		}
+
+		try {
+			const progress = upsertDocumentProgress({
+				contentMd5: md5,
+				fileName,
+				docType,
+				pageNumber: body.pageNumber,
+				numPages: body.numPages,
+				zoom: body.zoom,
+				scrollRatio: body.scrollRatio
+			});
+			return Result.ok(progress);
+		} catch (err) {
+			const message = err instanceof Error ? err.message : "保存进度失败";
 			return Result.errorMsg(message);
 		}
 	});
