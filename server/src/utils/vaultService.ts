@@ -1,0 +1,182 @@
+import {getDeviceKeyMaterial} from "./deviceKey.js";
+import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
+import {
+	CIPHER_ID_CANARY,
+	deleteAllCiphers,
+	deleteCipher,
+	getCipher,
+	getVaultDb,
+	isUserKeyEnabled,
+	setUserKeyEnabled,
+	unixNow,
+	upsertCipher
+} from "./vaultDb.js";
+import {
+	clearVaultSession,
+	getUnlockFailCount,
+	getVaultSessionIdleTimeoutMs,
+	getVaultSessionKey,
+	isVaultUnlocked,
+	recordUnlockFailure,
+	resetUnlockFailures,
+	setVaultSession
+} from "./vaultSession.js";
+
+export type IdleUnit = "minutes" | "hours";
+
+function validationError(message: string): Error {
+	return Object.assign(new Error(message), {statusCode: 400});
+}
+
+function lockedError(message: string): Error {
+	return Object.assign(new Error(message), {statusCode: 403});
+}
+
+export function idleToMs(value: number, unit: IdleUnit): number {
+	if (value < 1) {
+		throw validationError("idle timeout 必须 >= 1");
+	}
+	return unit === "minutes" ? value * 60_000 : value * 3_600_000;
+}
+
+export function getVaultStatus(): {userKeyEnabled: boolean; unlocked: boolean; failCount: number} {
+	const userKeyEnabled = isUserKeyEnabled();
+	return {
+		userKeyEnabled,
+		unlocked: !userKeyEnabled || isVaultUnlocked(),
+		failCount: getUnlockFailCount()
+	};
+}
+
+export function resolveActiveKeyMaterial(): string {
+	if (!isUserKeyEnabled()) {
+		return getDeviceKeyMaterial();
+	}
+	const sessionKey = getVaultSessionKey();
+	if (!sessionKey) {
+		throw lockedError("请先输入密钥");
+	}
+	return sessionKey;
+}
+
+function assertBusinessCipherId(id: string): void {
+	if (id === CIPHER_ID_CANARY) {
+		throw validationError("保留 id 不可用于业务密文");
+	}
+}
+
+function writeCanary(keyMaterial: string): void {
+	upsertCipher(CIPHER_ID_CANARY, vaultEncrypt(VAULT_CANARY_PLAIN, keyMaterial));
+}
+
+function verifyKeyViaCanary(keyMaterial: string): void {
+	const ciphertext = getCipher(CIPHER_ID_CANARY);
+	if (!ciphertext) {
+		throw lockedError("请先设置密钥");
+	}
+	try {
+		const plain = vaultDecrypt(ciphertext, keyMaterial);
+		if (plain !== VAULT_CANARY_PLAIN) {
+			throw new Error("密钥不正确");
+		}
+	} catch {
+		throw validationError("密钥不正确");
+	}
+}
+
+export function reencryptAllCiphers(fromKey: string, toKey: string): void {
+	const database = getVaultDb();
+	const reencrypt = database.transaction(() => {
+		const rows = database
+			.prepare(`SELECT id, ciphertext FROM cipher_store ORDER BY id`)
+			.all() as {id: string; ciphertext: string}[];
+		const now = unixNow();
+		const update = database.prepare(
+			`UPDATE cipher_store SET ciphertext = ?, update_at = ? WHERE id = ?`
+		);
+		for (const row of rows) {
+			const plaintext = vaultDecrypt(row.ciphertext, fromKey);
+			const ciphertext = vaultEncrypt(plaintext, toKey);
+			update.run(ciphertext, now, row.id);
+		}
+	});
+	reencrypt();
+}
+
+export function putCipherPlain(id: string, plaintext: string): void {
+	assertBusinessCipherId(id);
+	const keyMaterial = resolveActiveKeyMaterial();
+	upsertCipher(id, vaultEncrypt(plaintext, keyMaterial));
+}
+
+export function getCipherPlain(id: string): string {
+	const ciphertext = getCipher(id);
+	if (!ciphertext) {
+		throw new Error("密文不存在");
+	}
+	return vaultDecrypt(ciphertext, resolveActiveKeyMaterial());
+}
+
+export function setUserKey(input: {
+	key: string;
+	confirmKey: string;
+	idleTimeout: number;
+	idleUnit: IdleUnit;
+}): void {
+	if (input.key !== input.confirmKey) {
+		throw validationError("两次输入的密钥不一致");
+	}
+	if (input.key.length < 6) {
+		throw validationError("密钥长度不能少于 6 位");
+	}
+	const fromKey = getDeviceKeyMaterial();
+	reencryptAllCiphers(fromKey, input.key);
+	writeCanary(input.key);
+	setUserKeyEnabled(true);
+	setVaultSession(input.key, idleToMs(input.idleTimeout, input.idleUnit));
+	resetUnlockFailures();
+}
+
+export function unlockUserKey(input: {key: string; idleTimeout: number; idleUnit: IdleUnit}): void {
+	try {
+		verifyKeyViaCanary(input.key);
+	} catch (err) {
+		recordUnlockFailure();
+		throw err;
+	}
+	setVaultSession(input.key, idleToMs(input.idleTimeout, input.idleUnit));
+	resetUnlockFailures();
+}
+
+export function modifyUserKey(input: {oldKey: string; newKey: string; confirmNewKey: string}): void {
+	if (input.newKey !== input.confirmNewKey) {
+		throw validationError("两次输入的新密钥不一致");
+	}
+	if (input.newKey.length < 6) {
+		throw validationError("密钥长度不能少于 6 位");
+	}
+	verifyKeyViaCanary(input.oldKey);
+	reencryptAllCiphers(input.oldKey, input.newKey);
+	writeCanary(input.newKey);
+	const idleMs = getVaultSessionIdleTimeoutMs() || 30 * 60_000;
+	setVaultSession(input.newKey, idleMs);
+}
+
+export function resetToDefaultKey(input: {oldKey: string}): void {
+	verifyKeyViaCanary(input.oldKey);
+	const deviceKey = getDeviceKeyMaterial();
+	reencryptAllCiphers(input.oldKey, deviceKey);
+	deleteCipher(CIPHER_ID_CANARY);
+	setUserKeyEnabled(false);
+	clearVaultSession();
+}
+
+export function wipeResetAfterFailures(): void {
+	if (getUnlockFailCount() < 3) {
+		throw validationError("解锁失败次数不足，无法重置");
+	}
+	deleteAllCiphers();
+	setUserKeyEnabled(false);
+	clearVaultSession();
+	resetUnlockFailures();
+}
