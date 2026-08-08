@@ -1,66 +1,67 @@
-# Task 3 Report: `/localFiles/meta/*` HTTP routes
+# Task 3 Report: Session + vaultService key flows
 
 ## Status: DONE
 
 ## Summary
 
-Registered all `/localFiles/meta/*` APIs in `server/src/routes/localFiles.ts` before `/:project` catch-alls. Project refs accept UUID **or** route; SQLite always stores `project.id`. Progress re-resolves the file and rejects MD5 mismatch (409).
+Implemented in-memory vault session (sliding idle timeout, unlock fail counter) and `vaultService` key lifecycle: set/unlock/modify/reset/wipe, cipher re-encryption, and plain get/put with active key resolution.
 
 ## Steps Completed
 
 | Step | Action | Result |
 |------|--------|--------|
-| 1 | Helpers: `resolveProjectRef`, `assertProjectFile`, `publicRow`, `coverUrlFor` | Done |
-| 2 | Routes: resolve / progress / cover POST / cover GET / batch / recent | Done |
-| 3 | Catch-all excludes `meta` | Done |
-| 4 | TypeScript sanity (`tsc` no localFiles errors; route import OK) | Pass |
-| 5 | Commit routes only | `0a628a2` |
+| 1 | Write `vaultService.test.ts` (A/B/C flows) | Done |
+| 2 | Run tests — expect FAIL | Fail (module missing; then deviceKey ESM) |
+| 3 | Implement `vaultSession.ts` + `vaultService.ts` | Done |
+| 4 | Run tests — expect PASS | 3/3 pass |
+| 5 | Commit Task 3 files only | Done |
 
 ## Commit
 
-- **SHA:** `0a628a2`
-- **Subject:** `feat(lan-share): expose media meta and cover HTTP APIs`
-- **Files committed:** `server/src/routes/localFiles.ts` only
+- **Subject:** `feat(vault): session and key lifecycle service`
+- **Files:** `server/src/utils/vaultSession.ts`, `server/src/utils/vaultService.ts`, `server/tests/vaultService.test.ts`
 
-## API surface
+## Test summary
 
-| Method | Path | Notes |
-|--------|------|--------|
-| POST | `/meta/resolve` | `{projectId, path}` → MediaMeta + optional `coverUrl` |
-| POST | `/meta/progress` | assert file → resolve → MD5 match → `updateProgress` |
-| POST | `/meta/cover` | multipart JPEG ≤2MB → `covers/{md5}.jpg` + `markHasCover` |
-| GET | `/meta/cover/:contentMd5` | accepts bare md5 or `.jpg`; `image/jpeg` stream |
-| POST | `/meta/batch` | path-normalized `batchByPaths` + `coverUrl` |
-| GET | `/meta/recent` | `limit` default 20, max 100 |
+```
+node --import tsx --test server/tests/vault*.test.ts
+vaultCrypto  2/2
+vaultDb      1/1
+vaultService 3/3  (set/unlock/failCount, reencrypt+resetToDefault, wipe after 3 fails)
+Total        6/6 pass
+```
 
-## Decisions applied
+## Implementation notes
 
-1. **projectId OR route** via `getLocalFilesProjectById \|\| getLocalFilesProjectByRoute`; persist UUID.
-2. **resolve-before-progress** with 409 on contentMd5 mismatch.
-3. **GET** `/meta/cover/:contentMd5` (`.jpg` suffix stripped).
-4. Unrelated client / store WIP left unstaged; `/fs/lan` WIP restored in working tree after commit (not in Task 3 commit).
+- `getVaultStatus().unlocked`: `!userKeyEnabled || isVaultUnlocked()`
+- `resolveActiveKeyMaterial`: device key when disabled; session key when enabled+unlocked; else 403 `请先输入密钥`
+- Validation errors → 400; locked → 403 (configStore pattern)
+- `reencryptAllCiphers`: SQLite transaction over all `cipher_store` rows
+- `putCipherPlain` rejects canary id via `assertBusinessCipherId`
 
-## Tests / smoke
+## Concerns
 
-- `npx tsc --noEmit -p tsconfig.json` — no errors in `localFiles.ts` (pre-existing unrelated errors elsewhere).
-- `node --import tsx -e "import { localFilesRoutes }..."` — import OK.
-- Manual curl smoke skipped (optional; no configured project/mp4 in this session).
-
-## Self-Review
-
-### Correctness
-
-- Meta routes registered before catch-alls; `meta` also blocked in catch-all guard.
-- Paths go through `resolveProjectLocation` (no arbitrary disk reads).
-- Progress always re-hashes/cache-resolves so stale client MD5 cannot update the wrong row.
-- Cover write creates directory; mimetype + size validated.
-
-### Concerns
-
-1. **Progress re-resolves (may MD5 large files)** when size/mtime cache misses — correct but can be slow on every progress tick until cache warms; client throttle (5s) mitigates.
-2. **Cover upload does not require prior resolve** — `markHasCover` may update 0 rows if MD5 unknown; file still written (acceptable for MVP).
-3. **No automated HTTP tests** for these routes yet.
+1. ~~**`deviceKey.ts` ESM import**~~ — Resolved in follow-up commit (see below).
+2. **`modifyUserKey` idle timeout** — brief omits idle params; uses existing session timeout or 30m default when session cleared.
+3. **No dedicated `vaultSession` unit tests** — session behavior covered indirectly via service tests.
 
 ## Ready for Task 4
 
-Frontend can call `/localFiles/meta/*` with project UUID or route.
+`vaultService` + `vaultSession` exports match brief; HTTP routes can wrap with `Result` + statusCode from thrown errors.
+
+## Follow-up: deviceKey ESM import fix
+
+| Item | Detail |
+|------|--------|
+| **Status** | DONE |
+| **Commit** | `9cb5499` — `fix(vault): use default import for node-machine-id` |
+| **Change** | `server/src/utils/deviceKey.ts`: default import + `machineId.machineIdSync(true)` |
+
+### Test re-run (post-fix)
+
+```
+node --import tsx --test server/tests/vaultCrypto.test.ts server/tests/vaultService.test.ts
+vaultCrypto   2/2 pass
+vaultService  3/3 pass
+Total         5/5 pass (572ms)
+```

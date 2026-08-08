@@ -1,95 +1,115 @@
-﻿### Task 1: 瀹夎 better-sqlite3 + 鏂囦欢 MD5 宸ュ叿
+### Task 1: Vault crypto + device key material
 
 **Files:**
-- Modify: `package.json`
-- Create: `server/src/utils/fileContentHash.ts`
-- Create: `server/tests/fileContentHash.test.ts`
+- Create: `server/src/utils/vaultCrypto.ts`
+- Create: `server/src/utils/deviceKey.ts`
+- Create: `server/tests/vaultCrypto.test.ts`
+- Modify: `package.json` (dependency `node-machine-id`)
 
 **Interfaces:**
-- Produces: `export async function md5File(absPath: string): Promise<string>` 鈥?杩斿洖灏忓啓 hex
+- Produces:
+  - `export const VAULT_CANARY_PLAIN = "node-tools-key-canary-v1"`
+  - `export function vaultEncrypt(plaintext: string, keyMaterial: string): string`
+  - `export function vaultDecrypt(ciphertext: string, keyMaterial: string): string`
+  - `export function getDeviceKeyMaterial(): string` — stable string for scrypt input (machine id); never log it
 
-- [ ] **Step 1: 瀹夎渚濊禆**
+- [ ] **Step 1: Install dependency**
 
-Run:
 ```bash
-npm install better-sqlite3
-npm install -D @types/better-sqlite3
+npm install node-machine-id
 ```
 
-Expected: `package.json` dependencies 鍚?`better-sqlite3`銆?
+Expected: `package.json` dependencies include `node-machine-id`.
 
-- [ ] **Step 2: 鍐欏け璐ユ祴璇?*
+- [ ] **Step 2: Write failing crypto test**
 
-Create `server/tests/fileContentHash.test.ts`:
-```typescript
-import {describe, it, beforeEach, afterEach} from "node:test";
+Create `server/tests/vaultCrypto.test.ts`:
+
+```ts
+import {describe, it} from "node:test";
 import assert from "node:assert/strict";
-import fs from "fs";
-import os from "os";
-import path from "path";
+import {vaultDecrypt, vaultEncrypt} from "../src/utils/vaultCrypto.js";
 
-let tmp: string;
+describe("vaultCrypto", () => {
+	it("round-trips plaintext", () => {
+		const enc = vaultEncrypt("hello-secret", "user-pass-1");
+		assert.notEqual(enc, "hello-secret");
+		assert.equal(vaultDecrypt(enc, "user-pass-1"), "hello-secret");
+	});
 
-beforeEach(() => {
-	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "md5-"));
-});
-
-afterEach(() => {
-	fs.rmSync(tmp, {recursive: true, force: true});
-});
-
-describe("md5File", () => {
-	it("hashes file contents and changes when content changes", async () => {
-		const {md5File} = await import("../src/utils/fileContentHash.js");
-		const f = path.join(tmp, "a.bin");
-		fs.writeFileSync(f, "hello");
-		const h1 = await md5File(f);
-		assert.equal(h1.length, 32);
-		assert.equal(h1, h1.toLowerCase());
-		fs.writeFileSync(f, "hello!");
-		const h2 = await md5File(f);
-		assert.notEqual(h1, h2);
+	it("fails decrypt with wrong key", () => {
+		const enc = vaultEncrypt("hello-secret", "user-pass-1");
+		assert.throws(() => vaultDecrypt(enc, "wrong"), /失败|fail|unable|auth|bad/i);
 	});
 });
 ```
 
-- [ ] **Step 3: 璺戞祴璇曠‘璁ゅけ璐?*
+- [ ] **Step 3: Run test to verify it fails**
 
-Run: `node --import tsx --test server/tests/fileContentHash.test.ts`  
-Expected: FAIL锛堟ā鍧椾笉瀛樺湪锛?
+Run: `node --import tsx --test server/tests/vaultCrypto.test.ts`  
+Expected: FAIL (module not found)
 
-- [ ] **Step 4: 瀹炵幇 md5File**
+- [ ] **Step 4: Implement `vaultCrypto.ts`**
 
-Create `server/src/utils/fileContentHash.ts`:
-```typescript
+```ts
 import crypto from "crypto";
-import fs from "fs";
 
-export function md5File(absPath: string): Promise<string> {
-	return new Promise((resolve, reject) => {
-		const hash = crypto.createHash("md5");
-		const stream = fs.createReadStream(absPath);
-		stream.on("data", (chunk) => hash.update(chunk));
-		stream.on("error", reject);
-		stream.on("end", () => resolve(hash.digest("hex")));
-	});
+export const VAULT_CANARY_PLAIN = "node-tools-key-canary-v1";
+const SCRYPT_OPTIONS = {N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024};
+const VAULT_SALT = "node-tools-vault-v1";
+
+function deriveVaultKey(keyMaterial: string): Buffer {
+	return crypto.scryptSync(keyMaterial, VAULT_SALT, 32, SCRYPT_OPTIONS);
+}
+
+export function vaultEncrypt(plaintext: string, keyMaterial: string): string {
+	const key = deriveVaultKey(keyMaterial);
+	const iv = crypto.randomBytes(12);
+	const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+	const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+	const tag = cipher.getAuthTag();
+	return Buffer.concat([iv, tag, encrypted]).toString("base64");
+}
+
+export function vaultDecrypt(ciphertext: string, keyMaterial: string): string {
+	if (!ciphertext) throw new Error("密文为空");
+	const key = deriveVaultKey(keyMaterial);
+	const buf = Buffer.from(ciphertext, "base64");
+	const iv = buf.subarray(0, 12);
+	const tag = buf.subarray(12, 28);
+	const data = buf.subarray(28);
+	const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+	decipher.setAuthTag(tag);
+	return Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8");
 }
 ```
 
-- [ ] **Step 5: 璺戞祴璇曠‘璁ら€氳繃**
+- [ ] **Step 5: Implement `deviceKey.ts`**
 
-Run: `node --import tsx --test server/tests/fileContentHash.test.ts`  
+```ts
+import {machineIdSync} from "node-machine-id";
+
+/** Default key material from OS machine id. Do not log return value. */
+export function getDeviceKeyMaterial(): string {
+	return machineIdSync(true);
+}
+```
+
+- [ ] **Step 6: Run tests**
+
+Run: `node --import tsx --test server/tests/vaultCrypto.test.ts`  
 Expected: PASS
 
-- [ ] **Step 6: Commit**锛堜粎褰撶敤鎴疯姹傛彁浜ゆ椂鎵ц锛?
+- [ ] **Step 7: Commit**
 
 ```bash
-git add package.json package-lock.json server/src/utils/fileContentHash.ts server/tests/fileContentHash.test.ts
+git add package.json package-lock.json server/src/utils/vaultCrypto.ts server/src/utils/deviceKey.ts server/tests/vaultCrypto.test.ts
 git commit -m "$(cat <<'EOF'
-feat(lan-share): add file MD5 helper and better-sqlite3
+feat(vault): add AES-GCM crypto and device key material
 
 EOF
 )"
 ```
 
 ---
+
