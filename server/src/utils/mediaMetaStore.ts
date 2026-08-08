@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import {fileURLToPath} from "url";
 import {md5File} from "./fileContentHash.js";
+import {ensureSqliteDir, migrateSqliteFileIfNeeded} from "./sqlitePath.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -78,9 +79,11 @@ function getDb(): Database.Database {
 	if (db) {
 		return db;
 	}
-	const dir = getLocalFilesDataDir();
-	fs.mkdirSync(dir, {recursive: true});
-	db = new Database(path.join(dir, "media-meta.db"));
+	const dir = ensureSqliteDir();
+	const dbPath = path.join(dir, "media-meta.db");
+	const legacyPath = path.join(getLocalFilesDataDir(), "media-meta.db");
+	migrateSqliteFileIfNeeded(legacyPath, dbPath);
+	db = new Database(dbPath);
 	db.pragma("journal_mode = WAL");
 	db.exec(`
 		CREATE TABLE IF NOT EXISTS media_item (
