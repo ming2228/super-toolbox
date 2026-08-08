@@ -1,0 +1,65 @@
+import defaultInstance from "./defaultInstance.ts";
+import {apiUrl} from "./apiBase.ts";
+
+const BASE_URL = apiUrl("/vault");
+
+export type VaultIdleUnit = "minutes" | "hours";
+
+export type VaultStatus = {
+	userKeyEnabled: boolean;
+	unlocked: boolean;
+	failCount: number;
+};
+
+function getStatus() {
+	return defaultInstance.get<VaultStatus>(BASE_URL + "/status");
+}
+
+function setKey(body: {
+	key: string;
+	confirmKey: string;
+	idleTimeout: number;
+	idleUnit: VaultIdleUnit;
+}) {
+	return defaultInstance.post<null>(BASE_URL + "/set-key", body);
+}
+
+function unlock(body: {key: string; idleTimeout: number; idleUnit: VaultIdleUnit}) {
+	return defaultInstance.post<null>(BASE_URL + "/unlock", body);
+}
+
+function modifyKey(body: {oldKey: string; newKey: string; confirmNewKey: string}) {
+	return defaultInstance.post<null>(BASE_URL + "/modify-key", body);
+}
+
+function resetToDefault(body: {oldKey: string}) {
+	return defaultInstance.post<null>(BASE_URL + "/reset-to-default", body);
+}
+
+function wipeReset() {
+	return defaultInstance.post<null>(BASE_URL + "/wipe-reset", {});
+}
+
+function lock() {
+	return defaultInstance.post<null>(BASE_URL + "/lock", {});
+}
+
+function putCipher(id: string, plaintext: string) {
+	return defaultInstance.put<null>(BASE_URL + "/ciphers/" + encodeURIComponent(id), {plaintext});
+}
+
+function getCipher(id: string) {
+	return defaultInstance.get<{plaintext: string}>(BASE_URL + "/ciphers/" + encodeURIComponent(id));
+}
+
+export default {
+	getStatus,
+	setKey,
+	unlock,
+	modifyKey,
+	resetToDefault,
+	wipeReset,
+	lock,
+	putCipher,
+	getCipher
+};

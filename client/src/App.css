@@ -238,6 +238,41 @@ body {
   padding: 0 !important;
 }
 
+/* 首页：顶栏固定，工具网格区内滚动 */
+.home-page {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 16px 20px 0;
+  box-sizing: border-box;
+}
+
+.home-page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-shrink: 0;
+  padding-bottom: 12px;
+}
+
+.home-page-grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 24px;
+}
+
+.home-page-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.home-page-grid .ant-card {
+  height: 100%;
+}
+
 /* 页面容器 */
 .page-container {
   max-width: 900px;
