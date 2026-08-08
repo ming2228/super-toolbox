@@ -27,6 +27,16 @@ export async function vaultRoutes(fastify: FastifyInstance) {
 		}
 	});
 
+	fastify.post("/verify-key", async (request) => {
+		try {
+			const {key} = request.body as {key: string};
+			vaultService.verifyUserKey(key);
+			return Result.ok(null);
+		} catch (e) {
+			return wrap(e);
+		}
+	});
+
 	fastify.post("/unlock", async (request) => {
 		try {
 			const {key, idleTimeout, idleUnit} = request.body as {

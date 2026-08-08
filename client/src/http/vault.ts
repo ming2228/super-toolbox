@@ -24,6 +24,10 @@ function setKey(body: {
 	return defaultInstance.post<null>(BASE_URL + "/set-key", body);
 }
 
+function verifyKey(body: {key: string}) {
+	return defaultInstance.post<null>(BASE_URL + "/verify-key", body);
+}
+
 function unlock(body: {key: string; idleTimeout: number; idleUnit: VaultIdleUnit}) {
 	return defaultInstance.post<null>(BASE_URL + "/unlock", body);
 }
@@ -55,6 +59,7 @@ function getCipher(id: string) {
 export default {
 	getStatus,
 	setKey,
+	verifyKey,
 	unlock,
 	modifyKey,
 	resetToDefault,

@@ -117,12 +117,19 @@ export function getCipherPlain(id: string): string {
 	return vaultDecrypt(ciphertext, resolveActiveKeyMaterial());
 }
 
+export function verifyUserKey(key: string): void {
+	verifyKeyViaCanary(key);
+}
+
 export function setUserKey(input: {
 	key: string;
 	confirmKey: string;
 	idleTimeout: number;
 	idleUnit: IdleUnit;
 }): void {
+	if (isUserKeyEnabled()) {
+		throw validationError("已设置用户密钥，请使用修改密钥");
+	}
 	if (input.key !== input.confirmKey) {
 		throw validationError("两次输入的密钥不一致");
 	}

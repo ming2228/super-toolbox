@@ -229,7 +229,7 @@ export default function HomePage() {
 			const {oldKey} = await manageOldForm.validateFields();
 			setSubmitting(true);
 			try {
-				const res = await vault.unlock({key: oldKey, idleTimeout: 30, idleUnit: "minutes"});
+				const res = await vault.verifyKey({key: oldKey});
 				if (res.code === 200) {
 					setManageOldKey(oldKey);
 					setManageStep("choose");

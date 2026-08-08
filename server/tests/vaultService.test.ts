@@ -57,6 +57,47 @@ describe("vaultService", () => {
 		assert.equal(vaultDecrypt(enc, getDeviceKeyMaterial()), JSON.stringify({password: "p@ss"}));
 	});
 
+	it("setUserKey twice fails with guard message", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		ensureVaultDb();
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		assert.throws(
+			() =>
+				svc.setUserKey({
+					key: "secret2",
+					confirmKey: "secret2",
+					idleTimeout: 30,
+					idleUnit: "minutes",
+				}),
+			(err: Error) => {
+				assert.match(err.message, /已设置用户密钥，请使用修改密钥/);
+				assert.equal((err as {statusCode?: number}).statusCode, 400);
+				return true;
+			}
+		);
+	});
+
+	it("verifyUserKey checks key without session or failCount side effects", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const {clearVaultSession, setVaultSession} = await import("../src/utils/vaultSession.js");
+		ensureVaultDb();
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 2, idleUnit: "hours"});
+		clearVaultSession();
+		assert.throws(() => svc.verifyUserKey("bad"), /不正确/);
+		assert.equal(svc.getVaultStatus().failCount, 0);
+		assert.equal(svc.getVaultStatus().unlocked, false);
+		svc.verifyUserKey("secret1");
+		assert.equal(svc.getVaultStatus().failCount, 0);
+		assert.equal(svc.getVaultStatus().unlocked, false);
+		setVaultSession("secret1", 2 * 3_600_000);
+		assert.equal(svc.getVaultStatus().unlocked, true);
+		assert.throws(() => svc.verifyUserKey("bad"), /不正确/);
+		assert.equal(svc.getVaultStatus().failCount, 0);
+		assert.equal(svc.getVaultStatus().unlocked, true);
+	});
+
 	it("wipeResetAfterFailures only after 3 fails and clears ciphers", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const svc = await import("../src/utils/vaultService.js");
