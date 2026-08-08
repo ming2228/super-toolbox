@@ -116,9 +116,15 @@ export default function HomePage() {
 	const [modifyForm] = Form.useForm<{newKey: string; confirmNewKey: string}>();
 
 	const refreshStatus = async () => {
-		const res = await vault.getStatus();
-		if (res.code === 200 && res.result) {
-			setStatus(res.result);
+		try {
+			const res = await vault.getStatus();
+			if (res.code === 200 && res.result) {
+				setStatus(res.result);
+			} else {
+				message.error(res.message || "无法获取密钥状态");
+			}
+		} catch {
+			message.error("无法获取密钥状态");
 		}
 	};
 
@@ -159,37 +165,45 @@ export default function HomePage() {
 	};
 
 	const handleSetKey = async () => {
-		const values = await setForm.validateFields();
-		setSubmitting(true);
 		try {
-			const res = await vault.setKey(values);
-			if (res.code === 200) {
-				message.success("密钥已设置");
-				closeKeyModal();
-				await refreshStatus();
-			} else {
-				message.error(res.message || "设置失败");
+			const values = await setForm.validateFields();
+			setSubmitting(true);
+			try {
+				const res = await vault.setKey(values);
+				if (res.code === 200) {
+					message.success("密钥已设置");
+					closeKeyModal();
+					await refreshStatus();
+				} else {
+					message.error(res.message || "设置失败");
+				}
+			} finally {
+				setSubmitting(false);
 			}
-		} finally {
-			setSubmitting(false);
+		} catch {
+			// validation failed
 		}
 	};
 
 	const handleUnlock = async () => {
-		const values = await unlockForm.validateFields();
-		setSubmitting(true);
 		try {
-			const res = await vault.unlock(values);
-			if (res.code === 200) {
-				message.success("已解锁");
-				closeKeyModal();
-				await refreshStatus();
-			} else {
-				message.error(res.message || "密钥不正确");
-				await refreshStatus();
+			const values = await unlockForm.validateFields();
+			setSubmitting(true);
+			try {
+				const res = await vault.unlock(values);
+				if (res.code === 200) {
+					message.success("已解锁");
+					closeKeyModal();
+					await refreshStatus();
+				} else {
+					message.error(res.message || "密钥不正确");
+					await refreshStatus();
+				}
+			} finally {
+				setSubmitting(false);
 			}
-		} finally {
-			setSubmitting(false);
+		} catch {
+			// validation failed
 		}
 	};
 
@@ -211,34 +225,53 @@ export default function HomePage() {
 	};
 
 	const handleManageOldKeyNext = async () => {
-		const {oldKey} = await manageOldForm.validateFields();
-		setManageOldKey(oldKey);
-		setManageStep("choose");
+		try {
+			const {oldKey} = await manageOldForm.validateFields();
+			setSubmitting(true);
+			try {
+				const res = await vault.unlock({key: oldKey, idleTimeout: 30, idleUnit: "minutes"});
+				if (res.code === 200) {
+					setManageOldKey(oldKey);
+					setManageStep("choose");
+					await refreshStatus();
+				} else {
+					message.error(res.message || "密钥不正确");
+				}
+			} finally {
+				setSubmitting(false);
+			}
+		} catch {
+			// validation failed
+		}
 	};
 
 	const handleModifyKey = async () => {
-		const values = await modifyForm.validateFields();
-		setSubmitting(true);
 		try {
-			const res = await vault.modifyKey({
-				oldKey: manageOldKey,
-				newKey: values.newKey,
-				confirmNewKey: values.confirmNewKey,
-			});
-			if (res.code === 200) {
-				message.success("密钥已修改");
-				closeKeyModal();
-				await refreshStatus();
-			} else {
-				message.error(res.message || "修改失败");
-				if (res.message?.includes("不正确")) {
-					setManageStep("oldKey");
-					setManageOldKey("");
-					manageOldForm.resetFields();
+			const values = await modifyForm.validateFields();
+			setSubmitting(true);
+			try {
+				const res = await vault.modifyKey({
+					oldKey: manageOldKey,
+					newKey: values.newKey,
+					confirmNewKey: values.confirmNewKey,
+				});
+				if (res.code === 200) {
+					message.success("密钥已修改");
+					closeKeyModal();
+					await refreshStatus();
+				} else {
+					message.error(res.message || "修改失败");
+					if (res.message?.includes("不正确")) {
+						setManageStep("oldKey");
+						setManageOldKey("");
+						manageOldForm.resetFields();
+					}
 				}
+			} finally {
+				setSubmitting(false);
 			}
-		} finally {
-			setSubmitting(false);
+		} catch {
+			// validation failed
 		}
 	};
 
@@ -408,7 +441,7 @@ export default function HomePage() {
 								<Button key="cancel" onClick={closeKeyModal}>
 									取消
 								</Button>,
-								<Button key="next" type="primary" onClick={() => void handleManageOldKeyNext()}>
+								<Button key="next" type="primary" loading={submitting} onClick={() => void handleManageOldKeyNext()}>
 									下一步
 								</Button>,
 							]
