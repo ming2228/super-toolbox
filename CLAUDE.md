@@ -49,6 +49,7 @@ npm start
   - `tencentCos.ts` → `/tencentCos` prefix: COS bucket/object operations
   - `iconfont.ts` → `/iconfont` prefix: SVG upload → iconfont zip / CSS preview; `POST /text-to-svg` text → path SVG
   - `documentViewer.ts` → `/documentViewer` prefix: `POST /doc-to-html` legacy `.doc` → HTML preview
+  - `vault.ts` → `/vault` prefix: user-key lifecycle (set/unlock/modify/reset/wipe) + cipher CRUD; SQLite at `.sqlite/app-store.db` (`app_config`, `cipher_store`)
 - **Utils**: `server/src/utils/svgToIconfont.ts` - core pipeline (svgicons2svgfont → ttf → woff/woff2)
 - **Utils**: `server/src/utils/textToSvg.ts` - opentype.js text → path SVG
 - **Fonts**: `server/src/assets/fonts/` - bundled TTF/OTF for Text→SVG; also HTTP `http://localhost:3000/assets/fonts/<filename>` when server runs
