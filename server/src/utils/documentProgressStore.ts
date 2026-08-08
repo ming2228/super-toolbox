@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
-import fs from "fs";
 import path from "path";
 import {fileURLToPath} from "url";
+import {ensureSqliteDir, migrateSqliteFileIfNeeded} from "./sqlitePath.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -32,7 +32,7 @@ interface DbRow {
 
 let db: Database.Database | null = null;
 
-function getDataDir(): string {
+function legacyDocumentViewerDir(): string {
 	const root = process.env.CONFIG_STORE_DIR || path.join(__dirname, "../../data");
 	return path.join(root, "documentViewer");
 }
@@ -56,9 +56,11 @@ function rowToProgress(row: DbRow): DocumentProgress {
 
 function getDb(): Database.Database {
 	if (db) return db;
-	const dir = getDataDir();
-	fs.mkdirSync(dir, {recursive: true});
-	db = new Database(path.join(dir, "reading-progress.db"));
+	const dir = ensureSqliteDir();
+	const dbPath = path.join(dir, "reading-progress.db");
+	const legacyPath = path.join(legacyDocumentViewerDir(), "reading-progress.db");
+	migrateSqliteFileIfNeeded(legacyPath, dbPath);
+	db = new Database(dbPath);
 	db.pragma("journal_mode = WAL");
 	db.exec(`
 		CREATE TABLE IF NOT EXISTS document_progress (

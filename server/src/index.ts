@@ -25,6 +25,10 @@ import {codeConvertRoutes} from "./routes/codeConvert.js";
 import {dbMigrateRoutes} from "./routes/dbMigrate.js";
 import {localFilesRoutes} from "./routes/localFiles.js";
 import {documentViewerRoutes} from "./routes/documentViewer.js";
+import {ensureSqliteDir} from "./utils/sqlitePath.js";
+
+// 确保项目根目录 .sqlite/ 存在（各 store 打开库时再建表）
+ensureSqliteDir();
 
 const fastify = Fastify({
 	logger: {
