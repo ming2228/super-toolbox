@@ -1,0 +1,152 @@
+import Database from "better-sqlite3";
+import path from "path";
+import {ensureSqliteDir} from "./sqlitePath.js";
+
+export const VAULT_DB_FILENAME = "app-store.db";
+export const CONFIG_ID_USER_KEY_ENABLED = "user_key_enabled";
+export const CIPHER_ID_CANARY = "test";
+export const USER_KEY_ENABLED_NOTE = "1 用户已启用密钥、0 用户未启用密钥";
+
+let db: Database.Database | null = null;
+
+export function unixNow(): number {
+	return Math.floor(Date.now() / 1000);
+}
+
+function seedDefaults(database: Database.Database): void {
+	const now = unixNow();
+	database
+		.prepare(
+			`INSERT OR IGNORE INTO app_config (id, update_at, content, note) VALUES (?, ?, ?, ?)`
+		)
+		.run(CONFIG_ID_USER_KEY_ENABLED, now, "0", USER_KEY_ENABLED_NOTE);
+
+	const row = database
+		.prepare(`SELECT content, note FROM app_config WHERE id = ?`)
+		.get(CONFIG_ID_USER_KEY_ENABLED) as {content: string | null; note: string | null} | undefined;
+
+	if (!row) {
+		return;
+	}
+
+	const updates: string[] = [];
+	const params: (string | number)[] = [];
+
+	if (row.content == null || row.content === "") {
+		updates.push("content = ?");
+		params.push("0");
+	}
+	if (row.note == null || row.note === "") {
+		updates.push("note = ?");
+		params.push(USER_KEY_ENABLED_NOTE);
+	}
+
+	if (updates.length > 0) {
+		updates.push("update_at = ?");
+		params.push(unixNow());
+		params.push(CONFIG_ID_USER_KEY_ENABLED);
+		database
+			.prepare(`UPDATE app_config SET ${updates.join(", ")} WHERE id = ?`)
+			.run(...params);
+	}
+}
+
+function initSchema(database: Database.Database): void {
+	database.exec(`
+		CREATE TABLE IF NOT EXISTS app_config (
+			id VARCHAR(32) PRIMARY KEY NOT NULL,
+			update_at INTEGER NOT NULL,
+			content TEXT NOT NULL,
+			note TEXT
+		);
+		CREATE TABLE IF NOT EXISTS cipher_store (
+			id VARCHAR(32) PRIMARY KEY NOT NULL,
+			update_at INTEGER NOT NULL,
+			ciphertext TEXT NOT NULL
+		);
+	`);
+	seedDefaults(database);
+}
+
+export function ensureVaultDb(): Database.Database {
+	if (db) {
+		return db;
+	}
+	const dir = ensureSqliteDir();
+	const dbPath = path.join(dir, VAULT_DB_FILENAME);
+	db = new Database(dbPath);
+	db.pragma("journal_mode = WAL");
+	initSchema(db);
+	return db;
+}
+
+export function getVaultDb(): Database.Database {
+	return ensureVaultDb();
+}
+
+export function closeVaultDb(): void {
+	if (db) {
+		db.close();
+		db = null;
+	}
+}
+
+export function getConfigContent(id: string): string | null {
+	const row = getVaultDb()
+		.prepare(`SELECT content FROM app_config WHERE id = ?`)
+		.get(id) as {content: string} | undefined;
+	return row?.content ?? null;
+}
+
+export function upsertConfig(id: string, content: string, note: string): void {
+	const now = unixNow();
+	getVaultDb()
+		.prepare(
+			`INSERT INTO app_config (id, update_at, content, note) VALUES (?, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET update_at = excluded.update_at, content = excluded.content, note = excluded.note`
+		)
+		.run(id, now, content, note);
+}
+
+export function isUserKeyEnabled(): boolean {
+	return getConfigContent(CONFIG_ID_USER_KEY_ENABLED) === "1";
+}
+
+export function setUserKeyEnabled(enabled: boolean): void {
+	upsertConfig(CONFIG_ID_USER_KEY_ENABLED, enabled ? "1" : "0", USER_KEY_ENABLED_NOTE);
+}
+
+export function upsertCipher(id: string, ciphertext: string): void {
+	const now = unixNow();
+	getVaultDb()
+		.prepare(
+			`INSERT INTO cipher_store (id, update_at, ciphertext) VALUES (?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET update_at = excluded.update_at, ciphertext = excluded.ciphertext`
+		)
+		.run(id, now, ciphertext);
+}
+
+export function getCipher(id: string): string | null {
+	const row = getVaultDb()
+		.prepare(`SELECT ciphertext FROM cipher_store WHERE id = ?`)
+		.get(id) as {ciphertext: string} | undefined;
+	return row?.ciphertext ?? null;
+}
+
+export function deleteCipher(id: string): void {
+	getVaultDb().prepare(`DELETE FROM cipher_store WHERE id = ?`).run(id);
+}
+
+export function listCipherIds(opts?: {includeCanary?: boolean}): string[] {
+	const includeCanary = opts?.includeCanary ?? false;
+	const rows = includeCanary
+		? (getVaultDb().prepare(`SELECT id FROM cipher_store ORDER BY id`).all() as {id: string}[])
+		: (getVaultDb()
+				.prepare(`SELECT id FROM cipher_store WHERE id != ? ORDER BY id`)
+				.all(CIPHER_ID_CANARY) as {id: string}[]);
+	return rows.map(r => r.id);
+}
+
+export function deleteAllCiphers(): void {
+	getVaultDb().prepare(`DELETE FROM cipher_store`).run();
+}
