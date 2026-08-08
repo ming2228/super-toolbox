@@ -116,6 +116,7 @@ if (fs.existsSync(clientDist)) {
 		"/dbMigrate",
 		"/localFiles",
 		"/documentViewer",
+		"/vault",
 		"/assets"
 	];
 

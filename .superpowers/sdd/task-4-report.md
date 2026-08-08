@@ -1,25 +1,46 @@
-# Task 4 Report: Frontend API encapsulation for media meta
+# Task 4 Report: Vault HTTP routes
 
-**Status:** Done  
-**Commit:** `feat(lan-share): add client media meta API helpers` (client/src/http/localFiles.ts only)
+## Status
+**Complete**
 
-## Delivered
+## Changes
+- Created `server/src/routes/vault.ts` — 9 endpoints wrapping `vaultService` + `clearVaultSession`, errors via `wrap()`.
+- Modified `server/src/index.ts` — registered `vaultRoutes` with prefix `/vault`.
 
-- `MediaMeta` interface matching backend shape
-- `resolveMediaMeta`, `saveMediaProgress`, `uploadMediaCover`, `batchMediaMeta`, `listRecentMedia`, `mediaCoverUrl`
-- All methods on default export alongside existing localFiles helpers
-- `getLanAddresses` included (prior WIP) so the file builds as one unit
+## Routes
+| Method | Path | Handler |
+|--------|------|---------|
+| GET | `/vault/status` | `getVaultStatus()` |
+| POST | `/vault/set-key` | `setUserKey()` |
+| POST | `/vault/unlock` | `unlockUserKey()` |
+| POST | `/vault/modify-key` | `modifyUserKey()` |
+| POST | `/vault/reset-to-default` | `resetToDefaultKey()` |
+| POST | `/vault/wipe-reset` | `wipeResetAfterFailures()` |
+| POST | `/vault/lock` | `clearVaultSession()` |
+| PUT | `/vault/ciphers/:id` | `putCipherPlain()` |
+| GET | `/vault/ciphers/:id` | `getCipherPlain()` → `{plaintext}` |
 
-## FormData / Content-Type
+## Smoke test (PORT=3001, temp SQLITE_DIR)
+```
+GET  /vault/status           → 200, userKeyEnabled:false
+POST /vault/set-key          → 200
+PUT  /vault/ciphers/demo1    → 200
+GET  /vault/ciphers/demo1    → 200, plaintext: {"password":"x"}
+POST /vault/lock             → 200
+GET  /vault/ciphers/demo1    → 403 (locked)
+PUT  /vault/ciphers/test     → 400 (reserved id)
+```
+All expected behaviors confirmed.
 
-No change to `defaultInstance.ts`. Existing request interceptor clears `Content-Type` when `data instanceof FormData`, so `uploadMediaCover` sends multipart with browser boundary.
+## Commit
+```
+feat(vault): expose /vault HTTP APIs
+```
 
-## Verification
+## Notes / concerns
+- `/vault` not added to `API_PREFIXES` in SPA notFoundHandler (production-only; dev unaffected).
+- No client UI yet (Task 5+).
 
-- `npx tsc --noEmit` in `client/` — pass
-- No linter errors on `localFiles.ts`
-
-## Notes
-
-- Paths align with server routes under `/localFiles/meta/*`
-- `mediaCoverUrl` uses `apiUrl()` for dev/prod origin consistency
+## Follow-up (pre Task 5)
+- Added `/vault` to `API_PREFIXES` in `server/src/index.ts` so unknown `/vault/*` routes return JSON 404 instead of SPA `index.html` in production.
+- Commit: `fix(vault): include /vault in SPA API_PREFIXES`
