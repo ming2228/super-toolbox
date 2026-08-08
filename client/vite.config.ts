@@ -28,6 +28,7 @@ export default defineConfig({
 			"/dbMigrate": apiProxy(),
 			"/localFiles": apiProxy(),
 			"/documentViewer": apiProxy(),
+			"/vault": apiProxy(),
 			"/assets/fonts": apiProxy()
 		}
 	}

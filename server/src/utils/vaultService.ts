@@ -3,7 +3,6 @@ import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {
 	CIPHER_ID_CANARY,
 	deleteAllCiphers,
-	deleteCipher,
 	getCipher,
 	getVaultDb,
 	isUserKeyEnabled,
@@ -118,7 +117,13 @@ export function getCipherPlain(id: string): string {
 }
 
 export function verifyUserKey(key: string): void {
-	verifyKeyViaCanary(key);
+	try {
+		verifyKeyViaCanary(key);
+	} catch (err) {
+		recordUnlockFailure();
+		throw err;
+	}
+	resetUnlockFailures();
 }
 
 export function setUserKey(input: {
@@ -171,16 +176,16 @@ export function modifyUserKey(input: {oldKey: string; newKey: string; confirmNew
 
 export function resetToDefaultKey(input: {oldKey: string}): void {
 	verifyKeyViaCanary(input.oldKey);
-	const deviceKey = getDeviceKeyMaterial();
-	reencryptAllCiphers(input.oldKey, deviceKey);
-	deleteCipher(CIPHER_ID_CANARY);
+	// 重置为默认同时清空全部加密信息（含校验行）
+	deleteAllCiphers();
 	setUserKeyEnabled(false);
 	clearVaultSession();
+	resetUnlockFailures();
 }
 
 export function wipeResetAfterFailures(): void {
 	if (getUnlockFailCount() < 3) {
-		throw validationError("解锁失败次数不足，无法重置");
+		throw validationError("密钥错误次数不足，无法重置");
 	}
 	deleteAllCiphers();
 	setUserKeyEnabled(false);

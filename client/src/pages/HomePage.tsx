@@ -236,6 +236,7 @@ export default function HomePage() {
 					await refreshStatus();
 				} else {
 					message.error(res.message || "密钥不正确");
+					await refreshStatus();
 				}
 			} finally {
 				setSubmitting(false);
@@ -280,7 +281,7 @@ export default function HomePage() {
 		try {
 			const res = await vault.resetToDefault({oldKey: manageOldKey});
 			if (res.code === 200) {
-				message.success("已重置为设备默认密钥");
+				message.success("已重置为设备默认加密，加密信息已清空");
 				closeKeyModal();
 				await refreshStatus();
 			} else {
@@ -438,6 +439,23 @@ export default function HomePage() {
 				footer={
 					manageStep === "oldKey"
 						? [
+								...(showWipe
+									? [
+											<Popconfirm
+												key="wipe"
+												title="确认重置密钥？"
+												description="重置后将删除全部已保存的加密账号密码等凭据，并恢复为设备默认加密。此操作不可恢复。若仍记得密钥，可取消后继续尝试输入。"
+												okText="确认重置"
+												cancelText="取消"
+												okButtonProps={{danger: true}}
+												onConfirm={() => void handleWipeReset()}
+											>
+												<Button danger loading={submitting}>
+													重置密钥
+												</Button>
+											</Popconfirm>,
+										]
+									: []),
 								<Button key="cancel" onClick={closeKeyModal}>
 									取消
 								</Button>,
@@ -473,7 +491,7 @@ export default function HomePage() {
 						<Form.Item name="oldKey" label="原密钥" rules={[{required: true, message: "请输入原密钥"}]}>
 							<Input.Password />
 						</Form.Item>
-						<Text type="secondary">验证原密钥后可修改密钥或重置为默认。</Text>
+						<Text type="secondary">验证原密钥后可修改密钥或重置为默认（重置将清空已存加密信息）。</Text>
 					</Form>
 				)}
 				{manageStep === "choose" && (
@@ -482,9 +500,18 @@ export default function HomePage() {
 						<Button type="primary" block onClick={() => setManageStep("modify")}>
 							修改密钥
 						</Button>
-						<Button block loading={submitting} onClick={() => void handleResetToDefault()}>
-							重置密钥
-						</Button>
+						<Popconfirm
+							title="确认重置密钥？"
+							description="重置后将删除全部已保存的加密账号密码等凭据，并恢复为设备默认加密。此操作不可恢复。"
+							okText="确认重置"
+							cancelText="取消"
+							okButtonProps={{danger: true}}
+							onConfirm={() => void handleResetToDefault()}
+						>
+							<Button block danger loading={submitting}>
+								重置密钥
+							</Button>
+						</Popconfirm>
 					</Flex>
 				)}
 				{manageStep === "modify" && (

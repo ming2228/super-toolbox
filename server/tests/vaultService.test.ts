@@ -39,11 +39,9 @@ describe("vaultService", () => {
 		assert.equal(svc.getVaultStatus().failCount, 0);
 	});
 
-	it("reencrypts business cipher on setUserKey and resetToDefault", async () => {
+	it("setUserKey reencrypts; resetToDefault clears all ciphers", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const svc = await import("../src/utils/vaultService.js");
-		const {getDeviceKeyMaterial} = await import("../src/utils/deviceKey.js");
-		const {vaultDecrypt} = await import("../src/utils/vaultCrypto.js");
 		const {getCipher, CIPHER_ID_CANARY} = await import("../src/utils/vaultDb.js");
 		ensureVaultDb();
 		svc.putCipherPlain("demo1", JSON.stringify({password: "p@ss"}));
@@ -53,8 +51,7 @@ describe("vaultService", () => {
 		svc.resetToDefaultKey({oldKey: "secret1"});
 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
 		assert.equal(getCipher(CIPHER_ID_CANARY), null);
-		const enc = getCipher("demo1")!;
-		assert.equal(vaultDecrypt(enc, getDeviceKeyMaterial()), JSON.stringify({password: "p@ss"}));
+		assert.equal(getCipher("demo1"), null);
 	});
 
 	it("setUserKey twice fails with guard message", async () => {
@@ -78,24 +75,19 @@ describe("vaultService", () => {
 		);
 	});
 
-	it("verifyUserKey checks key without session or failCount side effects", async () => {
+	it("verifyUserKey increments failCount on wrong key; success clears it without unlocking", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const svc = await import("../src/utils/vaultService.js");
-		const {clearVaultSession, setVaultSession} = await import("../src/utils/vaultSession.js");
+		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
 		ensureVaultDb();
 		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 2, idleUnit: "hours"});
 		clearVaultSession();
 		assert.throws(() => svc.verifyUserKey("bad"), /不正确/);
-		assert.equal(svc.getVaultStatus().failCount, 0);
+		assert.equal(svc.getVaultStatus().failCount, 1);
 		assert.equal(svc.getVaultStatus().unlocked, false);
 		svc.verifyUserKey("secret1");
 		assert.equal(svc.getVaultStatus().failCount, 0);
 		assert.equal(svc.getVaultStatus().unlocked, false);
-		setVaultSession("secret1", 2 * 3_600_000);
-		assert.equal(svc.getVaultStatus().unlocked, true);
-		assert.throws(() => svc.verifyUserKey("bad"), /不正确/);
-		assert.equal(svc.getVaultStatus().failCount, 0);
-		assert.equal(svc.getVaultStatus().unlocked, true);
 	});
 
 	it("wipeResetAfterFailures only after 3 fails and clears ciphers", async () => {
