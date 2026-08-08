@@ -25,6 +25,7 @@ import {codeConvertRoutes} from "./routes/codeConvert.js";
 import {dbMigrateRoutes} from "./routes/dbMigrate.js";
 import {localFilesRoutes} from "./routes/localFiles.js";
 import {documentViewerRoutes} from "./routes/documentViewer.js";
+import {vaultRoutes} from "./routes/vault.js";
 import {ensureSqliteDir} from "./utils/sqlitePath.js";
 import {ensureVaultDb} from "./utils/vaultDb.js";
 
@@ -66,6 +67,7 @@ await fastify.register(codeConvertRoutes, {prefix: "/codeConvert"});
 await fastify.register(dbMigrateRoutes, {prefix: "/dbMigrate"});
 await fastify.register(localFilesRoutes, {prefix: "/localFiles"});
 await fastify.register(documentViewerRoutes, {prefix: "/documentViewer"});
+await fastify.register(vaultRoutes, {prefix: "/vault"});
 
 // 服务端公共资源目录：挂载为 /static/（先于 client SPA 静态目录注册）
 const serverAssetsDir = path.join(__dirname, "assets");
