@@ -1,0 +1,598 @@
+﻿# Final Review Package — vault key hint (uncommitted on master)
+BASE: 587edb02af8c71817fbaabba9e89e98981a6a6c1
+Spec: docs/superpowers/specs/2026-08-09-vault-key-hint-design.md
+Plan: docs/superpowers/plans/2026-08-09-vault-key-hint.md
+
+## Minor backlog from task reviews
+- Task1: modify overlong could assert key unchanged; no direct vaultDb hint unit tests
+- Task2: browser smoke not run
+
+## Stat (feature files only)
+ client/src/http/vault.ts          |  9 ++++-
+ client/src/pages/HomePage.tsx     | 34 +++++++++++++++-
+ server/src/routes/vault.ts        | 10 +++--
+ server/src/utils/vaultDb.ts       | 25 ++++++++++++
+ server/src/utils/vaultService.ts  | 30 ++++++++++++--
+ server/tests/vaultService.test.ts | 84 ++++++++++++++++++++++++++++++++++++++-
+ 6 files changed, 181 insertions(+), 11 deletions(-)
+
+## Full diff (-U8)
+
+diff --git a/client/src/http/vault.ts b/client/src/http/vault.ts
+index 0137313..effc349 100644
+--- a/client/src/http/vault.ts
++++ b/client/src/http/vault.ts
+@@ -4,40 +4,47 @@ import {apiUrl} from "./apiBase.ts";
+ const BASE_URL = apiUrl("/vault");
+ 
+ export type VaultIdleUnit = "minutes" | "hours";
+ 
+ export type VaultStatus = {
+ 	userKeyEnabled: boolean;
+ 	unlocked: boolean;
+ 	failCount: number;
++	keyHint: string | null;
+ };
+ 
+ function getStatus() {
+ 	return defaultInstance.get<VaultStatus>(BASE_URL + "/status");
+ }
+ 
+ function setKey(body: {
+ 	key: string;
+ 	confirmKey: string;
+ 	idleTimeout: number;
+ 	idleUnit: VaultIdleUnit;
++	hint?: string;
+ }) {
+ 	return defaultInstance.post<null>(BASE_URL + "/set-key", body);
+ }
+ 
+ function verifyKey(body: {key: string}) {
+ 	return defaultInstance.post<null>(BASE_URL + "/verify-key", body);
+ }
+ 
+ function unlock(body: {key: string; idleTimeout: number; idleUnit: VaultIdleUnit}) {
+ 	return defaultInstance.post<null>(BASE_URL + "/unlock", body);
+ }
+ 
+-function modifyKey(body: {oldKey: string; newKey: string; confirmNewKey: string}) {
++function modifyKey(body: {
++	oldKey: string;
++	newKey: string;
++	confirmNewKey: string;
++	hint?: string;
++}) {
+ 	return defaultInstance.post<null>(BASE_URL + "/modify-key", body);
+ }
+ 
+ function resetToDefault(body: {oldKey: string}) {
+ 	return defaultInstance.post<null>(BASE_URL + "/reset-to-default", body);
+ }
+ 
+ function wipeReset() {
+diff --git a/client/src/pages/HomePage.tsx b/client/src/pages/HomePage.tsx
+index a59af6f..bb4ad5a 100644
+--- a/client/src/pages/HomePage.tsx
++++ b/client/src/pages/HomePage.tsx
+@@ -101,24 +101,25 @@ export default function HomePage() {
+ 	const [manageStep, setManageStep] = useState<ManageStep>("oldKey");
+ 	const [manageOldKey, setManageOldKey] = useState("");
+ 
+ 	const [setForm] = Form.useForm<{
+ 		key: string;
+ 		confirmKey: string;
+ 		idleTimeout: number;
+ 		idleUnit: VaultIdleUnit;
++		hint?: string;
+ 	}>();
+ 	const [unlockForm] = Form.useForm<{
+ 		key: string;
+ 		idleTimeout: number;
+ 		idleUnit: VaultIdleUnit;
+ 	}>();
+ 	const [manageOldForm] = Form.useForm<{oldKey: string}>();
+-	const [modifyForm] = Form.useForm<{newKey: string; confirmNewKey: string}>();
++	const [modifyForm] = Form.useForm<{newKey: string; confirmNewKey: string; hint?: string}>();
+ 
+ 	const refreshStatus = async () => {
+ 		try {
+ 			const res = await vault.getStatus();
+ 			if (res.code === 200 && res.result) {
+ 				setStatus(res.result);
+ 			} else {
+ 				message.error(res.message || "鏃犳硶鑾峰彇瀵嗛挜鐘舵€?);
+@@ -250,16 +251,17 @@ export default function HomePage() {
+ 		try {
+ 			const values = await modifyForm.validateFields();
+ 			setSubmitting(true);
+ 			try {
+ 				const res = await vault.modifyKey({
+ 					oldKey: manageOldKey,
+ 					newKey: values.newKey,
+ 					confirmNewKey: values.confirmNewKey,
++					hint: values.hint ?? "",
+ 				});
+ 				if (res.code === 200) {
+ 					message.success("瀵嗛挜宸蹭慨鏀?);
+ 					closeKeyModal();
+ 					await refreshStatus();
+ 				} else {
+ 					message.error(res.message || "淇敼澶辫触");
+ 					if (res.message?.includes("涓嶆纭?)) {
+@@ -358,16 +360,24 @@ export default function HomePage() {
+ 									if (!value || getFieldValue("key") === value) return Promise.resolve();
+ 									return Promise.reject(new Error("涓ゆ杈撳叆鐨勫瘑閽ヤ笉涓€鑷?));
+ 								},
+ 							}),
+ 						]}
+ 					>
+ 						<Input.Password />
+ 					</Form.Item>
++					<Form.Item
++						name="hint"
++						label="瀵嗛挜鎻愮ず"
++						extra="鍙€夈€傛彁绀轰細鏄庢枃淇濆瓨锛岃鍕垮啓鍏ュ畬鏁村瘑閽ャ€?
++						rules={[{max: 64, message: "鏈€澶?64 涓瓧绗?}]}
++					>
++						<Input placeholder="渚嬪锛氬疇鐗╁悕+骞翠唤" maxLength={64} allowClear />
++					</Form.Item>
+ 					<Form.Item label="涓嶆椿璺冭秴鏃?>
+ 						<Space.Compact style={{width: "100%"}}>
+ 							<Form.Item
+ 								name="idleTimeout"
+ 								noStyle
+ 								rules={[{required: true, type: "number", min: 1, message: "鑷冲皯涓?1"}]}
+ 							>
+ 								<InputNumber min={1} style={{width: "60%"}} />
+@@ -407,16 +417,21 @@ export default function HomePage() {
+ 					</Button>,
+ 					<Button key="ok" type="primary" loading={submitting} onClick={() => void handleUnlock()}>
+ 						瑙ｉ攣
+ 					</Button>,
+ 				]}
+ 				destroyOnHidden
+ 			>
+ 				<Form form={unlockForm} layout="vertical" initialValues={{idleTimeout: 30, idleUnit: "minutes"}}>
++					{status?.keyHint ? (
++						<Text type="secondary" style={{display: "block", marginBottom: 12}}>
++							鎻愮ず锛歿status.keyHint}
++						</Text>
++					) : null}
+ 					<Form.Item name="key" label="瀵嗛挜" rules={[{required: true, message: "璇疯緭鍏ュ瘑閽?}]}>
+ 						<Input.Password />
+ 					</Form.Item>
+ 					<Form.Item label="涓嶆椿璺冭秴鏃?>
+ 						<Space.Compact style={{width: "100%"}}>
+ 							<Form.Item
+ 								name="idleTimeout"
+ 								noStyle
+@@ -492,17 +507,24 @@ export default function HomePage() {
+ 							<Input.Password />
+ 						</Form.Item>
+ 						<Text type="secondary">楠岃瘉鍘熷瘑閽ュ悗鍙慨鏀瑰瘑閽ユ垨閲嶇疆涓洪粯璁わ紙閲嶇疆灏嗘竻绌哄凡瀛樺姞瀵嗕俊鎭級銆?/Text>
+ 					</Form>
+ 				)}
+ 				{manageStep === "choose" && (
+ 					<Flex vertical gap="middle">
+ 						<Text type="secondary">璇烽€夋嫨鎿嶄綔</Text>
+-						<Button type="primary" block onClick={() => setManageStep("modify")}>
++						<Button
++							type="primary"
++							block
++							onClick={() => {
++								modifyForm.setFieldsValue({hint: status?.keyHint ?? ""});
++								setManageStep("modify");
++							}}
++						>
+ 							淇敼瀵嗛挜
+ 						</Button>
+ 						<Popconfirm
+ 							title="纭閲嶇疆瀵嗛挜锛?
+ 							description="閲嶇疆鍚庡皢鍒犻櫎鍏ㄩ儴宸蹭繚瀛樼殑鍔犲瘑璐﹀彿瀵嗙爜绛夊嚟鎹紝骞舵仮澶嶄负璁惧榛樿鍔犲瘑銆傛鎿嶄綔涓嶅彲鎭㈠銆?
+ 							okText="纭閲嶇疆"
+ 							cancelText="鍙栨秷"
+ 							okButtonProps={{danger: true}}
+@@ -534,14 +556,22 @@ export default function HomePage() {
+ 										if (!value || getFieldValue("newKey") === value) return Promise.resolve();
+ 										return Promise.reject(new Error("涓ゆ杈撳叆鐨勬柊瀵嗛挜涓嶄竴鑷?));
+ 									},
+ 								}),
+ 							]}
+ 						>
+ 							<Input.Password />
+ 						</Form.Item>
++						<Form.Item
++							name="hint"
++							label="瀵嗛挜鎻愮ず"
++							extra="鍙€夈€傛彁绀轰細鏄庢枃淇濆瓨锛岃鍕垮啓鍏ュ畬鏁村瘑閽ャ€傜暀绌哄苟鎻愪氦灏嗘竻闄ゆ彁绀恒€?
++							rules={[{max: 64, message: "鏈€澶?64 涓瓧绗?}]}
++						>
++							<Input placeholder="渚嬪锛氬疇鐗╁悕+骞翠唤" maxLength={64} allowClear />
++						</Form.Item>
+ 					</Form>
+ 				)}
+ 			</Modal>
+ 		</div>
+ 	);
+ }
+diff --git a/server/src/routes/vault.ts b/server/src/routes/vault.ts
+index aaa0a92..0f8570f 100644
+--- a/server/src/routes/vault.ts
++++ b/server/src/routes/vault.ts
+@@ -9,23 +9,24 @@ function wrap(err: unknown) {
+ 	return Result.error(e.statusCode || 500, e.message || "failed");
+ }
+ 
+ export async function vaultRoutes(fastify: FastifyInstance) {
+ 	fastify.get("/status", async () => Result.ok(vaultService.getVaultStatus()));
+ 
+ 	fastify.post("/set-key", async (request) => {
+ 		try {
+-			const {key, confirmKey, idleTimeout, idleUnit} = request.body as {
++			const {key, confirmKey, idleTimeout, idleUnit, hint} = request.body as {
+ 				key: string;
+ 				confirmKey: string;
+ 				idleTimeout: number;
+ 				idleUnit: IdleUnit;
++				hint?: string;
+ 			};
+-			vaultService.setUserKey({key, confirmKey, idleTimeout, idleUnit});
++			vaultService.setUserKey({key, confirmKey, idleTimeout, idleUnit, hint});
+ 			return Result.ok(null);
+ 		} catch (e) {
+ 			return wrap(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/verify-key", async (request) => {
+ 		try {
+@@ -48,22 +49,23 @@ export async function vaultRoutes(fastify: FastifyInstance) {
+ 			return Result.ok(null);
+ 		} catch (e) {
+ 			return wrap(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/modify-key", async (request) => {
+ 		try {
+-			const {oldKey, newKey, confirmNewKey} = request.body as {
++			const {oldKey, newKey, confirmNewKey, hint} = request.body as {
+ 				oldKey: string;
+ 				newKey: string;
+ 				confirmNewKey: string;
++				hint?: string;
+ 			};
+-			vaultService.modifyUserKey({oldKey, newKey, confirmNewKey});
++			vaultService.modifyUserKey({oldKey, newKey, confirmNewKey, hint});
+ 			return Result.ok(null);
+ 		} catch (e) {
+ 			return wrap(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/reset-to-default", async (request) => {
+ 		try {
+diff --git a/server/src/utils/vaultDb.ts b/server/src/utils/vaultDb.ts
+index 39ca326..f6e3a73 100644
+--- a/server/src/utils/vaultDb.ts
++++ b/server/src/utils/vaultDb.ts
+@@ -1,16 +1,19 @@
+ import Database from "better-sqlite3";
+ import path from "path";
+ import {ensureSqliteDir} from "./sqlitePath.js";
+ 
+ export const VAULT_DB_FILENAME = "app-store.db";
+ export const CONFIG_ID_USER_KEY_ENABLED = "user_key_enabled";
++export const CONFIG_ID_USER_KEY_HINT = "user_key_hint";
+ export const CIPHER_ID_CANARY = "test";
+ export const USER_KEY_ENABLED_NOTE = "1 鐢ㄦ埛宸插惎鐢ㄥ瘑閽ャ€? 鐢ㄦ埛鏈惎鐢ㄥ瘑閽?;
++export const USER_KEY_HINT_NOTE = "鐢ㄦ埛瀵嗛挜鎻愮ず璇嶏紙鏄庢枃锛屽彲閫夛級";
++export const USER_KEY_HINT_MAX_LEN = 64;
+ 
+ let db: Database.Database | null = null;
+ 
+ export function unixNow(): number {
+ 	return Math.floor(Date.now() / 1000);
+ }
+ 
+ function seedDefaults(database: Database.Database): void {
+@@ -111,16 +114,38 @@ export function upsertConfig(id: string, content: string, note: string): void {
+ export function isUserKeyEnabled(): boolean {
+ 	return getConfigContent(CONFIG_ID_USER_KEY_ENABLED) === "1";
+ }
+ 
+ export function setUserKeyEnabled(enabled: boolean): void {
+ 	upsertConfig(CONFIG_ID_USER_KEY_ENABLED, enabled ? "1" : "0", USER_KEY_ENABLED_NOTE);
+ }
+ 
++export function getUserKeyHint(): string | null {
++	const content = getConfigContent(CONFIG_ID_USER_KEY_HINT);
++	if (content == null || content === "") return null;
++	return content;
++}
++
++export function normalizeUserKeyHint(hint: string): string {
++	const trimmed = hint.trim();
++	if (trimmed.length > USER_KEY_HINT_MAX_LEN) {
++		throw Object.assign(new Error(`瀵嗛挜鎻愮ず鏈€澶?${USER_KEY_HINT_MAX_LEN} 涓瓧绗), {statusCode: 400});
++	}
++	return trimmed;
++}
++
++export function setUserKeyHint(hint: string): void {
++	upsertConfig(CONFIG_ID_USER_KEY_HINT, normalizeUserKeyHint(hint), USER_KEY_HINT_NOTE);
++}
++
++export function clearUserKeyHint(): void {
++	upsertConfig(CONFIG_ID_USER_KEY_HINT, "", USER_KEY_HINT_NOTE);
++}
++
+ export function upsertCipher(id: string, ciphertext: string): void {
+ 	const now = unixNow();
+ 	getVaultDb()
+ 		.prepare(
+ 			`INSERT INTO cipher_store (id, update_at, ciphertext) VALUES (?, ?, ?)
+ 			 ON CONFLICT(id) DO UPDATE SET update_at = excluded.update_at, ciphertext = excluded.ciphertext`
+ 		)
+ 		.run(id, now, ciphertext);
+diff --git a/server/src/utils/vaultService.ts b/server/src/utils/vaultService.ts
+index caf0f3f..5dfd47b 100644
+--- a/server/src/utils/vaultService.ts
++++ b/server/src/utils/vaultService.ts
+@@ -1,17 +1,21 @@
+ import {getDeviceKeyMaterial} from "./deviceKey.js";
+ import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
+ import {
+ 	CIPHER_ID_CANARY,
++	clearUserKeyHint,
+ 	deleteAllCiphers,
+ 	getCipher,
++	getUserKeyHint,
+ 	getVaultDb,
+ 	isUserKeyEnabled,
++	normalizeUserKeyHint,
+ 	setUserKeyEnabled,
++	setUserKeyHint,
+ 	unixNow,
+ 	upsertCipher
+ } from "./vaultDb.js";
+ import {
+ 	clearVaultSession,
+ 	getUnlockFailCount,
+ 	getVaultSessionIdleTimeoutMs,
+ 	getVaultSessionKey,
+@@ -33,22 +37,28 @@ function lockedError(message: string): Error {
+ 
+ export function idleToMs(value: number, unit: IdleUnit): number {
+ 	if (value < 1) {
+ 		throw validationError("idle timeout 蹇呴』 >= 1");
+ 	}
+ 	return unit === "minutes" ? value * 60_000 : value * 3_600_000;
+ }
+ 
+-export function getVaultStatus(): {userKeyEnabled: boolean; unlocked: boolean; failCount: number} {
++export function getVaultStatus(): {
++	userKeyEnabled: boolean;
++	unlocked: boolean;
++	failCount: number;
++	keyHint: string | null;
++} {
+ 	const userKeyEnabled = isUserKeyEnabled();
+ 	return {
+ 		userKeyEnabled,
+ 		unlocked: !userKeyEnabled || isVaultUnlocked(),
+-		failCount: getUnlockFailCount()
++		failCount: getUnlockFailCount(),
++		keyHint: userKeyEnabled ? getUserKeyHint() : null
+ 	};
+ }
+ 
+ export function resolveActiveKeyMaterial(): string {
+ 	if (!isUserKeyEnabled()) {
+ 		return getDeviceKeyMaterial();
+ 	}
+ 	const sessionKey = getVaultSessionKey();
+@@ -126,69 +136,83 @@ export function verifyUserKey(key: string): void {
+ 	resetUnlockFailures();
+ }
+ 
+ export function setUserKey(input: {
+ 	key: string;
+ 	confirmKey: string;
+ 	idleTimeout: number;
+ 	idleUnit: IdleUnit;
++	hint?: string;
+ }): void {
+ 	if (isUserKeyEnabled()) {
+ 		throw validationError("宸茶缃敤鎴峰瘑閽ワ紝璇蜂娇鐢ㄤ慨鏀瑰瘑閽?);
+ 	}
+ 	if (input.key !== input.confirmKey) {
+ 		throw validationError("涓ゆ杈撳叆鐨勫瘑閽ヤ笉涓€鑷?);
+ 	}
+ 	if (input.key.length < 6) {
+ 		throw validationError("瀵嗛挜闀垮害涓嶈兘灏戜簬 6 浣?);
+ 	}
++	const normalizedHint = normalizeUserKeyHint(input.hint ?? "");
+ 	const fromKey = getDeviceKeyMaterial();
+ 	reencryptAllCiphers(fromKey, input.key);
+ 	writeCanary(input.key);
+ 	setUserKeyEnabled(true);
++	setUserKeyHint(normalizedHint);
+ 	setVaultSession(input.key, idleToMs(input.idleTimeout, input.idleUnit));
+ 	resetUnlockFailures();
+ }
+ 
+ export function unlockUserKey(input: {key: string; idleTimeout: number; idleUnit: IdleUnit}): void {
+ 	try {
+ 		verifyKeyViaCanary(input.key);
+ 	} catch (err) {
+ 		recordUnlockFailure();
+ 		throw err;
+ 	}
+ 	setVaultSession(input.key, idleToMs(input.idleTimeout, input.idleUnit));
+ 	resetUnlockFailures();
+ }
+ 
+-export function modifyUserKey(input: {oldKey: string; newKey: string; confirmNewKey: string}): void {
++export function modifyUserKey(input: {
++	oldKey: string;
++	newKey: string;
++	confirmNewKey: string;
++	hint?: string;
++}): void {
+ 	if (input.newKey !== input.confirmNewKey) {
+ 		throw validationError("涓ゆ杈撳叆鐨勬柊瀵嗛挜涓嶄竴鑷?);
+ 	}
+ 	if (input.newKey.length < 6) {
+ 		throw validationError("瀵嗛挜闀垮害涓嶈兘灏戜簬 6 浣?);
+ 	}
++	const normalizedHint = input.hint !== undefined ? normalizeUserKeyHint(input.hint) : undefined;
+ 	verifyKeyViaCanary(input.oldKey);
+ 	reencryptAllCiphers(input.oldKey, input.newKey);
+ 	writeCanary(input.newKey);
++	if (normalizedHint !== undefined) {
++		setUserKeyHint(normalizedHint);
++	}
+ 	const idleMs = getVaultSessionIdleTimeoutMs() || 30 * 60_000;
+ 	setVaultSession(input.newKey, idleMs);
+ }
+ 
+ export function resetToDefaultKey(input: {oldKey: string}): void {
+ 	verifyKeyViaCanary(input.oldKey);
+ 	// 閲嶇疆涓洪粯璁ゅ悓鏃舵竻绌哄叏閮ㄥ姞瀵嗕俊鎭紙鍚牎楠岃锛? 	deleteAllCiphers();
+ 	setUserKeyEnabled(false);
++	clearUserKeyHint();
+ 	clearVaultSession();
+ 	resetUnlockFailures();
+ }
+ 
+ export function wipeResetAfterFailures(): void {
+ 	if (getUnlockFailCount() < 3) {
+ 		throw validationError("瀵嗛挜閿欒娆℃暟涓嶈冻锛屾棤娉曢噸缃?);
+ 	}
+ 	deleteAllCiphers();
+ 	setUserKeyEnabled(false);
++	clearUserKeyHint();
+ 	clearVaultSession();
+ 	resetUnlockFailures();
+ }
+diff --git a/server/tests/vaultService.test.ts b/server/tests/vaultService.test.ts
+index dbd8b69..a067264 100644
+--- a/server/tests/vaultService.test.ts
++++ b/server/tests/vaultService.test.ts
+@@ -40,21 +40,29 @@ describe("vaultService", () => {
+ 	});
+ 
+ 	it("setUserKey reencrypts; resetToDefault clears all ciphers", async () => {
+ 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+ 		const svc = await import("../src/utils/vaultService.js");
+ 		const {getCipher, CIPHER_ID_CANARY} = await import("../src/utils/vaultDb.js");
+ 		ensureVaultDb();
+ 		svc.putCipherPlain("demo1", JSON.stringify({password: "p@ss"}));
+-		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 1, idleUnit: "hours"});
++		svc.setUserKey({
++			key: "secret1",
++			confirmKey: "secret1",
++			idleTimeout: 1,
++			idleUnit: "hours",
++			hint: "my hint",
++		});
+ 		assert.equal(svc.getCipherPlain("demo1"), JSON.stringify({password: "p@ss"}));
+ 		assert.ok(getCipher(CIPHER_ID_CANARY));
++		assert.equal(svc.getVaultStatus().keyHint, "my hint");
+ 		svc.resetToDefaultKey({oldKey: "secret1"});
+ 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
++		assert.equal(svc.getVaultStatus().keyHint, null);
+ 		assert.equal(getCipher(CIPHER_ID_CANARY), null);
+ 		assert.equal(getCipher("demo1"), null);
+ 	});
+ 
+ 	it("setUserKey twice fails with guard message", async () => {
+ 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+ 		const svc = await import("../src/utils/vaultService.js");
+ 		ensureVaultDb();
+@@ -100,9 +108,83 @@ describe("vaultService", () => {
+ 		clearVaultSession();
+ 		for (let i = 0; i < 3; i++) {
+ 			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
+ 		}
+ 		svc.wipeResetAfterFailures();
+ 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
+ 		assert.throws(() => svc.getCipherPlain("demo1"));
+ 	});
++
++	it("setUserKey stores hint; status returns it when locked; wipe clears", async () => {
++		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
++		const svc = await import("../src/utils/vaultService.js");
++		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
++		ensureVaultDb();
++		svc.setUserKey({
++			key: "secret1",
++			confirmKey: "secret1",
++			idleTimeout: 30,
++			idleUnit: "minutes",
++			hint: "  pet name  ",
++		});
++		assert.equal(svc.getVaultStatus().keyHint, "pet name");
++		clearVaultSession();
++		assert.equal(svc.getVaultStatus().unlocked, false);
++		assert.equal(svc.getVaultStatus().keyHint, "pet name");
++		for (let i = 0; i < 3; i++) {
++			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
++		}
++		svc.wipeResetAfterFailures();
++		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
++		assert.equal(svc.getVaultStatus().keyHint, null);
++	});
++
++	it("setUserKey overlong hint rejects before enabling user key", async () => {
++		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
++		const svc = await import("../src/utils/vaultService.js");
++		ensureVaultDb();
++		assert.throws(
++			() =>
++				svc.setUserKey({
++					key: "secret1",
++					confirmKey: "secret1",
++					idleTimeout: 30,
++					idleUnit: "minutes",
++					hint: "x".repeat(65),
++				}),
++			/鎻愮ず|64|闀垮害/
++		);
++		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
++	});
++
++	it("modifyUserKey omit keeps hint; empty string clears; overlong rejects", async () => {
++		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
++		const svc = await import("../src/utils/vaultService.js");
++		ensureVaultDb();
++		svc.setUserKey({
++			key: "secret1",
++			confirmKey: "secret1",
++			idleTimeout: 30,
++			idleUnit: "minutes",
++			hint: "remember me",
++		});
++		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
++		assert.equal(svc.getVaultStatus().keyHint, "remember me");
++		svc.modifyUserKey({
++			oldKey: "secret2",
++			newKey: "secret3",
++			confirmNewKey: "secret3",
++			hint: "",
++		});
++		assert.equal(svc.getVaultStatus().keyHint, null);
++		assert.throws(
++			() =>
++				svc.modifyUserKey({
++					oldKey: "secret3",
++					newKey: "secret3",
++					confirmNewKey: "secret3",
++					hint: "x".repeat(65),
++				}),
++			/鎻愮ず|64|闀垮害/
++		);
++	});
+ });

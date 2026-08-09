@@ -1,17 +1,15 @@
 # SDD Progress Ledger
 
-Plan: docs/superpowers/plans/2026-08-08-local-credential-encryption.md
-Branch: feature/local-credential-encryption
+Plan: docs/superpowers/plans/2026-08-09-vault-key-hint.md
+Branch: master (in-place; no worktree; no feature branch — user directed)
 Worktree: in-place
-BASE_BEFORE_TASK1: e6ec9bb75f8275c2d3040dc6a24c5eb44dd7bec5
+BASE_BEFORE_TASK1: 587edb02af8c71817fbaabba9e89e98981a6a6c1
+Commits: user preference — do not auto-commit; review via working-tree diffs
 
 ## Tasks
 
+Task 1: complete (uncommitted working tree; review clean after fix: normalize before mutate + reset/wipe tests)
+Minor backlog: modify overlong could assert key unchanged; no direct vaultDb hint unit tests
+Task 2: complete (uncommitted; review Approved; browser smoke not run)
+Final review: merge-ready; no Critical/Important; minors deferred (overlong assert, vaultDb unit tests, browser smoke)
 
-Task 1: complete (commits e6ec9bb..5eee9c1, review clean; Minor: vaultDecrypt length check, no deviceKey test)
-Task 2: complete (commits 5eee9c1..263951f, review clean)
-Task 3: complete (commits 263951f..9cb5499, review clean after deviceKey ESM fix)
-Task 4: complete (commits 9cb5499..a4e57ae, review clean; API_PREFIXES fix included)
-Task 5: complete (commits a4e57ae..4424c7c, review clean after UX harden)
-Task 6: complete (commits 4424c7c..90bbfa6, docs+tests)
-Final review: Important fixes in cb56ba7 (setUserKey guard + verify-key); merge-ready pending user

@@ -1,110 +1,143 @@
-# Task 1 Report: Vault crypto + device key material
+# Task 1 Report: Backend hint storage + service + tests
 
-## Status: DONE
+**Status:** DONE  
+**Date:** 2026-08-09  
+**Branch:** master (in-place, no commit)
+
+---
 
 ## Summary
 
-Implemented vault-specific AES-256-GCM encryption helpers and device key material retrieval as specified in the task brief. Followed TDD: failing test first, then implementation, then green tests.
+Implemented optional plaintext vault key hint storage in `app_config`, wired through service layer and routes, with TDD coverage in `vaultService.test.ts`.
 
-## Commits
+---
 
-| SHA | Subject |
-|-----|---------|
-| `5eee9c1` | feat(vault): add AES-GCM crypto and device key material |
+## TDD Evidence
 
-## Files Changed (committed)
+### RED (before implementation)
 
-| File | Action |
+```bash
+node --import tsx --test server/tests/vaultService.test.ts
+```
+
+Result: **2 failed / 7 total**
+
+- `setUserKey stores hint; status returns it when locked; wipe clears` — `keyHint` was `undefined` (expected `"pet name"`)
+- `modifyUserKey omit keeps hint; empty string clears; overlong rejects` — `keyHint` was `undefined` (expected `"remember me"`)
+
+### GREEN (after implementation)
+
+Same command:
+
+Result: **7 passed / 7 total** (exit code 0)
+
+---
+
+## Files Changed
+
+| File | Change |
 |------|--------|
-| `package.json` | Modified — added `node-machine-id@^1.1.12` |
-| `server/src/utils/vaultCrypto.ts` | Created |
-| `server/src/utils/deviceKey.ts` | Created |
-| `server/tests/vaultCrypto.test.ts` | Created |
+| `server/src/utils/vaultDb.ts` | Added `CONFIG_ID_USER_KEY_HINT`, `USER_KEY_HINT_NOTE`, `USER_KEY_HINT_MAX_LEN`, `getUserKeyHint`, `setUserKeyHint`, `clearUserKeyHint` |
+| `server/src/utils/vaultService.ts` | Extended `getVaultStatus` with `keyHint`; optional `hint` on `setUserKey`/`modifyUserKey`; `clearUserKeyHint` in `resetToDefaultKey` and `wipeResetAfterFailures` |
+| `server/src/routes/vault.ts` | Pass `hint` through on `POST /set-key` and `POST /modify-key` |
+| `server/tests/vaultService.test.ts` | Added 2 hint-focused test cases |
 
-## Files Intentionally Not Modified
+**Not modified (per constraints):** client files, PlyrPlayer.tsx, Redis/COS.
 
-- `server/src/utils/cryptoHelper.ts` — Redis/COS still use `CONFIG_ENCRYPTION_KEY` (per task scope)
-- `client/src/pages/RedisPage.tsx` — unrelated dirty file, left unstaged
-- `.superpowers/sdd/*` — planning artifacts, not part of Task 1 commit
-
-## TDD Steps Executed
-
-1. **Install dependency** — `npm install node-machine-id` ✓
-2. **Write failing test** — `server/tests/vaultCrypto.test.ts` created ✓
-3. **Verify failure** — `ERR_MODULE_NOT_FOUND` for `vaultCrypto.js` ✓
-4. **Implement `vaultCrypto.ts`** — AES-256-GCM with scrypt key derivation ✓
-5. **Implement `deviceKey.ts`** — `machineIdSync(true)` wrapper ✓
-6. **Run tests** — vaultCrypto 2/2 pass; full suite 82/82 pass ✓
-7. **Commit** — only Task 1 files staged ✓
-
-## Test Results
-
-```
-▶ vaultCrypto
-  ✔ round-trips plaintext
-  ✔ fails decrypt with wrong key
-✔ vaultCrypto
-
-Full suite: 82 tests, 82 pass, 0 fail
-```
-
-Command: `node --import tsx --test server/tests/vaultCrypto.test.ts` and `npm test`
+---
 
 ## Implementation Details
 
-### `vaultCrypto.ts`
+### vaultDb
 
-- **`VAULT_CANARY_PLAIN`**: `"node-tools-key-canary-v1"` — exported for future vault unlock verification
-- **Key derivation**: `scryptSync(keyMaterial, "node-tools-vault-v1", 32, {N:16384, r:8, p:1, maxmem:64MB})`
-- **Encrypt layout**: `base64(iv[12] || authTag[16] || ciphertext)`
-- **Decrypt**: validates auth tag via GCM; empty ciphertext throws `"密文为空"`
-- **Separate from `cryptoHelper.ts`**: uses distinct salt (`node-tools-vault-v1` vs `node-tools-config-v1`)
+- Hint stored as `app_config` row `id = "user_key_hint"`.
+- `getUserKeyHint()`: returns raw content if non-empty, else `null`.
+- `setUserKeyHint(hint)`: trims, validates max 64 chars (400 on overlong), upserts.
+- `clearUserKeyHint()`: upserts empty string (read side treats as null).
 
-### `deviceKey.ts`
+### vaultService
 
-- **`getDeviceKeyMaterial()`**: returns `machineIdSync(true)` (original machine id, stable across reboots)
-- JSDoc warns not to log return value
+- `getVaultStatus().keyHint`: returns hint only when `userKeyEnabled === true`; otherwise `null` (hides stale DB rows per spec).
+- `setUserKey`: after success, `setUserKeyHint(input.hint ?? "")`.
+- `modifyUserKey`: if `input.hint !== undefined`, calls `setUserKeyHint`; omit preserves existing hint.
+- `resetToDefaultKey` / `wipeResetAfterFailures`: call `clearUserKeyHint()`.
+
+### Routes
+
+- `POST /vault/set-key` and `POST /vault/modify-key` read optional `hint` from body and pass to service.
+
+---
 
 ## Self-Review
 
-### Correctness
+| Check | Result |
+|-------|--------|
+| TDD order (tests first, RED then GREEN) | ✓ |
+| Spec: hint optional, trim, max 64, 400 on overlong | ✓ |
+| Spec: status hides hint when user key disabled | ✓ |
+| Spec: modify omit keeps hint; empty clears | ✓ |
+| Spec: wipe/reset clear hint | ✓ (wipe tested; reset wired in service) |
+| No client changes | ✓ |
+| No commit | ✓ |
+| Constants match design doc UTF-8 strings | ✓ (`USER_KEY_HINT_NOTE = "用户密钥提示词（明文，可选）"`) |
 
-- Round-trip encrypt/decrypt verified by test
-- Wrong key material triggers GCM auth failure (matches `/失败|fail|unable|auth|bad/i`)
-- Random IV per encryption ensures different ciphertext for same plaintext
-- Scrypt parameters match existing `cryptoHelper.ts` conventions (N=16384, r=8, p=1)
+---
 
-### Scope Compliance
+## Concerns
 
-- No changes to Redis/COS/.env migration paths
-- No modification to existing `cryptoHelper.ts`
-- No vault routes, storage, or UI — crypto primitives only (Phase 1 Task 1)
+1. **resetToDefaultKey hint clearing** — Implemented in service but not covered by a dedicated assertion in tests (existing reset test predates hint feature). Low risk; same `clearUserKeyHint()` path as wipe which is tested.
+2. **No vaultDb unit tests** for hint helpers — Covered indirectly via vaultService integration tests; acceptable for Task 1 scope.
 
-### Security Notes
+---
 
-- Key material is never logged in implementation code
-- GCM provides authenticated encryption (tamper detection)
-- Device key relies on OS machine id — acceptable for local-only default key material; master password layer will be added in later tasks
-
-### Gaps / Concerns
-
-1. **`package-lock.json` not committed** — brief listed it in `git add`, but `.gitignore` excludes `package-lock.json`. Only `package.json` was committed; lockfile exists locally with `node-machine-id` resolved.
-2. **No unit test for `deviceKey.ts`** — brief did not require one; function is a thin wrapper around `node-machine-id`.
-3. **No `@types/node-machine-id`** — package ships without types; acceptable for a one-liner wrapper.
-
-## Verification Commands
+## Test Command
 
 ```bash
-node --import tsx --test server/tests/vaultCrypto.test.ts
-npm test
-git show --stat 5eee9c1
+node --import tsx --test server/tests/vaultService.test.ts
 ```
 
-## Ready for Next Task
+---
 
-Task 1 deliverables complete. Downstream tasks can import:
+## Commits
 
-```ts
-import {vaultEncrypt, vaultDecrypt, VAULT_CANARY_PLAIN} from "./utils/vaultCrypto.js";
-import {getDeviceKeyMaterial} from "./utils/deviceKey.js";
+None (per user/controller directive).
+
+---
+
+## Review Fix (2026-08-09)
+
+Addressed Important review findings:
+
+1. **`resetToDefaultKey` clears hint** — Extended `setUserKey reencrypts; resetToDefault clears all ciphers` test: set hint before reset, assert `getVaultStatus().keyHint === null` after `resetToDefaultKey`.
+2. **Validate hint before irreversible key mutations** — Added `normalizeUserKeyHint(hint)` in `vaultDb.ts` (trim + 400 if > 64, no write). `setUserKeyHint` delegates to it. `setUserKey` / `modifyUserKey` call `normalizeUserKeyHint` before reencrypt/canary/enable; `setUserKeyHint` still runs after success.
+3. **Overlong hint on setUserKey** — New test `setUserKey overlong hint rejects before enabling user key` asserts throw and `userKeyEnabled === false`.
+
+### Test Command & Output
+
+```bash
+node --import tsx --test server/tests/vaultService.test.ts
 ```
+
+```
+▶ vaultService
+  ✔ setUserKey then unlock round-trip; wrong key increments failCount
+  ✔ setUserKey reencrypts; resetToDefault clears all ciphers
+  ✔ setUserKey twice fails with guard message
+  ✔ verifyUserKey increments failCount on wrong key; success clears it without unlocking
+  ✔ wipeResetAfterFailures only after 3 fails and clears ciphers
+  ✔ setUserKey stores hint; status returns it when locked; wipe clears
+  ✔ setUserKey overlong hint rejects before enabling user key
+  ✔ modifyUserKey omit keeps hint; empty string clears; overlong rejects
+✔ vaultService
+ℹ tests 8
+ℹ pass 8
+ℹ fail 0
+```
+
+### Files Changed (review fix)
+
+| File | Change |
+|------|--------|
+| `server/src/utils/vaultDb.ts` | Added `normalizeUserKeyHint`; `setUserKeyHint` uses it |
+| `server/src/utils/vaultService.ts` | Pre-validate hint in `setUserKey` / `modifyUserKey` before mutations |
+| `server/tests/vaultService.test.ts` | Reset hint assertion; new overlong `setUserKey` test |

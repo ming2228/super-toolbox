@@ -1,124 +1,86 @@
-### Task 2: Vault SQLite schema (`app_config` + `cipher_store`)
+﻿### Task 2: Client API + HomePage UI
 
 **Files:**
-- Create: `server/src/utils/vaultDb.ts`
-- Create: `server/tests/vaultDb.test.ts`
-- Modify: `server/src/index.ts` — call `ensureVaultDb()` after `ensureSqliteDir()`
+- Modify: `client/src/http/vault.ts`
+- Modify: `client/src/pages/HomePage.tsx`
 
 **Interfaces:**
-- Consumes: `ensureSqliteDir` from `sqlitePath.ts`
-- Produces:
-  - `export const VAULT_DB_FILENAME = "app-store.db"`
-  - `export const CONFIG_ID_USER_KEY_ENABLED = "user_key_enabled"`
-  - `export const CIPHER_ID_CANARY = "test"`
-  - `export const USER_KEY_ENABLED_NOTE = "1 用户已启用密钥、0 用户未启用密钥"`
-  - `export function ensureVaultDb(): Database.Database`
-  - `export function getVaultDb(): Database.Database`
-  - `export function closeVaultDb(): void`
-  - `export function unixNow(): number`
-  - `export function getConfigContent(id: string): string | null`
-  - `export function upsertConfig(id: string, content: string, note: string): void`
-  - `export function isUserKeyEnabled(): boolean`
-  - `export function setUserKeyEnabled(enabled: boolean): void`
-  - `export function upsertCipher(id: string, ciphertext: string): void`
-  - `export function getCipher(id: string): string | null`
-  - `export function deleteCipher(id: string): void`
-  - `export function listCipherIds(opts?: {includeCanary?: boolean}): string[]`
-  - `export function deleteAllCiphers(): void`
+- Consumes: `VaultStatus.keyHint`, `setKey({hint?})`, `modifyKey({hint?})`
 
-- [ ] **Step 1: Write failing schema test**
+- [ ] **Step 1: Update `client/src/http/vault.ts`**
 
 ```ts
-import {describe, it, beforeEach, afterEach} from "node:test";
-import assert from "node:assert/strict";
-import fs from "fs";
-import os from "os";
-import path from "path";
+export type VaultStatus = {
+	userKeyEnabled: boolean;
+	unlocked: boolean;
+	failCount: number;
+	keyHint: string | null;
+};
 
-let tmp: string;
+function setKey(body: {
+	key: string;
+	confirmKey: string;
+	idleTimeout: number;
+	idleUnit: VaultIdleUnit;
+	hint?: string;
+}) { ... }
 
-beforeEach(() => {
-	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "vault-db-"));
-	process.env.SQLITE_DIR = tmp;
-});
-
-afterEach(async () => {
-	const {closeVaultDb} = await import("../src/utils/vaultDb.js");
-	closeVaultDb();
-	delete process.env.SQLITE_DIR;
-	fs.rmSync(tmp, {recursive: true, force: true});
-});
-
-describe("vaultDb", () => {
-	it("creates tables and seeds user_key_enabled=0", async () => {
-		const {
-			ensureVaultDb,
-			isUserKeyEnabled,
-			getConfigContent,
-			USER_KEY_ENABLED_NOTE,
-			CONFIG_ID_USER_KEY_ENABLED
-		} = await import("../src/utils/vaultDb.js");
-		ensureVaultDb();
-		assert.equal(isUserKeyEnabled(), false);
-		assert.equal(getConfigContent(CONFIG_ID_USER_KEY_ENABLED), "0");
-		const row = ensureVaultDb()
-			.prepare(`SELECT note FROM app_config WHERE id = ?`)
-			.get(CONFIG_ID_USER_KEY_ENABLED) as {note: string};
-		assert.equal(row.note, USER_KEY_ENABLED_NOTE);
-		assert.ok(fs.existsSync(path.join(tmp, "app-store.db")));
-	});
-});
+function modifyKey(body: {
+	oldKey: string;
+	newKey: string;
+	confirmNewKey: string;
+	hint?: string;
+}) { ... }
 ```
 
-- [ ] **Step 2: Run test — expect FAIL**
+- [ ] **Step 2: HomePage forms**
 
-Run: `node --import tsx --test server/tests/vaultDb.test.ts`
+1. Extend `setForm` / `modifyForm` types with optional `hint?: string`.
+2. **璁剧疆瀵嗛挜** form 鈥?after confirmKey:
 
-- [ ] **Step 3: Implement `vaultDb.ts`**
-
-Implement using `better-sqlite3`, path `path.join(ensureSqliteDir(), "app-store.db")`, `CREATE TABLE IF NOT EXISTS` for both tables, seed `user_key_enabled` with `INSERT OR IGNORE` then ensure note/content if missing:
-
-```sql
-CREATE TABLE IF NOT EXISTS app_config (
-  id VARCHAR(32) PRIMARY KEY NOT NULL,
-  update_at INTEGER NOT NULL,
-  content TEXT NOT NULL,
-  note TEXT
-);
-CREATE TABLE IF NOT EXISTS cipher_store (
-  id VARCHAR(32) PRIMARY KEY NOT NULL,
-  update_at INTEGER NOT NULL,
-  ciphertext TEXT NOT NULL
-);
+```tsx
+<Form.Item
+	name="hint"
+	label="瀵嗛挜鎻愮ず"
+	extra="鍙€夈€傛彁绀轰細鏄庢枃淇濆瓨锛岃鍕垮啓鍏ュ畬鏁村瘑閽ャ€?
+	rules={[{max: 64, message: "鏈€澶?64 涓瓧绗?}]}
+>
+	<Input placeholder="渚嬪锛氬疇鐗╁悕+骞翠唤" maxLength={64} allowClear />
+</Form.Item>
 ```
 
-`unixNow()` → `Math.floor(Date.now() / 1000)`.  
-`listCipherIds({includeCanary:false})` excludes `id='test'`.
+3. **杈撳叆瀵嗛挜** modal 鈥?above key field when `status?.keyHint`:
 
-- [ ] **Step 4: Wire startup**
+```tsx
+{status?.keyHint ? (
+	<Text type="secondary" style={{display: "block", marginBottom: 12}}>
+		鎻愮ず锛歿status.keyHint}
+	</Text>
+) : null}
+```
 
-In `server/src/index.ts` after `ensureSqliteDir()`:
+4. When entering manage **modify** step, prefill:
 
 ```ts
-import {ensureVaultDb} from "./utils/vaultDb.js";
-ensureSqliteDir();
-ensureVaultDb();
+modifyForm.setFieldsValue({hint: status?.keyHint ?? ""});
 ```
 
-- [ ] **Step 5: Run test — expect PASS**
+(on `setManageStep("modify")` button click)
 
-Run: `node --import tsx --test server/tests/vaultDb.test.ts`
+5. `handleModifyKey` pass `hint: values.hint ?? ""` (always send to allow clear).
 
-- [ ] **Step 6: Commit**
+6. `handleSetKey` already spreads form values 鈥?ensure `hint` included (trim optional client-side; server trims).
+
+- [ ] **Step 3: Manual smoke**
 
 ```bash
-git add server/src/utils/vaultDb.ts server/tests/vaultDb.test.ts server/src/index.ts
-git commit -m "$(cat <<'EOF'
-feat(vault): add app-store sqlite schema and seed
-
-EOF
-)"
+npm run dev
 ```
 
----
+- 璁剧疆瀵嗛挜甯︽彁绀?鈫?閿佸畾鍚庣偣銆岃緭鍏ュ瘑閽ャ€嶅彲瑙佹彁绀? 
+- 淇敼瀵嗛挜娓呯┖鎻愮ず 鈫?瑙ｉ攣椤典笉鍐嶆樉绀? 
+- 閲嶇疆鍚庢棤鎻愮ず  
 
+- [ ] **Step 4: Commit only if user requested**
+
+---

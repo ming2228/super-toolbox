@@ -154,12 +154,12 @@ export default function PlyrPlayer({
 			const now = Date.now();
 			if (now - lastSent < 5000) return;
 			lastSent = now;
-			reportProgress(mediaPosition(), metaDuration ?? player.duration || null);
+			reportProgress(mediaPosition(), metaDuration ?? (player.duration || null));
 		};
 
 		const onPause = () => {
 			if (!player || remuxReloading) return;
-			reportProgress(mediaPosition(), metaDuration ?? player.duration || null);
+			reportProgress(mediaPosition(), metaDuration ?? (player.duration || null));
 		};
 
 		/** remux 流无法可靠字节 seek：拖动进度条时用新的 t= 重开管道 */
