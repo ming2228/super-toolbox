@@ -1,0 +1,129 @@
+# Node Tools 项目文档
+
+本地工具集 Web 应用：Fastify 后端 + React 前端，在浏览器中集中使用 JSON、对象存储、Redis、图标字体、数据库迁移等能力。
+
+## 快速开始
+
+```bash
+# 安装依赖（根目录 + client）
+npm install
+npm install --prefix client
+
+# 开发：API :3000，Vite :5173（直连 API，无代理）
+npm run dev
+
+# 仅后端 / 仅前端
+npm run dev:server
+npm run dev:client
+
+# 测试
+npm test
+
+# 生产：先构建前端，再启动服务（托管 SPA）
+npm run build
+npm start
+```
+
+服务端启动时若缺少 `.env`，会从 `.env.example` 自动复制。端口占用时可设 `PORT=3001`。
+
+## 技术栈
+
+| 层级 | 技术 |
+|------|------|
+| 后端 | Node.js、Fastify 5、TypeScript（tsx）、better-sqlite3、ioredis、cos-nodejs-sdk-v5 |
+| 前端 | React 19、Vite 8、Ant Design 6、react-router-dom 7 |
+| 存储 | `.sqlite/app-store.db`（Vault / Redis / COS 账号等）、`server/data/configs.json`（局域网共享等本地配置） |
+
+前端主题为暗色（`theme.darkAlgorithm`）。UI 统一使用 Ant Design 组件。
+
+## 功能一览
+
+| 功能 | 前端路由 | API 前缀 | 说明 |
+|------|----------|----------|------|
+| 字符串工具 | `/json-tools` | `/json` | JSON 格式化（缩进 `0` 为压缩）、Base64、Unix 时间戳 |
+| JSON 编辑器 | `/json-editor` | — | 树/文本双模式，IndexedDB 持久化 |
+| 腾讯 COS | `/tencent-cos` | `/tencentCos` | 多账号；Secret 存 Vault；按连接浏览桶/对象；自定义域名按桶配置 |
+| SVG → Iconfont | `/iconfont` | `/iconfont` | SVG 批量转字体包；文字 → path SVG（opentype.js） |
+| Redis 管理 | `/redis` | `/redis` | 多连接；凭据 Vault 加密；Key 树与五类数据结构编辑 |
+| 代码转换 | `/code-convert` | `/codeConvert` | Java 源码 → TypeScript `.d.ts` |
+| 数据库迁移 | `/db-migrate` | `/dbMigrate` | MySQL 架构/数据迁移，后台任务与进度 |
+| 局域网共享 | `/lan-share`、`/share/:project/*` | `/localFiles` | 本地目录挂路由，浏览与媒体播放元数据 |
+| 文档阅读 | `/document-viewer` | `/documentViewer` | PDF/DOCX 客户端预览；DOC 服务端转 HTML |
+| Vault（首页入口） | `/`（密钥区） | `/vault` | 用户密钥启停、解锁、修改、失败擦除；密文条目 CRUD |
+
+## 架构
+
+```
+node-tools/
+├── client/                 # Vite React SPA
+│   └── src/
+│       ├── pages/          # 各工具页面
+│       ├── components/     # 含 VaultUnlockModal、Redis 编辑器等
+│       ├── http/           # Axios 封装与 API 模块
+│       └── types/          # 前端类型
+├── server/src/
+│   ├── index.ts            # 入口：CORS、multipart(1GB)、路由、静态资源
+│   ├── routes/             # 按前缀注册的路由插件
+│   ├── utils/              # 业务与存储（vault*、*AccountStore、iconfont 等）
+│   ├── entity/Result.ts    # 统一响应 { code, message, result }
+│   └── assets/             # fonts、构建后的 html/dist 等
+├── .sqlite/                # 本地 SQLite（gitignore）
+├── docs/                   # 本目录：可入库的项目说明
+└── docs/superpowers/       # 本地设计/计划草稿（不入库，见下文）
+```
+
+### 请求约定
+
+- 成功/失败统一经 `Result` 包装；前端按 `code === 200` 判断。
+- 开发时前端访问 `http://localhost:3000`；生产由同一端口提供 API 与 SPA。
+- SPA 与 API 前缀冲突时，服务端按白名单路径回退到前端路由。
+
+### Vault 与敏感配置
+
+- 数据库：`.sqlite/app-store.db`
+  - `app_config` / `cipher_store`：用户密钥状态、提示词、通用密文
+  - `redis_account`：Redis 连接元数据 + 加密用户名/密码
+  - `cos_account`：COS 连接名、加密 SecretId/SecretKey、按桶的 `custom_domain` JSON
+- 启用用户密钥后：列表类接口可不解锁；创建/更新/删除连接及实际连接/调 COS SDK **需要解锁**。
+- 擦除/重置用户密钥会清空 Redis/COS 账号表与密文。
+- 编辑连接时用户名/密码留空表示保持原值（通过解密再写回实现）。
+- 腾讯 COS **不再**读取 `.env` 中的 `COS_*`（已废弃）。Redis **不再**使用 `configs.json` 中的 redis 段。
+
+### 环境变量
+
+见根目录 `.env.example`：
+
+- `CONFIG_ENCRYPTION_KEY`：历史/通用配置相关；局域网共享等仍可能依赖本地配置文件。
+- `COS_SECRET_ID` / `COS_SECRET_KEY` / `COS_REGION` / `COS_CDN_DOMAINS`：已废弃，勿再依赖。
+
+可选：`PORT`、`SQLITE_DIR`、`CONFIG_STORE_DIR`（测试或自定义路径时使用）。
+
+## 常用命令速查
+
+| 命令 | 作用 |
+|------|------|
+| `npm run dev` | 前后端同时开发 |
+| `npm run build` | 前端构建到 `server/src/assets/html/dist` |
+| `npm start` | 生产模式启动后端（含静态站） |
+| `npm test` | `server/tests/**/*.test.ts` |
+
+## 扩展新工具
+
+1. 新增 `server/src/routes/<tool>.ts`，导出 `async function xxxRoutes(fastify)`
+2. 在 `server/src/index.ts` `register`，并视需要把路径加入 SPA/API 区分列表
+3. 新增 `client/src/pages/<Tool>Page.tsx` 与 `http` 模块
+4. 在 `client/src/main.tsx` 注册路由，在 `HomePage` 的 `menuItems` 增加入口
+
+## 本地文档目录约定
+
+| 路径 | 是否入库 | 用途 |
+|------|----------|------|
+| `docs/README.md`（本文） | 是 | 项目总览与维护说明 |
+| `docs/superpowers/` | **否** | Agent/人工产生的规格说明、实现计划等过程文档，体积会持续增长，仅保留在本地 |
+
+请勿将设计草稿、任务拆解、大段 diff 说明提交进仓库；需要跨机器共享时，单独拷贝或使用其它渠道，不要依赖 git 历史堆积。
+
+## 相关文件
+
+- 给编码助手的仓库指引：根目录 `CLAUDE.md`（偏实现约定，可与本文互补）
+- 环境变量模板：`.env.example`
