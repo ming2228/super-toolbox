@@ -4,8 +4,11 @@ import {ensureSqliteDir} from "./sqlitePath.js";
 
 export const VAULT_DB_FILENAME = "app-store.db";
 export const CONFIG_ID_USER_KEY_ENABLED = "user_key_enabled";
+export const CONFIG_ID_USER_KEY_HINT = "user_key_hint";
 export const CIPHER_ID_CANARY = "test";
 export const USER_KEY_ENABLED_NOTE = "1 用户已启用密钥、0 用户未启用密钥";
+export const USER_KEY_HINT_NOTE = "用户密钥提示词（明文，可选）";
+export const USER_KEY_HINT_MAX_LEN = 64;
 
 let db: Database.Database | null = null;
 
@@ -114,6 +117,28 @@ export function isUserKeyEnabled(): boolean {
 
 export function setUserKeyEnabled(enabled: boolean): void {
 	upsertConfig(CONFIG_ID_USER_KEY_ENABLED, enabled ? "1" : "0", USER_KEY_ENABLED_NOTE);
+}
+
+export function getUserKeyHint(): string | null {
+	const content = getConfigContent(CONFIG_ID_USER_KEY_HINT);
+	if (content == null || content === "") return null;
+	return content;
+}
+
+export function normalizeUserKeyHint(hint: string): string {
+	const trimmed = hint.trim();
+	if (trimmed.length > USER_KEY_HINT_MAX_LEN) {
+		throw Object.assign(new Error(`密钥提示最多 ${USER_KEY_HINT_MAX_LEN} 个字符`), {statusCode: 400});
+	}
+	return trimmed;
+}
+
+export function setUserKeyHint(hint: string): void {
+	upsertConfig(CONFIG_ID_USER_KEY_HINT, normalizeUserKeyHint(hint), USER_KEY_HINT_NOTE);
+}
+
+export function clearUserKeyHint(): void {
+	upsertConfig(CONFIG_ID_USER_KEY_HINT, "", USER_KEY_HINT_NOTE);
 }
 
 export function upsertCipher(id: string, ciphertext: string): void {

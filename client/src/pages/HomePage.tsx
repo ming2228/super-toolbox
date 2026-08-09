@@ -106,6 +106,7 @@ export default function HomePage() {
 		confirmKey: string;
 		idleTimeout: number;
 		idleUnit: VaultIdleUnit;
+		hint?: string;
 	}>();
 	const [unlockForm] = Form.useForm<{
 		key: string;
@@ -113,7 +114,7 @@ export default function HomePage() {
 		idleUnit: VaultIdleUnit;
 	}>();
 	const [manageOldForm] = Form.useForm<{oldKey: string}>();
-	const [modifyForm] = Form.useForm<{newKey: string; confirmNewKey: string}>();
+	const [modifyForm] = Form.useForm<{newKey: string; confirmNewKey: string; hint?: string}>();
 
 	const refreshStatus = async () => {
 		try {
@@ -255,6 +256,7 @@ export default function HomePage() {
 					oldKey: manageOldKey,
 					newKey: values.newKey,
 					confirmNewKey: values.confirmNewKey,
+					hint: values.hint ?? "",
 				});
 				if (res.code === 200) {
 					message.success("密钥已修改");
@@ -363,6 +365,14 @@ export default function HomePage() {
 					>
 						<Input.Password />
 					</Form.Item>
+					<Form.Item
+						name="hint"
+						label="密钥提示"
+						extra="可选。提示会明文保存，请勿写入完整密钥。"
+						rules={[{max: 64, message: "最多 64 个字符"}]}
+					>
+						<Input placeholder="例如：宠物名+年份" maxLength={64} allowClear />
+					</Form.Item>
 					<Form.Item label="不活跃超时">
 						<Space.Compact style={{width: "100%"}}>
 							<Form.Item
@@ -412,6 +422,11 @@ export default function HomePage() {
 				destroyOnHidden
 			>
 				<Form form={unlockForm} layout="vertical" initialValues={{idleTimeout: 30, idleUnit: "minutes"}}>
+					{status?.keyHint ? (
+						<Text type="secondary" style={{display: "block", marginBottom: 12}}>
+							提示：{status.keyHint}
+						</Text>
+					) : null}
 					<Form.Item name="key" label="密钥" rules={[{required: true, message: "请输入密钥"}]}>
 						<Input.Password />
 					</Form.Item>
@@ -497,7 +512,14 @@ export default function HomePage() {
 				{manageStep === "choose" && (
 					<Flex vertical gap="middle">
 						<Text type="secondary">请选择操作</Text>
-						<Button type="primary" block onClick={() => setManageStep("modify")}>
+						<Button
+							type="primary"
+							block
+							onClick={() => {
+								modifyForm.setFieldsValue({hint: status?.keyHint ?? ""});
+								setManageStep("modify");
+							}}
+						>
 							修改密钥
 						</Button>
 						<Popconfirm
@@ -538,6 +560,14 @@ export default function HomePage() {
 							]}
 						>
 							<Input.Password />
+						</Form.Item>
+						<Form.Item
+							name="hint"
+							label="密钥提示"
+							extra="可选。提示会明文保存，请勿写入完整密钥。留空并提交将清除提示。"
+							rules={[{max: 64, message: "最多 64 个字符"}]}
+						>
+							<Input placeholder="例如：宠物名+年份" maxLength={64} allowClear />
 						</Form.Item>
 					</Form>
 				)}

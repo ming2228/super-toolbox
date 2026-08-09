@@ -2,11 +2,15 @@ import {getDeviceKeyMaterial} from "./deviceKey.js";
 import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {
 	CIPHER_ID_CANARY,
+	clearUserKeyHint,
 	deleteAllCiphers,
 	getCipher,
+	getUserKeyHint,
 	getVaultDb,
 	isUserKeyEnabled,
+	normalizeUserKeyHint,
 	setUserKeyEnabled,
+	setUserKeyHint,
 	unixNow,
 	upsertCipher
 } from "./vaultDb.js";
@@ -38,12 +42,18 @@ export function idleToMs(value: number, unit: IdleUnit): number {
 	return unit === "minutes" ? value * 60_000 : value * 3_600_000;
 }
 
-export function getVaultStatus(): {userKeyEnabled: boolean; unlocked: boolean; failCount: number} {
+export function getVaultStatus(): {
+	userKeyEnabled: boolean;
+	unlocked: boolean;
+	failCount: number;
+	keyHint: string | null;
+} {
 	const userKeyEnabled = isUserKeyEnabled();
 	return {
 		userKeyEnabled,
 		unlocked: !userKeyEnabled || isVaultUnlocked(),
-		failCount: getUnlockFailCount()
+		failCount: getUnlockFailCount(),
+		keyHint: userKeyEnabled ? getUserKeyHint() : null
 	};
 }
 
@@ -131,6 +141,7 @@ export function setUserKey(input: {
 	confirmKey: string;
 	idleTimeout: number;
 	idleUnit: IdleUnit;
+	hint?: string;
 }): void {
 	if (isUserKeyEnabled()) {
 		throw validationError("已设置用户密钥，请使用修改密钥");
@@ -141,10 +152,12 @@ export function setUserKey(input: {
 	if (input.key.length < 6) {
 		throw validationError("密钥长度不能少于 6 位");
 	}
+	const normalizedHint = normalizeUserKeyHint(input.hint ?? "");
 	const fromKey = getDeviceKeyMaterial();
 	reencryptAllCiphers(fromKey, input.key);
 	writeCanary(input.key);
 	setUserKeyEnabled(true);
+	setUserKeyHint(normalizedHint);
 	setVaultSession(input.key, idleToMs(input.idleTimeout, input.idleUnit));
 	resetUnlockFailures();
 }
@@ -160,16 +173,25 @@ export function unlockUserKey(input: {key: string; idleTimeout: number; idleUnit
 	resetUnlockFailures();
 }
 
-export function modifyUserKey(input: {oldKey: string; newKey: string; confirmNewKey: string}): void {
+export function modifyUserKey(input: {
+	oldKey: string;
+	newKey: string;
+	confirmNewKey: string;
+	hint?: string;
+}): void {
 	if (input.newKey !== input.confirmNewKey) {
 		throw validationError("两次输入的新密钥不一致");
 	}
 	if (input.newKey.length < 6) {
 		throw validationError("密钥长度不能少于 6 位");
 	}
+	const normalizedHint = input.hint !== undefined ? normalizeUserKeyHint(input.hint) : undefined;
 	verifyKeyViaCanary(input.oldKey);
 	reencryptAllCiphers(input.oldKey, input.newKey);
 	writeCanary(input.newKey);
+	if (normalizedHint !== undefined) {
+		setUserKeyHint(normalizedHint);
+	}
 	const idleMs = getVaultSessionIdleTimeoutMs() || 30 * 60_000;
 	setVaultSession(input.newKey, idleMs);
 }
@@ -179,6 +201,7 @@ export function resetToDefaultKey(input: {oldKey: string}): void {
 	// 重置为默认同时清空全部加密信息（含校验行）
 	deleteAllCiphers();
 	setUserKeyEnabled(false);
+	clearUserKeyHint();
 	clearVaultSession();
 	resetUnlockFailures();
 }
@@ -189,6 +212,7 @@ export function wipeResetAfterFailures(): void {
 	}
 	deleteAllCiphers();
 	setUserKeyEnabled(false);
+	clearUserKeyHint();
 	clearVaultSession();
 	resetUnlockFailures();
 }

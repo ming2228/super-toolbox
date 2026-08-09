@@ -14,13 +14,14 @@ export async function vaultRoutes(fastify: FastifyInstance) {
 
 	fastify.post("/set-key", async (request) => {
 		try {
-			const {key, confirmKey, idleTimeout, idleUnit} = request.body as {
+			const {key, confirmKey, idleTimeout, idleUnit, hint} = request.body as {
 				key: string;
 				confirmKey: string;
 				idleTimeout: number;
 				idleUnit: IdleUnit;
+				hint?: string;
 			};
-			vaultService.setUserKey({key, confirmKey, idleTimeout, idleUnit});
+			vaultService.setUserKey({key, confirmKey, idleTimeout, idleUnit, hint});
 			return Result.ok(null);
 		} catch (e) {
 			return wrap(e);
@@ -53,12 +54,13 @@ export async function vaultRoutes(fastify: FastifyInstance) {
 
 	fastify.post("/modify-key", async (request) => {
 		try {
-			const {oldKey, newKey, confirmNewKey} = request.body as {
+			const {oldKey, newKey, confirmNewKey, hint} = request.body as {
 				oldKey: string;
 				newKey: string;
 				confirmNewKey: string;
+				hint?: string;
 			};
-			vaultService.modifyUserKey({oldKey, newKey, confirmNewKey});
+			vaultService.modifyUserKey({oldKey, newKey, confirmNewKey, hint});
 			return Result.ok(null);
 		} catch (e) {
 			return wrap(e);

@@ -45,11 +45,19 @@ describe("vaultService", () => {
 		const {getCipher, CIPHER_ID_CANARY} = await import("../src/utils/vaultDb.js");
 		ensureVaultDb();
 		svc.putCipherPlain("demo1", JSON.stringify({password: "p@ss"}));
-		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 1, idleUnit: "hours"});
+		svc.setUserKey({
+			key: "secret1",
+			confirmKey: "secret1",
+			idleTimeout: 1,
+			idleUnit: "hours",
+			hint: "my hint",
+		});
 		assert.equal(svc.getCipherPlain("demo1"), JSON.stringify({password: "p@ss"}));
 		assert.ok(getCipher(CIPHER_ID_CANARY));
+		assert.equal(svc.getVaultStatus().keyHint, "my hint");
 		svc.resetToDefaultKey({oldKey: "secret1"});
 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
+		assert.equal(svc.getVaultStatus().keyHint, null);
 		assert.equal(getCipher(CIPHER_ID_CANARY), null);
 		assert.equal(getCipher("demo1"), null);
 	});
@@ -104,5 +112,79 @@ describe("vaultService", () => {
 		svc.wipeResetAfterFailures();
 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
 		assert.throws(() => svc.getCipherPlain("demo1"));
+	});
+
+	it("setUserKey stores hint; status returns it when locked; wipe clears", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
+		ensureVaultDb();
+		svc.setUserKey({
+			key: "secret1",
+			confirmKey: "secret1",
+			idleTimeout: 30,
+			idleUnit: "minutes",
+			hint: "  pet name  ",
+		});
+		assert.equal(svc.getVaultStatus().keyHint, "pet name");
+		clearVaultSession();
+		assert.equal(svc.getVaultStatus().unlocked, false);
+		assert.equal(svc.getVaultStatus().keyHint, "pet name");
+		for (let i = 0; i < 3; i++) {
+			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
+		}
+		svc.wipeResetAfterFailures();
+		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
+		assert.equal(svc.getVaultStatus().keyHint, null);
+	});
+
+	it("setUserKey overlong hint rejects before enabling user key", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		ensureVaultDb();
+		assert.throws(
+			() =>
+				svc.setUserKey({
+					key: "secret1",
+					confirmKey: "secret1",
+					idleTimeout: 30,
+					idleUnit: "minutes",
+					hint: "x".repeat(65),
+				}),
+			/提示|64|长度/
+		);
+		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
+	});
+
+	it("modifyUserKey omit keeps hint; empty string clears; overlong rejects", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		ensureVaultDb();
+		svc.setUserKey({
+			key: "secret1",
+			confirmKey: "secret1",
+			idleTimeout: 30,
+			idleUnit: "minutes",
+			hint: "remember me",
+		});
+		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
+		assert.equal(svc.getVaultStatus().keyHint, "remember me");
+		svc.modifyUserKey({
+			oldKey: "secret2",
+			newKey: "secret3",
+			confirmNewKey: "secret3",
+			hint: "",
+		});
+		assert.equal(svc.getVaultStatus().keyHint, null);
+		assert.throws(
+			() =>
+				svc.modifyUserKey({
+					oldKey: "secret3",
+					newKey: "secret3",
+					confirmNewKey: "secret3",
+					hint: "x".repeat(65),
+				}),
+			/提示|64|长度/
+		);
 	});
 });

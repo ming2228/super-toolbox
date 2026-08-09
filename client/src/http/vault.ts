@@ -9,6 +9,7 @@ export type VaultStatus = {
 	userKeyEnabled: boolean;
 	unlocked: boolean;
 	failCount: number;
+	keyHint: string | null;
 };
 
 function getStatus() {
@@ -20,6 +21,7 @@ function setKey(body: {
 	confirmKey: string;
 	idleTimeout: number;
 	idleUnit: VaultIdleUnit;
+	hint?: string;
 }) {
 	return defaultInstance.post<null>(BASE_URL + "/set-key", body);
 }
@@ -32,7 +34,12 @@ function unlock(body: {key: string; idleTimeout: number; idleUnit: VaultIdleUnit
 	return defaultInstance.post<null>(BASE_URL + "/unlock", body);
 }
 
-function modifyKey(body: {oldKey: string; newKey: string; confirmNewKey: string}) {
+function modifyKey(body: {
+	oldKey: string;
+	newKey: string;
+	confirmNewKey: string;
+	hint?: string;
+}) {
 	return defaultInstance.post<null>(BASE_URL + "/modify-key", body);
 }
 
