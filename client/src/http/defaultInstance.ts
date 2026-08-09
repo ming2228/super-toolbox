@@ -69,9 +69,14 @@ function put<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
 	return instance.put<T, AppClient.Result<T>>(uri, data, config);
 }
 
+function del<T = any>(uri: string, config?: AxiosRequestConfig) {
+	return instance.delete<T, AppClient.Result<T>>(uri, config);
+}
+
 export default {
 	formatUri,
 	get,
 	post,
-	put
+	put,
+	delete: del
 };

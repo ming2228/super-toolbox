@@ -6,7 +6,8 @@ export async function formatRoutes(fastify: FastifyInstance) {
   fastify.post("/jsonFormat", async (request, reply) => {
     const {input, space} = request.body as { input: string, space?: number };
     try {
-      return Result.ok(JSON.stringify(JSON.parse(input), null, space && space >= 0 ? space : 2));
+      const indent = typeof space === "number" && space >= 0 ? space : 2;
+      return Result.ok(JSON.stringify(JSON.parse(input), null, indent));
     } catch (e) {
       return Result.errorMsg("Invalid JSON");
     }

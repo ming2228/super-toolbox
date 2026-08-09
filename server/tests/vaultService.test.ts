@@ -156,6 +156,97 @@ describe("vaultService", () => {
 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
 	});
 
+	it("setUserKey and modifyUserKey reencrypt redis accounts; connect still works", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const store = await import("../src/utils/redisAccountStore.js");
+		ensureVaultDb();
+
+		const created = store.createRedisAccount({
+			name: "vault-rotate",
+			host: "127.0.0.1",
+			port: 6379,
+			password: "redis-secret"
+		});
+
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		assert.equal(store.getRedisAccountForConnect(created.id).password, "redis-secret");
+
+		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
+		assert.equal(store.getRedisAccountForConnect(created.id).password, "redis-secret");
+	});
+
+	it("setUserKey and modifyUserKey reencrypt cos accounts; secrets still decrypt", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const store = await import("../src/utils/cosAccountStore.js");
+		ensureVaultDb();
+
+		const created = store.createCosAccount({
+			name: "vault-cos-rotate",
+			secretId: "AKIDrotate",
+			secretKey: "SKrotate"
+		});
+
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		const afterSet = store.getCosAccountSecrets(created.id);
+		assert.equal(afterSet.secretId, "AKIDrotate");
+		assert.equal(afterSet.secretKey, "SKrotate");
+
+		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
+		const afterModify = store.getCosAccountSecrets(created.id);
+		assert.equal(afterModify.secretId, "AKIDrotate");
+		assert.equal(afterModify.secretKey, "SKrotate");
+	});
+
+	it("resetToDefaultKey and wipeResetAfterFailures clear cos accounts", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
+		const store = await import("../src/utils/cosAccountStore.js");
+		ensureVaultDb();
+
+		store.createCosAccount({name: "cos-wipe-a", secretId: "AKID1", secretKey: "SK1"});
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		assert.equal(store.listCosAccounts().length, 1);
+
+		svc.resetToDefaultKey({oldKey: "secret1"});
+		assert.equal(store.listCosAccounts().length, 0);
+
+		store.createCosAccount({name: "cos-wipe-b", secretId: "AKID2", secretKey: "SK2"});
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		clearVaultSession();
+		for (let i = 0; i < 3; i++) {
+			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
+		}
+		svc.wipeResetAfterFailures();
+		assert.equal(store.listCosAccounts().length, 0);
+	});
+
+	it("resetToDefaultKey and wipeResetAfterFailures clear redis accounts", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
+		const store = await import("../src/utils/redisAccountStore.js");
+		ensureVaultDb();
+
+		store.createRedisAccount({name: "wipe-a", host: "h", port: 6379, password: "p1"});
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		assert.equal(store.listRedisAccounts().length, 1);
+
+		svc.resetToDefaultKey({oldKey: "secret1"});
+		assert.equal(store.listRedisAccounts().length, 0);
+
+		store.createRedisAccount({name: "wipe-b", host: "h", port: 6379, password: "p2"});
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		clearVaultSession();
+		for (let i = 0; i < 3; i++) {
+			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
+		}
+		svc.wipeResetAfterFailures();
+		assert.equal(store.listRedisAccounts().length, 0);
+	});
+
 	it("modifyUserKey omit keeps hint; empty string clears; overlong rejects", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const svc = await import("../src/utils/vaultService.js");

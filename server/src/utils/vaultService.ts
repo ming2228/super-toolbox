@@ -1,4 +1,6 @@
 import {getDeviceKeyMaterial} from "./deviceKey.js";
+import {deleteAllCosAccounts, reencryptAllCosAccounts} from "./cosAccountStore.js";
+import {deleteAllRedisAccounts, reencryptAllRedisAccounts} from "./redisAccountStore.js";
 import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {
 	CIPHER_ID_CANARY,
@@ -66,6 +68,12 @@ export function resolveActiveKeyMaterial(): string {
 		throw lockedError("请先输入密钥");
 	}
 	return sessionKey;
+}
+
+export function requireVaultUnlocked(): void {
+	if (isUserKeyEnabled() && !isVaultUnlocked()) {
+		throw lockedError("请先解锁密钥");
+	}
 }
 
 function assertBusinessCipherId(id: string): void {
@@ -155,6 +163,8 @@ export function setUserKey(input: {
 	const normalizedHint = normalizeUserKeyHint(input.hint ?? "");
 	const fromKey = getDeviceKeyMaterial();
 	reencryptAllCiphers(fromKey, input.key);
+	reencryptAllRedisAccounts(fromKey, input.key);
+	reencryptAllCosAccounts(fromKey, input.key);
 	writeCanary(input.key);
 	setUserKeyEnabled(true);
 	setUserKeyHint(normalizedHint);
@@ -188,6 +198,8 @@ export function modifyUserKey(input: {
 	const normalizedHint = input.hint !== undefined ? normalizeUserKeyHint(input.hint) : undefined;
 	verifyKeyViaCanary(input.oldKey);
 	reencryptAllCiphers(input.oldKey, input.newKey);
+	reencryptAllRedisAccounts(input.oldKey, input.newKey);
+	reencryptAllCosAccounts(input.oldKey, input.newKey);
 	writeCanary(input.newKey);
 	if (normalizedHint !== undefined) {
 		setUserKeyHint(normalizedHint);
@@ -200,6 +212,8 @@ export function resetToDefaultKey(input: {oldKey: string}): void {
 	verifyKeyViaCanary(input.oldKey);
 	// 重置为默认同时清空全部加密信息（含校验行）
 	deleteAllCiphers();
+	deleteAllRedisAccounts();
+	deleteAllCosAccounts();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();
 	clearVaultSession();
@@ -211,6 +225,8 @@ export function wipeResetAfterFailures(): void {
 		throw validationError("密钥错误次数不足，无法重置");
 	}
 	deleteAllCiphers();
+	deleteAllRedisAccounts();
+	deleteAllCosAccounts();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();
 	clearVaultSession();

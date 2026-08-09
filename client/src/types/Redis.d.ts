@@ -7,12 +7,9 @@ declare namespace RedisTool {
 		host: string;
 		port: number;
 		db: number;
-		username: string;
-		hasPassword: boolean;
 		tls: boolean;
 		keyDelimiter?: string;
-		createdAt: string;
-		updatedAt: string;
+		updateAt: number;
 	}
 
 	interface ConnectionInput {
@@ -27,11 +24,7 @@ declare namespace RedisTool {
 	}
 
 	interface ConfigStatus {
-		encryptionConfigured: boolean;
-		masterPasswordEnabled: boolean;
-		unlocked: boolean;
 		connections: Connection[];
-		message: string;
 	}
 
 	interface ScanResult {

@@ -12,9 +12,10 @@ interface Props {
 	value: Record<string, string>;
 	readOnly?: boolean;
 	onRefresh: () => void;
+	withVaultUnlock?: (action: () => void | Promise<void>) => Promise<boolean>;
 }
 
-export default function HashEditor({connectionId, redisKey, value, readOnly, onRefresh}: Props) {
+export default function HashEditor({connectionId, redisKey, value, readOnly, onRefresh, withVaultUnlock}: Props) {
 	const valueRef = useRef(value);
 	valueRef.current = value;
 
@@ -24,24 +25,32 @@ export default function HashEditor({connectionId, redisKey, value, readOnly, onR
 
 	const saveField = useCallback(
 		async (field: string, val: string) => {
-			const res = await redis.upsertHashField(connectionId, {key: redisKey, field, value: val});
-			if (res.code === 200) {
-				message.success("已保存");
-				onRefresh();
-			} else message.error(res.message);
+			const run = async () => {
+				const res = await redis.upsertHashField(connectionId, {key: redisKey, field, value: val});
+				if (res.code === 200) {
+					message.success("已保存");
+					onRefresh();
+				} else message.error(res.message);
+			};
+			if (withVaultUnlock) await withVaultUnlock(run);
+			else await run();
 		},
-		[connectionId, redisKey, onRefresh]
+		[connectionId, redisKey, onRefresh, withVaultUnlock]
 	);
 
 	const removeField = useCallback(
 		async (field: string) => {
-			const res = await redis.deleteHashField(connectionId, {key: redisKey, field});
-			if (res.code === 200) {
-				message.success("已删除");
-				onRefresh();
-			} else message.error(res.message);
+			const run = async () => {
+				const res = await redis.deleteHashField(connectionId, {key: redisKey, field});
+				if (res.code === 200) {
+					message.success("已删除");
+					onRefresh();
+				} else message.error(res.message);
+			};
+			if (withVaultUnlock) await withVaultUnlock(run);
+			else await run();
 		},
-		[connectionId, redisKey, onRefresh]
+		[connectionId, redisKey, onRefresh, withVaultUnlock]
 	);
 
 	const submitEdit = async (draft: string) => {

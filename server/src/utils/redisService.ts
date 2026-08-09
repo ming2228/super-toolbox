@@ -1,5 +1,5 @@
 import Redis from "ioredis";
-import {getRedisConnectionConfig} from "./configStore.js";
+import {getRedisAccountForConnect} from "./redisAccountStore.js";
 
 const IDLE_MS = 5 * 60 * 1000;
 const COMMAND_TIMEOUT = 5000;
@@ -76,7 +76,7 @@ async function getClient(connectionId: string): Promise<Redis> {
 		scheduleIdleDisconnect(connectionId, existing);
 		return existing.client;
 	}
-	const cfg = getRedisConnectionConfig(connectionId);
+	const cfg = getRedisAccountForConnect(connectionId);
 	const client = new Redis(buildRedisOptions(cfg));
 	await client.connect();
 	await client.ping();
@@ -330,7 +330,7 @@ export async function deleteKeysByFolderPrefix(
 	connectionId: string,
 	body: DeleteFolderKeysRequest
 ): Promise<DeleteFolderKeysResult> {
-	const cfg = getRedisConnectionConfig(connectionId);
+	const cfg = getRedisAccountForConnect(connectionId);
 	const delimiter = resolveDelimiter(cfg.keyDelimiter);
 	const prefixPath = body.prefixPath ?? [];
 	if (prefixPath.length === 0) {

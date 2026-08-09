@@ -113,7 +113,13 @@ export default function JsonToolsPage() {
         <Flex vertical gap="middle" style={{width: "100%"}}>
           <Space>
             <Typography.Text>缩进空格:</Typography.Text>
-            <InputNumber min={0} max={10} value={space} onChange={(v) => setSpace(v ?? 2)} style={{width: 80}}/>
+            <InputNumber
+              min={0}
+              max={10}
+              value={space}
+              onChange={(v) => setSpace(typeof v === "number" ? v : 2)}
+              style={{width: 80}}
+            />
           </Space>
           <TextArea
             rows={8}

@@ -25,13 +25,13 @@ import {
 	ArrowLeftOutlined,
 	DeleteOutlined,
 	EditOutlined,
-	LockOutlined,
 	PlusOutlined,
-	ReloadOutlined,
-	SettingOutlined
+	ReloadOutlined
 } from "@ant-design/icons";
 import type {DataNode} from "antd/es/tree";
-import redis, {saveUnlockToken} from "../http/redis.ts";
+import redis from "../http/redis.ts";
+import vault, {type VaultStatus} from "../http/vault.ts";
+import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import {
 	LOAD_MORE_KEY_PREFIX,
 	collectFolderKeysInTree,
@@ -294,7 +294,7 @@ function getDetailValue(detail: RedisTool.KeyDetail): unknown {
 }
 
 export default function RedisPage() {
-	const [status, setStatus] = useState<RedisTool.ConfigStatus | null>(null);
+	const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [connections, setConnections] = useState<RedisTool.Connection[]>([]);
 	const [activeId, setActiveId] = useState("");
@@ -311,12 +311,12 @@ export default function RedisPage() {
 	const [keyDetail, setKeyDetail] = useState<RedisTool.KeyDetail | null>(null);
 	const [detailLoading, setDetailLoading] = useState(false);
 
-	const [unlockOpen, setUnlockOpen] = useState(false);
-	const [unlockPwd, setUnlockPwd] = useState("");
+	const [vaultUnlockOpen, setVaultUnlockOpen] = useState(false);
+	const pendingActionRef = useRef<(() => void | Promise<void>) | null>(null);
+	const promptedConnRef = useRef("");
 	const [connModalOpen, setConnModalOpen] = useState(false);
 	const [editingConn, setEditingConn] = useState<RedisTool.Connection | null>(null);
 	const [keyModalOpen, setKeyModalOpen] = useState(false);
-	const [securityOpen, setSecurityOpen] = useState(false);
 	const [ttlEdit, setTtlEdit] = useState<number | null>(null);
 	const [keyExpired, setKeyExpired] = useState(false);
 	const [valueRefreshing, setValueRefreshing] = useState(false);
@@ -324,36 +324,58 @@ export default function RedisPage() {
 
 	const [connForm] = Form.useForm<RedisTool.ConnectionInput>();
 	const [keyForm] = Form.useForm<{ key: string; type: RedisTool.KeyType; value: string; ttl?: number }>();
-	const [secForm] = Form.useForm<{ masterPassword: string; confirmPassword: string; currentPassword?: string }>();
 
-	const refreshStatus = useCallback(async () => {
+	const needsVaultUnlock = useCallback((status: VaultStatus | null) => {
+		return !!status?.userKeyEnabled && !status.unlocked;
+	}, []);
+
+	const refreshVaultStatus = useCallback(async () => {
+		const res = await vault.getStatus();
+		if (res.code === 200 && res.result) {
+			setVaultStatus(res.result);
+			return res.result;
+		}
+		return null;
+	}, []);
+
+	const withVaultUnlock = useCallback(async (action: () => void | Promise<void>) => {
+		const status = vaultStatus ?? await refreshVaultStatus();
+		if (needsVaultUnlock(status)) {
+			pendingActionRef.current = action;
+			setVaultUnlockOpen(true);
+			return false;
+		}
+		await action();
+		return true;
+	}, [vaultStatus, refreshVaultStatus, needsVaultUnlock]);
+
+	const refreshConnections = useCallback(async () => {
 		const res = await redis.getConfigStatus();
 		if (res.code === 200 && res.result) {
-			setStatus(res.result);
-			setConnections(res.result.connections);
-			if (!activeId && res.result.connections.length) {
-				setActiveId(res.result.connections[0].id);
-			}
-			if (res.result.masterPasswordEnabled && !res.result.unlocked) {
-				setUnlockOpen(true);
+			const list = res.result.connections;
+			setConnections(list);
+			if (list.length === 0) {
+				setActiveId("");
+			} else if (!activeId || !list.some((c) => c.id === activeId)) {
+				setActiveId(list[0].id);
 			}
 		}
 	}, [activeId]);
 
-	useEffect(() => {
-		refreshStatus().finally(() => setLoading(false));
-	}, [refreshStatus]);
+	const handleVaultUnlocked = useCallback(async () => {
+		setVaultUnlockOpen(false);
+		await refreshVaultStatus();
+		await refreshConnections();
+		promptedConnRef.current = "";
+		const action = pendingActionRef.current;
+		pendingActionRef.current = null;
+		if (action) await action();
+	}, [refreshVaultStatus, refreshConnections]);
 
-	const handleUnlock = async () => {
-		const res = await redis.unlock(unlockPwd);
-		if (res.code === 200 && res.result) {
-			saveUnlockToken(res.result.token);
-			message.success("已解锁");
-			setUnlockOpen(false);
-			setUnlockPwd("");
-			await refreshStatus();
-		} else message.error(res.message);
-	};
+	useEffect(() => {
+		Promise.all([refreshVaultStatus(), refreshConnections()]).finally(() => setLoading(false));
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
+	}, []);
 
 	const openConnModal = (conn?: RedisTool.Connection) => {
 		setEditingConn(conn || null);
@@ -362,7 +384,7 @@ export default function RedisPage() {
 			host: conn.host,
 			port: conn.port,
 			db: conn.db,
-			username: conn.username,
+			username: "",
 			tls: conn.tls,
 			password: "",
 			keyDelimiter: conn.keyDelimiter ?? ":"
@@ -379,40 +401,46 @@ export default function RedisPage() {
 	};
 
 	const saveConnection = async () => {
-		const values = await connForm.validateFields();
-		const payload: RedisTool.ConnectionInput = {...values};
-		if ((payload.keyDelimiter ?? ":").trim() === ":") {
-			delete payload.keyDelimiter;
-		} else {
-			payload.keyDelimiter = payload.keyDelimiter!.trim();
-		}
-		const res = editingConn
-			? await redis.updateConnection(editingConn.id, payload)
-			: await redis.createConnection(payload);
-		if (res.code === 200) {
-			message.success("已保存");
-			setConnModalOpen(false);
-			await refreshStatus();
-			if (res.result) setActiveId(res.result.id);
-		} else message.error(res.message);
+		await withVaultUnlock(async () => {
+			const values = await connForm.validateFields();
+			const payload: RedisTool.ConnectionInput = {...values};
+			if ((payload.keyDelimiter ?? ":").trim() === ":") {
+				delete payload.keyDelimiter;
+			} else {
+				payload.keyDelimiter = payload.keyDelimiter!.trim();
+			}
+			const res = editingConn
+				? await redis.updateConnection(editingConn.id, payload)
+				: await redis.createConnection(payload);
+			if (res.code === 200) {
+				message.success("已保存");
+				setConnModalOpen(false);
+				await refreshConnections();
+				if (res.result) setActiveId(res.result.id);
+			} else message.error(res.message);
+		});
 	};
 
 	const testConnForm = async () => {
-		const values = await connForm.validateFields();
-		const res = editingConn
-			? await redis.testConnection(editingConn.id)
-			: await redis.testEphemeralConnection(values);
-		if (res.code === 200) message.success("连接成功");
-		else message.error(res.message);
+		await withVaultUnlock(async () => {
+			const values = await connForm.validateFields();
+			const res = editingConn
+				? await redis.testConnection(editingConn.id)
+				: await redis.testEphemeralConnection(values);
+			if (res.code === 200) message.success("连接成功");
+			else message.error(res.message);
+		});
 	};
 
 	const removeConnection = async (id: string) => {
-		const res = await redis.deleteConnection(id);
-		if (res.code === 200) {
-			message.success("已删除");
-			if (activeId === id) setActiveId("");
-			await refreshStatus();
-		} else message.error(res.message);
+		await withVaultUnlock(async () => {
+			const res = await redis.deleteConnection(id);
+			if (res.code === 200) {
+				message.success("已删除");
+				if (activeId === id) setActiveId("");
+				await refreshConnections();
+			} else message.error(res.message);
+		});
 	};
 
 	const fetchTreePage = useCallback(async (opts: {
@@ -423,59 +451,62 @@ export default function RedisPage() {
 		filterOverride?: string;
 	}) => {
 		if (!activeId) return;
-		const isRoot = !opts.parentNodeKey;
-		if (isRoot) setTreeLoading(true);
+		const run = async () => {
+			const isRoot = !opts.parentNodeKey;
+			if (isRoot) setTreeLoading(true);
 
-		const res = await redis.scanKeyTree(activeId, {
-			filterPattern: opts.filterOverride ?? filterInput,
-			prefixPath: opts.prefixPath,
-			cursor: opts.cursor ?? "0",
-			pageSize: 100
-		});
+			const res = await redis.scanKeyTree(activeId, {
+				filterPattern: opts.filterOverride ?? filterInput,
+				prefixPath: opts.prefixPath,
+				cursor: opts.cursor ?? "0",
+				pageSize: 100
+			});
 
-		if (isRoot) setTreeLoading(false);
-		if (res.code !== 200 || !res.result) {
-			message.error(res.message);
-			return;
-		}
+			if (isRoot) setTreeLoading(false);
+			if (res.code !== 200 || !res.result) {
+				message.error(res.message);
+				return;
+			}
 
-		const loadMoreKey = isRoot
-			? rootLoadMoreKey()
-			: `${LOAD_MORE_KEY_PREFIX}${opts.parentNodeKey}`;
+			const loadMoreKey = isRoot
+				? rootLoadMoreKey()
+				: `${LOAD_MORE_KEY_PREFIX}${opts.parentNodeKey}`;
 
-		let newChildren = scanNodesToDataNodes(res.result.nodes, opts.prefixPath, {
-			hasMore: res.result.hasMore,
-			loadMoreKey: res.result.hasMore ? loadMoreKey : undefined
-		});
-		const meta: TreeMeta = {cursor: res.result.cursor, hasMore: res.result.hasMore};
+			let newChildren = scanNodesToDataNodes(res.result.nodes, opts.prefixPath, {
+				hasMore: res.result.hasMore,
+				loadMoreKey: res.result.hasMore ? loadMoreKey : undefined
+			});
+			const meta: TreeMeta = {cursor: res.result.cursor, hasMore: res.result.hasMore};
 
-		if (isRoot) {
-			if (opts.append) {
+			if (isRoot) {
+				if (opts.append) {
+					setTreeData((prev) => {
+						const next = mergeAppendTreeChildren(prev, newChildren, loadMoreKey);
+						treeDataRef.current = next;
+						return next;
+					});
+				} else {
+					treeDataRef.current = newChildren;
+					setTreeData(newChildren);
+				}
+				setRootMeta(meta);
+			} else {
 				setTreeData((prev) => {
-					const next = mergeAppendTreeChildren(prev, newChildren, loadMoreKey);
+					const next = updateNodeChildren(
+						prev,
+						opts.parentNodeKey!,
+						newChildren,
+						!!opts.append,
+						loadMoreKey
+					);
 					treeDataRef.current = next;
 					return next;
 				});
-			} else {
-				treeDataRef.current = newChildren;
-				setTreeData(newChildren);
+				treeMetaRef.current.set(opts.parentNodeKey!, meta);
 			}
-			setRootMeta(meta);
-		} else {
-			setTreeData((prev) => {
-				const next = updateNodeChildren(
-					prev,
-					opts.parentNodeKey!,
-					newChildren,
-					!!opts.append,
-					loadMoreKey
-				);
-				treeDataRef.current = next;
-				return next;
-			});
-			treeMetaRef.current.set(opts.parentNodeKey!, meta);
-		}
-	}, [activeId, filterInput]);
+		};
+		await withVaultUnlock(run);
+	}, [activeId, filterInput, withVaultUnlock]);
 
 	const reloadRootTree = useCallback((filterOverride?: string) => {
 		treeMetaRef.current.clear();
@@ -549,6 +580,7 @@ export default function RedisPage() {
 		async (nodeKey: string) => {
 			const parsed = parseFolderNodeKey(nodeKey);
 			if (!parsed || !activeId) return;
+			await withVaultUnlock(async () => {
 			const folderPath = [...parsed.prefixPath, parsed.name];
 			const delimiter = connections.find((c) => c.id === activeId)?.keyDelimiter ?? ":";
 
@@ -598,6 +630,7 @@ export default function RedisPage() {
 			} finally {
 				setDeletingFolderKey(null);
 			}
+			});
 		},
 		[
 			activeId,
@@ -605,7 +638,8 @@ export default function RedisPage() {
 			filterInput,
 			selectedKey,
 			reloadRootTree,
-			reloadFolderChildren
+			reloadFolderChildren,
+			withVaultUnlock
 		]
 	);
 
@@ -622,7 +656,15 @@ export default function RedisPage() {
 
 	useEffect(() => {
 		if (loading || !activeId) return;
-		if (status?.masterPasswordEnabled && !status.unlocked) return;
+		if (needsVaultUnlock(vaultStatus)) {
+			if (promptedConnRef.current !== activeId) {
+				promptedConnRef.current = activeId;
+				pendingActionRef.current = () => reloadRootTree("");
+				setVaultUnlockOpen(true);
+			}
+			return;
+		}
+		promptedConnRef.current = "";
 		setSelectedKey("");
 		setKeyDetail(null);
 		setFilterInput("");
@@ -631,9 +673,9 @@ export default function RedisPage() {
 		setTreeData([]);
 		setRootMeta({cursor: "0", hasMore: false});
 		setExpandedKeys([]);
-		reloadRootTree(""); // 显式清空，避免闭包仍带上旧搜索条件
+		reloadRootTree("");
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- 仅连接切换/解锁后自动加载
-	}, [activeId, loading, status?.masterPasswordEnabled, status?.unlocked]);
+	}, [activeId, loading, vaultStatus?.userKeyEnabled, vaultStatus?.unlocked]);
 
 	const resolveTtlForSave = useCallback((): number | undefined => {
 		if (ttlEdit === null || ttlEdit < 0) return undefined;
@@ -642,20 +684,22 @@ export default function RedisPage() {
 
 	const recreateKey = useCallback(async (value: unknown, ttl?: number) => {
 		if (!activeId || !selectedKey || !keyDetail) return false;
-		const res = await redis.createKey(activeId, {
-			key: selectedKey,
-			type: keyDetail.type,
-			value,
-			ttl
+		let success = false;
+		await withVaultUnlock(async () => {
+			const res = await redis.createKey(activeId, {
+				key: selectedKey,
+				type: keyDetail.type,
+				value,
+				ttl
+			});
+			if (res.code === 200) {
+				setKeyExpired(false);
+				message.success("Key 已重新创建");
+				success = true;
+			} else message.error(res.message);
 		});
-		if (res.code === 200) {
-			setKeyExpired(false);
-			message.success("Key 已重新创建");
-			return true;
-		}
-		message.error(res.message);
-		return false;
-	}, [activeId, selectedKey, keyDetail]);
+		return success;
+	}, [activeId, selectedKey, keyDetail, withVaultUnlock]);
 
 	const refreshTtlOnly = useCallback(async () => {
 		if (!activeId || !selectedKey || keyExpired) return;
@@ -671,46 +715,50 @@ export default function RedisPage() {
 
 	const loadDetail = useCallback(async (key: string) => {
 		if (!activeId) return;
-		setSelectedKey(key);
-		setKeyExpired(false);
-		setDetailLoading(true);
-		try {
-			const res = await redis.getKeyDetail(activeId, key);
-			if (res.code === 200 && res.result) {
-				setKeyDetail(res.result);
-				setTtlEdit(null);
-			} else if (res.code === 404) {
-				setKeyExpired(true);
-			} else {
-				message.error(res.message);
+		await withVaultUnlock(async () => {
+			setSelectedKey(key);
+			setKeyExpired(false);
+			setDetailLoading(true);
+			try {
+				const res = await redis.getKeyDetail(activeId, key);
+				if (res.code === 200 && res.result) {
+					setKeyDetail(res.result);
+					setTtlEdit(null);
+				} else if (res.code === 404) {
+					setKeyExpired(true);
+				} else {
+					message.error(res.message);
+				}
+			} finally {
+				setDetailLoading(false);
 			}
-		} finally {
-			setDetailLoading(false);
-		}
-	}, [activeId]);
+		});
+	}, [activeId, withVaultUnlock]);
 
 	const refreshValue = useCallback(async () => {
 		const key = keyDetail?.key ?? selectedKey;
 		if (!activeId || !key) return;
-		setValueRefreshing(true);
-		try {
-			const res = await redis.getKeyDetail(activeId, key);
-			if (res.code === 200 && res.result) {
-				setKeyExpired(false);
-				setKeyDetail(res.result);
-				setTtlEdit(null);
-				setValueRefreshKey((k) => k + 1);
-				message.success("值已刷新");
-			} else if (res.code === 404) {
-				setKeyExpired(true);
-				message.warning("Key 已过期，预览为过期前数据");
-			} else {
-				message.error(res.message);
+		await withVaultUnlock(async () => {
+			setValueRefreshing(true);
+			try {
+				const res = await redis.getKeyDetail(activeId, key);
+				if (res.code === 200 && res.result) {
+					setKeyExpired(false);
+					setKeyDetail(res.result);
+					setTtlEdit(null);
+					setValueRefreshKey((k) => k + 1);
+					message.success("值已刷新");
+				} else if (res.code === 404) {
+					setKeyExpired(true);
+					message.warning("Key 已过期，预览为过期前数据");
+				} else {
+					message.error(res.message);
+				}
+			} finally {
+				setValueRefreshing(false);
 			}
-		} finally {
-			setValueRefreshing(false);
-		}
-	}, [activeId, selectedKey, keyDetail?.key]);
+		});
+	}, [activeId, selectedKey, keyDetail?.key, withVaultUnlock]);
 
 	useEffect(() => {
 		if (!activeId || !selectedKey || !keyDetail || keyExpired) return;
@@ -723,85 +771,85 @@ export default function RedisPage() {
 
 	const saveTtl = async () => {
 		if (!activeId || !selectedKey || !keyDetail) return;
-		const ttl = resolveTtlForSave();
-		if (keyExpired) {
-			if (await recreateKey(getDetailValue(keyDetail), ttl)) {
+		await withVaultUnlock(async () => {
+			const ttl = resolveTtlForSave();
+			if (keyExpired) {
+				if (await recreateKey(getDetailValue(keyDetail), ttl)) {
+					setTtlEdit(null);
+					await refreshTtlOnly();
+				}
+				return;
+			}
+			const res = await redis.updateKeyTtl(activeId, {key: selectedKey, ttl: ttl ?? 0});
+			if (res.code === 200) {
+				message.success(ttl !== undefined ? "TTL 已更新" : "已设为永不过期");
 				setTtlEdit(null);
 				await refreshTtlOnly();
-			}
-			return;
-		}
-		const res = await redis.updateKeyTtl(activeId, {key: selectedKey, ttl: ttl ?? 0});
-		if (res.code === 200) {
-			message.success(ttl !== undefined ? "TTL 已更新" : "已设为永不过期");
-			setTtlEdit(null);
-			await refreshTtlOnly();
-		} else message.error(res.message);
+			} else message.error(res.message);
+		});
 	};
 
 	const createKey = async () => {
-		const values = await keyForm.validateFields();
-		if (!activeId) return;
-		let parsed: unknown = values.value;
-		if (values.type === "hash" || values.type === "set" || values.type === "list" || values.type === "zset") {
-			try {
-				parsed = JSON.parse(values.value || (values.type === "hash" ? "{}" : "[]"));
-			} catch {
-				message.error("初始值必须是合法 JSON");
-				return;
+		await withVaultUnlock(async () => {
+			const values = await keyForm.validateFields();
+			if (!activeId) return;
+			let parsed: unknown = values.value;
+			if (values.type === "hash" || values.type === "set" || values.type === "list" || values.type === "zset") {
+				try {
+					parsed = JSON.parse(values.value || (values.type === "hash" ? "{}" : "[]"));
+				} catch {
+					message.error("初始值必须是合法 JSON");
+					return;
+				}
 			}
-		}
-		const res = await redis.createKey(activeId, {
-			key: values.key,
-			type: values.type,
-			value: parsed,
-			ttl: values.ttl
+			const res = await redis.createKey(activeId, {
+				key: values.key,
+				type: values.type,
+				value: parsed,
+				ttl: values.ttl
+			});
+			if (res.code === 200) {
+				message.success("Key 已创建");
+				setKeyModalOpen(false);
+				keyForm.resetFields();
+				reloadRootTree();
+			} else message.error(res.message);
 		});
-		if (res.code === 200) {
-			message.success("Key 已创建");
-			setKeyModalOpen(false);
-			keyForm.resetFields();
-			reloadRootTree();
-		} else message.error(res.message);
 	};
 
 	const deleteCurrentKey = async () => {
 		if (!activeId || !selectedKey) return;
-		const res = await redis.deleteKey(activeId, selectedKey);
-		if (res.code === 200) {
-			message.success("已删除");
-			setSelectedKey("");
-			setKeyDetail(null);
-			setKeyExpired(false);
-			reloadRootTree();
-		} else message.error(res.message);
+		await withVaultUnlock(async () => {
+			const res = await redis.deleteKey(activeId, selectedKey);
+			if (res.code === 200) {
+				message.success("已删除");
+				setSelectedKey("");
+				setKeyDetail(null);
+				setKeyExpired(false);
+				reloadRootTree();
+			} else message.error(res.message);
+		});
 	};
 
 	const saveString = async (value: string) => {
 		if (!activeId || !selectedKey || !keyDetail) return;
-		if (keyExpired) {
-			await recreateKey(value, resolveTtlForSave());
-			return;
-		}
-		const res = await redis.updateKey(activeId, {key: selectedKey, value});
-		if (res.code === 200) {
-			message.success("已保存");
-			if (keyDetail.type === "string") {
-				setKeyDetail({...keyDetail, value});
+		await withVaultUnlock(async () => {
+			if (keyExpired) {
+				await recreateKey(value, resolveTtlForSave());
+				return;
 			}
-		} else message.error(res.message);
+			const res = await redis.updateKey(activeId, {key: selectedKey, value});
+			if (res.code === 200) {
+				message.success("已保存");
+				if (keyDetail.type === "string") {
+					setKeyDetail({...keyDetail, value});
+				}
+			} else message.error(res.message);
+		});
 	};
 
 	if (loading) {
 		return <Flex justify="center" style={{padding: 48}}><Spin size="large" /></Flex>;
-	}
-
-	if (status && !status.encryptionConfigured) {
-		return (
-			<div style={{padding: 24, maxWidth: 720, margin: "0 auto"}}>
-				<Alert type="error" message="未配置 CONFIG_ENCRYPTION_KEY" description={status.message} />
-			</div>
-		);
 	}
 
 	return (
@@ -810,14 +858,6 @@ export default function RedisPage() {
 				<Space>
 					<Link to="/"><Button icon={<ArrowLeftOutlined />}>返回</Button></Link>
 					<Title level={4} style={{margin: 0}}>Redis 管理</Title>
-				</Space>
-				<Space>
-					<Button icon={<SettingOutlined />} onClick={() => setSecurityOpen(true)}>安全设置</Button>
-					<Button icon={<LockOutlined />} onClick={async () => {
-						await redis.lock();
-						setUnlockOpen(true);
-						await refreshStatus();
-					}}>锁定</Button>
 				</Space>
 			</Flex>
 
@@ -894,9 +934,11 @@ export default function RedisPage() {
 							type="primary"
 							style={{flex: 1}}
 							onClick={() => {
-								keyForm.resetFields();
-								keyForm.setFieldsValue({type: "string", value: ""});
-								setKeyModalOpen(true);
+								void withVaultUnlock(async () => {
+									keyForm.resetFields();
+									keyForm.setFieldsValue({type: "string", value: ""});
+									setKeyModalOpen(true);
+								});
 							}}
 						>
 							新建 Key
@@ -1072,6 +1114,7 @@ export default function RedisPage() {
 											value={keyDetail.value}
 											readOnly={keyExpired}
 											onRefresh={refreshValue}
+											withVaultUnlock={withVaultUnlock}
 										/>
 									)}
 									{keyDetail.type === "list" && (
@@ -1082,6 +1125,7 @@ export default function RedisPage() {
 											value={keyDetail.value}
 											readOnly={keyExpired}
 											onRefresh={refreshValue}
+											withVaultUnlock={withVaultUnlock}
 										/>
 									)}
 									{keyDetail.type === "set" && (
@@ -1092,6 +1136,7 @@ export default function RedisPage() {
 											value={keyDetail.value}
 											readOnly={keyExpired}
 											onRefresh={refreshValue}
+											withVaultUnlock={withVaultUnlock}
 										/>
 									)}
 									{keyDetail.type === "zset" && (
@@ -1102,6 +1147,7 @@ export default function RedisPage() {
 											value={keyDetail.value}
 											readOnly={keyExpired}
 											onRefresh={refreshValue}
+											withVaultUnlock={withVaultUnlock}
 										/>
 									)}
 								</div>
@@ -1111,9 +1157,15 @@ export default function RedisPage() {
 				</Card>
 			</Flex>
 
-			<Modal title="解锁主密码" open={unlockOpen} onOk={handleUnlock} onCancel={() => setUnlockOpen(false)} okText="解锁">
-				<Input.Password value={unlockPwd} onChange={(e) => setUnlockPwd(e.target.value)} placeholder="主密码" />
-			</Modal>
+			<VaultUnlockModal
+				open={vaultUnlockOpen}
+				onCancel={() => {
+					setVaultUnlockOpen(false);
+					pendingActionRef.current = null;
+					promptedConnRef.current = "";
+				}}
+				onUnlocked={() => void handleVaultUnlocked()}
+			/>
 
 			<Modal title={editingConn ? "编辑连接" : "新建连接"} open={connModalOpen} onCancel={() => setConnModalOpen(false)}
 				footer={[
@@ -1126,7 +1178,7 @@ export default function RedisPage() {
 					<Form.Item name="host" label="Host" rules={[{required: true}]}><Input /></Form.Item>
 					<Form.Item name="port" label="Port" rules={[{required: true}]}><InputNumber style={{width: "100%"}} /></Form.Item>
 					<Form.Item name="db" label="DB"><InputNumber min={0} style={{width: "100%"}} /></Form.Item>
-					<Form.Item name="username" label="Username"><Input /></Form.Item>
+					<Form.Item name="username" label="Username" extra={editingConn ? "留空则不修改" : undefined}><Input /></Form.Item>
 					<Form.Item name="password" label="Password" extra={editingConn ? "留空则不修改" : undefined}><Input.Password /></Form.Item>
 					<Form.Item name="tls" label="TLS" valuePropName="checked"><Switch /></Form.Item>
 					<Form.Item
@@ -1159,33 +1211,6 @@ export default function RedisPage() {
 					<Form.Item name="value" label="初始值 (string 为文本，其他为 JSON)"><Input.TextArea rows={4} /></Form.Item>
 					<Form.Item name="ttl" label="TTL (秒)"><InputNumber min={0} style={{width: "100%"}} /></Form.Item>
 				</Form>
-			</Modal>
-
-			<Modal title="安全设置" open={securityOpen} onCancel={() => setSecurityOpen(false)} footer={null}>
-				<Form form={secForm} layout="vertical" onFinish={async (v) => {
-					const res = await redis.setMasterPassword(v.masterPassword, v.confirmPassword);
-					if (res.code === 200) {
-						message.success("主密码已设置");
-						setSecurityOpen(false);
-						await refreshStatus();
-					} else message.error(res.message);
-				}}>
-					<Form.Item name="masterPassword" label="主密码" rules={[{required: true, min: 6}]}><Input.Password /></Form.Item>
-					<Form.Item name="confirmPassword" label="确认主密码" rules={[{required: true}]}><Input.Password /></Form.Item>
-					<Button type="primary" htmlType="submit">设置主密码</Button>
-				</Form>
-				{status?.masterPasswordEnabled && (
-					<Form layout="vertical" style={{marginTop: 16}} onFinish={async (v) => {
-						const res = await redis.removeMasterPassword(v.currentPassword);
-						if (res.code === 200) {
-							message.success("已关闭主密码");
-							await refreshStatus();
-						} else message.error(res.message);
-					}}>
-						<Form.Item name="currentPassword" label="当前主密码" rules={[{required: true}]}><Input.Password /></Form.Item>
-						<Button danger htmlType="submit">关闭主密码</Button>
-					</Form>
-				)}
 			</Modal>
 		</div>
 	);

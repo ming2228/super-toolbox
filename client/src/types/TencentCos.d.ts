@@ -2,6 +2,22 @@
  * 定义 COS 命名空间，方便导出用到的变量类型给外部引用
  */
 declare namespace TencentCos {
+	type CosCustomDomainMap = Record<string, Array<{name: string; type: string}>>;
+
+	interface CosConnection {
+		id: string;
+		name: string;
+		customDomain: CosCustomDomainMap;
+		updateAt: number;
+	}
+
+	interface CosConnectionInput {
+		name: string;
+		secretId?: string;
+		secretKey?: string;
+		customDomain?: CosCustomDomainMap;
+	}
+
 	/** 存储桶的名称，命名规则为 BucketName-APPID，例如 examplebucket-1250000000 */
 	type Bucket = string;
 	/** 存储桶所在地域 @see https://cloud.tencent.com/document/product/436/6224 */

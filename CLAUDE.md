@@ -15,11 +15,9 @@ A Node.js tools web application with a Fastify backend and React frontend. Provi
 
 Server auto-creates `.env` from `.env.example` if `.env` doesn't exist on startup.
 
-Required for Tencent COS features (set in `.env`):
-- `COS_SECRET_ID` - Tencent Cloud SecretId
-- `COS_SECRET_KEY` - Tencent Cloud SecretKey
-- `COS_REGION` - Default region (optional)
-- `COS_CDN_DOMAINS` - Custom CDN domains as JSON (optional)
+- `CONFIG_ENCRYPTION_KEY` - Master key for encrypting stored configs (32+ char random string)
+
+Tencent COS credentials are **not** read from `.env`. Multi-account COS is managed via the Vault UI after unlock (SQLite `cos_account` via `cosAccountStore.ts`). Legacy `.env` vars `COS_SECRET_ID`, `COS_SECRET_KEY`, `COS_REGION`, and `COS_CDN_DOMAINS` are obsolete and unused at runtime.
 
 ## Commands
 
@@ -46,7 +44,8 @@ npm start
 - **Entry point**: `server/src/index.ts` - Fastify app with CORS, multipart (1GB file limit), static serving of `server/src/assets` at `/static/`, and SPA static when built
 - **Routes**: Plugin-based modules in `server/src/routes/`, each registered with a prefix:
   - `format.ts` → `/json` prefix: JSON format, Base64 encode/decode, timestamp
-  - `tencentCos.ts` → `/tencentCos` prefix: COS bucket/object operations
+  - `tencentCos.ts` → `/tencentCos` prefix: COS bucket/object operations + account CRUD (encrypted in vault)
+  - `cosAccountStore.ts` - encrypted COS account persistence (secretId/secretKey/customDomain per account)
   - `iconfont.ts` → `/iconfont` prefix: SVG upload → iconfont zip / CSS preview; `POST /text-to-svg` text → path SVG
   - `documentViewer.ts` → `/documentViewer` prefix: `POST /doc-to-html` legacy `.doc` → HTML preview
   - `vault.ts` → `/vault` prefix: user-key lifecycle (set/unlock/modify/reset/wipe) + cipher CRUD; SQLite at `.sqlite/app-store.db` (`app_config`, `cipher_store`)

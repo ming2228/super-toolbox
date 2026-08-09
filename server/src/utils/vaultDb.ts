@@ -67,8 +67,43 @@ function initSchema(database: Database.Database): void {
 			update_at INTEGER NOT NULL,
 			ciphertext TEXT NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS redis_account (
+			id TEXT PRIMARY KEY NOT NULL,
+			update_at INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			host TEXT NOT NULL,
+			port INTEGER NOT NULL,
+			db INTEGER NOT NULL DEFAULT 0,
+			tls INTEGER NOT NULL DEFAULT 0,
+			key_delimiter TEXT,
+			username_enc TEXT NOT NULL,
+			password_enc TEXT NOT NULL
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_redis_account_name ON redis_account(name);
+		CREATE TABLE IF NOT EXISTS cos_account (
+			id TEXT PRIMARY KEY NOT NULL,
+			update_at INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			secret_id_enc TEXT NOT NULL,
+			secret_key_enc TEXT NOT NULL,
+			custom_domain TEXT NOT NULL DEFAULT '{}'
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_cos_account_name ON cos_account(name);
 	`);
+	migrateRedisAccountDropHasFlags(database);
 	seedDefaults(database);
+}
+
+/** Drop legacy plaintext credential flags; presence is known only via decrypt. */
+function migrateRedisAccountDropHasFlags(database: Database.Database): void {
+	const cols = database.prepare(`PRAGMA table_info(redis_account)`).all() as {name: string}[];
+	const names = new Set(cols.map((c) => c.name));
+	if (names.has("has_username")) {
+		database.exec(`ALTER TABLE redis_account DROP COLUMN has_username`);
+	}
+	if (names.has("has_password")) {
+		database.exec(`ALTER TABLE redis_account DROP COLUMN has_password`);
+	}
 }
 
 export function ensureVaultDb(): Database.Database {
