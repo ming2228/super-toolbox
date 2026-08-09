@@ -22,6 +22,7 @@ import localFiles, {
 	type LocalFilesDirEntry,
 	type MediaMeta,
 	fileUrl,
+	playbackUrl,
 	mediaCoverUrl,
 	sharePagePath
 } from "../http/localFiles.ts";
@@ -62,6 +63,11 @@ function formatProgressHint(meta?: MediaMeta): string {
 
 function CoverThumb({meta}: {meta?: MediaMeta}) {
 	const [failedMd5, setFailedMd5] = useState<string | null>(null);
+	// 后台 ensure-covers 完成后 hasCover 变为 true，需清掉先前的加载失败状态
+	useEffect(() => {
+		if (meta?.hasCover) setFailedMd5(null);
+	}, [meta?.hasCover, meta?.contentMd5]);
+
 	const showCover =
 		Boolean(meta?.hasCover) && meta != null && failedMd5 !== meta.contentMd5;
 	if (showCover && meta) {
@@ -151,15 +157,43 @@ export default function LanShareBrowsePage() {
 					const filePaths = list
 						.filter((e) => e.type === "file")
 						.map((e) => joinPath(relPath, e.name));
+					const videoPaths = list
+						.filter((e) => e.type === "file" && e.isVideo)
+						.map((e) => joinPath(relPath, e.name));
+
+					let map: Record<string, MediaMeta> = {};
 					if (filePaths.length) {
 						const metaRes = await localFiles.batchMediaMeta(project, filePaths);
 						if (metaRes.code === 200 && Array.isArray(metaRes.result)) {
-							const map: Record<string, MediaMeta> = {};
 							for (const m of metaRes.result) {
 								if (m?.lastPath) map[m.lastPath] = m;
 							}
 							setMetaByPath(map);
 						}
+					}
+
+					// 列表先出来；无封面视频后台分批用 ffmpeg 预热（未播放也会有封面）
+					const missingCover = videoPaths.filter((p) => !map[p]?.hasCover);
+					if (missingCover.length) {
+						void (async () => {
+							const chunkSize = 8;
+							for (let i = 0; i < missingCover.length; i += chunkSize) {
+								const chunk = missingCover.slice(i, i + chunkSize);
+								try {
+									const coverRes = await localFiles.ensureMediaCovers(project, chunk);
+									if (coverRes.code !== 200 || !Array.isArray(coverRes.result)) continue;
+									setMetaByPath((prev) => {
+										const next = {...prev};
+										for (const m of coverRes.result!) {
+											if (m?.lastPath) next[m.lastPath] = m;
+										}
+										return next;
+									});
+								} catch {
+									// ignore chunk errors
+								}
+							}
+						})();
 					}
 
 					if (!relPath) {
@@ -271,7 +305,7 @@ export default function LanShareBrowsePage() {
 							<Flex vertical gap="small" style={{marginBottom: 16}}>
 								<PlyrPlayer
 									key={playing}
-									src={fileUrl(project, playing)}
+									src={playbackUrl(project, playing)}
 									autoPlay
 									projectId={project}
 									relPath={playing}

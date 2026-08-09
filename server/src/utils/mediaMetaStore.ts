@@ -16,6 +16,8 @@ export interface MediaItemRow {
 	position: number;
 	positionUpdatedAt: string | null;
 	hasCover: boolean;
+	/** 当前封面所对应的播放进度（秒）；用于关闭时判断是否需要重抽 */
+	coverPosition: number | null;
 }
 
 interface DbRow {
@@ -28,6 +30,7 @@ interface DbRow {
 	position: number;
 	position_updated_at: string | null;
 	has_cover: number;
+	cover_position: number | null;
 }
 
 let db: Database.Database | null = null;
@@ -55,7 +58,8 @@ function rowToMediaItem(row: DbRow): MediaItemRow {
 		duration: row.duration,
 		position: row.position,
 		positionUpdatedAt: row.position_updated_at,
-		hasCover: row.has_cover === 1
+		hasCover: row.has_cover === 1,
+		coverPosition: row.cover_position ?? null
 	};
 }
 
@@ -93,6 +97,7 @@ function getDb(): Database.Database {
 			position REAL NOT NULL DEFAULT 0,
 			position_updated_at TEXT,
 			has_cover INTEGER NOT NULL DEFAULT 0,
+			cover_position REAL,
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
 			PRIMARY KEY (project_id, content_md5)
@@ -100,6 +105,10 @@ function getDb(): Database.Database {
 		CREATE INDEX IF NOT EXISTS idx_media_path ON media_item(project_id, last_path);
 		CREATE INDEX IF NOT EXISTS idx_media_recent ON media_item(project_id, position_updated_at DESC);
 	`);
+	const cols = db.prepare(`PRAGMA table_info(media_item)`).all() as {name: string}[];
+	if (!cols.some((c) => c.name === "cover_position")) {
+		db.exec(`ALTER TABLE media_item ADD COLUMN cover_position REAL`);
+	}
 	return db;
 }
 
@@ -207,12 +216,39 @@ export function updateProgress(input: {
 	return rowToMediaItem(row);
 }
 
-export function markHasCover(projectId: string, contentMd5: string): void {
+export function markHasCover(projectId: string, contentMd5: string, coverPosition?: number): void {
+	const now = nowIso();
+	if (typeof coverPosition === "number" && Number.isFinite(coverPosition)) {
+		getDb()
+			.prepare(
+				`UPDATE media_item SET has_cover = 1, cover_position = ?, updated_at = ? WHERE project_id = ? AND content_md5 = ?`
+			)
+			.run(coverPosition, now, projectId, contentMd5);
+		return;
+	}
 	getDb()
 		.prepare(
 			`UPDATE media_item SET has_cover = 1, updated_at = ? WHERE project_id = ? AND content_md5 = ?`
 		)
-		.run(nowIso(), projectId, contentMd5);
+		.run(now, projectId, contentMd5);
+}
+
+export function getMediaItem(projectId: string, contentMd5: string): MediaItemRow | null {
+	const row = selectByMd5(projectId, contentMd5.toLowerCase());
+	return row ? syncHasCoverWithDisk(rowToMediaItem(row)) : null;
+}
+
+/** 封面是否需要按新进度重抽（容差秒） */
+export function shouldRefreshCover(
+	row: MediaItemRow | null,
+	position: number,
+	toleranceSec = 0.5
+): boolean {
+	if (!row || !row.hasCover) return true;
+	if (!fs.existsSync(getCoverAbsPath(row.contentMd5))) return true;
+	const coverAt = row.coverPosition;
+	if (coverAt == null || !Number.isFinite(coverAt)) return true;
+	return Math.abs(coverAt - position) > toleranceSec;
 }
 
 export function batchByPaths(projectId: string, paths: string[]): MediaItemRow[] {

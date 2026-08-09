@@ -17,13 +17,17 @@ import {
 import {
 	batchByPaths,
 	getCoverAbsPath,
+	getMediaItem,
 	listRecent,
 	lookupMediaItemByPathCache,
 	markHasCover,
 	resolveMediaItem,
+	shouldRefreshCover,
 	updateProgress,
 	type MediaItemRow
 } from "../utils/mediaMetaStore.js";
+import {extractVideoFrame} from "../utils/extractVideoFrame.js";
+import {needsRemux, spawnRemuxToFmp4} from "../utils/streamRemux.js";
 
 const COVER_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -346,6 +350,41 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 		}
 	});
 
+	async function assertMediaIdentity(body: {
+		projectId: string;
+		contentMd5: string;
+		path: string;
+	}) {
+		const {project, located, st} = assertProjectFile(body.projectId, body.path);
+		const lastPath = normalizeRelPath(body.path);
+		const size = st.size;
+		const mtimeMs = Math.trunc(st.mtimeMs);
+		const md5 = body.contentMd5.toLowerCase();
+		const cached = lookupMediaItemByPathCache({
+			projectId: project.id,
+			lastPath,
+			size,
+			mtimeMs
+		});
+		if (cached) {
+			if (cached.contentMd5 !== md5) {
+				throw Object.assign(new Error("contentMd5 与文件不匹配，请重新 resolve"), {statusCode: 409});
+			}
+		} else {
+			const resolved = await resolveMediaItem({
+				projectId: project.id,
+				lastPath,
+				absPath: located.absPath,
+				size,
+				mtimeMs
+			});
+			if (resolved.contentMd5 !== md5) {
+				throw Object.assign(new Error("contentMd5 与文件不匹配，请重新 resolve"), {statusCode: 409});
+			}
+		}
+		return {project, located, lastPath, md5};
+	}
+
 	fastify.post("/meta/progress", async (request) => {
 		try {
 			const body = request.body as {
@@ -361,33 +400,11 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 			if (typeof body.position !== "number" || !Number.isFinite(body.position) || body.position < 0) {
 				return Result.error(400, "position 无效");
 			}
-			const {project, located, st} = assertProjectFile(body.projectId, body.path);
-			const lastPath = normalizeRelPath(body.path);
-			const size = st.size;
-			const mtimeMs = Math.trunc(st.mtimeMs);
-			const md5 = body.contentMd5.toLowerCase();
-			const cached = lookupMediaItemByPathCache({
-				projectId: project.id,
-				lastPath,
-				size,
-				mtimeMs
+			const {project, lastPath, md5} = await assertMediaIdentity({
+				projectId: body.projectId,
+				contentMd5: body.contentMd5,
+				path: body.path
 			});
-			if (cached) {
-				if (cached.contentMd5 !== md5) {
-					return Result.error(409, "contentMd5 与文件不匹配，请重新 resolve");
-				}
-			} else {
-				const resolved = await resolveMediaItem({
-					projectId: project.id,
-					lastPath,
-					absPath: located.absPath,
-					size,
-					mtimeMs
-				});
-				if (resolved.contentMd5 !== md5) {
-					return Result.error(409, "contentMd5 与文件不匹配，请重新 resolve");
-				}
-			}
 			const row = updateProgress({
 				projectId: project.id,
 				contentMd5: md5,
@@ -396,6 +413,63 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 				duration: body.duration
 			});
 			return Result.ok(withCoverUrl(row));
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	/** 关闭播放：保存进度；若封面进度不一致则用 ffmpeg 重抽 */
+	fastify.post("/meta/end", async (request) => {
+		try {
+			const body = request.body as {
+				projectId?: string;
+				contentMd5?: string;
+				path?: string;
+				position?: number;
+				duration?: number | null;
+			};
+			if (!body?.projectId || !body.contentMd5 || typeof body.path !== "string") {
+				return Result.error(400, "缺少 projectId、contentMd5 或 path");
+			}
+			if (typeof body.position !== "number" || !Number.isFinite(body.position) || body.position < 0) {
+				return Result.error(400, "position 无效");
+			}
+
+			const {project, located, lastPath, md5} = await assertMediaIdentity({
+				projectId: body.projectId,
+				contentMd5: body.contentMd5,
+				path: body.path
+			});
+
+			const prev = getMediaItem(project.id, md5);
+			const needCover = shouldRefreshCover(prev, body.position);
+
+			const row = updateProgress({
+				projectId: project.id,
+				contentMd5: md5,
+				lastPath,
+				position: body.position,
+				duration: body.duration
+			});
+
+			let coverUpdated = false;
+			if (needCover) {
+				const coverPath = getCoverAbsPath(md5);
+				const seekAt = body.position > 0.2 ? body.position : Math.min(1, (body.duration || 0) * 0.05 || 1);
+				await extractVideoFrame({
+					videoAbsPath: located.absPath,
+					positionSec: seekAt,
+					outputJpgPath: coverPath
+				});
+				markHasCover(project.id, md5, body.position);
+				coverUpdated = true;
+			}
+
+			const latest = getMediaItem(project.id, md5) || row;
+			return Result.ok({
+				...withCoverUrl(latest),
+				coverUpdated
+			});
 		} catch (err) {
 			return wrapError(err);
 		}
@@ -492,6 +566,59 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 		}
 	});
 
+	/**
+	 * 为尚无封面的视频用 ffmpeg 在约 1s 处抽帧（列表预热，不要求先播放）。
+	 * 单次最多处理 8 条，前端可分批调用。
+	 */
+	fastify.post("/meta/ensure-covers", async (request) => {
+		try {
+			const body = request.body as {projectId?: string; paths?: string[]};
+			if (!body?.projectId || !Array.isArray(body.paths)) {
+				return Result.error(400, "缺少 projectId 或 paths");
+			}
+			const project = resolveProjectRef(body.projectId);
+			const paths = body.paths
+				.filter((p): p is string => typeof p === "string")
+				.map(normalizeRelPath)
+				.filter(Boolean)
+				.filter((p) => isVideo(p))
+				.slice(0, 8);
+
+			const out: ReturnType<typeof withCoverUrl>[] = [];
+			for (const rel of paths) {
+				try {
+					const {located, st} = assertProjectFile(project.id, rel);
+					const row = await resolveMediaItem({
+						projectId: project.id,
+						lastPath: rel,
+						absPath: located.absPath,
+						size: st.size,
+						mtimeMs: Math.trunc(st.mtimeMs)
+					});
+					const coverPath = getCoverAbsPath(row.contentMd5);
+					if (row.hasCover && fs.existsSync(coverPath)) {
+						out.push(withCoverUrl(row));
+						continue;
+					}
+					const seekAt = 1;
+					await extractVideoFrame({
+						videoAbsPath: located.absPath,
+						positionSec: seekAt,
+						outputJpgPath: coverPath
+					});
+					markHasCover(project.id, row.contentMd5, seekAt);
+					const latest = getMediaItem(project.id, row.contentMd5) || row;
+					out.push(withCoverUrl({...latest, hasCover: true}));
+				} catch {
+					// 单条失败跳过，继续其余
+				}
+			}
+			return Result.ok(out);
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
 	fastify.get("/meta/recent", async (request) => {
 		try {
 			const q = request.query as {projectId?: string; limit?: string};
@@ -506,6 +633,94 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 			return wrapError(err);
 		}
 	});
+
+	/**
+	 * FLV 等：ffmpeg 管道 remux 为 fMP4 边转边播（不落盘）。
+	 * 查询参数 t=秒 用于续播/拖动后重开流。
+	 */
+	const serveRemux = async (
+		request: FastifyRequest<{
+			Params: {project: string; "*": string} | {project: string};
+			Querystring: {t?: string};
+		}>,
+		reply: FastifyReply
+	) => {
+		try {
+			const projectRoute = request.params.project;
+			const project = getLocalFilesProjectByRoute(projectRoute);
+			if (!project) {
+				return reply.code(404).send(Result.error(404, "项目不存在或未配置"));
+			}
+			const relPath = normalizeRelPath(collectRelPath(request.params as {project: string; "*": string}));
+			if (!relPath) {
+				return reply.code(400).send(Result.error(400, "缺少文件路径"));
+			}
+			if (!needsRemux(relPath)) {
+				return reply.code(400).send(Result.error(400, "该格式无需 remux，请直接访问文件"));
+			}
+			const located = resolveProjectLocation(project, relPath);
+			if ("kind" in located) {
+				return reply.code(400).send(Result.error(400, "路径不能为空"));
+			}
+			if (!fs.existsSync(located.absPath) || !fs.statSync(located.absPath).isFile()) {
+				return reply.code(404).send(Result.error(404, "文件不存在"));
+			}
+
+			const tRaw = Number(request.query?.t);
+			const startSec = Number.isFinite(tRaw) && tRaw > 0 ? tRaw : 0;
+
+			if (request.method === "HEAD") {
+				reply.header("Content-Type", "video/mp4");
+				reply.header("Cache-Control", "no-store");
+				return reply.code(200).send();
+			}
+
+			const child = spawnRemuxToFmp4(located.absPath, startSec);
+			let started = false;
+			const kill = () => {
+				try {
+					if (!child.killed) child.kill("SIGKILL");
+				} catch {
+					// ignore
+				}
+			};
+
+			request.raw.on("close", kill);
+			reply.raw.on("close", kill);
+
+			child.stderr?.on("data", () => {
+				// drain
+			});
+
+			child.on("error", (err) => {
+				kill();
+				if (!started && !reply.sent) {
+					void reply.code(500).send(Result.error(500, `ffmpeg 启动失败：${err.message}`));
+				}
+			});
+
+			child.on("close", (code) => {
+				if (!started && code !== 0 && !reply.sent) {
+					void reply.code(500).send(Result.error(500, "ffmpeg remux 失败"));
+				}
+			});
+
+			started = true;
+			reply.header("Content-Type", "video/mp4");
+			reply.header("Cache-Control", "no-store");
+			reply.header("Connection", "keep-alive");
+			// 管道流不支持 Range
+			return reply.send(child.stdout);
+		} catch (err) {
+			const e = err as Error & {statusCode?: number};
+			return reply.code(e.statusCode || 500).send(Result.error(e.statusCode || 500, e.message || "failed"));
+		}
+	};
+
+	fastify.get<{Params: {project: string; "*": string}; Querystring: {t?: string}}>(
+		"/remux/:project/*",
+		serveRemux
+	);
 
 	const serveProjectPath = async (
 		request: FastifyRequest<{Params: {project: string; "*": string} | {project: string}}>,

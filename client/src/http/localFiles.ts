@@ -101,16 +101,24 @@ export function saveMediaProgress(body: {
 	return defaultInstance.post<MediaMeta>(BASE + "/meta/progress", body);
 }
 
-export function uploadMediaCover(projectId: string, contentMd5: string, blob: Blob) {
-	const fd = new FormData();
-	fd.append("projectId", projectId);
-	fd.append("contentMd5", contentMd5);
-	fd.append("file", blob, "cover.jpg");
-	return defaultInstance.post<{ok: boolean}>(BASE + "/meta/cover", fd);
+/** 关闭播放：保存进度；后端按需 ffmpeg 更新封面 */
+export function endMediaSession(body: {
+	projectId: string;
+	contentMd5: string;
+	path: string;
+	position: number;
+	duration?: number | null;
+}) {
+	return defaultInstance.post<MediaMeta & {coverUpdated?: boolean}>(BASE + "/meta/end", body);
 }
 
 export function batchMediaMeta(projectId: string, paths: string[]) {
 	return defaultInstance.post<MediaMeta[]>(BASE + "/meta/batch", {projectId, paths});
+}
+
+/** 为无封面视频预生成封面（后端 ffmpeg，单次最多约 8 条） */
+export function ensureMediaCovers(projectId: string, paths: string[]) {
+	return defaultInstance.post<MediaMeta[]>(BASE + "/meta/ensure-covers", {projectId, paths});
 }
 
 export function listRecentMedia(projectId: string, limit = 20) {
@@ -145,6 +153,28 @@ export function fileUrl(projectRoute: string, relPath: string): string {
 	return `${BASE}/${encodeURIComponent(projectRoute)}/${parts}`;
 }
 
+/** FLV 等需 ffmpeg 管道 remux 才能在浏览器播放 */
+export function needsRemuxPlayback(relPath: string): boolean {
+	return /\.flv$/i.test(relPath);
+}
+
+/**
+ * 播放地址：普通视频直链；FLV 走 /remux 边转边播。
+ * startSec>0 时作为续播/拖动起点（后端 -ss）。
+ */
+export function playbackUrl(projectRoute: string, relPath: string, startSec = 0): string {
+	const parts = relPath
+		.split("/")
+		.filter(Boolean)
+		.map(encodeURIComponent)
+		.join("/");
+	if (!needsRemuxPlayback(relPath)) {
+		return `${BASE}/${encodeURIComponent(projectRoute)}/${parts}`;
+	}
+	const q = startSec > 0.25 ? `?t=${encodeURIComponent(String(startSec))}` : "";
+	return `${BASE}/remux/${encodeURIComponent(projectRoute)}/${parts}${q}`;
+}
+
 /** 分享页前端路由 */
 export function sharePagePath(projectRoute: string, relPath = ""): string {
 	const parts = relPath.split("/").filter(Boolean).map(encodeURIComponent).join("/");
@@ -162,11 +192,14 @@ export default {
 	getLanAddresses,
 	resolveMediaMeta,
 	saveMediaProgress,
-	uploadMediaCover,
+	endMediaSession,
 	batchMediaMeta,
+	ensureMediaCovers,
 	listRecentMedia,
 	mediaCoverUrl,
 	listDir,
 	fileUrl,
+	needsRemuxPlayback,
+	playbackUrl,
 	sharePagePath
 };

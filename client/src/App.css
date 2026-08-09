@@ -618,9 +618,14 @@ body {
 
 .plyr-player-wrap .plyr__controls,
 .plyr-player-wrap .plyr__control,
-.plyr-player-wrap .plyr__control svg,
-.plyr-player-wrap .plyr__poster {
+.plyr-player-wrap .plyr__control svg {
   box-sizing: border-box;
+}
+
+/* 播放器不展示封面层，避免挡住画面与中央播放钮（封面只在列表） */
+.plyr-player-wrap .plyr__poster {
+  display: none !important;
+  pointer-events: none !important;
 }
 
 .plyr-player-wrap .plyr__control {
@@ -631,11 +636,10 @@ body {
   padding: 10px !important;
 }
 
+/* 勿强制 display/opacity，否则播放中大播放钮一直盖在视频上导致手机点不动 */
 .plyr-player-wrap .plyr__control--overlaid {
   padding: 20px !important;
   background: var(--plyr-color-main) !important;
-  opacity: 1 !important;
-  display: flex !important;
 }
 
 /* ????????????? */

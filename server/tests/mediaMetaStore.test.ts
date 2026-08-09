@@ -135,4 +135,35 @@ describe("mediaMetaStore", () => {
 		assert.equal(batchByPaths("p1", ["movies/clip.mp4"])[0].hasCover, false);
 		assert.equal(listRecent("p1", 5)[0].hasCover, false);
 	});
+
+	it("shouldRefreshCover skips when cover_position matches within tolerance", async () => {
+		const {
+			resolveMediaItem,
+			markHasCover,
+			getCoverAbsPath,
+			getMediaItem,
+			shouldRefreshCover
+		} = await import("../src/utils/mediaMetaStore.js");
+
+		const st = fs.statSync(mediaFile);
+		const row = await resolveMediaItem({
+			projectId: "p1",
+			lastPath: "movies/clip.mp4",
+			absPath: mediaFile,
+			size: st.size,
+			mtimeMs: Math.trunc(st.mtimeMs)
+		});
+		assert.equal(shouldRefreshCover(null, 10), true);
+		assert.equal(shouldRefreshCover(row, 10), true);
+
+		const coverPath = getCoverAbsPath(row.contentMd5);
+		fs.mkdirSync(path.dirname(coverPath), {recursive: true});
+		fs.writeFileSync(coverPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+		markHasCover("p1", row.contentMd5, 42.0);
+
+		const withCover = getMediaItem("p1", row.contentMd5);
+		assert.ok(withCover);
+		assert.equal(shouldRefreshCover(withCover, 42.2), false);
+		assert.equal(shouldRefreshCover(withCover, 50), true);
+	});
 });

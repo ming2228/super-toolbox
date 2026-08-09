@@ -24,6 +24,8 @@ function isOnControls(target: EventTarget | null, container: HTMLElement): boole
 		target.closest(".plyr__controls") ||
 			target.closest(".plyr__menu") ||
 			target.closest(".plyr__control") ||
+			target.closest(".plyr__control--overlaid") ||
+			target.closest("button") ||
 			(container.querySelector(".plyr__controls")?.contains(target) ?? false)
 	);
 }

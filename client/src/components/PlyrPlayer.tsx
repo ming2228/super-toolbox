@@ -2,7 +2,7 @@ import {useEffect, useRef} from "react";
 import Plyr from "plyr";
 import "plyr/dist/plyr.css";
 import {bindPlyrTouchGestures} from "./plyrTouchGestures.ts";
-import localFiles from "../http/localFiles.ts";
+import localFiles, {needsRemuxPlayback, playbackUrl} from "../http/localFiles.ts";
 
 type PlyrPlayerProps = {
 	src: string;
@@ -33,10 +33,8 @@ function fitContainSize(
 	const videoRatio = videoW / videoH;
 	const boxRatio = maxW / maxH;
 	if (videoRatio > boxRatio) {
-		// 视频更宽 → 贴齐可用宽度，高度自适应
 		return {width: maxW, height: Math.round(maxW / videoRatio)};
 	}
-	// 视频更高 → 贴齐可用高度，宽度自适应
 	return {width: Math.round(maxH * videoRatio), height: maxH};
 }
 
@@ -56,7 +54,6 @@ function applyPlayerSize(host: HTMLElement, width: number, height: number) {
 		plyr.style.maxHeight = "none";
 	}
 	if (wrapper) {
-		// 覆盖 Plyr 自带的 aspect-ratio / padding-bottom，改用我们算好的外框尺寸
 		wrapper.style.width = "100%";
 		wrapper.style.height = "100%";
 		wrapper.style.maxHeight = "none";
@@ -73,6 +70,7 @@ function applyPlayerSize(host: HTMLElement, width: number, height: number) {
 
 /**
  * 用命令式创建 video，避免 React StrictMode / Plyr 互相改 DOM 导致控件消失。
+ * FLV 走 remux 管道；播放器不挂封面。
  */
 export default function PlyrPlayer({
 	src,
@@ -90,8 +88,14 @@ export default function PlyrPlayer({
 		host.style.width = "";
 		host.style.height = "";
 
+		const isRemux = Boolean(relPath && needsRemuxPlayback(relPath));
+		let remuxOffset = 0;
+		let remuxReloading = false;
+
 		const video = document.createElement("video");
 		video.playsInline = true;
+		video.setAttribute("playsinline", "true");
+		video.setAttribute("webkit-playsinline", "true");
 		video.preload = "metadata";
 		video.src = src;
 		video.style.width = "100%";
@@ -102,13 +106,14 @@ export default function PlyrPlayer({
 		let player: Plyr | null = null;
 		let unbindGestures: (() => void) | undefined;
 		let contentMd5: string | null = null;
-		let coverUploaded = false;
-		let coverCaptureInFlight = false;
 		let lastSent = 0;
-		let coverCaptureBound = false;
 		let cancelled = false;
+		let ended = false;
+		let metaDuration: number | null = null;
 
-		const report = (pos: number, dur: number | null) => {
+		const mediaPosition = () => remuxOffset + (player?.currentTime || video.currentTime || 0);
+
+		const reportProgress = (pos: number, dur: number | null) => {
 			if (!projectId || !relPath || !contentMd5) return;
 			void localFiles.saveMediaProgress({
 				projectId,
@@ -119,65 +124,65 @@ export default function PlyrPlayer({
 			});
 		};
 
+		const endSession = (pos: number, dur: number | null) => {
+			if (ended || !projectId || !relPath || !contentMd5) return;
+			ended = true;
+			void localFiles.endMediaSession({
+				projectId,
+				contentMd5,
+				path: relPath,
+				position: pos,
+				duration: dur
+			});
+		};
+
+		const reloadRemuxAt = (absoluteSec: number) => {
+			if (!isRemux || !projectId || !relPath || remuxReloading || cancelled) return;
+			remuxReloading = true;
+			remuxOffset = Math.max(0, absoluteSec);
+			video.src = playbackUrl(projectId, relPath, remuxOffset);
+			video.load();
+			void Promise.resolve(video.play())
+				.catch(() => undefined)
+				.finally(() => {
+					remuxReloading = false;
+				});
+		};
+
 		const onTimeUpdate = () => {
-			if (!player) return;
+			if (!player || remuxReloading) return;
 			const now = Date.now();
 			if (now - lastSent < 5000) return;
 			lastSent = now;
-			report(player.currentTime, player.duration || null);
+			reportProgress(mediaPosition(), metaDuration ?? player.duration || null);
 		};
 
 		const onPause = () => {
-			if (!player) return;
-			report(player.currentTime, player.duration || null);
+			if (!player || remuxReloading) return;
+			reportProgress(mediaPosition(), metaDuration ?? player.duration || null);
 		};
 
-		let onPlayingCapture: () => void = () => undefined;
-
-		const unbindCoverCapture = () => {
-			if (!coverCaptureBound) return;
-			coverCaptureBound = false;
-			player?.off("playing", onPlayingCapture);
-		};
-
-		const tryCaptureCover = async (videoEl: HTMLVideoElement) => {
-			if (
-				!projectId ||
-				!contentMd5 ||
-				coverUploaded ||
-				coverCaptureInFlight ||
-				cancelled
-			) {
+		/** remux 流无法可靠字节 seek：拖动进度条时用新的 t= 重开管道 */
+		const onSeeked = () => {
+			if (!isRemux || !player || remuxReloading || cancelled) return;
+			const abs = remuxOffset + (player.currentTime || 0);
+			// 仅当相对时间被大幅改动（用户拖动）时重开；忽略微小抖动
+			if (player.currentTime < 0.5 && remuxOffset > 0) {
+				// 重开后 currentTime 回到 0，属正常
 				return;
 			}
-			coverCaptureInFlight = true;
-			unbindCoverCapture();
-			try {
-				const w = videoEl.videoWidth;
-				const h = videoEl.videoHeight;
-				if (!w || !h) return;
-				const canvas = document.createElement("canvas");
-				const maxW = 480;
-				const scale = Math.min(1, maxW / w);
-				canvas.width = Math.round(w * scale);
-				canvas.height = Math.round(h * scale);
-				const ctx = canvas.getContext("2d");
-				if (!ctx) return;
-				ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-				const blob = await new Promise<Blob | null>((res) =>
-					canvas.toBlob(res, "image/jpeg", 0.85)
-				);
-				if (!blob || cancelled) return;
-				const r = await localFiles.uploadMediaCover(projectId, contentMd5, blob);
-				if (r.code === 200) coverUploaded = true;
-			} catch {
-				// ignore
+			// 若仍在同一管道内小幅 seek，浏览器缓冲内可能成功；大幅跳跃则重开
+			const buffered = video.buffered;
+			let inBuffer = false;
+			for (let i = 0; i < buffered.length; i++) {
+				if (player.currentTime >= buffered.start(i) && player.currentTime <= buffered.end(i)) {
+					inBuffer = true;
+					break;
+				}
 			}
-		};
-
-		onPlayingCapture = () => {
-			if (coverUploaded || coverCaptureInFlight) return;
-			window.setTimeout(() => void tryCaptureCover(video), 400);
+			if (!inBuffer && abs > remuxOffset + 1) {
+				reloadRemuxAt(abs);
+			}
 		};
 
 		const resizeToFit = () => {
@@ -197,6 +202,7 @@ export default function PlyrPlayer({
 		};
 
 		video.addEventListener("loadedmetadata", resizeToFit);
+		video.addEventListener("seeked", onSeeked);
 
 		try {
 			const PlyrCtor = getPlyrConstructor();
@@ -214,7 +220,7 @@ export default function PlyrPlayer({
 					"fullscreen"
 				],
 				settings: ["speed"],
-				keyboard: {focused: true, global: true},
+				keyboard: {focused: true, global: false},
 				seekTime: 10,
 				autoplay: autoPlay,
 				storage: {enabled: false},
@@ -230,7 +236,6 @@ export default function PlyrPlayer({
 				unbindGestures = bindPlyrTouchGestures(player);
 				resizeToFit();
 
-				// Plyr 设置默认是两级菜单；我们只有倍速时，打开设置直接进入倍速列表
 				const settingsBtn = (player.elements as {buttons?: {settings?: HTMLElement}}).buttons
 					?.settings;
 				const openSpeedPanel = () => {
@@ -252,7 +257,9 @@ export default function PlyrPlayer({
 				});
 
 				if (!autoPlay) return;
-				void Promise.resolve(player.play()).catch(() => undefined);
+				void Promise.resolve(player.play()).catch(() => {
+					// 移动端无手势 autoplay 被拒时，露出中央播放钮
+				});
 			});
 
 			player.on("timeupdate", onTimeUpdate);
@@ -262,14 +269,20 @@ export default function PlyrPlayer({
 				void localFiles.resolveMediaMeta(projectId, relPath).then((res) => {
 					if (cancelled || res.code !== 200 || !res.result || !player) return;
 					contentMd5 = res.result.contentMd5;
-					coverUploaded = res.result.hasCover;
 					const pos = res.result.position;
 					const dur = res.result.duration;
+					metaDuration = dur;
+
 					const canResume =
 						pos > 5 && (dur == null || dur <= 0 || pos < dur - 15);
 
+					if (isRemux && canResume) {
+						reloadRemuxAt(pos);
+						return;
+					}
+
 					const applyResume = () => {
-						if (!canResume || !player) return;
+						if (!canResume || !player || isRemux) return;
 						try {
 							player.currentTime = pos;
 						} catch {
@@ -280,11 +293,6 @@ export default function PlyrPlayer({
 					player.on("loadedmetadata", applyResume);
 					if (player.media && (player.media as HTMLVideoElement).readyState >= 1) {
 						applyResume();
-					}
-
-					if (!coverUploaded && !coverCaptureBound) {
-						coverCaptureBound = true;
-						player.on("playing", onPlayingCapture);
 					}
 				});
 			}
@@ -300,16 +308,14 @@ export default function PlyrPlayer({
 
 		return () => {
 			cancelled = true;
-			if (player) {
-				report(player.currentTime, player.duration || null);
-			}
+			endSession(mediaPosition(), metaDuration);
 			window.removeEventListener("resize", resizeToFit);
 			video.removeEventListener("loadedmetadata", resizeToFit);
+			video.removeEventListener("seeked", onSeeked);
 			unbindGestures?.();
 			try {
 				player?.off("timeupdate", onTimeUpdate);
 				player?.off("pause", onPause);
-				unbindCoverCapture();
 				player?.destroy();
 			} catch {
 				// ignore
