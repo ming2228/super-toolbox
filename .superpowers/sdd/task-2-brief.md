@@ -1,86 +1,35 @@
-﻿### Task 2: Client API + HomePage UI
+﻿### Task 2: Vault lifecycle + cosClient helper
 
 **Files:**
-- Modify: `client/src/http/vault.ts`
-- Modify: `client/src/pages/HomePage.tsx`
+- Modify: `server/src/utils/vaultService.ts`
+- Create: `server/src/utils/cosClient.ts`
+- Modify: `server/tests/vaultService.test.ts`
 
 **Interfaces:**
-- Consumes: `VaultStatus.keyHint`, `setKey({hint?})`, `modifyKey({hint?})`
+- `getCosClient(connectionId: string): COS` 鈥?unlock + decrypt + `new COS({ SecretId, SecretKey })`
+- Optional: Map cache by connectionId; clear entry on delete/update secrets / wipe
+- Vault set/modify 鈫?`reencryptAllCosAccounts`; reset/wipe 鈫?`deleteAllCosAccounts`
 
-- [ ] **Step 1: Update `client/src/http/vault.ts`**
+- [ ] **Step 1: Tests** 鈥?create cos account under device key; setUserKey+modifyUserKey; secrets still decrypt; wipe clears cos rows
 
-```ts
-export type VaultStatus = {
-	userKeyEnabled: boolean;
-	unlocked: boolean;
-	failCount: number;
-	keyHint: string | null;
-};
+- [ ] **Step 2: Wire vaultService hooks** (same order as redis_account)
 
-function setKey(body: {
-	key: string;
-	confirmKey: string;
-	idleTimeout: number;
-	idleUnit: VaultIdleUnit;
-	hint?: string;
-}) { ... }
-
-function modifyKey(body: {
-	oldKey: string;
-	newKey: string;
-	confirmNewKey: string;
-	hint?: string;
-}) { ... }
-```
-
-- [ ] **Step 2: HomePage forms**
-
-1. Extend `setForm` / `modifyForm` types with optional `hint?: string`.
-2. **璁剧疆瀵嗛挜** form 鈥?after confirmKey:
-
-```tsx
-<Form.Item
-	name="hint"
-	label="瀵嗛挜鎻愮ず"
-	extra="鍙€夈€傛彁绀轰細鏄庢枃淇濆瓨锛岃鍕垮啓鍏ュ畬鏁村瘑閽ャ€?
-	rules={[{max: 64, message: "鏈€澶?64 涓瓧绗?}]}
->
-	<Input placeholder="渚嬪锛氬疇鐗╁悕+骞翠唤" maxLength={64} allowClear />
-</Form.Item>
-```
-
-3. **杈撳叆瀵嗛挜** modal 鈥?above key field when `status?.keyHint`:
-
-```tsx
-{status?.keyHint ? (
-	<Text type="secondary" style={{display: "block", marginBottom: 12}}>
-		鎻愮ず锛歿status.keyHint}
-	</Text>
-) : null}
-```
-
-4. When entering manage **modify** step, prefill:
+- [ ] **Step 3: Implement cosClient.ts**
 
 ```ts
-modifyForm.setFieldsValue({hint: status?.keyHint ?? ""});
+import COS from "cos-nodejs-sdk-v5";
+import {getCosAccountSecrets} from "./cosAccountStore.js";
+
+export function getCosClient(connectionId: string): COS {
+	const {secretId, secretKey} = getCosAccountSecrets(connectionId);
+	return new COS({SecretId: secretId, SecretKey: secretKey});
+}
 ```
 
-(on `setManageStep("modify")` button click)
+(Add cache later only if needed.)
 
-5. `handleModifyKey` pass `hint: values.hint ?? ""` (always send to allow clear).
+- [ ] **Step 4: GREEN** vault + cosAccountStore tests
 
-6. `handleSetKey` already spreads form values 鈥?ensure `hint` included (trim optional client-side; server trims).
-
-- [ ] **Step 3: Manual smoke**
-
-```bash
-npm run dev
-```
-
-- 璁剧疆瀵嗛挜甯︽彁绀?鈫?閿佸畾鍚庣偣銆岃緭鍏ュ瘑閽ャ€嶅彲瑙佹彁绀? 
-- 淇敼瀵嗛挜娓呯┖鎻愮ず 鈫?瑙ｉ攣椤典笉鍐嶆樉绀? 
-- 閲嶇疆鍚庢棤鎻愮ず  
-
-- [ ] **Step 4: Commit only if user requested**
+- [ ] **Step 5: Commit only if user requested**
 
 ---

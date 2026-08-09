@@ -1,15 +1,18 @@
 # SDD Progress Ledger
 
-Plan: docs/superpowers/plans/2026-08-09-vault-key-hint.md
-Branch: master (in-place; no worktree; no feature branch — user directed)
+Plan: docs/superpowers/plans/2026-08-09-tencent-cos-multi-account.md
+Branch: master (in-place; no worktree — user directed)
 Worktree: in-place
-BASE_BEFORE_TASK1: 587edb02af8c71817fbaabba9e89e98981a6a6c1
-Commits: user preference — do not auto-commit; review via working-tree diffs
+BASE_BEFORE_TASK1: df0216edba7c270260ef3bebc5403fd919d4dea9
+Depends on: Redis vault working-tree (snowflake, requireVaultUnlocked, VaultUnlockModal) — may be uncommitted
+Commits: do not auto-commit unless user requests
 
 ## Tasks
 
-Task 1: complete (uncommitted working tree; review clean after fix: normalize before mutate + reset/wipe tests)
-Minor backlog: modify overlong could assert key unchanged; no direct vaultDb hint unit tests
-Task 2: complete (uncommitted; review Approved; browser smoke not run)
-Final review: merge-ready; no Critical/Important; minors deferred (overlong assert, vaultDb unit tests, browser smoke)
+Task 1: complete (uncommitted; review Approved)
+Task 2: complete (uncommitted; review Approved)
+Task 3: complete (uncommitted; review Approved; client must send connectionId)
+Task 4: complete (uncommitted; review Approved after Enter-key vault gate fix)
+Task 5: complete (uncommitted; docs + 113 tests pass; CLAUDE table-name typo fixed)
+Final review: Important test gaps addressed (locked list/secrets, empty password, customDomainsToRules)
 

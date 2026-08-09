@@ -1,232 +1,223 @@
-﻿# Task 2 Review Package (uncommitted)
-## Files
- client/src/http/vault.ts      |  9 ++++++++-
- client/src/pages/HomePage.tsx | 34 ++++++++++++++++++++++++++++++++--
- 2 files changed, 40 insertions(+), 3 deletions(-)
+diff --git a/server/src/utils/vaultService.ts b/server/src/utils/vaultService.ts
+index 5dfd47b..1ffcc69 100644
+--- a/server/src/utils/vaultService.ts
++++ b/server/src/utils/vaultService.ts
+@@ -1,9 +1,11 @@
+ import {getDeviceKeyMaterial} from "./deviceKey.js";
++import {deleteAllCosAccounts, reencryptAllCosAccounts} from "./cosAccountStore.js";
++import {deleteAllRedisAccounts, reencryptAllRedisAccounts} from "./redisAccountStore.js";
+ import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
+ import {
+ 	CIPHER_ID_CANARY,
+ 	clearUserKeyHint,
+ 	deleteAllCiphers,
+ 	getCipher,
+ 	getUserKeyHint,
+ 	getVaultDb,
+@@ -63,16 +65,22 @@ export function resolveActiveKeyMaterial(): string {
+ 	}
+ 	const sessionKey = getVaultSessionKey();
+ 	if (!sessionKey) {
+ 		throw lockedError("请先输入密钥");
+ 	}
+ 	return sessionKey;
+ }
+ 
++export function requireVaultUnlocked(): void {
++	if (isUserKeyEnabled() && !isVaultUnlocked()) {
++		throw lockedError("请先解锁密钥");
++	}
++}
++
+ function assertBusinessCipherId(id: string): void {
+ 	if (id === CIPHER_ID_CANARY) {
+ 		throw validationError("保留 id 不可用于业务密文");
+ 	}
+ }
+ 
+ function writeCanary(keyMaterial: string): void {
+ 	upsertCipher(CIPHER_ID_CANARY, vaultEncrypt(VAULT_CANARY_PLAIN, keyMaterial));
+@@ -150,16 +158,18 @@ export function setUserKey(input: {
+ 		throw validationError("两次输入的密钥不一�?);
+ 	}
+ 	if (input.key.length < 6) {
+ 		throw validationError("密钥长度不能少于 6 �?);
+ 	}
+ 	const normalizedHint = normalizeUserKeyHint(input.hint ?? "");
+ 	const fromKey = getDeviceKeyMaterial();
+ 	reencryptAllCiphers(fromKey, input.key);
++	reencryptAllRedisAccounts(fromKey, input.key);
++	reencryptAllCosAccounts(fromKey, input.key);
+ 	writeCanary(input.key);
+ 	setUserKeyEnabled(true);
+ 	setUserKeyHint(normalizedHint);
+ 	setVaultSession(input.key, idleToMs(input.idleTimeout, input.idleUnit));
+ 	resetUnlockFailures();
+ }
+ 
+ export function unlockUserKey(input: {key: string; idleTimeout: number; idleUnit: IdleUnit}): void {
+@@ -183,36 +193,42 @@ export function modifyUserKey(input: {
+ 		throw validationError("两次输入的新密钥不一�?);
+ 	}
+ 	if (input.newKey.length < 6) {
+ 		throw validationError("密钥长度不能少于 6 �?);
+ 	}
+ 	const normalizedHint = input.hint !== undefined ? normalizeUserKeyHint(input.hint) : undefined;
+ 	verifyKeyViaCanary(input.oldKey);
+ 	reencryptAllCiphers(input.oldKey, input.newKey);
++	reencryptAllRedisAccounts(input.oldKey, input.newKey);
++	reencryptAllCosAccounts(input.oldKey, input.newKey);
+ 	writeCanary(input.newKey);
+ 	if (normalizedHint !== undefined) {
+ 		setUserKeyHint(normalizedHint);
+ 	}
+ 	const idleMs = getVaultSessionIdleTimeoutMs() || 30 * 60_000;
+ 	setVaultSession(input.newKey, idleMs);
+ }
+ 
+ export function resetToDefaultKey(input: {oldKey: string}): void {
+ 	verifyKeyViaCanary(input.oldKey);
+ 	// 重置为默认同时清空全部加密信息（含校验行�? 	deleteAllCiphers();
++	deleteAllRedisAccounts();
++	deleteAllCosAccounts();
+ 	setUserKeyEnabled(false);
+ 	clearUserKeyHint();
+ 	clearVaultSession();
+ 	resetUnlockFailures();
+ }
+ 
+ export function wipeResetAfterFailures(): void {
+ 	if (getUnlockFailCount() < 3) {
+ 		throw validationError("密钥错误次数不足，无法重�?);
+ 	}
+ 	deleteAllCiphers();
++	deleteAllRedisAccounts();
++	deleteAllCosAccounts();
+ 	setUserKeyEnabled(false);
+ 	clearUserKeyHint();
+ 	clearVaultSession();
+ 	resetUnlockFailures();
+ }
+diff --git a/server/tests/vaultService.test.ts b/server/tests/vaultService.test.ts
+index a067264..c235806 100644
+--- a/server/tests/vaultService.test.ts
++++ b/server/tests/vaultService.test.ts
+@@ -151,16 +151,107 @@ describe("vaultService", () => {
+ 					idleUnit: "minutes",
+ 					hint: "x".repeat(65),
+ 				}),
+ 			/提示|64|长度/
+ 		);
+ 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
+ 	});
+ 
++	it("setUserKey and modifyUserKey reencrypt redis accounts; connect still works", async () => {
++		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
++		const svc = await import("../src/utils/vaultService.js");
++		const store = await import("../src/utils/redisAccountStore.js");
++		ensureVaultDb();
++
++		const created = store.createRedisAccount({
++			name: "vault-rotate",
++			host: "127.0.0.1",
++			port: 6379,
++			password: "redis-secret"
++		});
++
++		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
++		assert.equal(store.getRedisAccountForConnect(created.id).password, "redis-secret");
++
++		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
++		assert.equal(store.getRedisAccountForConnect(created.id).password, "redis-secret");
++	});
++
++	it("setUserKey and modifyUserKey reencrypt cos accounts; secrets still decrypt", async () => {
++		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
++		const svc = await import("../src/utils/vaultService.js");
++		const store = await import("../src/utils/cosAccountStore.js");
++		ensureVaultDb();
++
++		const created = store.createCosAccount({
++			name: "vault-cos-rotate",
++			secretId: "AKIDrotate",
++			secretKey: "SKrotate"
++		});
++
++		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
++		const afterSet = store.getCosAccountSecrets(created.id);
++		assert.equal(afterSet.secretId, "AKIDrotate");
++		assert.equal(afterSet.secretKey, "SKrotate");
++
++		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
++		const afterModify = store.getCosAccountSecrets(created.id);
++		assert.equal(afterModify.secretId, "AKIDrotate");
++		assert.equal(afterModify.secretKey, "SKrotate");
++	});
++
++	it("resetToDefaultKey and wipeResetAfterFailures clear cos accounts", async () => {
++		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
++		const svc = await import("../src/utils/vaultService.js");
++		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
++		const store = await import("../src/utils/cosAccountStore.js");
++		ensureVaultDb();
++
++		store.createCosAccount({name: "cos-wipe-a", secretId: "AKID1", secretKey: "SK1"});
++		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
++		assert.equal(store.listCosAccounts().length, 1);
++
++		svc.resetToDefaultKey({oldKey: "secret1"});
++		assert.equal(store.listCosAccounts().length, 0);
++
++		store.createCosAccount({name: "cos-wipe-b", secretId: "AKID2", secretKey: "SK2"});
++		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
++		clearVaultSession();
++		for (let i = 0; i < 3; i++) {
++			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
++		}
++		svc.wipeResetAfterFailures();
++		assert.equal(store.listCosAccounts().length, 0);
++	});
++
++	it("resetToDefaultKey and wipeResetAfterFailures clear redis accounts", async () => {
++		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
++		const svc = await import("../src/utils/vaultService.js");
++		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
++		const store = await import("../src/utils/redisAccountStore.js");
++		ensureVaultDb();
++
++		store.createRedisAccount({name: "wipe-a", host: "h", port: 6379, password: "p1"});
++		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
++		assert.equal(store.listRedisAccounts().length, 1);
++
++		svc.resetToDefaultKey({oldKey: "secret1"});
++		assert.equal(store.listRedisAccounts().length, 0);
++
++		store.createRedisAccount({name: "wipe-b", host: "h", port: 6379, password: "p2"});
++		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
++		clearVaultSession();
++		for (let i = 0; i < 3; i++) {
++			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
++		}
++		svc.wipeResetAfterFailures();
++		assert.equal(store.listRedisAccounts().length, 0);
++	});
++
+ 	it("modifyUserKey omit keeps hint; empty string clears; overlong rejects", async () => {
+ 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+ 		const svc = await import("../src/utils/vaultService.js");
+ 		ensureVaultDb();
+ 		svc.setUserKey({
+ 			key: "secret1",
+ 			confirmKey: "secret1",
+ 			idleTimeout: 30,
 
-## Full diff (-U10)
+===== cosClient =====
 
-diff --git a/client/src/http/vault.ts b/client/src/http/vault.ts
-index 0137313..effc349 100644
---- a/client/src/http/vault.ts
-+++ b/client/src/http/vault.ts
-@@ -2,44 +2,51 @@ import defaultInstance from "./defaultInstance.ts";
- import {apiUrl} from "./apiBase.ts";
- 
- const BASE_URL = apiUrl("/vault");
- 
- export type VaultIdleUnit = "minutes" | "hours";
- 
- export type VaultStatus = {
- 	userKeyEnabled: boolean;
- 	unlocked: boolean;
- 	failCount: number;
-+	keyHint: string | null;
- };
- 
- function getStatus() {
- 	return defaultInstance.get<VaultStatus>(BASE_URL + "/status");
- }
- 
- function setKey(body: {
- 	key: string;
- 	confirmKey: string;
- 	idleTimeout: number;
- 	idleUnit: VaultIdleUnit;
-+	hint?: string;
- }) {
- 	return defaultInstance.post<null>(BASE_URL + "/set-key", body);
- }
- 
- function verifyKey(body: {key: string}) {
- 	return defaultInstance.post<null>(BASE_URL + "/verify-key", body);
- }
- 
- function unlock(body: {key: string; idleTimeout: number; idleUnit: VaultIdleUnit}) {
- 	return defaultInstance.post<null>(BASE_URL + "/unlock", body);
- }
- 
--function modifyKey(body: {oldKey: string; newKey: string; confirmNewKey: string}) {
-+function modifyKey(body: {
-+	oldKey: string;
-+	newKey: string;
-+	confirmNewKey: string;
-+	hint?: string;
-+}) {
- 	return defaultInstance.post<null>(BASE_URL + "/modify-key", body);
- }
- 
- function resetToDefault(body: {oldKey: string}) {
- 	return defaultInstance.post<null>(BASE_URL + "/reset-to-default", body);
- }
- 
- function wipeReset() {
- 	return defaultInstance.post<null>(BASE_URL + "/wipe-reset", {});
- }
-diff --git a/client/src/pages/HomePage.tsx b/client/src/pages/HomePage.tsx
-index a59af6f..bb4ad5a 100644
---- a/client/src/pages/HomePage.tsx
-+++ b/client/src/pages/HomePage.tsx
-@@ -99,28 +99,29 @@ export default function HomePage() {
- 	const [keyModal, setKeyModal] = useState<KeyModal>(null);
- 	const [submitting, setSubmitting] = useState(false);
- 	const [manageStep, setManageStep] = useState<ManageStep>("oldKey");
- 	const [manageOldKey, setManageOldKey] = useState("");
- 
- 	const [setForm] = Form.useForm<{
- 		key: string;
- 		confirmKey: string;
- 		idleTimeout: number;
- 		idleUnit: VaultIdleUnit;
-+		hint?: string;
- 	}>();
- 	const [unlockForm] = Form.useForm<{
- 		key: string;
- 		idleTimeout: number;
- 		idleUnit: VaultIdleUnit;
- 	}>();
- 	const [manageOldForm] = Form.useForm<{oldKey: string}>();
--	const [modifyForm] = Form.useForm<{newKey: string; confirmNewKey: string}>();
-+	const [modifyForm] = Form.useForm<{newKey: string; confirmNewKey: string; hint?: string}>();
- 
- 	const refreshStatus = async () => {
- 		try {
- 			const res = await vault.getStatus();
- 			if (res.code === 200 && res.result) {
- 				setStatus(res.result);
- 			} else {
- 				message.error(res.message || "鏃犳硶鑾峰彇瀵嗛挜鐘舵€?);
- 			}
- 		} catch {
-@@ -248,20 +249,21 @@ export default function HomePage() {
- 
- 	const handleModifyKey = async () => {
- 		try {
- 			const values = await modifyForm.validateFields();
- 			setSubmitting(true);
- 			try {
- 				const res = await vault.modifyKey({
- 					oldKey: manageOldKey,
- 					newKey: values.newKey,
- 					confirmNewKey: values.confirmNewKey,
-+					hint: values.hint ?? "",
- 				});
- 				if (res.code === 200) {
- 					message.success("瀵嗛挜宸蹭慨鏀?);
- 					closeKeyModal();
- 					await refreshStatus();
- 				} else {
- 					message.error(res.message || "淇敼澶辫触");
- 					if (res.message?.includes("涓嶆纭?)) {
- 						setManageStep("oldKey");
- 						setManageOldKey("");
-@@ -356,20 +358,28 @@ export default function HomePage() {
- 							({getFieldValue}) => ({
- 								validator(_, value) {
- 									if (!value || getFieldValue("key") === value) return Promise.resolve();
- 									return Promise.reject(new Error("涓ゆ杈撳叆鐨勫瘑閽ヤ笉涓€鑷?));
- 								},
- 							}),
- 						]}
- 					>
- 						<Input.Password />
- 					</Form.Item>
-+					<Form.Item
-+						name="hint"
-+						label="瀵嗛挜鎻愮ず"
-+						extra="鍙€夈€傛彁绀轰細鏄庢枃淇濆瓨锛岃鍕垮啓鍏ュ畬鏁村瘑閽ャ€?
-+						rules={[{max: 64, message: "鏈€澶?64 涓瓧绗?}]}
-+					>
-+						<Input placeholder="渚嬪锛氬疇鐗╁悕+骞翠唤" maxLength={64} allowClear />
-+					</Form.Item>
- 					<Form.Item label="涓嶆椿璺冭秴鏃?>
- 						<Space.Compact style={{width: "100%"}}>
- 							<Form.Item
- 								name="idleTimeout"
- 								noStyle
- 								rules={[{required: true, type: "number", min: 1, message: "鑷冲皯涓?1"}]}
- 							>
- 								<InputNumber min={1} style={{width: "60%"}} />
- 							</Form.Item>
- 							<Form.Item name="idleUnit" noStyle rules={[{required: true}]}>
-@@ -405,20 +415,25 @@ export default function HomePage() {
- 					<Button key="cancel" onClick={closeKeyModal}>
- 						鍙栨秷
- 					</Button>,
- 					<Button key="ok" type="primary" loading={submitting} onClick={() => void handleUnlock()}>
- 						瑙ｉ攣
- 					</Button>,
- 				]}
- 				destroyOnHidden
- 			>
- 				<Form form={unlockForm} layout="vertical" initialValues={{idleTimeout: 30, idleUnit: "minutes"}}>
-+					{status?.keyHint ? (
-+						<Text type="secondary" style={{display: "block", marginBottom: 12}}>
-+							鎻愮ず锛歿status.keyHint}
-+						</Text>
-+					) : null}
- 					<Form.Item name="key" label="瀵嗛挜" rules={[{required: true, message: "璇疯緭鍏ュ瘑閽?}]}>
- 						<Input.Password />
- 					</Form.Item>
- 					<Form.Item label="涓嶆椿璺冭秴鏃?>
- 						<Space.Compact style={{width: "100%"}}>
- 							<Form.Item
- 								name="idleTimeout"
- 								noStyle
- 								rules={[{required: true, type: "number", min: 1, message: "鑷冲皯涓?1"}]}
- 							>
-@@ -490,21 +505,28 @@ export default function HomePage() {
- 					<Form form={manageOldForm} layout="vertical">
- 						<Form.Item name="oldKey" label="鍘熷瘑閽? rules={[{required: true, message: "璇疯緭鍏ュ師瀵嗛挜"}]}>
- 							<Input.Password />
- 						</Form.Item>
- 						<Text type="secondary">楠岃瘉鍘熷瘑閽ュ悗鍙慨鏀瑰瘑閽ユ垨閲嶇疆涓洪粯璁わ紙閲嶇疆灏嗘竻绌哄凡瀛樺姞瀵嗕俊鎭級銆?/Text>
- 					</Form>
- 				)}
- 				{manageStep === "choose" && (
- 					<Flex vertical gap="middle">
- 						<Text type="secondary">璇烽€夋嫨鎿嶄綔</Text>
--						<Button type="primary" block onClick={() => setManageStep("modify")}>
-+						<Button
-+							type="primary"
-+							block
-+							onClick={() => {
-+								modifyForm.setFieldsValue({hint: status?.keyHint ?? ""});
-+								setManageStep("modify");
-+							}}
-+						>
- 							淇敼瀵嗛挜
- 						</Button>
- 						<Popconfirm
- 							title="纭閲嶇疆瀵嗛挜锛?
- 							description="閲嶇疆鍚庡皢鍒犻櫎鍏ㄩ儴宸蹭繚瀛樼殑鍔犲瘑璐﹀彿瀵嗙爜绛夊嚟鎹紝骞舵仮澶嶄负璁惧榛樿鍔犲瘑銆傛鎿嶄綔涓嶅彲鎭㈠銆?
- 							okText="纭閲嶇疆"
- 							cancelText="鍙栨秷"
- 							okButtonProps={{danger: true}}
- 							onConfirm={() => void handleResetToDefault()}
- 						>
-@@ -532,16 +554,24 @@ export default function HomePage() {
- 								({getFieldValue}) => ({
- 									validator(_, value) {
- 										if (!value || getFieldValue("newKey") === value) return Promise.resolve();
- 										return Promise.reject(new Error("涓ゆ杈撳叆鐨勬柊瀵嗛挜涓嶄竴鑷?));
- 									},
- 								}),
- 							]}
- 						>
- 							<Input.Password />
- 						</Form.Item>
-+						<Form.Item
-+							name="hint"
-+							label="瀵嗛挜鎻愮ず"
-+							extra="鍙€夈€傛彁绀轰細鏄庢枃淇濆瓨锛岃鍕垮啓鍏ュ畬鏁村瘑閽ャ€傜暀绌哄苟鎻愪氦灏嗘竻闄ゆ彁绀恒€?
-+							rules={[{max: 64, message: "鏈€澶?64 涓瓧绗?}]}
-+						>
-+							<Input placeholder="渚嬪锛氬疇鐗╁悕+骞翠唤" maxLength={64} allowClear />
-+						</Form.Item>
- 					</Form>
- 				)}
- 			</Modal>
- 		</div>
- 	);
- }
+import COS from "cos-nodejs-sdk-v5";
+import {getCosAccountSecrets} from "./cosAccountStore.js";
+
+export function getCosClient(connectionId: string): COS {
+	const {secretId, secretKey} = getCosAccountSecrets(connectionId);
+	return new COS({SecretId: secretId, SecretKey: secretKey});
+}
+

@@ -1,420 +1,466 @@
-﻿# Task 1 Review Package (uncommitted, post-fix)
-BASE: 587edb02af8c71817fbaabba9e89e98981a6a6c1
+Task 1 COS store
 
-## Files
- server/src/routes/vault.ts        | 10 +++--
- server/src/utils/vaultDb.ts       | 25 ++++++++++++
- server/src/utils/vaultService.ts  | 30 ++++++++++++--
- server/tests/vaultService.test.ts | 84 ++++++++++++++++++++++++++++++++++++++-
- 4 files changed, 141 insertions(+), 8 deletions(-)
-
-## Full diff (-U10)
-
-diff --git a/server/src/routes/vault.ts b/server/src/routes/vault.ts
-index aaa0a92..0f8570f 100644
---- a/server/src/routes/vault.ts
-+++ b/server/src/routes/vault.ts
-@@ -7,27 +7,28 @@ import type {IdleUnit} from "../utils/vaultService.js";
- function wrap(err: unknown) {
- 	const e = err as {statusCode?: number; message?: string};
- 	return Result.error(e.statusCode || 500, e.message || "failed");
- }
- 
- export async function vaultRoutes(fastify: FastifyInstance) {
- 	fastify.get("/status", async () => Result.ok(vaultService.getVaultStatus()));
- 
- 	fastify.post("/set-key", async (request) => {
- 		try {
--			const {key, confirmKey, idleTimeout, idleUnit} = request.body as {
-+			const {key, confirmKey, idleTimeout, idleUnit, hint} = request.body as {
- 				key: string;
- 				confirmKey: string;
- 				idleTimeout: number;
- 				idleUnit: IdleUnit;
-+				hint?: string;
- 			};
--			vaultService.setUserKey({key, confirmKey, idleTimeout, idleUnit});
-+			vaultService.setUserKey({key, confirmKey, idleTimeout, idleUnit, hint});
- 			return Result.ok(null);
- 		} catch (e) {
- 			return wrap(e);
- 		}
- 	});
- 
- 	fastify.post("/verify-key", async (request) => {
- 		try {
- 			const {key} = request.body as {key: string};
- 			vaultService.verifyUserKey(key);
-@@ -46,26 +47,27 @@ export async function vaultRoutes(fastify: FastifyInstance) {
- 			};
- 			vaultService.unlockUserKey({key, idleTimeout, idleUnit});
- 			return Result.ok(null);
- 		} catch (e) {
- 			return wrap(e);
- 		}
- 	});
- 
- 	fastify.post("/modify-key", async (request) => {
- 		try {
--			const {oldKey, newKey, confirmNewKey} = request.body as {
-+			const {oldKey, newKey, confirmNewKey, hint} = request.body as {
- 				oldKey: string;
- 				newKey: string;
- 				confirmNewKey: string;
-+				hint?: string;
- 			};
--			vaultService.modifyUserKey({oldKey, newKey, confirmNewKey});
-+			vaultService.modifyUserKey({oldKey, newKey, confirmNewKey, hint});
- 			return Result.ok(null);
- 		} catch (e) {
- 			return wrap(e);
- 		}
- 	});
- 
- 	fastify.post("/reset-to-default", async (request) => {
- 		try {
- 			const {oldKey} = request.body as {oldKey: string};
- 			vaultService.resetToDefaultKey({oldKey});
 diff --git a/server/src/utils/vaultDb.ts b/server/src/utils/vaultDb.ts
-index 39ca326..f6e3a73 100644
+index f6e3a73..bccebe1 100644
 --- a/server/src/utils/vaultDb.ts
 +++ b/server/src/utils/vaultDb.ts
-@@ -1,18 +1,21 @@
- import Database from "better-sqlite3";
- import path from "path";
- import {ensureSqliteDir} from "./sqlitePath.js";
- 
- export const VAULT_DB_FILENAME = "app-store.db";
- export const CONFIG_ID_USER_KEY_ENABLED = "user_key_enabled";
-+export const CONFIG_ID_USER_KEY_HINT = "user_key_hint";
- export const CIPHER_ID_CANARY = "test";
- export const USER_KEY_ENABLED_NOTE = "1 鐢ㄦ埛宸插惎鐢ㄥ瘑閽ャ€? 鐢ㄦ埛鏈惎鐢ㄥ瘑閽?;
-+export const USER_KEY_HINT_NOTE = "鐢ㄦ埛瀵嗛挜鎻愮ず璇嶏紙鏄庢枃锛屽彲閫夛級";
-+export const USER_KEY_HINT_MAX_LEN = 64;
- 
- let db: Database.Database | null = null;
- 
- export function unixNow(): number {
- 	return Math.floor(Date.now() / 1000);
- }
- 
- function seedDefaults(database: Database.Database): void {
- 	const now = unixNow();
- 	database
-@@ -109,20 +112,42 @@ export function upsertConfig(id: string, content: string, note: string): void {
- }
- 
- export function isUserKeyEnabled(): boolean {
- 	return getConfigContent(CONFIG_ID_USER_KEY_ENABLED) === "1";
- }
- 
- export function setUserKeyEnabled(enabled: boolean): void {
- 	upsertConfig(CONFIG_ID_USER_KEY_ENABLED, enabled ? "1" : "0", USER_KEY_ENABLED_NOTE);
- }
- 
-+export function getUserKeyHint(): string | null {
-+	const content = getConfigContent(CONFIG_ID_USER_KEY_HINT);
-+	if (content == null || content === "") return null;
-+	return content;
-+}
-+
-+export function normalizeUserKeyHint(hint: string): string {
-+	const trimmed = hint.trim();
-+	if (trimmed.length > USER_KEY_HINT_MAX_LEN) {
-+		throw Object.assign(new Error(`瀵嗛挜鎻愮ず鏈€澶?${USER_KEY_HINT_MAX_LEN} 涓瓧绗), {statusCode: 400});
-+	}
-+	return trimmed;
-+}
-+
-+export function setUserKeyHint(hint: string): void {
-+	upsertConfig(CONFIG_ID_USER_KEY_HINT, normalizeUserKeyHint(hint), USER_KEY_HINT_NOTE);
-+}
-+
-+export function clearUserKeyHint(): void {
-+	upsertConfig(CONFIG_ID_USER_KEY_HINT, "", USER_KEY_HINT_NOTE);
-+}
-+
- export function upsertCipher(id: string, ciphertext: string): void {
- 	const now = unixNow();
- 	getVaultDb()
- 		.prepare(
- 			`INSERT INTO cipher_store (id, update_at, ciphertext) VALUES (?, ?, ?)
- 			 ON CONFLICT(id) DO UPDATE SET update_at = excluded.update_at, ciphertext = excluded.ciphertext`
- 		)
- 		.run(id, now, ciphertext);
- }
- 
-diff --git a/server/src/utils/vaultService.ts b/server/src/utils/vaultService.ts
-index caf0f3f..5dfd47b 100644
---- a/server/src/utils/vaultService.ts
-+++ b/server/src/utils/vaultService.ts
-@@ -1,19 +1,23 @@
- import {getDeviceKeyMaterial} from "./deviceKey.js";
- import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
- import {
- 	CIPHER_ID_CANARY,
-+	clearUserKeyHint,
- 	deleteAllCiphers,
- 	getCipher,
-+	getUserKeyHint,
- 	getVaultDb,
- 	isUserKeyEnabled,
-+	normalizeUserKeyHint,
- 	setUserKeyEnabled,
-+	setUserKeyHint,
- 	unixNow,
- 	upsertCipher
- } from "./vaultDb.js";
- import {
- 	clearVaultSession,
- 	getUnlockFailCount,
- 	getVaultSessionIdleTimeoutMs,
- 	getVaultSessionKey,
- 	isVaultUnlocked,
- 	recordUnlockFailure,
-@@ -31,26 +35,32 @@ function lockedError(message: string): Error {
- 	return Object.assign(new Error(message), {statusCode: 403});
- }
- 
- export function idleToMs(value: number, unit: IdleUnit): number {
- 	if (value < 1) {
- 		throw validationError("idle timeout 蹇呴』 >= 1");
- 	}
- 	return unit === "minutes" ? value * 60_000 : value * 3_600_000;
- }
- 
--export function getVaultStatus(): {userKeyEnabled: boolean; unlocked: boolean; failCount: number} {
-+export function getVaultStatus(): {
-+	userKeyEnabled: boolean;
-+	unlocked: boolean;
-+	failCount: number;
-+	keyHint: string | null;
-+} {
- 	const userKeyEnabled = isUserKeyEnabled();
- 	return {
- 		userKeyEnabled,
- 		unlocked: !userKeyEnabled || isVaultUnlocked(),
--		failCount: getUnlockFailCount()
-+		failCount: getUnlockFailCount(),
-+		keyHint: userKeyEnabled ? getUserKeyHint() : null
- 	};
- }
- 
- export function resolveActiveKeyMaterial(): string {
- 	if (!isUserKeyEnabled()) {
- 		return getDeviceKeyMaterial();
- 	}
- 	const sessionKey = getVaultSessionKey();
- 	if (!sessionKey) {
- 		throw lockedError("璇峰厛杈撳叆瀵嗛挜");
-@@ -124,71 +134,85 @@ export function verifyUserKey(key: string): void {
- 		throw err;
- 	}
- 	resetUnlockFailures();
- }
- 
- export function setUserKey(input: {
- 	key: string;
- 	confirmKey: string;
- 	idleTimeout: number;
- 	idleUnit: IdleUnit;
-+	hint?: string;
- }): void {
- 	if (isUserKeyEnabled()) {
- 		throw validationError("宸茶缃敤鎴峰瘑閽ワ紝璇蜂娇鐢ㄤ慨鏀瑰瘑閽?);
- 	}
- 	if (input.key !== input.confirmKey) {
- 		throw validationError("涓ゆ杈撳叆鐨勫瘑閽ヤ笉涓€鑷?);
- 	}
- 	if (input.key.length < 6) {
- 		throw validationError("瀵嗛挜闀垮害涓嶈兘灏戜簬 6 浣?);
- 	}
-+	const normalizedHint = normalizeUserKeyHint(input.hint ?? "");
- 	const fromKey = getDeviceKeyMaterial();
- 	reencryptAllCiphers(fromKey, input.key);
- 	writeCanary(input.key);
- 	setUserKeyEnabled(true);
-+	setUserKeyHint(normalizedHint);
- 	setVaultSession(input.key, idleToMs(input.idleTimeout, input.idleUnit));
- 	resetUnlockFailures();
- }
- 
- export function unlockUserKey(input: {key: string; idleTimeout: number; idleUnit: IdleUnit}): void {
- 	try {
- 		verifyKeyViaCanary(input.key);
- 	} catch (err) {
- 		recordUnlockFailure();
- 		throw err;
- 	}
- 	setVaultSession(input.key, idleToMs(input.idleTimeout, input.idleUnit));
- 	resetUnlockFailures();
- }
- 
--export function modifyUserKey(input: {oldKey: string; newKey: string; confirmNewKey: string}): void {
-+export function modifyUserKey(input: {
-+	oldKey: string;
-+	newKey: string;
-+	confirmNewKey: string;
-+	hint?: string;
-+}): void {
- 	if (input.newKey !== input.confirmNewKey) {
- 		throw validationError("涓ゆ杈撳叆鐨勬柊瀵嗛挜涓嶄竴鑷?);
- 	}
- 	if (input.newKey.length < 6) {
- 		throw validationError("瀵嗛挜闀垮害涓嶈兘灏戜簬 6 浣?);
- 	}
-+	const normalizedHint = input.hint !== undefined ? normalizeUserKeyHint(input.hint) : undefined;
- 	verifyKeyViaCanary(input.oldKey);
- 	reencryptAllCiphers(input.oldKey, input.newKey);
- 	writeCanary(input.newKey);
-+	if (normalizedHint !== undefined) {
-+		setUserKeyHint(normalizedHint);
-+	}
- 	const idleMs = getVaultSessionIdleTimeoutMs() || 30 * 60_000;
- 	setVaultSession(input.newKey, idleMs);
- }
- 
- export function resetToDefaultKey(input: {oldKey: string}): void {
- 	verifyKeyViaCanary(input.oldKey);
- 	// 閲嶇疆涓洪粯璁ゅ悓鏃舵竻绌哄叏閮ㄥ姞瀵嗕俊鎭紙鍚牎楠岃锛? 	deleteAllCiphers();
- 	setUserKeyEnabled(false);
-+	clearUserKeyHint();
- 	clearVaultSession();
- 	resetUnlockFailures();
- }
- 
- export function wipeResetAfterFailures(): void {
- 	if (getUnlockFailCount() < 3) {
- 		throw validationError("瀵嗛挜閿欒娆℃暟涓嶈冻锛屾棤娉曢噸缃?);
- 	}
- 	deleteAllCiphers();
- 	setUserKeyEnabled(false);
-+	clearUserKeyHint();
- 	clearVaultSession();
- 	resetUnlockFailures();
- }
-diff --git a/server/tests/vaultService.test.ts b/server/tests/vaultService.test.ts
-index dbd8b69..a067264 100644
---- a/server/tests/vaultService.test.ts
-+++ b/server/tests/vaultService.test.ts
-@@ -38,25 +38,33 @@ describe("vaultService", () => {
- 		assert.equal(svc.getVaultStatus().unlocked, true);
- 		assert.equal(svc.getVaultStatus().failCount, 0);
- 	});
- 
- 	it("setUserKey reencrypts; resetToDefault clears all ciphers", async () => {
- 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
- 		const svc = await import("../src/utils/vaultService.js");
- 		const {getCipher, CIPHER_ID_CANARY} = await import("../src/utils/vaultDb.js");
- 		ensureVaultDb();
- 		svc.putCipherPlain("demo1", JSON.stringify({password: "p@ss"}));
--		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 1, idleUnit: "hours"});
-+		svc.setUserKey({
-+			key: "secret1",
-+			confirmKey: "secret1",
-+			idleTimeout: 1,
-+			idleUnit: "hours",
-+			hint: "my hint",
-+		});
- 		assert.equal(svc.getCipherPlain("demo1"), JSON.stringify({password: "p@ss"}));
- 		assert.ok(getCipher(CIPHER_ID_CANARY));
-+		assert.equal(svc.getVaultStatus().keyHint, "my hint");
- 		svc.resetToDefaultKey({oldKey: "secret1"});
- 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
-+		assert.equal(svc.getVaultStatus().keyHint, null);
- 		assert.equal(getCipher(CIPHER_ID_CANARY), null);
- 		assert.equal(getCipher("demo1"), null);
- 	});
- 
- 	it("setUserKey twice fails with guard message", async () => {
- 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
- 		const svc = await import("../src/utils/vaultService.js");
- 		ensureVaultDb();
- 		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
- 		assert.throws(
-@@ -98,11 +106,85 @@ describe("vaultService", () => {
- 		svc.putCipherPlain("demo1", "x");
- 		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
- 		clearVaultSession();
- 		for (let i = 0; i < 3; i++) {
- 			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
- 		}
- 		svc.wipeResetAfterFailures();
- 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
- 		assert.throws(() => svc.getCipherPlain("demo1"));
- 	});
-+
-+	it("setUserKey stores hint; status returns it when locked; wipe clears", async () => {
-+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
-+		const svc = await import("../src/utils/vaultService.js");
-+		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
-+		ensureVaultDb();
-+		svc.setUserKey({
-+			key: "secret1",
-+			confirmKey: "secret1",
-+			idleTimeout: 30,
-+			idleUnit: "minutes",
-+			hint: "  pet name  ",
-+		});
-+		assert.equal(svc.getVaultStatus().keyHint, "pet name");
-+		clearVaultSession();
-+		assert.equal(svc.getVaultStatus().unlocked, false);
-+		assert.equal(svc.getVaultStatus().keyHint, "pet name");
-+		for (let i = 0; i < 3; i++) {
-+			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
-+		}
-+		svc.wipeResetAfterFailures();
-+		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
-+		assert.equal(svc.getVaultStatus().keyHint, null);
-+	});
-+
-+	it("setUserKey overlong hint rejects before enabling user key", async () => {
-+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
-+		const svc = await import("../src/utils/vaultService.js");
-+		ensureVaultDb();
-+		assert.throws(
-+			() =>
-+				svc.setUserKey({
-+					key: "secret1",
-+					confirmKey: "secret1",
-+					idleTimeout: 30,
-+					idleUnit: "minutes",
-+					hint: "x".repeat(65),
-+				}),
-+			/鎻愮ず|64|闀垮害/
+@@ -65,10 +65,34 @@ function initSchema(database: Database.Database): void {
+ 		CREATE TABLE IF NOT EXISTS cipher_store (
+ 			id VARCHAR(32) PRIMARY KEY NOT NULL,
+ 			update_at INTEGER NOT NULL,
+ 			ciphertext TEXT NOT NULL
+ 		);
++		CREATE TABLE IF NOT EXISTS redis_account (
++			id TEXT PRIMARY KEY NOT NULL,
++			update_at INTEGER NOT NULL,
++			name TEXT NOT NULL,
++			host TEXT NOT NULL,
++			port INTEGER NOT NULL,
++			db INTEGER NOT NULL DEFAULT 0,
++			tls INTEGER NOT NULL DEFAULT 0,
++			key_delimiter TEXT,
++			username_enc TEXT NOT NULL,
++			password_enc TEXT NOT NULL,
++			has_username INTEGER NOT NULL DEFAULT 0,
++			has_password INTEGER NOT NULL DEFAULT 0
 +		);
-+		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
-+	});
-+
-+	it("modifyUserKey omit keeps hint; empty string clears; overlong rejects", async () => {
-+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
-+		const svc = await import("../src/utils/vaultService.js");
-+		ensureVaultDb();
-+		svc.setUserKey({
-+			key: "secret1",
-+			confirmKey: "secret1",
-+			idleTimeout: 30,
-+			idleUnit: "minutes",
-+			hint: "remember me",
-+		});
-+		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
-+		assert.equal(svc.getVaultStatus().keyHint, "remember me");
-+		svc.modifyUserKey({
-+			oldKey: "secret2",
-+			newKey: "secret3",
-+			confirmNewKey: "secret3",
-+			hint: "",
-+		});
-+		assert.equal(svc.getVaultStatus().keyHint, null);
-+		assert.throws(
-+			() =>
-+				svc.modifyUserKey({
-+					oldKey: "secret3",
-+					newKey: "secret3",
-+					confirmNewKey: "secret3",
-+					hint: "x".repeat(65),
-+				}),
-+			/鎻愮ず|64|闀垮害/
++		CREATE UNIQUE INDEX IF NOT EXISTS idx_redis_account_name ON redis_account(name);
++		CREATE TABLE IF NOT EXISTS cos_account (
++			id TEXT PRIMARY KEY NOT NULL,
++			update_at INTEGER NOT NULL,
++			name TEXT NOT NULL,
++			secret_id_enc TEXT NOT NULL,
++			secret_key_enc TEXT NOT NULL,
++			custom_domain TEXT NOT NULL DEFAULT '{}'
 +		);
-+	});
- });
++		CREATE UNIQUE INDEX IF NOT EXISTS idx_cos_account_name ON cos_account(name);
+ 	`);
+ 	seedDefaults(database);
+ }
+ 
+ export function ensureVaultDb(): Database.Database {
+
+===== NEW cosAccountStore =====
+
+import {nextSnowflakeId} from "./snowflake.js";
+import {vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
+import {getVaultDb, unixNow} from "./vaultDb.js";
+import {requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
+
+export type CosCustomDomainMap = Record<string, Array<{name: string; type: string}>>;
+
+export type CosAccountPublic = {
+	id: string;
+	name: string;
+	customDomain: CosCustomDomainMap;
+	updateAt: number;
+};
+
+export type CosAccountInput = {
+	name: string;
+	secretId?: string;
+	secretKey?: string;
+	customDomain?: CosCustomDomainMap;
+};
+
+type CosAccountRow = {
+	id: string;
+	update_at: number;
+	name: string;
+	secret_id_enc: string;
+	secret_key_enc: string;
+	custom_domain: string;
+};
+
+function validationError(message: string): Error {
+	return Object.assign(new Error(message), {statusCode: 400});
+}
+
+function normalizeCustomDomain(input?: CosCustomDomainMap): CosCustomDomainMap {
+	if (input === undefined) {
+		return {};
+	}
+	if (typeof input !== "object" || input === null || Array.isArray(input)) {
+		throw validationError("customDomain 格式无效");
+	}
+	for (const [bucket, rules] of Object.entries(input)) {
+		if (typeof bucket !== "string" || !bucket.trim()) {
+			throw validationError("customDomain 桶名无效");
+		}
+		if (!Array.isArray(rules)) {
+			throw validationError("customDomain 格式无效");
+		}
+		for (const rule of rules) {
+			if (typeof rule !== "object" || rule === null || Array.isArray(rule)) {
+				throw validationError("customDomain 格式无效");
+			}
+			if (typeof rule.name !== "string" || typeof rule.type !== "string") {
+				throw validationError("customDomain 格式无效");
+			}
+		}
+	}
+	return input;
+}
+
+function parseCustomDomain(json: string): CosCustomDomainMap {
+	try {
+		const parsed = JSON.parse(json) as unknown;
+		return normalizeCustomDomain(parsed as CosCustomDomainMap);
+	} catch {
+		throw validationError("customDomain 格式无效");
+	}
+}
+
+function serializeCustomDomain(map: CosCustomDomainMap): string {
+	return JSON.stringify(normalizeCustomDomain(map));
+}
+
+function rowToPublic(row: CosAccountRow): CosAccountPublic {
+	return {
+		id: row.id,
+		name: row.name,
+		customDomain: parseCustomDomain(row.custom_domain),
+		updateAt: row.update_at
+	};
+}
+
+function getRow(id: string): CosAccountRow | null {
+	return getVaultDb()
+		.prepare(`SELECT * FROM cos_account WHERE id = ?`)
+		.get(id) as CosAccountRow | undefined ?? null;
+}
+
+function assertUniqueName(name: string, excludeId?: string): void {
+	const row = excludeId
+		? (getVaultDb()
+				.prepare(`SELECT id FROM cos_account WHERE name = ? AND id != ?`)
+				.get(name.trim(), excludeId) as {id: string} | undefined)
+		: (getVaultDb()
+				.prepare(`SELECT id FROM cos_account WHERE name = ?`)
+				.get(name.trim()) as {id: string} | undefined);
+	if (row) {
+		throw validationError("连接名称已存�?);
+	}
+}
+
+function decryptCredential(enc: string): string {
+	return vaultDecrypt(enc, resolveActiveKeyMaterial());
+}
+
+function assertCreateSecrets(secretId?: string, secretKey?: string): {secretId: string; secretKey: string} {
+	const idPlain = secretId?.trim() ?? "";
+	const keyPlain = secretKey ?? "";
+	if (!idPlain || !keyPlain) {
+		throw validationError("SecretId �?SecretKey 不能为空");
+	}
+	return {secretId: idPlain, secretKey: keyPlain};
+}
+
+export function listCosAccounts(): CosAccountPublic[] {
+	const rows = getVaultDb()
+		.prepare(`SELECT * FROM cos_account ORDER BY name`)
+		.all() as CosAccountRow[];
+	return rows.map(rowToPublic);
+}
+
+export function createCosAccount(input: CosAccountInput): CosAccountPublic {
+	requireVaultUnlocked();
+	assertUniqueName(input.name);
+
+	const {secretId, secretKey} = assertCreateSecrets(input.secretId, input.secretKey);
+	const customDomain = normalizeCustomDomain(input.customDomain);
+	const keyMaterial = resolveActiveKeyMaterial();
+	const now = unixNow();
+	const id = nextSnowflakeId();
+
+	getVaultDb()
+		.prepare(
+			`INSERT INTO cos_account (
+				id, update_at, name, secret_id_enc, secret_key_enc, custom_domain
+			) VALUES (?, ?, ?, ?, ?, ?)`
+		)
+		.run(
+			id,
+			now,
+			input.name.trim(),
+			vaultEncrypt(secretId, keyMaterial),
+			vaultEncrypt(secretKey, keyMaterial),
+			serializeCustomDomain(customDomain)
+		);
+
+	return rowToPublic(getRow(id)!);
+}
+
+export function updateCosAccount(id: string, input: CosAccountInput): CosAccountPublic {
+	requireVaultUnlocked();
+	const existing = getRow(id);
+	if (!existing) {
+		throw Object.assign(new Error("连接不存�?), {statusCode: 404});
+	}
+	assertUniqueName(input.name, id);
+
+	let secretIdPlain: string;
+	if (input.secretId !== undefined && input.secretId.trim() !== "") {
+		secretIdPlain = input.secretId.trim();
+	} else {
+		secretIdPlain = decryptCredential(existing.secret_id_enc);
+	}
+
+	let secretKeyPlain: string;
+	if (input.secretKey !== undefined && input.secretKey !== "") {
+		secretKeyPlain = input.secretKey;
+	} else {
+		secretKeyPlain = decryptCredential(existing.secret_key_enc);
+	}
+
+	const customDomain =
+		input.customDomain !== undefined
+			? normalizeCustomDomain(input.customDomain)
+			: parseCustomDomain(existing.custom_domain);
+
+	const keyMaterial = resolveActiveKeyMaterial();
+	const now = unixNow();
+
+	getVaultDb()
+		.prepare(
+			`UPDATE cos_account SET
+				update_at = ?, name = ?, secret_id_enc = ?, secret_key_enc = ?, custom_domain = ?
+			WHERE id = ?`
+		)
+		.run(
+			now,
+			input.name.trim(),
+			vaultEncrypt(secretIdPlain, keyMaterial),
+			vaultEncrypt(secretKeyPlain, keyMaterial),
+			serializeCustomDomain(customDomain),
+			id
+		);
+
+	return rowToPublic(getRow(id)!);
+}
+
+export function deleteCosAccount(id: string): void {
+	requireVaultUnlocked();
+	const result = getVaultDb().prepare(`DELETE FROM cos_account WHERE id = ?`).run(id);
+	if (result.changes === 0) {
+		throw Object.assign(new Error("连接不存�?), {statusCode: 404});
+	}
+}
+
+export function getCosAccountSecrets(id: string): {
+	secretId: string;
+	secretKey: string;
+	customDomain: CosCustomDomainMap;
+} {
+	requireVaultUnlocked();
+	const row = getRow(id);
+	if (!row) {
+		throw Object.assign(new Error("连接不存�?), {statusCode: 404});
+	}
+	return {
+		secretId: decryptCredential(row.secret_id_enc),
+		secretKey: decryptCredential(row.secret_key_enc),
+		customDomain: parseCustomDomain(row.custom_domain)
+	};
+}
+
+export function reencryptAllCosAccounts(fromKey: string, toKey: string): void {
+	const database = getVaultDb();
+	const reencrypt = database.transaction(() => {
+		const rows = database.prepare(`SELECT * FROM cos_account ORDER BY id`).all() as CosAccountRow[];
+		const now = unixNow();
+		const update = database.prepare(
+			`UPDATE cos_account SET secret_id_enc = ?, secret_key_enc = ?, update_at = ? WHERE id = ?`
+		);
+		for (const row of rows) {
+			const secretIdPlain = vaultDecrypt(row.secret_id_enc, fromKey);
+			const secretKeyPlain = vaultDecrypt(row.secret_key_enc, fromKey);
+			update.run(
+				vaultEncrypt(secretIdPlain, toKey),
+				vaultEncrypt(secretKeyPlain, toKey),
+				now,
+				row.id
+			);
+		}
+	});
+	reencrypt();
+}
+
+export function deleteAllCosAccounts(): void {
+	getVaultDb().prepare(`DELETE FROM cos_account`).run();
+}
+
+
+===== NEW test =====
+
+import {describe, it, beforeEach, afterEach} from "node:test";
+import assert from "node:assert/strict";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+let tmp: string;
+
+beforeEach(() => {
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cos-acct-"));
+	process.env.SQLITE_DIR = tmp;
+});
+
+afterEach(async () => {
+	const {closeVaultDb} = await import("../src/utils/vaultDb.js");
+	const {clearVaultSession, resetUnlockFailures} = await import("../src/utils/vaultSession.js");
+	closeVaultDb();
+	clearVaultSession();
+	resetUnlockFailures();
+	delete process.env.SQLITE_DIR;
+	fs.rmSync(tmp, {recursive: true, force: true});
+});
+
+describe("cosAccountStore", () => {
+	it("create + list returns name/customDomain; no secrets in public DTO", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/cosAccountStore.js");
+		ensureVaultDb();
+
+		const customDomain = {
+			"example-1250000000": [{name: "cdn.example.com", type: "REST"}]
+		};
+
+		const created = store.createCosAccount({
+			name: "prod",
+			secretId: "AKIDxxx",
+			secretKey: "secret-key",
+			customDomain
+		});
+
+		assert.equal(created.name, "prod");
+		assert.deepEqual(created.customDomain, customDomain);
+		assert.ok(created.id);
+		assert.ok(typeof created.updateAt === "number");
+		assert.ok(!("secretId" in created));
+		assert.ok(!("secretKey" in created));
+
+		const listed = store.listCosAccounts();
+		assert.equal(listed.length, 1);
+		assert.equal(listed[0].id, created.id);
+		assert.deepEqual(listed[0].customDomain, customDomain);
+		assert.ok(!("secretId" in listed[0]));
+		assert.ok(!("secretKey" in listed[0]));
+	});
+
+	it("create without unlock when user key enabled throws 403", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
+		const store = await import("../src/utils/cosAccountStore.js");
+		ensureVaultDb();
+
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		clearVaultSession();
+
+		assert.throws(
+			() =>
+				store.createCosAccount({
+					name: "locked",
+					secretId: "AKID",
+					secretKey: "key"
+				}),
+			(err: Error) => {
+				assert.equal((err as {statusCode?: number}).statusCode, 403);
+				return true;
+			}
+		);
+	});
+
+	it("getCosAccountSecrets decrypts", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/cosAccountStore.js");
+		ensureVaultDb();
+
+		const customDomain = {
+			"bucket-125": [{name: "static.example.com", type: "REST"}]
+		};
+
+		const created = store.createCosAccount({
+			name: "decrypt-test",
+			secretId: "AKIDdecrypt",
+			secretKey: "SKdecrypt",
+			customDomain
+		});
+
+		const secrets = store.getCosAccountSecrets(created.id);
+		assert.equal(secrets.secretId, "AKIDdecrypt");
+		assert.equal(secrets.secretKey, "SKdecrypt");
+		assert.deepEqual(secrets.customDomain, customDomain);
+	});
+
+	it("update with empty secretId/secretKey keeps secrets; customDomain updates", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/cosAccountStore.js");
+		ensureVaultDb();
+
+		const created = store.createCosAccount({
+			name: "upd",
+			secretId: "AKIDkeep",
+			secretKey: "SKkeep",
+			customDomain: {}
+		});
+
+		const newDomain = {
+			"new-bucket-125": [{name: "cdn2.example.com", type: "REST"}]
+		};
+
+		store.updateCosAccount(created.id, {
+			name: "upd-renamed",
+			secretId: "",
+			secretKey: "",
+			customDomain: newDomain
+		});
+
+		const listed = store.listCosAccounts().find((c) => c.id === created.id);
+		assert.equal(listed?.name, "upd-renamed");
+		assert.deepEqual(listed?.customDomain, newDomain);
+
+		const secrets = store.getCosAccountSecrets(created.id);
+		assert.equal(secrets.secretId, "AKIDkeep");
+		assert.equal(secrets.secretKey, "SKkeep");
+		assert.deepEqual(secrets.customDomain, newDomain);
+	});
+
+	it("deleteAllCosAccounts empties table", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/cosAccountStore.js");
+		ensureVaultDb();
+
+		store.createCosAccount({name: "a", secretId: "id1", secretKey: "key1"});
+		store.createCosAccount({name: "b", secretId: "id2", secretKey: "key2"});
+		assert.equal(store.listCosAccounts().length, 2);
+
+		store.deleteAllCosAccounts();
+		assert.equal(store.listCosAccounts().length, 0);
+	});
+
+	it("invalid customDomain on write throws 400", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/cosAccountStore.js");
+		ensureVaultDb();
+
+		assert.throws(
+			() =>
+				store.createCosAccount({
+					name: "bad-domain",
+					secretId: "AKID",
+					secretKey: "SK",
+					customDomain: {"bucket-125": "not-an-array"} as unknown as Record<
+						string,
+						Array<{name: string; type: string}>
+					>
+				}),
+			(err: Error) => {
+				assert.equal((err as {statusCode?: number}).statusCode, 400);
+				return true;
+			}
+		);
+	});
+});
+

@@ -1,598 +1,3389 @@
-﻿# Final Review Package — vault key hint (uncommitted on master)
-BASE: 587edb02af8c71817fbaabba9e89e98981a6a6c1
-Spec: docs/superpowers/specs/2026-08-09-vault-key-hint-design.md
-Plan: docs/superpowers/plans/2026-08-09-vault-key-hint.md
+﻿# Final review — redis vault accounts (uncommitted)
+BASE: ba34ff0c66cee011b4634509d63b775e3a8cbb8c
+Spec: docs/superpowers/specs/2026-08-09-redis-vault-accounts-design.md
+Plan: docs/superpowers/plans/2026-08-09-redis-vault-accounts.md
 
-## Minor backlog from task reviews
-- Task1: modify overlong could assert key unchanged; no direct vaultDb hint unit tests
-- Task2: browser smoke not run
+## Minor backlog
+- Task1/2: circular import vaultService↔redisAccountStore; reencrypt not single txn
+- Task4: browser smoke unchecked
+- PlyrPlayer pre-existing tsc errors
 
-## Stat (feature files only)
- client/src/http/vault.ts          |  9 ++++-
- client/src/pages/HomePage.tsx     | 34 +++++++++++++++-
- server/src/routes/vault.ts        | 10 +++--
- server/src/utils/vaultDb.ts       | 25 ++++++++++++
- server/src/utils/vaultService.ts  | 30 ++++++++++++--
- server/tests/vaultService.test.ts | 84 ++++++++++++++++++++++++++++++++++++++-
- 6 files changed, 181 insertions(+), 11 deletions(-)
+## Stat
+ M .superpowers/sdd/final-review-package.diff
+ M .superpowers/sdd/progress.md
+ M .superpowers/sdd/task-1-brief.md
+ M .superpowers/sdd/task-1-report.md
+ M .superpowers/sdd/task-1-review-package.diff
+ M .superpowers/sdd/task-2-brief.md
+ M .superpowers/sdd/task-2-report.md
+ M .superpowers/sdd/task-2-review-package.diff
+ M .superpowers/sdd/task-3-brief.md
+ M .superpowers/sdd/task-3-report.md
+ M .superpowers/sdd/task-3-review-package.diff
+ M .superpowers/sdd/task-4-brief.md
+ M .superpowers/sdd/task-4-report.md
+ M .superpowers/sdd/task-4-review-package.diff
+ M .superpowers/sdd/task-5-brief.md
+ M .superpowers/sdd/task-5-report.md
+ M client/src/components/redis/HashEditor.tsx
+ M client/src/components/redis/ListEditor.tsx
+ M client/src/components/redis/SetEditor.tsx
+ M client/src/components/redis/ZSetEditor.tsx
+ M client/src/http/redis.ts
+ M client/src/pages/HomePage.tsx
+ M client/src/pages/RedisPage.tsx
+ M client/src/types/Redis.d.ts
+ M server/src/routes/redis.ts
+ M server/src/types/config.d.ts
+ M server/src/utils/configStore.ts
+ M server/src/utils/redisKeyTreeScan.ts
+ M server/src/utils/redisService.ts
+ M server/src/utils/vaultDb.ts
+ M server/src/utils/vaultService.ts
+ M server/tests/configStore.test.ts
+ M server/tests/vaultService.test.ts
+?? client/src/components/VaultUnlockModal.tsx
+?? server/src/utils/redisAccountStore.ts
+?? server/src/utils/snowflake.ts
+?? server/tests/redisAccountStore.test.ts
 
-## Full diff (-U8)
+## Diff stat
 
-diff --git a/client/src/http/vault.ts b/client/src/http/vault.ts
-index 0137313..effc349 100644
---- a/client/src/http/vault.ts
-+++ b/client/src/http/vault.ts
-@@ -4,40 +4,47 @@ import {apiUrl} from "./apiBase.ts";
- const BASE_URL = apiUrl("/vault");
- 
- export type VaultIdleUnit = "minutes" | "hours";
- 
- export type VaultStatus = {
- 	userKeyEnabled: boolean;
- 	unlocked: boolean;
- 	failCount: number;
-+	keyHint: string | null;
- };
- 
- function getStatus() {
- 	return defaultInstance.get<VaultStatus>(BASE_URL + "/status");
+ client/src/components/redis/HashEditor.tsx |  35 +-
+ client/src/components/redis/ListEditor.tsx |  33 +-
+ client/src/components/redis/SetEditor.tsx  |  33 +-
+ client/src/components/redis/ZSetEditor.tsx |  60 ++--
+ client/src/http/redis.ts                   | 108 ++----
+ client/src/pages/HomePage.tsx              |  90 +----
+ client/src/pages/RedisPage.tsx             | 547 +++++++++++++++--------------
+ client/src/types/Redis.d.ts                |  11 +-
+ server/src/routes/redis.ts                 | 107 ++----
+ server/src/types/config.d.ts               |  48 ---
+ server/src/utils/configStore.ts            | 311 ++--------------
+ server/src/utils/redisKeyTreeScan.ts       |   4 +-
+ server/src/utils/redisService.ts           |   6 +-
+ server/src/utils/vaultDb.ts                |  15 +
+ server/src/utils/vaultService.ts           |  11 +
+ server/tests/configStore.test.ts           |  86 ++---
+ server/tests/vaultService.test.ts          |  44 +++
+ 17 files changed, 618 insertions(+), 931 deletions(-)
+
+## Untracked new files
+
+?? client/src/components/VaultUnlockModal.tsx
+?? server/src/utils/redisAccountStore.ts
+?? server/src/utils/snowflake.ts
+?? server/tests/redisAccountStore.test.ts
+
+## Full server+client diff (U5)
+
+diff --git a/client/src/components/redis/HashEditor.tsx b/client/src/components/redis/HashEditor.tsx
+index 595fbce..19280a3 100644
+--- a/client/src/components/redis/HashEditor.tsx
++++ b/client/src/components/redis/HashEditor.tsx
+@@ -10,40 +10,49 @@ interface Props {
+ 	connectionId: string;
+ 	redisKey: string;
+ 	value: Record<string, string>;
+ 	readOnly?: boolean;
+ 	onRefresh: () => void;
++	withVaultUnlock?: (action: () => void | Promise<void>) => Promise<boolean>;
  }
  
- function setKey(body: {
- 	key: string;
- 	confirmKey: string;
- 	idleTimeout: number;
- 	idleUnit: VaultIdleUnit;
-+	hint?: string;
- }) {
- 	return defaultInstance.post<null>(BASE_URL + "/set-key", body);
+-export default function HashEditor({connectionId, redisKey, value, readOnly, onRefresh}: Props) {
++export default function HashEditor({connectionId, redisKey, value, readOnly, onRefresh, withVaultUnlock}: Props) {
+ 	const valueRef = useRef(value);
+ 	valueRef.current = value;
+ 
+ 	const [editField, setEditField] = useState<string | null>(null);
+ 	const [previewField, setPreviewField] = useState<string | null>(null);
+ 	const [saving, setSaving] = useState(false);
+ 
+ 	const saveField = useCallback(
+ 		async (field: string, val: string) => {
+-			const res = await redis.upsertHashField(connectionId, {key: redisKey, field, value: val});
+-			if (res.code === 200) {
+-				message.success("宸蹭繚瀛?);
+-				onRefresh();
+-			} else message.error(res.message);
++			const run = async () => {
++				const res = await redis.upsertHashField(connectionId, {key: redisKey, field, value: val});
++				if (res.code === 200) {
++					message.success("宸蹭繚瀛?);
++					onRefresh();
++				} else message.error(res.message);
++			};
++			if (withVaultUnlock) await withVaultUnlock(run);
++			else await run();
+ 		},
+-		[connectionId, redisKey, onRefresh]
++		[connectionId, redisKey, onRefresh, withVaultUnlock]
+ 	);
+ 
+ 	const removeField = useCallback(
+ 		async (field: string) => {
+-			const res = await redis.deleteHashField(connectionId, {key: redisKey, field});
+-			if (res.code === 200) {
+-				message.success("宸插垹闄?);
+-				onRefresh();
+-			} else message.error(res.message);
++			const run = async () => {
++				const res = await redis.deleteHashField(connectionId, {key: redisKey, field});
++				if (res.code === 200) {
++					message.success("宸插垹闄?);
++					onRefresh();
++				} else message.error(res.message);
++			};
++			if (withVaultUnlock) await withVaultUnlock(run);
++			else await run();
+ 		},
+-		[connectionId, redisKey, onRefresh]
++		[connectionId, redisKey, onRefresh, withVaultUnlock]
+ 	);
+ 
+ 	const submitEdit = async (draft: string) => {
+ 		if (!editField) return;
+ 		setSaving(true);
+diff --git a/client/src/components/redis/ListEditor.tsx b/client/src/components/redis/ListEditor.tsx
+index 5b4d49d..a4621f0 100644
+--- a/client/src/components/redis/ListEditor.tsx
++++ b/client/src/components/redis/ListEditor.tsx
+@@ -6,31 +6,40 @@ interface Props {
+ 	connectionId: string;
+ 	redisKey: string;
+ 	value: string[];
+ 	readOnly?: boolean;
+ 	onRefresh: () => void;
++	withVaultUnlock?: (action: () => void | Promise<void>) => Promise<boolean>;
  }
  
- function verifyKey(body: {key: string}) {
- 	return defaultInstance.post<null>(BASE_URL + "/verify-key", body);
+-export default function ListEditor({connectionId, redisKey, value, readOnly, onRefresh}: Props) {
++export default function ListEditor({connectionId, redisKey, value, readOnly, onRefresh, withVaultUnlock}: Props) {
+ 	const [newItem, setNewItem] = useState("");
+ 
+ 	const addItem = async (position: "left" | "right") => {
+ 		if (!newItem) return;
+-		const res = await redis.pushListItem(connectionId, {key: redisKey, value: newItem, position});
+-		if (res.code === 200) {
+-			message.success("宸叉坊鍔?);
+-			setNewItem("");
+-			onRefresh();
+-		} else message.error(res.message);
++		const run = async () => {
++			const res = await redis.pushListItem(connectionId, {key: redisKey, value: newItem, position});
++			if (res.code === 200) {
++				message.success("宸叉坊鍔?);
++				setNewItem("");
++				onRefresh();
++			} else message.error(res.message);
++		};
++		if (withVaultUnlock) await withVaultUnlock(run);
++		else await run();
+ 	};
+ 
+ 	const removeItem = async (item: string, index: number) => {
+-		const res = await redis.deleteListItem(connectionId, {key: redisKey, value: item, index});
+-		if (res.code === 200) {
+-			message.success("宸插垹闄?);
+-			onRefresh();
+-		} else message.error(res.message);
++		const run = async () => {
++			const res = await redis.deleteListItem(connectionId, {key: redisKey, value: item, index});
++			if (res.code === 200) {
++				message.success("宸插垹闄?);
++				onRefresh();
++			} else message.error(res.message);
++		};
++		if (withVaultUnlock) await withVaultUnlock(run);
++		else await run();
+ 	};
+ 
+ 	return (
+ 		<Space orientation="vertical" style={{width: "100%"}}>
+ 			<Space wrap>
+diff --git a/client/src/components/redis/SetEditor.tsx b/client/src/components/redis/SetEditor.tsx
+index e54fbd6..80d7ec0 100644
+--- a/client/src/components/redis/SetEditor.tsx
++++ b/client/src/components/redis/SetEditor.tsx
+@@ -6,31 +6,40 @@ interface Props {
+ 	connectionId: string;
+ 	redisKey: string;
+ 	value: string[];
+ 	readOnly?: boolean;
+ 	onRefresh: () => void;
++	withVaultUnlock?: (action: () => void | Promise<void>) => Promise<boolean>;
  }
  
- function unlock(body: {key: string; idleTimeout: number; idleUnit: VaultIdleUnit}) {
- 	return defaultInstance.post<null>(BASE_URL + "/unlock", body);
+-export default function SetEditor({connectionId, redisKey, value, readOnly, onRefresh}: Props) {
++export default function SetEditor({connectionId, redisKey, value, readOnly, onRefresh, withVaultUnlock}: Props) {
+ 	const [member, setMember] = useState("");
+ 
+ 	const addMember = async () => {
+ 		if (!member) return;
+-		const res = await redis.addSetMember(connectionId, {key: redisKey, member});
+-		if (res.code === 200) {
+-			message.success("宸叉坊鍔?);
+-			setMember("");
+-			onRefresh();
+-		} else message.error(res.message);
++		const run = async () => {
++			const res = await redis.addSetMember(connectionId, {key: redisKey, member});
++			if (res.code === 200) {
++				message.success("宸叉坊鍔?);
++				setMember("");
++				onRefresh();
++			} else message.error(res.message);
++		};
++		if (withVaultUnlock) await withVaultUnlock(run);
++		else await run();
+ 	};
+ 
+ 	const removeMember = async (m: string) => {
+-		const res = await redis.deleteSetMember(connectionId, {key: redisKey, member: m});
+-		if (res.code === 200) {
+-			message.success("宸插垹闄?);
+-			onRefresh();
+-		} else message.error(res.message);
++		const run = async () => {
++			const res = await redis.deleteSetMember(connectionId, {key: redisKey, member: m});
++			if (res.code === 200) {
++				message.success("宸插垹闄?);
++				onRefresh();
++			} else message.error(res.message);
++		};
++		if (withVaultUnlock) await withVaultUnlock(run);
++		else await run();
+ 	};
+ 
+ 	return (
+ 		<Space orientation="vertical" style={{width: "100%"}}>
+ 			<Space wrap>
+diff --git a/client/src/components/redis/ZSetEditor.tsx b/client/src/components/redis/ZSetEditor.tsx
+index 45d34fd..95c0b0e 100644
+--- a/client/src/components/redis/ZSetEditor.tsx
++++ b/client/src/components/redis/ZSetEditor.tsx
+@@ -10,13 +10,14 @@ interface Props {
+ 	connectionId: string;
+ 	redisKey: string;
+ 	value: {member: string; score: number}[];
+ 	readOnly?: boolean;
+ 	onRefresh: () => void;
++	withVaultUnlock?: (action: () => void | Promise<void>) => Promise<boolean>;
  }
  
--function modifyKey(body: {oldKey: string; newKey: string; confirmNewKey: string}) {
-+function modifyKey(body: {
-+	oldKey: string;
-+	newKey: string;
-+	confirmNewKey: string;
-+	hint?: string;
-+}) {
- 	return defaultInstance.post<null>(BASE_URL + "/modify-key", body);
+-export default function ZSetEditor({connectionId, redisKey, value, readOnly, onRefresh}: Props) {
++export default function ZSetEditor({connectionId, redisKey, value, readOnly, onRefresh, withVaultUnlock}: Props) {
+ 	const valueRef = useRef<Record<string, string>>({});
+ 	const scoresRef = useRef<Record<string, number>>({});
+ 
+ 	useEffect(() => {
+ 		const texts: Record<string, string> = {};
+@@ -33,42 +34,61 @@ export default function ZSetEditor({connectionId, redisKey, value, readOnly, onR
+ 	const [previewMember, setPreviewMember] = useState<string | null>(null);
+ 	const [saving, setSaving] = useState(false);
+ 
+ 	const upsertMember = useCallback(
+ 		async (member: string, score: number) => {
+-			const res = await redis.upsertZSetMember(connectionId, {key: redisKey, member, score});
+-			if (res.code === 200) {
+-				message.success("宸蹭繚瀛?);
+-				onRefresh();
+-			} else message.error(res.message);
++			const run = async () => {
++				const res = await redis.upsertZSetMember(connectionId, {key: redisKey, member, score});
++				if (res.code === 200) {
++					message.success("宸蹭繚瀛?);
++					onRefresh();
++				} else message.error(res.message);
++			};
++			if (withVaultUnlock) await withVaultUnlock(run);
++			else await run();
+ 		},
+-		[connectionId, redisKey, onRefresh]
++		[connectionId, redisKey, onRefresh, withVaultUnlock]
+ 	);
+ 
+ 	const removeMember = useCallback(
+ 		async (member: string) => {
+-			const res = await redis.deleteZSetMember(connectionId, {key: redisKey, member});
+-			if (res.code === 200) {
+-				message.success("宸插垹闄?);
+-				onRefresh();
+-			} else message.error(res.message);
++			const run = async () => {
++				const res = await redis.deleteZSetMember(connectionId, {key: redisKey, member});
++				if (res.code === 200) {
++					message.success("宸插垹闄?);
++					onRefresh();
++				} else message.error(res.message);
++			};
++			if (withVaultUnlock) await withVaultUnlock(run);
++			else await run();
+ 		},
+-		[connectionId, redisKey, onRefresh]
++		[connectionId, redisKey, onRefresh, withVaultUnlock]
+ 	);
+ 
+ 	const submitEdit = async (nextMember: string, score: number) => {
+ 		if (!editMember) return;
+ 		setSaving(true);
+ 		try {
+-			if (nextMember !== editMember) {
+-				const del = await redis.deleteZSetMember(connectionId, {key: redisKey, member: editMember});
+-				if (del.code !== 200) {
+-					message.error(del.message);
+-					throw new Error(del.message);
++			const run = async () => {
++				if (nextMember !== editMember) {
++					const del = await redis.deleteZSetMember(connectionId, {key: redisKey, member: editMember});
++					if (del.code !== 200) {
++						message.error(del.message);
++						throw new Error(del.message);
++					}
+ 				}
+-			}
+-			await upsertMember(nextMember, score);
++				const res = await redis.upsertZSetMember(connectionId, {key: redisKey, member: nextMember, score});
++				if (res.code === 200) {
++					message.success("宸蹭繚瀛?);
++					onRefresh();
++				} else {
++					message.error(res.message);
++					throw new Error(res.message);
++				}
++			};
++			if (withVaultUnlock) await withVaultUnlock(run);
++			else await run();
+ 		} catch {
+ 			throw new Error("save failed");
+ 		} finally {
+ 			setSaving(false);
+ 		}
+diff --git a/client/src/http/redis.ts b/client/src/http/redis.ts
+index a2f3e6d..14f1c02 100644
+--- a/client/src/http/redis.ts
++++ b/client/src/http/redis.ts
+@@ -1,227 +1,165 @@
+ import defaultInstance from "./defaultInstance.ts";
+ import {apiUrl} from "./apiBase.ts";
+ 
+ const BASE_URL = apiUrl("/redis");
+-const TOKEN_KEY = "redis_unlock_token";
+-
+-function authHeaders(): Record<string, string> {
+-	const token = sessionStorage.getItem(TOKEN_KEY);
+-	return token ? {"X-Config-Unlock-Token": token} : {};
+-}
+-
+-export function saveUnlockToken(token: string) {
+-	if (token) sessionStorage.setItem(TOKEN_KEY, token);
+-	else sessionStorage.removeItem(TOKEN_KEY);
+-}
+ 
+ function getConfigStatus() {
+ 	return defaultInstance.get<RedisTool.ConfigStatus>(BASE_URL + "/config/status");
  }
  
- function resetToDefault(body: {oldKey: string}) {
- 	return defaultInstance.post<null>(BASE_URL + "/reset-to-default", body);
+-function unlock(masterPassword: string) {
+-	return defaultInstance.post<{ token: string; expiresIn: number }>(
+-		BASE_URL + "/config/unlock",
+-		{masterPassword},
+-		{headers: authHeaders()}
+-	);
+-}
+-
+-function lock() {
+-	saveUnlockToken("");
+-	return defaultInstance.post<null>(BASE_URL + "/config/lock", {}, {headers: authHeaders()});
+-}
+-
+-function setMasterPassword(masterPassword: string, confirmPassword: string) {
+-	return defaultInstance.post<{ success: boolean }>(
+-		BASE_URL + "/config/master-password",
+-		{masterPassword, confirmPassword},
+-		{headers: authHeaders()}
+-	);
+-}
+-
+-function removeMasterPassword(currentPassword: string) {
+-	return defaultInstance.post<{ success: boolean }>(
+-		BASE_URL + "/config/master-password/remove",
+-		{currentPassword},
+-		{headers: authHeaders()}
+-	);
+-}
+-
+ function listConnections() {
+-	return defaultInstance.get<RedisTool.Connection[]>(BASE_URL + "/connections", undefined, {headers: authHeaders()});
++	return defaultInstance.get<RedisTool.Connection[]>(BASE_URL + "/connections");
  }
  
- function wipeReset() {
+ function createConnection(data: RedisTool.ConnectionInput) {
+-	return defaultInstance.post<RedisTool.Connection>(BASE_URL + "/connections", data, {headers: authHeaders()});
++	return defaultInstance.post<RedisTool.Connection>(BASE_URL + "/connections", data);
+ }
+ 
+ function updateConnection(id: string, data: RedisTool.ConnectionInput) {
+ 	return defaultInstance.post<RedisTool.Connection>(
+ 		BASE_URL + "/connections/" + id + "/update",
+-		data,
+-		{headers: authHeaders()}
++		data
+ 	);
+ }
+ 
+ function deleteConnection(id: string) {
+-	return defaultInstance.post<null>(BASE_URL + "/connections/" + id + "/delete", {}, {headers: authHeaders()});
++	return defaultInstance.post<null>(BASE_URL + "/connections/" + id + "/delete", {});
+ }
+ 
+ function testConnection(id: string) {
+-	return defaultInstance.post<{ ok: boolean }>(BASE_URL + "/connections/" + id + "/test", {}, {headers: authHeaders()});
++	return defaultInstance.post<{ ok: boolean }>(BASE_URL + "/connections/" + id + "/test", {});
+ }
+ 
+ function testEphemeralConnection(data: RedisTool.ConnectionInput) {
+-	return defaultInstance.post<{ ok: boolean }>(BASE_URL + "/connections/test", data, {headers: authHeaders()});
++	return defaultInstance.post<{ ok: boolean }>(BASE_URL + "/connections/test", data);
+ }
+ 
+ function scanKeys(connectionId: string, body: { pattern?: string; cursor?: string; count?: number }) {
+ 	return defaultInstance.post<RedisTool.ScanResult>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/scan",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function scanKeyTree(
+ 	connectionId: string,
+ 	body: {filterPattern?: string; prefixPath?: string[]; cursor?: string; pageSize?: number}
+ ) {
+ 	return defaultInstance.post<RedisTool.ScanTreeResult>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/scan-tree",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function getKeyDetail(connectionId: string, key: string) {
+ 	return defaultInstance.get<RedisTool.KeyDetail>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/detail",
+-		{key},
+-		{headers: authHeaders()}
++		{key}
+ 	);
+ }
+ 
+ function getKeyTtl(connectionId: string, key: string) {
+ 	return defaultInstance.get<RedisTool.KeyTtlInfo>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/ttl",
+-		{key},
+-		{headers: authHeaders()}
++		{key}
+ 	);
+ }
+ 
+ function createKey(connectionId: string, body: { key: string; type: RedisTool.KeyType; value?: unknown; ttl?: number }) {
+-	return defaultInstance.post<null>(BASE_URL + "/connections/" + connectionId + "/keys", body, {headers: authHeaders()});
++	return defaultInstance.post<null>(BASE_URL + "/connections/" + connectionId + "/keys", body);
+ }
+ 
+ function updateKey(connectionId: string, body: { key: string; value?: unknown; ttl?: number }) {
+ 	return defaultInstance.post<null>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/update",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function updateKeyTtl(connectionId: string, body: { key: string; ttl: number }) {
+ 	return defaultInstance.post<null>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/ttl",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function deleteKey(connectionId: string, key: string) {
+ 	return defaultInstance.post<null>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/delete",
+-		{key},
+-		{headers: authHeaders()}
++		{key}
+ 	);
+ }
+ 
+ function deleteKeysByFolder(
+ 	connectionId: string,
+ 	body: {prefixPath: string[]; filterPattern?: string}
+ ) {
+ 	return defaultInstance.post<{deleted: number}>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/delete-folder",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function upsertHashField(connectionId: string, body: { key: string; field: string; value: string }) {
+ 	return defaultInstance.post<null>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/hash/field",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function deleteHashField(connectionId: string, body: { key: string; field: string }) {
+ 	return defaultInstance.post<null>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/hash/field/delete",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function pushListItem(connectionId: string, body: { key: string; value: string; position?: "left" | "right" }) {
+ 	return defaultInstance.post<null>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/list/item",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function deleteListItem(connectionId: string, body: { key: string; value?: string; index?: number }) {
+ 	return defaultInstance.post<null>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/list/item/delete",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function addSetMember(connectionId: string, body: { key: string; member: string }) {
+ 	return defaultInstance.post<null>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/set/member",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function deleteSetMember(connectionId: string, body: { key: string; member: string }) {
+ 	return defaultInstance.post<null>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/set/member/delete",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function upsertZSetMember(connectionId: string, body: { key: string; member: string; score: number }) {
+ 	return defaultInstance.post<null>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/zset/member",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ function deleteZSetMember(connectionId: string, body: { key: string; member: string }) {
+ 	return defaultInstance.post<null>(
+ 		BASE_URL + "/connections/" + connectionId + "/keys/zset/member/delete",
+-		body,
+-		{headers: authHeaders()}
++		body
+ 	);
+ }
+ 
+ export default {
+-	saveUnlockToken,
+ 	getConfigStatus,
+-	unlock,
+-	lock,
+-	setMasterPassword,
+-	removeMasterPassword,
+ 	listConnections,
+ 	createConnection,
+ 	updateConnection,
+ 	deleteConnection,
+ 	testConnection,
 diff --git a/client/src/pages/HomePage.tsx b/client/src/pages/HomePage.tsx
-index a59af6f..bb4ad5a 100644
+index bb4ad5a..9d2428c 100644
 --- a/client/src/pages/HomePage.tsx
 +++ b/client/src/pages/HomePage.tsx
-@@ -101,24 +101,25 @@ export default function HomePage() {
- 	const [manageStep, setManageStep] = useState<ManageStep>("oldKey");
- 	const [manageOldKey, setManageOldKey] = useState("");
+@@ -23,10 +23,11 @@ import {
+ 	EditOutlined,
+ 	SwapOutlined,
+ 	ShareAltOutlined,
+ 	FileTextOutlined,
+ } from "@ant-design/icons";
++import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
+ import vault, {type VaultIdleUnit, type VaultStatus} from "../http/vault.ts";
  
- 	const [setForm] = Form.useForm<{
- 		key: string;
+ const {Title, Text} = Typography;
+ 
+ const menuItems = [
+@@ -106,15 +107,10 @@ export default function HomePage() {
  		confirmKey: string;
  		idleTimeout: number;
  		idleUnit: VaultIdleUnit;
-+		hint?: string;
+ 		hint?: string;
  	}>();
- 	const [unlockForm] = Form.useForm<{
- 		key: string;
- 		idleTimeout: number;
- 		idleUnit: VaultIdleUnit;
- 	}>();
+-	const [unlockForm] = Form.useForm<{
+-		key: string;
+-		idleTimeout: number;
+-		idleUnit: VaultIdleUnit;
+-	}>();
  	const [manageOldForm] = Form.useForm<{oldKey: string}>();
--	const [modifyForm] = Form.useForm<{newKey: string; confirmNewKey: string}>();
-+	const [modifyForm] = Form.useForm<{newKey: string; confirmNewKey: string; hint?: string}>();
+ 	const [modifyForm] = Form.useForm<{newKey: string; confirmNewKey: string; hint?: string}>();
  
  	const refreshStatus = async () => {
  		try {
- 			const res = await vault.getStatus();
- 			if (res.code === 200 && res.result) {
- 				setStatus(res.result);
- 			} else {
- 				message.error(res.message || "鏃犳硶鑾峰彇瀵嗛挜鐘舵€?);
-@@ -250,16 +251,17 @@ export default function HomePage() {
+@@ -142,11 +138,10 @@ export default function HomePage() {
+ 			setForm.setFieldsValue({idleTimeout: 30, idleUnit: "minutes"});
+ 			setKeyModal("set");
+ 			return;
+ 		}
+ 		if (!status.unlocked) {
+-			unlockForm.setFieldsValue({idleTimeout: 30, idleUnit: "minutes"});
+ 			setKeyModal("unlock");
+ 			return;
+ 		}
+ 		setManageStep("oldKey");
+ 		setManageOldKey("");
+@@ -158,11 +153,10 @@ export default function HomePage() {
+ 	const closeKeyModal = () => {
+ 		setKeyModal(null);
+ 		setManageStep("oldKey");
+ 		setManageOldKey("");
+ 		setForm.resetFields();
+-		unlockForm.resetFields();
+ 		manageOldForm.resetFields();
+ 		modifyForm.resetFields();
+ 	};
+ 
+ 	const handleSetKey = async () => {
+@@ -184,32 +178,10 @@ export default function HomePage() {
+ 		} catch {
+ 			// validation failed
+ 		}
+ 	};
+ 
+-	const handleUnlock = async () => {
+-		try {
+-			const values = await unlockForm.validateFields();
+-			setSubmitting(true);
+-			try {
+-				const res = await vault.unlock(values);
+-				if (res.code === 200) {
+-					message.success("宸茶В閿?);
+-					closeKeyModal();
+-					await refreshStatus();
+-				} else {
+-					message.error(res.message || "瀵嗛挜涓嶆纭?);
+-					await refreshStatus();
+-				}
+-			} finally {
+-				setSubmitting(false);
+-			}
+-		} catch {
+-			// validation failed
+-		}
+-	};
+-
+ 	const handleWipeReset = async () => {
+ 		setSubmitting(true);
  		try {
- 			const values = await modifyForm.validateFields();
- 			setSubmitting(true);
- 			try {
- 				const res = await vault.modifyKey({
- 					oldKey: manageOldKey,
- 					newKey: values.newKey,
- 					confirmNewKey: values.confirmNewKey,
-+					hint: values.hint ?? "",
- 				});
- 				if (res.code === 200) {
- 					message.success("瀵嗛挜宸蹭慨鏀?);
- 					closeKeyModal();
- 					await refreshStatus();
- 				} else {
- 					message.error(res.message || "淇敼澶辫触");
- 					if (res.message?.includes("涓嶆纭?)) {
-@@ -358,16 +360,24 @@ export default function HomePage() {
- 									if (!value || getFieldValue("key") === value) return Promise.resolve();
- 									return Promise.reject(new Error("涓ゆ杈撳叆鐨勫瘑閽ヤ笉涓€鑷?));
- 								},
- 							}),
- 						]}
- 					>
- 						<Input.Password />
+ 			const res = await vault.wipeReset();
+ 			if (res.code === 200) {
+@@ -388,66 +360,18 @@ export default function HomePage() {
+ 						</Space.Compact>
  					</Form.Item>
-+					<Form.Item
-+						name="hint"
-+						label="瀵嗛挜鎻愮ず"
-+						extra="鍙€夈€傛彁绀轰細鏄庢枃淇濆瓨锛岃鍕垮啓鍏ュ畬鏁村瘑閽ャ€?
-+						rules={[{max: 64, message: "鏈€澶?64 涓瓧绗?}]}
-+					>
-+						<Input placeholder="渚嬪锛氬疇鐗╁悕+骞翠唤" maxLength={64} allowClear />
-+					</Form.Item>
- 					<Form.Item label="涓嶆椿璺冭秴鏃?>
- 						<Space.Compact style={{width: "100%"}}>
- 							<Form.Item
- 								name="idleTimeout"
- 								noStyle
- 								rules={[{required: true, type: "number", min: 1, message: "鑷冲皯涓?1"}]}
- 							>
- 								<InputNumber min={1} style={{width: "60%"}} />
-@@ -407,16 +417,21 @@ export default function HomePage() {
- 					</Button>,
- 					<Button key="ok" type="primary" loading={submitting} onClick={() => void handleUnlock()}>
- 						瑙ｉ攣
- 					</Button>,
- 				]}
- 				destroyOnHidden
- 			>
- 				<Form form={unlockForm} layout="vertical" initialValues={{idleTimeout: 30, idleUnit: "minutes"}}>
-+					{status?.keyHint ? (
-+						<Text type="secondary" style={{display: "block", marginBottom: 12}}>
-+							鎻愮ず锛歿status.keyHint}
-+						</Text>
-+					) : null}
- 					<Form.Item name="key" label="瀵嗛挜" rules={[{required: true, message: "璇疯緭鍏ュ瘑閽?}]}>
- 						<Input.Password />
- 					</Form.Item>
- 					<Form.Item label="涓嶆椿璺冭秴鏃?>
- 						<Space.Compact style={{width: "100%"}}>
- 							<Form.Item
- 								name="idleTimeout"
- 								noStyle
-@@ -492,17 +507,24 @@ export default function HomePage() {
- 							<Input.Password />
- 						</Form.Item>
- 						<Text type="secondary">楠岃瘉鍘熷瘑閽ュ悗鍙慨鏀瑰瘑閽ユ垨閲嶇疆涓洪粯璁わ紙閲嶇疆灏嗘竻绌哄凡瀛樺姞瀵嗕俊鎭級銆?/Text>
- 					</Form>
- 				)}
- 				{manageStep === "choose" && (
- 					<Flex vertical gap="middle">
- 						<Text type="secondary">璇烽€夋嫨鎿嶄綔</Text>
--						<Button type="primary" block onClick={() => setManageStep("modify")}>
-+						<Button
-+							type="primary"
-+							block
-+							onClick={() => {
-+								modifyForm.setFieldsValue({hint: status?.keyHint ?? ""});
-+								setManageStep("modify");
-+							}}
-+						>
- 							淇敼瀵嗛挜
- 						</Button>
- 						<Popconfirm
- 							title="纭閲嶇疆瀵嗛挜锛?
- 							description="閲嶇疆鍚庡皢鍒犻櫎鍏ㄩ儴宸蹭繚瀛樼殑鍔犲瘑璐﹀彿瀵嗙爜绛夊嚟鎹紝骞舵仮澶嶄负璁惧榛樿鍔犲瘑銆傛鎿嶄綔涓嶅彲鎭㈠銆?
- 							okText="纭閲嶇疆"
- 							cancelText="鍙栨秷"
- 							okButtonProps={{danger: true}}
-@@ -534,14 +556,22 @@ export default function HomePage() {
- 										if (!value || getFieldValue("newKey") === value) return Promise.resolve();
- 										return Promise.reject(new Error("涓ゆ杈撳叆鐨勬柊瀵嗛挜涓嶄竴鑷?));
- 									},
- 								}),
- 							]}
- 						>
- 							<Input.Password />
- 						</Form.Item>
-+						<Form.Item
-+							name="hint"
-+							label="瀵嗛挜鎻愮ず"
-+							extra="鍙€夈€傛彁绀轰細鏄庢枃淇濆瓨锛岃鍕垮啓鍏ュ畬鏁村瘑閽ャ€傜暀绌哄苟鎻愪氦灏嗘竻闄ゆ彁绀恒€?
-+							rules={[{max: 64, message: "鏈€澶?64 涓瓧绗?}]}
-+						>
-+							<Input placeholder="渚嬪锛氬疇鐗╁悕+骞翠唤" maxLength={64} allowClear />
-+						</Form.Item>
- 					</Form>
- 				)}
+ 				</Form>
  			</Modal>
+ 
+-			<Modal
+-				title="杈撳叆瀵嗛挜"
++			<VaultUnlockModal
+ 				open={keyModal === "unlock"}
+ 				onCancel={closeKeyModal}
+-				footer={[
+-					...(showWipe
+-						? [
+-								<Popconfirm
+-									key="wipe"
+-									title="纭閲嶇疆瀵嗛挜锛?
+-									description="閲嶇疆鍚庡皢鍒犻櫎鍏ㄩ儴宸蹭繚瀛樼殑鍔犲瘑璐﹀彿瀵嗙爜绛夊嚟鎹紝骞舵仮澶嶄负璁惧榛樿鍔犲瘑銆傛鎿嶄綔涓嶅彲鎭㈠銆傝嫢浠嶈寰楀瘑閽ワ紝鍙彇娑堝悗缁х画灏濊瘯杈撳叆銆?
+-									okText="纭閲嶇疆"
+-									cancelText="鍙栨秷"
+-									okButtonProps={{danger: true}}
+-									onConfirm={() => void handleWipeReset()}
+-								>
+-									<Button danger loading={submitting}>
+-										閲嶇疆瀵嗛挜
+-									</Button>
+-								</Popconfirm>,
+-							]
+-						: []),
+-					<Button key="cancel" onClick={closeKeyModal}>
+-						鍙栨秷
+-					</Button>,
+-					<Button key="ok" type="primary" loading={submitting} onClick={() => void handleUnlock()}>
+-						瑙ｉ攣
+-					</Button>,
+-				]}
+-				destroyOnHidden
+-			>
+-				<Form form={unlockForm} layout="vertical" initialValues={{idleTimeout: 30, idleUnit: "minutes"}}>
+-					{status?.keyHint ? (
+-						<Text type="secondary" style={{display: "block", marginBottom: 12}}>
+-							鎻愮ず锛歿status.keyHint}
+-						</Text>
+-					) : null}
+-					<Form.Item name="key" label="瀵嗛挜" rules={[{required: true, message: "璇疯緭鍏ュ瘑閽?}]}>
+-						<Input.Password />
+-					</Form.Item>
+-					<Form.Item label="涓嶆椿璺冭秴鏃?>
+-						<Space.Compact style={{width: "100%"}}>
+-							<Form.Item
+-								name="idleTimeout"
+-								noStyle
+-								rules={[{required: true, type: "number", min: 1, message: "鑷冲皯涓?1"}]}
+-							>
+-								<InputNumber min={1} style={{width: "60%"}} />
+-							</Form.Item>
+-							<Form.Item name="idleUnit" noStyle rules={[{required: true}]}>
+-								<Select options={idleUnitOptions} style={{width: "40%"}} />
+-							</Form.Item>
+-						</Space.Compact>
+-					</Form.Item>
+-				</Form>
+-			</Modal>
++				onUnlocked={() => {
++					closeKeyModal();
++					void refreshStatus();
++				}}
++			/>
+ 
+ 			<Modal
+ 				title="璁剧疆瀵嗛挜"
+ 				open={keyModal === "manage"}
+ 				onCancel={closeKeyModal}
+diff --git a/client/src/pages/RedisPage.tsx b/client/src/pages/RedisPage.tsx
+index 5ccee99..2c39054 100644
+--- a/client/src/pages/RedisPage.tsx
++++ b/client/src/pages/RedisPage.tsx
+@@ -23,17 +23,17 @@ import {
+ } from "antd";
+ import {
+ 	ArrowLeftOutlined,
+ 	DeleteOutlined,
+ 	EditOutlined,
+-	LockOutlined,
+ 	PlusOutlined,
+-	ReloadOutlined,
+-	SettingOutlined
++	ReloadOutlined
+ } from "@ant-design/icons";
+ import type {DataNode} from "antd/es/tree";
+-import redis, {saveUnlockToken} from "../http/redis.ts";
++import redis from "../http/redis.ts";
++import vault, {type VaultStatus} from "../http/vault.ts";
++import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
+ import {
+ 	LOAD_MORE_KEY_PREFIX,
+ 	collectFolderKeysInTree,
+ 	folderNodeKey,
+ 	getExpandedDescendantFolderKeys,
+@@ -292,11 +292,11 @@ function getDetailValue(detail: RedisTool.KeyDetail): unknown {
+ 			return detail.value;
+ 	}
+ }
+ 
+ export default function RedisPage() {
+-	const [status, setStatus] = useState<RedisTool.ConfigStatus | null>(null);
++	const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
+ 	const [loading, setLoading] = useState(true);
+ 	const [connections, setConnections] = useState<RedisTool.Connection[]>([]);
+ 	const [activeId, setActiveId] = useState("");
+ 	const [filterInput, setFilterInput] = useState("");
+ 	const [treeData, setTreeData] = useState<DataNode[]>([]);
+@@ -309,62 +309,84 @@ export default function RedisPage() {
+ 	const treeDataRef = useRef<DataNode[]>([]);
+ 	const [selectedKey, setSelectedKey] = useState("");
+ 	const [keyDetail, setKeyDetail] = useState<RedisTool.KeyDetail | null>(null);
+ 	const [detailLoading, setDetailLoading] = useState(false);
+ 
+-	const [unlockOpen, setUnlockOpen] = useState(false);
+-	const [unlockPwd, setUnlockPwd] = useState("");
++	const [vaultUnlockOpen, setVaultUnlockOpen] = useState(false);
++	const pendingActionRef = useRef<(() => void | Promise<void>) | null>(null);
++	const promptedConnRef = useRef("");
+ 	const [connModalOpen, setConnModalOpen] = useState(false);
+ 	const [editingConn, setEditingConn] = useState<RedisTool.Connection | null>(null);
+ 	const [keyModalOpen, setKeyModalOpen] = useState(false);
+-	const [securityOpen, setSecurityOpen] = useState(false);
+ 	const [ttlEdit, setTtlEdit] = useState<number | null>(null);
+ 	const [keyExpired, setKeyExpired] = useState(false);
+ 	const [valueRefreshing, setValueRefreshing] = useState(false);
+ 	const [valueRefreshKey, setValueRefreshKey] = useState(0);
+ 
+ 	const [connForm] = Form.useForm<RedisTool.ConnectionInput>();
+ 	const [keyForm] = Form.useForm<{ key: string; type: RedisTool.KeyType; value: string; ttl?: number }>();
+-	const [secForm] = Form.useForm<{ masterPassword: string; confirmPassword: string; currentPassword?: string }>();
+ 
+-	const refreshStatus = useCallback(async () => {
++	const needsVaultUnlock = useCallback((status: VaultStatus | null) => {
++		return !!status?.userKeyEnabled && !status.unlocked;
++	}, []);
++
++	const refreshVaultStatus = useCallback(async () => {
++		const res = await vault.getStatus();
++		if (res.code === 200 && res.result) {
++			setVaultStatus(res.result);
++			return res.result;
++		}
++		return null;
++	}, []);
++
++	const withVaultUnlock = useCallback(async (action: () => void | Promise<void>) => {
++		const status = vaultStatus ?? await refreshVaultStatus();
++		if (needsVaultUnlock(status)) {
++			pendingActionRef.current = action;
++			setVaultUnlockOpen(true);
++			return false;
++		}
++		await action();
++		return true;
++	}, [vaultStatus, refreshVaultStatus, needsVaultUnlock]);
++
++	const refreshConnections = useCallback(async () => {
+ 		const res = await redis.getConfigStatus();
+ 		if (res.code === 200 && res.result) {
+-			setStatus(res.result);
+-			setConnections(res.result.connections);
+-			if (!activeId && res.result.connections.length) {
+-				setActiveId(res.result.connections[0].id);
+-			}
+-			if (res.result.masterPasswordEnabled && !res.result.unlocked) {
+-				setUnlockOpen(true);
++			const list = res.result.connections;
++			setConnections(list);
++			if (list.length === 0) {
++				setActiveId("");
++			} else if (!activeId || !list.some((c) => c.id === activeId)) {
++				setActiveId(list[0].id);
+ 			}
+ 		}
+ 	}, [activeId]);
+ 
+-	useEffect(() => {
+-		refreshStatus().finally(() => setLoading(false));
+-	}, [refreshStatus]);
++	const handleVaultUnlocked = useCallback(async () => {
++		setVaultUnlockOpen(false);
++		await refreshVaultStatus();
++		await refreshConnections();
++		promptedConnRef.current = "";
++		const action = pendingActionRef.current;
++		pendingActionRef.current = null;
++		if (action) await action();
++	}, [refreshVaultStatus, refreshConnections]);
+ 
+-	const handleUnlock = async () => {
+-		const res = await redis.unlock(unlockPwd);
+-		if (res.code === 200 && res.result) {
+-			saveUnlockToken(res.result.token);
+-			message.success("宸茶В閿?);
+-			setUnlockOpen(false);
+-			setUnlockPwd("");
+-			await refreshStatus();
+-		} else message.error(res.message);
+-	};
++	useEffect(() => {
++		Promise.all([refreshVaultStatus(), refreshConnections()]).finally(() => setLoading(false));
++		// eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
++	}, []);
+ 
+ 	const openConnModal = (conn?: RedisTool.Connection) => {
+ 		setEditingConn(conn || null);
+ 		connForm.setFieldsValue(conn ? {
+ 			name: conn.name,
+ 			host: conn.host,
+ 			port: conn.port,
+ 			db: conn.db,
+-			username: conn.username,
++			username: "",
+ 			tls: conn.tls,
+ 			password: "",
+ 			keyDelimiter: conn.keyDelimiter ?? ":"
+ 		} : {
+ 			name: "",
+@@ -377,107 +399,116 @@ export default function RedisPage() {
+ 		});
+ 		setConnModalOpen(true);
+ 	};
+ 
+ 	const saveConnection = async () => {
+-		const values = await connForm.validateFields();
+-		const payload: RedisTool.ConnectionInput = {...values};
+-		if ((payload.keyDelimiter ?? ":").trim() === ":") {
+-			delete payload.keyDelimiter;
+-		} else {
+-			payload.keyDelimiter = payload.keyDelimiter!.trim();
+-		}
+-		const res = editingConn
+-			? await redis.updateConnection(editingConn.id, payload)
+-			: await redis.createConnection(payload);
+-		if (res.code === 200) {
+-			message.success("宸蹭繚瀛?);
+-			setConnModalOpen(false);
+-			await refreshStatus();
+-			if (res.result) setActiveId(res.result.id);
+-		} else message.error(res.message);
++		await withVaultUnlock(async () => {
++			const values = await connForm.validateFields();
++			const payload: RedisTool.ConnectionInput = {...values};
++			if ((payload.keyDelimiter ?? ":").trim() === ":") {
++				delete payload.keyDelimiter;
++			} else {
++				payload.keyDelimiter = payload.keyDelimiter!.trim();
++			}
++			const res = editingConn
++				? await redis.updateConnection(editingConn.id, payload)
++				: await redis.createConnection(payload);
++			if (res.code === 200) {
++				message.success("宸蹭繚瀛?);
++				setConnModalOpen(false);
++				await refreshConnections();
++				if (res.result) setActiveId(res.result.id);
++			} else message.error(res.message);
++		});
+ 	};
+ 
+ 	const testConnForm = async () => {
+-		const values = await connForm.validateFields();
+-		const res = editingConn
+-			? await redis.testConnection(editingConn.id)
+-			: await redis.testEphemeralConnection(values);
+-		if (res.code === 200) message.success("杩炴帴鎴愬姛");
+-		else message.error(res.message);
++		await withVaultUnlock(async () => {
++			const values = await connForm.validateFields();
++			const res = editingConn
++				? await redis.testConnection(editingConn.id)
++				: await redis.testEphemeralConnection(values);
++			if (res.code === 200) message.success("杩炴帴鎴愬姛");
++			else message.error(res.message);
++		});
+ 	};
+ 
+ 	const removeConnection = async (id: string) => {
+-		const res = await redis.deleteConnection(id);
+-		if (res.code === 200) {
+-			message.success("宸插垹闄?);
+-			if (activeId === id) setActiveId("");
+-			await refreshStatus();
+-		} else message.error(res.message);
++		await withVaultUnlock(async () => {
++			const res = await redis.deleteConnection(id);
++			if (res.code === 200) {
++				message.success("宸插垹闄?);
++				if (activeId === id) setActiveId("");
++				await refreshConnections();
++			} else message.error(res.message);
++		});
+ 	};
+ 
+ 	const fetchTreePage = useCallback(async (opts: {
+ 		prefixPath: string[];
+ 		cursor?: string;
+ 		append?: boolean;
+ 		parentNodeKey?: string | null;
+ 		filterOverride?: string;
+ 	}) => {
+ 		if (!activeId) return;
+-		const isRoot = !opts.parentNodeKey;
+-		if (isRoot) setTreeLoading(true);
+-
+-		const res = await redis.scanKeyTree(activeId, {
+-			filterPattern: opts.filterOverride ?? filterInput,
+-			prefixPath: opts.prefixPath,
+-			cursor: opts.cursor ?? "0",
+-			pageSize: 100
+-		});
+-
+-		if (isRoot) setTreeLoading(false);
+-		if (res.code !== 200 || !res.result) {
+-			message.error(res.message);
+-			return;
+-		}
++		const run = async () => {
++			const isRoot = !opts.parentNodeKey;
++			if (isRoot) setTreeLoading(true);
++
++			const res = await redis.scanKeyTree(activeId, {
++				filterPattern: opts.filterOverride ?? filterInput,
++				prefixPath: opts.prefixPath,
++				cursor: opts.cursor ?? "0",
++				pageSize: 100
++			});
+ 
+-		const loadMoreKey = isRoot
+-			? rootLoadMoreKey()
+-			: `${LOAD_MORE_KEY_PREFIX}${opts.parentNodeKey}`;
++			if (isRoot) setTreeLoading(false);
++			if (res.code !== 200 || !res.result) {
++				message.error(res.message);
++				return;
++			}
+ 
+-		let newChildren = scanNodesToDataNodes(res.result.nodes, opts.prefixPath, {
+-			hasMore: res.result.hasMore,
+-			loadMoreKey: res.result.hasMore ? loadMoreKey : undefined
+-		});
+-		const meta: TreeMeta = {cursor: res.result.cursor, hasMore: res.result.hasMore};
++			const loadMoreKey = isRoot
++				? rootLoadMoreKey()
++				: `${LOAD_MORE_KEY_PREFIX}${opts.parentNodeKey}`;
+ 
+-		if (isRoot) {
+-			if (opts.append) {
++			let newChildren = scanNodesToDataNodes(res.result.nodes, opts.prefixPath, {
++				hasMore: res.result.hasMore,
++				loadMoreKey: res.result.hasMore ? loadMoreKey : undefined
++			});
++			const meta: TreeMeta = {cursor: res.result.cursor, hasMore: res.result.hasMore};
++
++			if (isRoot) {
++				if (opts.append) {
++					setTreeData((prev) => {
++						const next = mergeAppendTreeChildren(prev, newChildren, loadMoreKey);
++						treeDataRef.current = next;
++						return next;
++					});
++				} else {
++					treeDataRef.current = newChildren;
++					setTreeData(newChildren);
++				}
++				setRootMeta(meta);
++			} else {
+ 				setTreeData((prev) => {
+-					const next = mergeAppendTreeChildren(prev, newChildren, loadMoreKey);
++					const next = updateNodeChildren(
++						prev,
++						opts.parentNodeKey!,
++						newChildren,
++						!!opts.append,
++						loadMoreKey
++					);
+ 					treeDataRef.current = next;
+ 					return next;
+ 				});
+-			} else {
+-				treeDataRef.current = newChildren;
+-				setTreeData(newChildren);
++				treeMetaRef.current.set(opts.parentNodeKey!, meta);
+ 			}
+-			setRootMeta(meta);
+-		} else {
+-			setTreeData((prev) => {
+-				const next = updateNodeChildren(
+-					prev,
+-					opts.parentNodeKey!,
+-					newChildren,
+-					!!opts.append,
+-					loadMoreKey
+-				);
+-				treeDataRef.current = next;
+-				return next;
+-			});
+-			treeMetaRef.current.set(opts.parentNodeKey!, meta);
+-		}
+-	}, [activeId, filterInput]);
++		};
++		await withVaultUnlock(run);
++	}, [activeId, filterInput, withVaultUnlock]);
+ 
+ 	const reloadRootTree = useCallback((filterOverride?: string) => {
+ 		treeMetaRef.current.clear();
+ 		setExpandedKeys([]);
+ 		void fetchTreePage({
+@@ -547,10 +578,11 @@ export default function RedisPage() {
+ 
+ 	const deleteFolder = useCallback(
+ 		async (nodeKey: string) => {
+ 			const parsed = parseFolderNodeKey(nodeKey);
+ 			if (!parsed || !activeId) return;
++			await withVaultUnlock(async () => {
+ 			const folderPath = [...parsed.prefixPath, parsed.name];
+ 			const delimiter = connections.find((c) => c.id === activeId)?.keyDelimiter ?? ":";
+ 
+ 			setDeletingFolderKey(nodeKey);
+ 			try {
+@@ -596,18 +628,20 @@ export default function RedisPage() {
+ 					await reloadFolderChildren(parentKey);
+ 				}
+ 			} finally {
+ 				setDeletingFolderKey(null);
+ 			}
++			});
+ 		},
+ 		[
+ 			activeId,
+ 			connections,
+ 			filterInput,
+ 			selectedKey,
+ 			reloadRootTree,
+-			reloadFolderChildren
++			reloadFolderChildren,
++			withVaultUnlock
+ 		]
+ 	);
+ 
+ 	const displayTreeData = useMemo(
+ 		() =>
+@@ -620,44 +654,54 @@ export default function RedisPage() {
+ 		[treeData, refreshingFolderKey, deletingFolderKey, reloadFolderChildren, deleteFolder]
+ 	);
+ 
+ 	useEffect(() => {
+ 		if (loading || !activeId) return;
+-		if (status?.masterPasswordEnabled && !status.unlocked) return;
++		if (needsVaultUnlock(vaultStatus)) {
++			if (promptedConnRef.current !== activeId) {
++				promptedConnRef.current = activeId;
++				pendingActionRef.current = () => reloadRootTree("");
++				setVaultUnlockOpen(true);
++			}
++			return;
++		}
++		promptedConnRef.current = "";
+ 		setSelectedKey("");
+ 		setKeyDetail(null);
+ 		setFilterInput("");
+ 		treeDataRef.current = [];
+ 		treeMetaRef.current.clear();
+ 		setTreeData([]);
+ 		setRootMeta({cursor: "0", hasMore: false});
+ 		setExpandedKeys([]);
+-		reloadRootTree(""); // 鏄惧紡娓呯┖锛岄伩鍏嶉棴鍖呬粛甯︿笂鏃ф悳绱㈡潯浠?+		reloadRootTree("");
+ 		// eslint-disable-next-line react-hooks/exhaustive-deps -- 浠呰繛鎺ュ垏鎹?瑙ｉ攣鍚庤嚜鍔ㄥ姞杞?-	}, [activeId, loading, status?.masterPasswordEnabled, status?.unlocked]);
++	}, [activeId, loading, vaultStatus?.userKeyEnabled, vaultStatus?.unlocked]);
+ 
+ 	const resolveTtlForSave = useCallback((): number | undefined => {
+ 		if (ttlEdit === null || ttlEdit < 0) return undefined;
+ 		return Math.floor(ttlEdit);
+ 	}, [ttlEdit]);
+ 
+ 	const recreateKey = useCallback(async (value: unknown, ttl?: number) => {
+ 		if (!activeId || !selectedKey || !keyDetail) return false;
+-		const res = await redis.createKey(activeId, {
+-			key: selectedKey,
+-			type: keyDetail.type,
+-			value,
+-			ttl
++		let success = false;
++		await withVaultUnlock(async () => {
++			const res = await redis.createKey(activeId, {
++				key: selectedKey,
++				type: keyDetail.type,
++				value,
++				ttl
++			});
++			if (res.code === 200) {
++				setKeyExpired(false);
++				message.success("Key 宸查噸鏂板垱寤?);
++				success = true;
++			} else message.error(res.message);
+ 		});
+-		if (res.code === 200) {
+-			setKeyExpired(false);
+-			message.success("Key 宸查噸鏂板垱寤?);
+-			return true;
+-		}
+-		message.error(res.message);
+-		return false;
+-	}, [activeId, selectedKey, keyDetail]);
++		return success;
++	}, [activeId, selectedKey, keyDetail, withVaultUnlock]);
+ 
+ 	const refreshTtlOnly = useCallback(async () => {
+ 		if (!activeId || !selectedKey || keyExpired) return;
+ 		const res = await redis.getKeyTtl(activeId, selectedKey);
+ 		if (res.code !== 200 || !res.result) return;
+@@ -669,50 +713,54 @@ export default function RedisPage() {
+ 		setKeyDetail((prev) => (prev && prev.key === selectedKey ? {...prev, ttl} : prev));
+ 	}, [activeId, selectedKey, keyExpired]);
+ 
+ 	const loadDetail = useCallback(async (key: string) => {
+ 		if (!activeId) return;
+-		setSelectedKey(key);
+-		setKeyExpired(false);
+-		setDetailLoading(true);
+-		try {
+-			const res = await redis.getKeyDetail(activeId, key);
+-			if (res.code === 200 && res.result) {
+-				setKeyDetail(res.result);
+-				setTtlEdit(null);
+-			} else if (res.code === 404) {
+-				setKeyExpired(true);
+-			} else {
+-				message.error(res.message);
++		await withVaultUnlock(async () => {
++			setSelectedKey(key);
++			setKeyExpired(false);
++			setDetailLoading(true);
++			try {
++				const res = await redis.getKeyDetail(activeId, key);
++				if (res.code === 200 && res.result) {
++					setKeyDetail(res.result);
++					setTtlEdit(null);
++				} else if (res.code === 404) {
++					setKeyExpired(true);
++				} else {
++					message.error(res.message);
++				}
++			} finally {
++				setDetailLoading(false);
+ 			}
+-		} finally {
+-			setDetailLoading(false);
+-		}
+-	}, [activeId]);
++		});
++	}, [activeId, withVaultUnlock]);
+ 
+ 	const refreshValue = useCallback(async () => {
+ 		const key = keyDetail?.key ?? selectedKey;
+ 		if (!activeId || !key) return;
+-		setValueRefreshing(true);
+-		try {
+-			const res = await redis.getKeyDetail(activeId, key);
+-			if (res.code === 200 && res.result) {
+-				setKeyExpired(false);
+-				setKeyDetail(res.result);
+-				setTtlEdit(null);
+-				setValueRefreshKey((k) => k + 1);
+-				message.success("鍊煎凡鍒锋柊");
+-			} else if (res.code === 404) {
+-				setKeyExpired(true);
+-				message.warning("Key 宸茶繃鏈燂紝棰勮涓鸿繃鏈熷墠鏁版嵁");
+-			} else {
+-				message.error(res.message);
++		await withVaultUnlock(async () => {
++			setValueRefreshing(true);
++			try {
++				const res = await redis.getKeyDetail(activeId, key);
++				if (res.code === 200 && res.result) {
++					setKeyExpired(false);
++					setKeyDetail(res.result);
++					setTtlEdit(null);
++					setValueRefreshKey((k) => k + 1);
++					message.success("鍊煎凡鍒锋柊");
++				} else if (res.code === 404) {
++					setKeyExpired(true);
++					message.warning("Key 宸茶繃鏈燂紝棰勮涓鸿繃鏈熷墠鏁版嵁");
++				} else {
++					message.error(res.message);
++				}
++			} finally {
++				setValueRefreshing(false);
+ 			}
+-		} finally {
+-			setValueRefreshing(false);
+-		}
+-	}, [activeId, selectedKey, keyDetail?.key]);
++		});
++	}, [activeId, selectedKey, keyDetail?.key, withVaultUnlock]);
+ 
+ 	useEffect(() => {
+ 		if (!activeId || !selectedKey || !keyDetail || keyExpired) return;
+ 		if (keyDetail.ttl <= 0) return;
+ 
+@@ -721,106 +769,98 @@ export default function RedisPage() {
+ 		return () => clearInterval(timer);
+ 	}, [activeId, selectedKey, keyDetail?.key, keyDetail?.ttl, keyExpired, refreshTtlOnly]);
+ 
+ 	const saveTtl = async () => {
+ 		if (!activeId || !selectedKey || !keyDetail) return;
+-		const ttl = resolveTtlForSave();
+-		if (keyExpired) {
+-			if (await recreateKey(getDetailValue(keyDetail), ttl)) {
++		await withVaultUnlock(async () => {
++			const ttl = resolveTtlForSave();
++			if (keyExpired) {
++				if (await recreateKey(getDetailValue(keyDetail), ttl)) {
++					setTtlEdit(null);
++					await refreshTtlOnly();
++				}
++				return;
++			}
++			const res = await redis.updateKeyTtl(activeId, {key: selectedKey, ttl: ttl ?? 0});
++			if (res.code === 200) {
++				message.success(ttl !== undefined ? "TTL 宸叉洿鏂? : "宸茶涓烘案涓嶈繃鏈?);
+ 				setTtlEdit(null);
+ 				await refreshTtlOnly();
+-			}
+-			return;
+-		}
+-		const res = await redis.updateKeyTtl(activeId, {key: selectedKey, ttl: ttl ?? 0});
+-		if (res.code === 200) {
+-			message.success(ttl !== undefined ? "TTL 宸叉洿鏂? : "宸茶涓烘案涓嶈繃鏈?);
+-			setTtlEdit(null);
+-			await refreshTtlOnly();
+-		} else message.error(res.message);
++			} else message.error(res.message);
++		});
+ 	};
+ 
+ 	const createKey = async () => {
+-		const values = await keyForm.validateFields();
+-		if (!activeId) return;
+-		let parsed: unknown = values.value;
+-		if (values.type === "hash" || values.type === "set" || values.type === "list" || values.type === "zset") {
+-			try {
+-				parsed = JSON.parse(values.value || (values.type === "hash" ? "{}" : "[]"));
+-			} catch {
+-				message.error("鍒濆鍊煎繀椤绘槸鍚堟硶 JSON");
+-				return;
++		await withVaultUnlock(async () => {
++			const values = await keyForm.validateFields();
++			if (!activeId) return;
++			let parsed: unknown = values.value;
++			if (values.type === "hash" || values.type === "set" || values.type === "list" || values.type === "zset") {
++				try {
++					parsed = JSON.parse(values.value || (values.type === "hash" ? "{}" : "[]"));
++				} catch {
++					message.error("鍒濆鍊煎繀椤绘槸鍚堟硶 JSON");
++					return;
++				}
+ 			}
+-		}
+-		const res = await redis.createKey(activeId, {
+-			key: values.key,
+-			type: values.type,
+-			value: parsed,
+-			ttl: values.ttl
++			const res = await redis.createKey(activeId, {
++				key: values.key,
++				type: values.type,
++				value: parsed,
++				ttl: values.ttl
++			});
++			if (res.code === 200) {
++				message.success("Key 宸插垱寤?);
++				setKeyModalOpen(false);
++				keyForm.resetFields();
++				reloadRootTree();
++			} else message.error(res.message);
+ 		});
+-		if (res.code === 200) {
+-			message.success("Key 宸插垱寤?);
+-			setKeyModalOpen(false);
+-			keyForm.resetFields();
+-			reloadRootTree();
+-		} else message.error(res.message);
+ 	};
+ 
+ 	const deleteCurrentKey = async () => {
+ 		if (!activeId || !selectedKey) return;
+-		const res = await redis.deleteKey(activeId, selectedKey);
+-		if (res.code === 200) {
+-			message.success("宸插垹闄?);
+-			setSelectedKey("");
+-			setKeyDetail(null);
+-			setKeyExpired(false);
+-			reloadRootTree();
+-		} else message.error(res.message);
++		await withVaultUnlock(async () => {
++			const res = await redis.deleteKey(activeId, selectedKey);
++			if (res.code === 200) {
++				message.success("宸插垹闄?);
++				setSelectedKey("");
++				setKeyDetail(null);
++				setKeyExpired(false);
++				reloadRootTree();
++			} else message.error(res.message);
++		});
+ 	};
+ 
+ 	const saveString = async (value: string) => {
+ 		if (!activeId || !selectedKey || !keyDetail) return;
+-		if (keyExpired) {
+-			await recreateKey(value, resolveTtlForSave());
+-			return;
+-		}
+-		const res = await redis.updateKey(activeId, {key: selectedKey, value});
+-		if (res.code === 200) {
+-			message.success("宸蹭繚瀛?);
+-			if (keyDetail.type === "string") {
+-				setKeyDetail({...keyDetail, value});
++		await withVaultUnlock(async () => {
++			if (keyExpired) {
++				await recreateKey(value, resolveTtlForSave());
++				return;
+ 			}
+-		} else message.error(res.message);
++			const res = await redis.updateKey(activeId, {key: selectedKey, value});
++			if (res.code === 200) {
++				message.success("宸蹭繚瀛?);
++				if (keyDetail.type === "string") {
++					setKeyDetail({...keyDetail, value});
++				}
++			} else message.error(res.message);
++		});
+ 	};
+ 
+ 	if (loading) {
+ 		return <Flex justify="center" style={{padding: 48}}><Spin size="large" /></Flex>;
+ 	}
+ 
+-	if (status && !status.encryptionConfigured) {
+-		return (
+-			<div style={{padding: 24, maxWidth: 720, margin: "0 auto"}}>
+-				<Alert type="error" message="鏈厤缃?CONFIG_ENCRYPTION_KEY" description={status.message} />
+-			</div>
+-		);
+-	}
+-
+ 	return (
+ 		<div className="redis-page">
+ 			<Flex justify="space-between" align="center" className="redis-page-header">
+ 				<Space>
+ 					<Link to="/"><Button icon={<ArrowLeftOutlined />}>杩斿洖</Button></Link>
+ 					<Title level={4} style={{margin: 0}}>Redis 绠＄悊</Title>
+ 				</Space>
+-				<Space>
+-					<Button icon={<SettingOutlined />} onClick={() => setSecurityOpen(true)}>瀹夊叏璁剧疆</Button>
+-					<Button icon={<LockOutlined />} onClick={async () => {
+-						await redis.lock();
+-						setUnlockOpen(true);
+-						await refreshStatus();
+-					}}>閿佸畾</Button>
+-				</Space>
+ 			</Flex>
+ 
+ 			<Flex gap={12} className="redis-page-body">
+ 				{/* 宸︽爮锛氳繛鎺?*/}
+ 				<Card
+@@ -858,10 +898,18 @@ export default function RedisPage() {
+ 											</Popconfirm>
+ 										</Space>
+ 									</div>
+ 									<Text type="secondary" className="redis-conn-item-addr">
+ 										{item.host}:{item.port}/{item.db}
++										{item.hasUsername || item.hasPassword ? (
++											<>
++												{" 路 "}
++												{item.hasUsername ? "鏈夌敤鎴峰悕" : ""}
++												{item.hasUsername && item.hasPassword ? " / " : ""}
++												{item.hasPassword ? "鏈夊瘑鐮? : ""}
++											</>
++										) : null}
+ 									</Text>
+ 								</div>
+ 							</List.Item>
+ 						)}
+ 					/>
+@@ -892,13 +940,15 @@ export default function RedisPage() {
+ 					<Flex gap={8} style={{marginBottom: 8}}>
+ 						<Button
+ 							type="primary"
+ 							style={{flex: 1}}
+ 							onClick={() => {
+-								keyForm.resetFields();
+-								keyForm.setFieldsValue({type: "string", value: ""});
+-								setKeyModalOpen(true);
++								void withVaultUnlock(async () => {
++									keyForm.resetFields();
++									keyForm.setFieldsValue({type: "string", value: ""});
++									setKeyModalOpen(true);
++								});
+ 							}}
+ 						>
+ 							鏂板缓 Key
+ 						</Button>
+ 						<Button
+@@ -1070,52 +1120,62 @@ export default function RedisPage() {
+ 											connectionId={activeId}
+ 											redisKey={keyDetail.key}
+ 											value={keyDetail.value}
+ 											readOnly={keyExpired}
+ 											onRefresh={refreshValue}
++											withVaultUnlock={withVaultUnlock}
+ 										/>
+ 									)}
+ 									{keyDetail.type === "list" && (
+ 										<ListEditor
+ 											key={`${keyDetail.key}-${valueRefreshKey}`}
+ 											connectionId={activeId}
+ 											redisKey={keyDetail.key}
+ 											value={keyDetail.value}
+ 											readOnly={keyExpired}
+ 											onRefresh={refreshValue}
++											withVaultUnlock={withVaultUnlock}
+ 										/>
+ 									)}
+ 									{keyDetail.type === "set" && (
+ 										<SetEditor
+ 											key={`${keyDetail.key}-${valueRefreshKey}`}
+ 											connectionId={activeId}
+ 											redisKey={keyDetail.key}
+ 											value={keyDetail.value}
+ 											readOnly={keyExpired}
+ 											onRefresh={refreshValue}
++											withVaultUnlock={withVaultUnlock}
+ 										/>
+ 									)}
+ 									{keyDetail.type === "zset" && (
+ 										<ZSetEditor
+ 											key={`${keyDetail.key}-${valueRefreshKey}`}
+ 											connectionId={activeId}
+ 											redisKey={keyDetail.key}
+ 											value={keyDetail.value}
+ 											readOnly={keyExpired}
+ 											onRefresh={refreshValue}
++											withVaultUnlock={withVaultUnlock}
+ 										/>
+ 									)}
+ 								</div>
+ 							</div>
+ 						</div>
+ 					)}
+ 				</Card>
+ 			</Flex>
+ 
+-			<Modal title="瑙ｉ攣涓诲瘑鐮? open={unlockOpen} onOk={handleUnlock} onCancel={() => setUnlockOpen(false)} okText="瑙ｉ攣">
+-				<Input.Password value={unlockPwd} onChange={(e) => setUnlockPwd(e.target.value)} placeholder="涓诲瘑鐮? />
+-			</Modal>
++			<VaultUnlockModal
++				open={vaultUnlockOpen}
++				onCancel={() => {
++					setVaultUnlockOpen(false);
++					pendingActionRef.current = null;
++					promptedConnRef.current = "";
++				}}
++				onUnlocked={() => void handleVaultUnlocked()}
++			/>
+ 
+ 			<Modal title={editingConn ? "缂栬緫杩炴帴" : "鏂板缓杩炴帴"} open={connModalOpen} onCancel={() => setConnModalOpen(false)}
+ 				footer={[
+ 					<Button key="test" onClick={testConnForm}>娴嬭瘯杩炴帴</Button>,
+ 					<Button key="cancel" onClick={() => setConnModalOpen(false)}>鍙栨秷</Button>,
+@@ -1124,12 +1184,12 @@ export default function RedisPage() {
+ 				<Form form={connForm} layout="vertical">
+ 					<Form.Item name="name" label="鍚嶇О" rules={[{required: true}]}><Input /></Form.Item>
+ 					<Form.Item name="host" label="Host" rules={[{required: true}]}><Input /></Form.Item>
+ 					<Form.Item name="port" label="Port" rules={[{required: true}]}><InputNumber style={{width: "100%"}} /></Form.Item>
+ 					<Form.Item name="db" label="DB"><InputNumber min={0} style={{width: "100%"}} /></Form.Item>
+-					<Form.Item name="username" label="Username"><Input /></Form.Item>
+-					<Form.Item name="password" label="Password" extra={editingConn ? "鐣欑┖鍒欎笉淇敼" : undefined}><Input.Password /></Form.Item>
++					<Form.Item name="username" label="Username" extra={editingConn?.hasUsername ? "宸茶缃敤鎴峰悕锛岀暀绌哄垯涓嶄慨鏀? : undefined}><Input /></Form.Item>
++					<Form.Item name="password" label="Password" extra={editingConn ? (editingConn.hasPassword ? "宸茶缃瘑鐮侊紝鐣欑┖鍒欎笉淇敼" : "鐣欑┖鍒欎笉淇敼") : undefined}><Input.Password /></Form.Item>
+ 					<Form.Item name="tls" label="TLS" valuePropName="checked"><Switch /></Form.Item>
+ 					<Form.Item
+ 						name="keyDelimiter"
+ 						label="Key 鍒嗛殧绗?
+ 						rules={[
+@@ -1158,35 +1218,8 @@ export default function RedisPage() {
+ 					</Form.Item>
+ 					<Form.Item name="value" label="鍒濆鍊?(string 涓烘枃鏈紝鍏朵粬涓?JSON)"><Input.TextArea rows={4} /></Form.Item>
+ 					<Form.Item name="ttl" label="TTL (绉?"><InputNumber min={0} style={{width: "100%"}} /></Form.Item>
+ 				</Form>
+ 			</Modal>
+-
+-			<Modal title="瀹夊叏璁剧疆" open={securityOpen} onCancel={() => setSecurityOpen(false)} footer={null}>
+-				<Form form={secForm} layout="vertical" onFinish={async (v) => {
+-					const res = await redis.setMasterPassword(v.masterPassword, v.confirmPassword);
+-					if (res.code === 200) {
+-						message.success("涓诲瘑鐮佸凡璁剧疆");
+-						setSecurityOpen(false);
+-						await refreshStatus();
+-					} else message.error(res.message);
+-				}}>
+-					<Form.Item name="masterPassword" label="涓诲瘑鐮? rules={[{required: true, min: 6}]}><Input.Password /></Form.Item>
+-					<Form.Item name="confirmPassword" label="纭涓诲瘑鐮? rules={[{required: true}]}><Input.Password /></Form.Item>
+-					<Button type="primary" htmlType="submit">璁剧疆涓诲瘑鐮?/Button>
+-				</Form>
+-				{status?.masterPasswordEnabled && (
+-					<Form layout="vertical" style={{marginTop: 16}} onFinish={async (v) => {
+-						const res = await redis.removeMasterPassword(v.currentPassword);
+-						if (res.code === 200) {
+-							message.success("宸插叧闂富瀵嗙爜");
+-							await refreshStatus();
+-						} else message.error(res.message);
+-					}}>
+-						<Form.Item name="currentPassword" label="褰撳墠涓诲瘑鐮? rules={[{required: true}]}><Input.Password /></Form.Item>
+-						<Button danger htmlType="submit">鍏抽棴涓诲瘑鐮?/Button>
+-					</Form>
+-				)}
+-			</Modal>
  		</div>
  	);
  }
-diff --git a/server/src/routes/vault.ts b/server/src/routes/vault.ts
-index aaa0a92..0f8570f 100644
---- a/server/src/routes/vault.ts
-+++ b/server/src/routes/vault.ts
-@@ -9,23 +9,24 @@ function wrap(err: unknown) {
- 	return Result.error(e.statusCode || 500, e.message || "failed");
- }
- 
- export async function vaultRoutes(fastify: FastifyInstance) {
- 	fastify.get("/status", async () => Result.ok(vaultService.getVaultStatus()));
- 
- 	fastify.post("/set-key", async (request) => {
- 		try {
--			const {key, confirmKey, idleTimeout, idleUnit} = request.body as {
-+			const {key, confirmKey, idleTimeout, idleUnit, hint} = request.body as {
- 				key: string;
- 				confirmKey: string;
- 				idleTimeout: number;
- 				idleUnit: IdleUnit;
-+				hint?: string;
- 			};
--			vaultService.setUserKey({key, confirmKey, idleTimeout, idleUnit});
-+			vaultService.setUserKey({key, confirmKey, idleTimeout, idleUnit, hint});
- 			return Result.ok(null);
- 		} catch (e) {
- 			return wrap(e);
- 		}
- 	});
- 
- 	fastify.post("/verify-key", async (request) => {
- 		try {
-@@ -48,22 +49,23 @@ export async function vaultRoutes(fastify: FastifyInstance) {
- 			return Result.ok(null);
- 		} catch (e) {
- 			return wrap(e);
- 		}
- 	});
- 
- 	fastify.post("/modify-key", async (request) => {
- 		try {
--			const {oldKey, newKey, confirmNewKey} = request.body as {
-+			const {oldKey, newKey, confirmNewKey, hint} = request.body as {
- 				oldKey: string;
- 				newKey: string;
- 				confirmNewKey: string;
-+				hint?: string;
- 			};
--			vaultService.modifyUserKey({oldKey, newKey, confirmNewKey});
-+			vaultService.modifyUserKey({oldKey, newKey, confirmNewKey, hint});
- 			return Result.ok(null);
- 		} catch (e) {
- 			return wrap(e);
- 		}
- 	});
- 
- 	fastify.post("/reset-to-default", async (request) => {
- 		try {
-diff --git a/server/src/utils/vaultDb.ts b/server/src/utils/vaultDb.ts
-index 39ca326..f6e3a73 100644
---- a/server/src/utils/vaultDb.ts
-+++ b/server/src/utils/vaultDb.ts
-@@ -1,16 +1,19 @@
- import Database from "better-sqlite3";
- import path from "path";
- import {ensureSqliteDir} from "./sqlitePath.js";
- 
- export const VAULT_DB_FILENAME = "app-store.db";
- export const CONFIG_ID_USER_KEY_ENABLED = "user_key_enabled";
-+export const CONFIG_ID_USER_KEY_HINT = "user_key_hint";
- export const CIPHER_ID_CANARY = "test";
- export const USER_KEY_ENABLED_NOTE = "1 鐢ㄦ埛宸插惎鐢ㄥ瘑閽ャ€? 鐢ㄦ埛鏈惎鐢ㄥ瘑閽?;
-+export const USER_KEY_HINT_NOTE = "鐢ㄦ埛瀵嗛挜鎻愮ず璇嶏紙鏄庢枃锛屽彲閫夛級";
-+export const USER_KEY_HINT_MAX_LEN = 64;
- 
- let db: Database.Database | null = null;
- 
- export function unixNow(): number {
- 	return Math.floor(Date.now() / 1000);
- }
- 
- function seedDefaults(database: Database.Database): void {
-@@ -111,16 +114,38 @@ export function upsertConfig(id: string, content: string, note: string): void {
- export function isUserKeyEnabled(): boolean {
- 	return getConfigContent(CONFIG_ID_USER_KEY_ENABLED) === "1";
- }
- 
- export function setUserKeyEnabled(enabled: boolean): void {
- 	upsertConfig(CONFIG_ID_USER_KEY_ENABLED, enabled ? "1" : "0", USER_KEY_ENABLED_NOTE);
- }
- 
-+export function getUserKeyHint(): string | null {
-+	const content = getConfigContent(CONFIG_ID_USER_KEY_HINT);
-+	if (content == null || content === "") return null;
-+	return content;
-+}
-+
-+export function normalizeUserKeyHint(hint: string): string {
-+	const trimmed = hint.trim();
-+	if (trimmed.length > USER_KEY_HINT_MAX_LEN) {
-+		throw Object.assign(new Error(`瀵嗛挜鎻愮ず鏈€澶?${USER_KEY_HINT_MAX_LEN} 涓瓧绗), {statusCode: 400});
-+	}
-+	return trimmed;
-+}
-+
-+export function setUserKeyHint(hint: string): void {
-+	upsertConfig(CONFIG_ID_USER_KEY_HINT, normalizeUserKeyHint(hint), USER_KEY_HINT_NOTE);
-+}
-+
-+export function clearUserKeyHint(): void {
-+	upsertConfig(CONFIG_ID_USER_KEY_HINT, "", USER_KEY_HINT_NOTE);
-+}
-+
- export function upsertCipher(id: string, ciphertext: string): void {
- 	const now = unixNow();
- 	getVaultDb()
- 		.prepare(
- 			`INSERT INTO cipher_store (id, update_at, ciphertext) VALUES (?, ?, ?)
- 			 ON CONFLICT(id) DO UPDATE SET update_at = excluded.update_at, ciphertext = excluded.ciphertext`
- 		)
- 		.run(id, now, ciphertext);
-diff --git a/server/src/utils/vaultService.ts b/server/src/utils/vaultService.ts
-index caf0f3f..5dfd47b 100644
---- a/server/src/utils/vaultService.ts
-+++ b/server/src/utils/vaultService.ts
-@@ -1,17 +1,21 @@
- import {getDeviceKeyMaterial} from "./deviceKey.js";
- import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
- import {
- 	CIPHER_ID_CANARY,
-+	clearUserKeyHint,
- 	deleteAllCiphers,
- 	getCipher,
-+	getUserKeyHint,
- 	getVaultDb,
- 	isUserKeyEnabled,
-+	normalizeUserKeyHint,
- 	setUserKeyEnabled,
-+	setUserKeyHint,
- 	unixNow,
- 	upsertCipher
- } from "./vaultDb.js";
- import {
- 	clearVaultSession,
- 	getUnlockFailCount,
- 	getVaultSessionIdleTimeoutMs,
- 	getVaultSessionKey,
-@@ -33,22 +37,28 @@ function lockedError(message: string): Error {
- 
- export function idleToMs(value: number, unit: IdleUnit): number {
- 	if (value < 1) {
- 		throw validationError("idle timeout 蹇呴』 >= 1");
+diff --git a/client/src/types/Redis.d.ts b/client/src/types/Redis.d.ts
+index 480cc63..9304b77 100644
+--- a/client/src/types/Redis.d.ts
++++ b/client/src/types/Redis.d.ts
+@@ -5,16 +5,15 @@ declare namespace RedisTool {
+ 		id: string;
+ 		name: string;
+ 		host: string;
+ 		port: number;
+ 		db: number;
+-		username: string;
+-		hasPassword: boolean;
+ 		tls: boolean;
+ 		keyDelimiter?: string;
+-		createdAt: string;
+-		updatedAt: string;
++		hasUsername: boolean;
++		hasPassword: boolean;
++		updateAt: number;
  	}
- 	return unit === "minutes" ? value * 60_000 : value * 3_600_000;
+ 
+ 	interface ConnectionInput {
+ 		name: string;
+ 		host: string;
+@@ -25,15 +24,11 @@ declare namespace RedisTool {
+ 		tls?: boolean;
+ 		keyDelimiter?: string;
+ 	}
+ 
+ 	interface ConfigStatus {
+-		encryptionConfigured: boolean;
+-		masterPasswordEnabled: boolean;
+-		unlocked: boolean;
+ 		connections: Connection[];
+-		message: string;
+ 	}
+ 
+ 	interface ScanResult {
+ 		cursor: string;
+ 		keys: string[];
+diff --git a/server/src/routes/redis.ts b/server/src/routes/redis.ts
+index 3c8a829..65197f9 100644
+--- a/server/src/routes/redis.ts
++++ b/server/src/routes/redis.ts
+@@ -1,191 +1,160 @@
+ import {FastifyInstance} from "fastify";
+ import {Result} from "../entity/Result.js";
+-import * as configStore from "../utils/configStore.js";
++import * as redisAccountStore from "../utils/redisAccountStore.js";
++import type {RedisAccountInput} from "../utils/redisAccountStore.js";
+ import * as redisService from "../utils/redisService.js";
+-import type {RedisConnectionInput} from "../types/config.js";
+-
+-function getUnlockToken(request: {headers: Record<string, unknown>}) {
+-	const h = request.headers["x-config-unlock-token"];
+-	return typeof h === "string" ? h : undefined;
+-}
++import {requireVaultUnlocked} from "../utils/vaultService.js";
+ 
+ function handleError(err: unknown) {
+ 	const e = err as Error & {statusCode?: number};
+ 	if (e.statusCode === 403) return Result.error(403, e.message);
+ 	if (e.statusCode === 404) return Result.error(404, e.message);
+ 	if (e.statusCode === 400) return Result.error(400, e.message);
+ 	if (e.statusCode === 429) return Result.error(429, e.message);
+ 	return Result.errorMsg(e.message || "鎿嶄綔澶辫触");
  }
  
--export function getVaultStatus(): {userKeyEnabled: boolean; unlocked: boolean; failCount: number} {
-+export function getVaultStatus(): {
-+	userKeyEnabled: boolean;
-+	unlocked: boolean;
-+	failCount: number;
-+	keyHint: string | null;
-+} {
- 	const userKeyEnabled = isUserKeyEnabled();
- 	return {
- 		userKeyEnabled,
- 		unlocked: !userKeyEnabled || isVaultUnlocked(),
--		failCount: getUnlockFailCount()
-+		failCount: getUnlockFailCount(),
-+		keyHint: userKeyEnabled ? getUserKeyHint() : null
+-export async function redisRoutes(fastify: FastifyInstance) {
+-	fastify.get("/config/status", async () => Result.ok(configStore.getConfigStatus()));
+-
+-	fastify.post("/config/unlock", async (request) => {
+-		try {
+-			const {masterPassword} = request.body as {masterPassword: string};
+-			return Result.ok(configStore.unlockConfig(masterPassword, request.ip));
+-		} catch (e) {
+-			return handleError(e);
+-		}
+-	});
+-
+-	fastify.post("/config/lock", async () => {
+-		configStore.lockConfig();
+-		return Result.ok(null);
+-	});
+-
+-	fastify.post("/config/master-password", async (request) => {
+-		try {
+-			const {masterPassword, confirmPassword} = request.body as {masterPassword: string; confirmPassword: string};
+-			return Result.ok(configStore.setMasterPassword(masterPassword, confirmPassword));
+-		} catch (e) {
+-			return handleError(e);
+-		}
+-	});
++function vaultGate() {
++	requireVaultUnlocked();
++}
+ 
+-	fastify.post("/config/master-password/remove", async (request) => {
+-		try {
+-			const {currentPassword} = request.body as {currentPassword: string};
+-			return Result.ok(configStore.removeMasterPassword(currentPassword));
+-		} catch (e) {
+-			return handleError(e);
+-		}
+-	});
++export async function redisRoutes(fastify: FastifyInstance) {
++	fastify.get("/config/status", async () =>
++		Result.ok({connections: redisAccountStore.listRedisAccounts()})
++	);
+ 
+-	fastify.get("/connections", async (request) => {
++	fastify.get("/connections", async () => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
+-			return Result.ok(configStore.listRedisConnections());
++			return Result.ok(redisAccountStore.listRedisAccounts());
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
+-			return Result.ok(configStore.createRedisConnection(request.body as RedisConnectionInput));
++			vaultGate();
++			return Result.ok(redisAccountStore.createRedisAccount(request.body as RedisAccountInput));
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/update", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			redisService.evictConnection(id);
+-			return Result.ok(configStore.updateRedisConnection(id, request.body as RedisConnectionInput));
++			return Result.ok(redisAccountStore.updateRedisAccount(id, request.body as RedisAccountInput));
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/delete", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+-			configStore.deleteRedisConnection(id);
++			redisAccountStore.deleteRedisAccount(id);
+ 			redisService.evictConnection(id);
+ 			return Result.ok(null);
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/test", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			await redisService.testConnection(id);
+ 			return Result.ok({ok: true});
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/test", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
+-			await redisService.testEphemeralConnection(request.body as RedisConnectionInput);
++			vaultGate();
++			await redisService.testEphemeralConnection(request.body as RedisAccountInput);
+ 			return Result.ok({ok: true});
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/scan", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {pattern, cursor, count} = request.body as {pattern?: string; cursor?: string; count?: number};
+ 			return Result.ok(await redisService.scanKeys(id, pattern, cursor, count));
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/scan-tree", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const body = request.body as redisService.ScanTreeRequest;
+ 			return Result.ok(await redisService.scanKeyTree(id, body));
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.get("/connections/:id/keys/detail", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {key} = request.query as {key: string};
+ 			return Result.ok(await redisService.getKeyDetail(id, key));
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.get("/connections/:id/keys/ttl", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {key} = request.query as {key: string};
+ 			return Result.ok(await redisService.getKeyTtl(id, key));
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			await redisService.createKey(id, request.body as Parameters<typeof redisService.createKey>[1]);
+ 			return Result.ok(null);
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/update", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			await redisService.updateKey(id, request.body as Parameters<typeof redisService.updateKey>[1]);
+ 			return Result.ok(null);
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/ttl", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {key, ttl} = request.body as {key: string; ttl: number};
+ 			await redisService.updateKeyTtl(id, key, ttl);
+ 			return Result.ok(null);
+ 		} catch (e) {
+@@ -193,11 +162,11 @@ export async function redisRoutes(fastify: FastifyInstance) {
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/delete", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {key} = request.body as {key: string};
+ 			await redisService.deleteKey(id, key);
+ 			return Result.ok(null);
+ 		} catch (e) {
+@@ -205,22 +174,22 @@ export async function redisRoutes(fastify: FastifyInstance) {
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/delete-folder", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const body = request.body as redisService.DeleteFolderKeysRequest;
+ 			return Result.ok(await redisService.deleteKeysByFolderPrefix(id, body));
+ 		} catch (e) {
+ 			return handleError(e);
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/hash/field", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {key, field, value} = request.body as {key: string; field: string; value: string};
+ 			await redisService.upsertHashField(id, key, field, value);
+ 			return Result.ok(null);
+ 		} catch (e) {
+@@ -228,11 +197,11 @@ export async function redisRoutes(fastify: FastifyInstance) {
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/hash/field/delete", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {key, field} = request.body as {key: string; field: string};
+ 			await redisService.deleteHashField(id, key, field);
+ 			return Result.ok(null);
+ 		} catch (e) {
+@@ -240,11 +209,11 @@ export async function redisRoutes(fastify: FastifyInstance) {
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/list/item", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {key, value, position} = request.body as {key: string; value: string; position?: "left" | "right"};
+ 			await redisService.pushListItem(id, key, value, position);
+ 			return Result.ok(null);
+ 		} catch (e) {
+@@ -252,11 +221,11 @@ export async function redisRoutes(fastify: FastifyInstance) {
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/list/item/delete", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const body = request.body as {key: string; value?: string; index?: number};
+ 			await redisService.deleteListItem(id, body.key, body);
+ 			return Result.ok(null);
+ 		} catch (e) {
+@@ -264,11 +233,11 @@ export async function redisRoutes(fastify: FastifyInstance) {
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/set/member", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {key, member} = request.body as {key: string; member: string};
+ 			await redisService.addSetMember(id, key, member);
+ 			return Result.ok(null);
+ 		} catch (e) {
+@@ -276,11 +245,11 @@ export async function redisRoutes(fastify: FastifyInstance) {
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/set/member/delete", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {key, member} = request.body as {key: string; member: string};
+ 			await redisService.deleteSetMember(id, key, member);
+ 			return Result.ok(null);
+ 		} catch (e) {
+@@ -288,11 +257,11 @@ export async function redisRoutes(fastify: FastifyInstance) {
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/zset/member", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {key, member, score} = request.body as {key: string; member: string; score: number};
+ 			await redisService.upsertZSetMember(id, key, member, score);
+ 			return Result.ok(null);
+ 		} catch (e) {
+@@ -300,11 +269,11 @@ export async function redisRoutes(fastify: FastifyInstance) {
+ 		}
+ 	});
+ 
+ 	fastify.post("/connections/:id/keys/zset/member/delete", async (request) => {
+ 		try {
+-			configStore.ensureAccess(getUnlockToken(request));
++			vaultGate();
+ 			const {id} = request.params as {id: string};
+ 			const {key, member} = request.body as {key: string; member: string};
+ 			await redisService.deleteZSetMember(id, key, member);
+ 			return Result.ok(null);
+ 		} catch (e) {
+diff --git a/server/src/types/config.d.ts b/server/src/types/config.d.ts
+index 225d6af..9742e6c 100644
+--- a/server/src/types/config.d.ts
++++ b/server/src/types/config.d.ts
+@@ -1,25 +1,5 @@
+-export interface SecurityConfig {
+-	masterPasswordEnabled: boolean;
+-	masterPasswordSalt: string;
+-	masterPasswordVerifier: string;
+-}
+-
+-export interface RedisConnectionStored {
+-	id: string;
+-	name: string;
+-	host: string;
+-	port: number;
+-	db: number;
+-	username: string;
+-	passwordEnc: string;
+-	tls: boolean;
+-	keyDelimiter?: string;
+-	createdAt: string;
+-	updatedAt: string;
+-}
+-
+ /** 椤圭洰鍐呮寕杞界殑涓€涓彲璁块棶鐩綍 */
+ export interface LocalFilesFolder {
+ 	id: string;
+ 	/** 鏄剧ず鍚嶇О */
+ 	name: string;
+@@ -53,38 +33,10 @@ export interface LocalFilesProjectInput {
+ 	folders: LocalFilesFolderInput[];
+ }
+ 
+ export interface ConfigFile {
+ 	version: 1;
+-	security: SecurityConfig;
+-	redis: {
+-		connections: RedisConnectionStored[];
+-	};
+ 	localFiles?: {
+ 		projects: LocalFilesProject[];
  	};
  }
  
- export function resolveActiveKeyMaterial(): string {
- 	if (!isUserKeyEnabled()) {
- 		return getDeviceKeyMaterial();
- 	}
- 	const sessionKey = getVaultSessionKey();
-@@ -126,69 +136,83 @@ export function verifyUserKey(key: string): void {
- 	resetUnlockFailures();
+-export interface RedisConnectionPublic {
+-	id: string;
+-	name: string;
+-	host: string;
+-	port: number;
+-	db: number;
+-	username: string;
+-	hasPassword: boolean;
+-	tls: boolean;
+-	keyDelimiter?: string;
+-	createdAt: string;
+-	updatedAt: string;
+-}
+-
+-export interface RedisConnectionInput {
+-	name: string;
+-	host: string;
+-	port: number;
+-	db?: number;
+-	username?: string;
+-	password?: string;
+-	tls?: boolean;
+-	keyDelimiter?: string;
+-}
+diff --git a/server/src/utils/configStore.ts b/server/src/utils/configStore.ts
+index 8c5d0fd..ebc5a41 100644
+--- a/server/src/utils/configStore.ts
++++ b/server/src/utils/configStore.ts
+@@ -1,49 +1,24 @@
+ import fs from "fs";
+ import path from "path";
+-import crypto from "crypto";
+ import {fileURLToPath} from "url";
+-import type {
+-	ConfigFile,
+-	RedisConnectionInput,
+-	RedisConnectionPublic,
+-	RedisConnectionStored
+-} from "../types/config.js";
+-import {
+-	decryptText,
+-	encryptText,
+-	generateSalt,
+-	getEnvEncryptionKey,
+-	hashMasterPassword,
+-	verifyMasterPassword
+-} from "./cryptoHelper.js";
++import type {ConfigFile} from "../types/config.js";
+ 
+ const __dirname = path.dirname(fileURLToPath(import.meta.url));
+-const DATA_DIR = process.env.CONFIG_STORE_DIR || path.join(__dirname, "../../data");
+-const CONFIG_PATH = path.join(DATA_DIR, "configs.json");
++const DEFAULT_DATA_DIR = path.join(__dirname, "../../data");
+ 
+-const UNLOCK_TTL_MS = 30 * 60 * 1000;
+-
+-interface UnlockSession {
+-	expiresAt: number;
+-	masterPassword: string;
++function getDataDir() {
++	return process.env.CONFIG_STORE_DIR || DEFAULT_DATA_DIR;
  }
  
- export function setUserKey(input: {
- 	key: string;
- 	confirmKey: string;
- 	idleTimeout: number;
- 	idleUnit: IdleUnit;
-+	hint?: string;
- }): void {
- 	if (isUserKeyEnabled()) {
- 		throw validationError("宸茶缃敤鎴峰瘑閽ワ紝璇蜂娇鐢ㄤ慨鏀瑰瘑閽?);
+-const unlockSessions = new Map<string, UnlockSession>();
+-const unlockAttempts = new Map<string, {count: number; resetAt: number}>();
+-
+-let runtimeMasterPassword = "";
++function getConfigPath() {
++	return path.join(getDataDir(), "configs.json");
++}
+ 
+ function defaultConfig(): ConfigFile {
+ 	return {
+ 		version: 1,
+-		security: {
+-			masterPasswordEnabled: false,
+-			masterPasswordSalt: "",
+-			masterPasswordVerifier: ""
+-		},
+-		redis: {connections: []},
+ 		localFiles: {projects: []}
+ 	};
+ }
+ 
+ function ensureLocalFiles(cfg: ConfigFile): ConfigFile {
+@@ -51,269 +26,53 @@ function ensureLocalFiles(cfg: ConfigFile): ConfigFile {
+ 		cfg.localFiles = {projects: []};
  	}
- 	if (input.key !== input.confirmKey) {
- 		throw validationError("涓ゆ杈撳叆鐨勫瘑閽ヤ笉涓€鑷?);
+ 	return cfg;
+ }
+ 
++function stripLegacySections(cfg: Record<string, unknown>): boolean {
++	let changed = false;
++	if ("redis" in cfg) {
++		delete cfg.redis;
++		changed = true;
++	}
++	if ("security" in cfg) {
++		delete cfg.security;
++		changed = true;
++	}
++	return changed;
++}
++
+ function ensureDataDir() {
+-	if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, {recursive: true});
++	const dataDir = getDataDir();
++	if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, {recursive: true});
+ }
+ 
+ export function loadConfigFile(): ConfigFile {
+ 	ensureDataDir();
+-	if (!fs.existsSync(CONFIG_PATH)) {
++	const configPath = getConfigPath();
++	if (!fs.existsSync(configPath)) {
+ 		const cfg = defaultConfig();
+-		fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
++		fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), "utf8");
+ 		return cfg;
  	}
- 	if (input.key.length < 6) {
+-	return ensureLocalFiles(JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")) as ConfigFile);
++	const raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>;
++	const changed = stripLegacySections(raw);
++	const cfg = ensureLocalFiles(raw as ConfigFile);
++	if (changed) {
++		fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), "utf8");
++	}
++	return cfg;
+ }
+ 
+ function saveConfigFile(config: ConfigFile) {
+ 	ensureDataDir();
+-	fs.writeFileSync(CONFIG_PATH, JSON.stringify(ensureLocalFiles(config), null, 2), "utf8");
++	const cfg = ensureLocalFiles({...config});
++	stripLegacySections(cfg as unknown as Record<string, unknown>);
++	fs.writeFileSync(getConfigPath(), JSON.stringify(cfg, null, 2), "utf8");
+ }
+ 
+ /** 渚?localFiles 绛夋ā鍧楀師瀛愯鍐?configs.json */
+ export function saveConfigFileMutate(mutator: (cfg: ConfigFile) => void) {
+ 	const cfg = loadConfigFile();
+ 	mutator(cfg);
+ 	saveConfigFile(cfg);
+ }
+-
+-export function assertEncryptionKeyConfigured() {
+-	getEnvEncryptionKey();
+-}
+-
+-function isMasterPasswordRequired(): boolean {
+-	return loadConfigFile().security.masterPasswordEnabled;
+-}
+-
+-function getMasterPasswordForCrypto(): string {
+-	if (isMasterPasswordRequired() && !runtimeMasterPassword) {
+-		throw Object.assign(new Error("璇峰厛瑙ｉ攣涓诲瘑鐮?), {statusCode: 403});
+-	}
+-	return runtimeMasterPassword;
+-}
+-
+-export function requireUnlocked() {
+-	if (isMasterPasswordRequired() && !runtimeMasterPassword) {
+-		throw Object.assign(new Error("璇峰厛瑙ｉ攣涓诲瘑鐮?), {statusCode: 403});
+-	}
+-}
+-
+-function normalizeKeyDelimiter(input?: string): string | undefined {
+-	const d = input?.trim();
+-	if (!d || d === ":") return undefined;
+-	if (d.length > 4) throw new Error("Key 鍒嗛殧绗﹂暱搴︿笉鑳借秴杩?4");
+-	return d;
+-}
+-
+-function toPublic(conn: RedisConnectionStored): RedisConnectionPublic {
+-	return {
+-		id: conn.id,
+-		name: conn.name,
+-		host: conn.host,
+-		port: conn.port,
+-		db: conn.db,
+-		username: conn.username,
+-		hasPassword: Boolean(conn.passwordEnc),
+-		tls: conn.tls,
+-		keyDelimiter: conn.keyDelimiter,
+-		createdAt: conn.createdAt,
+-		updatedAt: conn.updatedAt
+-	};
+-}
+-
+-export function getConfigStatus() {
+-	try {
+-		assertEncryptionKeyConfigured();
+-	} catch (e) {
+-		return {
+-			encryptionConfigured: false,
+-			masterPasswordEnabled: false,
+-			unlocked: false,
+-			connections: [] as RedisConnectionPublic[],
+-			message: (e as Error).message
+-		};
+-	}
+-	const cfg = loadConfigFile();
+-	return {
+-		encryptionConfigured: true,
+-		masterPasswordEnabled: cfg.security.masterPasswordEnabled,
+-		unlocked: !cfg.security.masterPasswordEnabled || Boolean(runtimeMasterPassword),
+-		connections: cfg.redis.connections.map(toPublic),
+-		message: ""
+-	};
+-}
+-
+-export function setMasterPassword(masterPassword: string, confirmPassword: string) {
+-	assertEncryptionKeyConfigured();
+-	if (masterPassword.length < 6) throw new Error("涓诲瘑鐮佽嚦灏?6 浣?);
+-	if (masterPassword !== confirmPassword) throw new Error("涓ゆ瀵嗙爜涓嶄竴鑷?);
+-	const cfg = loadConfigFile();
+-	const salt = generateSalt();
+-	const verifier = hashMasterPassword(masterPassword, Buffer.from(salt, "base64"));
+-	cfg.security = {
+-		masterPasswordEnabled: true,
+-		masterPasswordSalt: salt,
+-		masterPasswordVerifier: verifier
+-	};
+-	saveConfigFile(cfg);
+-	runtimeMasterPassword = masterPassword;
+-	return {success: true};
+-}
+-
+-export function removeMasterPassword(currentPassword: string) {
+-	const cfg = loadConfigFile();
+-	if (!cfg.security.masterPasswordEnabled) return {success: true};
+-	if (!verifyMasterPassword(currentPassword, cfg.security.masterPasswordSalt, cfg.security.masterPasswordVerifier)) {
+-		throw new Error("涓诲瘑鐮侀敊璇?);
+-	}
+-	cfg.security = {masterPasswordEnabled: false, masterPasswordSalt: "", masterPasswordVerifier: ""};
+-	saveConfigFile(cfg);
+-	runtimeMasterPassword = "";
+-	unlockSessions.clear();
+-	return {success: true};
+-}
+-
+-function checkUnlockRateLimit(ip: string) {
+-	const now = Date.now();
+-	const entry = unlockAttempts.get(ip) || {count: 0, resetAt: now + 60_000};
+-	if (now > entry.resetAt) {
+-		entry.count = 0;
+-		entry.resetAt = now + 60_000;
+-	}
+-	entry.count += 1;
+-	unlockAttempts.set(ip, entry);
+-	if (entry.count > 5) {
+-		throw Object.assign(new Error("瑙ｉ攣灏濊瘯杩囦簬棰戠箒锛岃绋嶅悗鍐嶈瘯"), {statusCode: 429});
+-	}
+-}
+-
+-export function unlockConfig(masterPassword: string, ip = "local") {
+-	assertEncryptionKeyConfigured();
+-	const cfg = loadConfigFile();
+-	if (!cfg.security.masterPasswordEnabled) {
+-		return {token: "", expiresIn: 0};
+-	}
+-	checkUnlockRateLimit(ip);
+-	if (!verifyMasterPassword(masterPassword, cfg.security.masterPasswordSalt, cfg.security.masterPasswordVerifier)) {
+-		throw new Error("涓诲瘑鐮侀敊璇?);
+-	}
+-	runtimeMasterPassword = masterPassword;
+-	const token = crypto.randomUUID();
+-	unlockSessions.set(token, {expiresAt: Date.now() + UNLOCK_TTL_MS, masterPassword});
+-	return {token, expiresIn: UNLOCK_TTL_MS};
+-}
+-
+-export function lockConfig() {
+-	runtimeMasterPassword = "";
+-	unlockSessions.clear();
+-}
+-
+-export function validateUnlockToken(token: string | undefined): boolean {
+-	const cfg = loadConfigFile();
+-	if (!cfg.security.masterPasswordEnabled) return true;
+-	if (!token) return false;
+-	const session = unlockSessions.get(token);
+-	if (!session || Date.now() > session.expiresAt) {
+-		if (token) unlockSessions.delete(token);
+-		return false;
+-	}
+-	session.expiresAt = Date.now() + UNLOCK_TTL_MS;
+-	runtimeMasterPassword = session.masterPassword;
+-	return true;
+-}
+-
+-export function ensureAccess(token: string | undefined) {
+-	const status = getConfigStatus();
+-	if (!status.encryptionConfigured) {
+-		throw Object.assign(new Error(status.message), {statusCode: 500});
+-	}
+-	if (status.masterPasswordEnabled && !validateUnlockToken(token)) {
+-		throw Object.assign(new Error("璇峰厛瑙ｉ攣涓诲瘑鐮?), {statusCode: 403});
+-	}
+-	requireUnlocked();
+-}
+-
+-export function listRedisConnections(): RedisConnectionPublic[] {
+-	requireUnlocked();
+-	return loadConfigFile().redis.connections.map(toPublic);
+-}
+-
+-export function createRedisConnection(input: RedisConnectionInput): RedisConnectionPublic {
+-	requireUnlocked();
+-	assertEncryptionKeyConfigured();
+-	const cfg = loadConfigFile();
+-	if (cfg.redis.connections.some(c => c.name === input.name)) {
+-		throw new Error("杩炴帴鍚嶇О宸插瓨鍦?);
+-	}
+-	const now = new Date().toISOString();
+-	const stored: RedisConnectionStored = {
+-		id: crypto.randomUUID(),
+-		name: input.name.trim(),
+-		host: input.host.trim(),
+-		port: input.port || 6379,
+-		db: input.db ?? 0,
+-		username: input.username?.trim() || "",
+-		passwordEnc: encryptText(input.password || "", getMasterPasswordForCrypto()),
+-		tls: Boolean(input.tls),
+-		keyDelimiter: normalizeKeyDelimiter(input.keyDelimiter),
+-		createdAt: now,
+-		updatedAt: now
+-	};
+-	cfg.redis.connections.push(stored);
+-	saveConfigFile(cfg);
+-	return toPublic(stored);
+-}
+-
+-export function updateRedisConnection(id: string, input: RedisConnectionInput): RedisConnectionPublic {
+-	requireUnlocked();
+-	const cfg = loadConfigFile();
+-	const idx = cfg.redis.connections.findIndex(c => c.id === id);
+-	if (idx < 0) throw new Error("杩炴帴涓嶅瓨鍦?);
+-	if (cfg.redis.connections.some(c => c.name === input.name && c.id !== id)) {
+-		throw new Error("杩炴帴鍚嶇О宸插瓨鍦?);
+-	}
+-	const prev = cfg.redis.connections[idx];
+-	prev.name = input.name.trim();
+-	prev.host = input.host.trim();
+-	prev.port = input.port || 6379;
+-	prev.db = input.db ?? 0;
+-	prev.username = input.username?.trim() || "";
+-	if (input.password) {
+-		prev.passwordEnc = encryptText(input.password, getMasterPasswordForCrypto());
+-	}
+-	prev.tls = Boolean(input.tls);
+-	const nextDelimiter = normalizeKeyDelimiter(input.keyDelimiter);
+-	if (nextDelimiter) prev.keyDelimiter = nextDelimiter;
+-	else delete prev.keyDelimiter;
+-	prev.updatedAt = new Date().toISOString();
+-	saveConfigFile(cfg);
+-	return toPublic(prev);
+-}
+-
+-export function deleteRedisConnection(id: string) {
+-	requireUnlocked();
+-	const cfg = loadConfigFile();
+-	cfg.redis.connections = cfg.redis.connections.filter(c => c.id !== id);
+-	saveConfigFile(cfg);
+-}
+-
+-export function getRedisConnectionPassword(id: string): string {
+-	const mp = getMasterPasswordForCrypto();
+-	const cfg = loadConfigFile();
+-	const conn = cfg.redis.connections.find(c => c.id === id);
+-	if (!conn) throw new Error("杩炴帴涓嶅瓨鍦?);
+-	return decryptText(conn.passwordEnc, mp);
+-}
+-
+-export function getRedisConnectionConfig(id: string) {
+-	requireUnlocked();
+-	const cfg = loadConfigFile();
+-	const conn = cfg.redis.connections.find(c => c.id === id);
+-	if (!conn) throw new Error("杩炴帴涓嶅瓨鍦?);
+-	return {
+-		...conn,
+-		password: getRedisConnectionPassword(id)
+-	};
+-}
+diff --git a/server/src/utils/redisKeyTreeScan.ts b/server/src/utils/redisKeyTreeScan.ts
+index 587b3c3..c3fcbed 100644
+--- a/server/src/utils/redisKeyTreeScan.ts
++++ b/server/src/utils/redisKeyTreeScan.ts
+@@ -1,7 +1,7 @@
+ import {normalizeScanPattern} from "./redisPattern.js";
+-import {getRedisConnectionConfig} from "./configStore.js";
++import {getRedisAccountForConnect} from "./redisAccountStore.js";
+ import type Redis from "ioredis";
+ 
+ export type ScanTreeNode =
+ 	| {type: "folder"; name: string}
+ 	| {type: "leaf"; key: string};
+@@ -199,11 +199,11 @@ export function aggregateKeysToTreePage(
+ export async function scanKeyTree(
+ 	getClient: (connectionId: string) => Promise<Redis>,
+ 	connectionId: string,
+ 	body: ScanTreeRequest
+ ): Promise<ScanTreeResponse> {
+-	const cfg = getRedisConnectionConfig(connectionId);
++	const cfg = getRedisAccountForConnect(connectionId);
+ 	const delimiter = resolveDelimiter(cfg.keyDelimiter);
+ 	const prefixPath = body.prefixPath ?? [];
+ 	const rawPrefix = buildRawPrefix(prefixPath, delimiter);
+ 	const filterInput = body.filterPattern ?? "";
+ 	const matchPattern = buildScanMatchForLayer(filterInput, prefixPath, delimiter);
+diff --git a/server/src/utils/redisService.ts b/server/src/utils/redisService.ts
+index 80ccbd5..6560ab0 100644
+--- a/server/src/utils/redisService.ts
++++ b/server/src/utils/redisService.ts
+@@ -1,7 +1,7 @@
+ import Redis from "ioredis";
+-import {getRedisConnectionConfig} from "./configStore.js";
++import {getRedisAccountForConnect} from "./redisAccountStore.js";
+ 
+ const IDLE_MS = 5 * 60 * 1000;
+ const COMMAND_TIMEOUT = 5000;
+ 
+ interface PooledClient {
+@@ -74,11 +74,11 @@ async function getClient(connectionId: string): Promise<Redis> {
+ 	const existing = pool.get(connectionId);
+ 	if (existing) {
+ 		scheduleIdleDisconnect(connectionId, existing);
+ 		return existing.client;
+ 	}
+-	const cfg = getRedisConnectionConfig(connectionId);
++	const cfg = getRedisAccountForConnect(connectionId);
+ 	const client = new Redis(buildRedisOptions(cfg));
+ 	await client.connect();
+ 	await client.ping();
+ 	const entry: PooledClient = {client, timer: setTimeout(() => {}, 0)};
+ 	pool.set(connectionId, entry);
+@@ -328,11 +328,11 @@ export interface DeleteFolderKeysResult {
+ 
+ export async function deleteKeysByFolderPrefix(
+ 	connectionId: string,
+ 	body: DeleteFolderKeysRequest
+ ): Promise<DeleteFolderKeysResult> {
+-	const cfg = getRedisConnectionConfig(connectionId);
++	const cfg = getRedisAccountForConnect(connectionId);
+ 	const delimiter = resolveDelimiter(cfg.keyDelimiter);
+ 	const prefixPath = body.prefixPath ?? [];
+ 	if (prefixPath.length === 0) {
+ 		throw Object.assign(new Error("鏃犳晥鐨勬枃浠跺す璺緞"), {statusCode: 400});
+ 	}
+diff --git a/server/src/utils/vaultDb.ts b/server/src/utils/vaultDb.ts
+index f6e3a73..fe4f53f 100644
+--- a/server/src/utils/vaultDb.ts
++++ b/server/src/utils/vaultDb.ts
+@@ -65,10 +65,25 @@ function initSchema(database: Database.Database): void {
+ 		CREATE TABLE IF NOT EXISTS cipher_store (
+ 			id VARCHAR(32) PRIMARY KEY NOT NULL,
+ 			update_at INTEGER NOT NULL,
+ 			ciphertext TEXT NOT NULL
+ 		);
++		CREATE TABLE IF NOT EXISTS redis_account (
++			id TEXT PRIMARY KEY NOT NULL,
++			update_at INTEGER NOT NULL,
++			name TEXT NOT NULL,
++			host TEXT NOT NULL,
++			port INTEGER NOT NULL,
++			db INTEGER NOT NULL DEFAULT 0,
++			tls INTEGER NOT NULL DEFAULT 0,
++			key_delimiter TEXT,
++			username_enc TEXT NOT NULL,
++			password_enc TEXT NOT NULL,
++			has_username INTEGER NOT NULL DEFAULT 0,
++			has_password INTEGER NOT NULL DEFAULT 0
++		);
++		CREATE UNIQUE INDEX IF NOT EXISTS idx_redis_account_name ON redis_account(name);
+ 	`);
+ 	seedDefaults(database);
+ }
+ 
+ export function ensureVaultDb(): Database.Database {
+diff --git a/server/src/utils/vaultService.ts b/server/src/utils/vaultService.ts
+index 5dfd47b..fa39e48 100644
+--- a/server/src/utils/vaultService.ts
++++ b/server/src/utils/vaultService.ts
+@@ -1,6 +1,7 @@
+ import {getDeviceKeyMaterial} from "./deviceKey.js";
++import {deleteAllRedisAccounts, reencryptAllRedisAccounts} from "./redisAccountStore.js";
+ import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
+ import {
+ 	CIPHER_ID_CANARY,
+ 	clearUserKeyHint,
+ 	deleteAllCiphers,
+@@ -66,10 +67,16 @@ export function resolveActiveKeyMaterial(): string {
+ 		throw lockedError("璇峰厛杈撳叆瀵嗛挜");
+ 	}
+ 	return sessionKey;
+ }
+ 
++export function requireVaultUnlocked(): void {
++	if (isUserKeyEnabled() && !isVaultUnlocked()) {
++		throw lockedError("璇峰厛瑙ｉ攣瀵嗛挜");
++	}
++}
++
+ function assertBusinessCipherId(id: string): void {
+ 	if (id === CIPHER_ID_CANARY) {
+ 		throw validationError("淇濈暀 id 涓嶅彲鐢ㄤ簬涓氬姟瀵嗘枃");
+ 	}
+ }
+@@ -153,10 +160,11 @@ export function setUserKey(input: {
  		throw validationError("瀵嗛挜闀垮害涓嶈兘灏戜簬 6 浣?);
  	}
-+	const normalizedHint = normalizeUserKeyHint(input.hint ?? "");
+ 	const normalizedHint = normalizeUserKeyHint(input.hint ?? "");
  	const fromKey = getDeviceKeyMaterial();
  	reencryptAllCiphers(fromKey, input.key);
++	reencryptAllRedisAccounts(fromKey, input.key);
  	writeCanary(input.key);
  	setUserKeyEnabled(true);
-+	setUserKeyHint(normalizedHint);
+ 	setUserKeyHint(normalizedHint);
  	setVaultSession(input.key, idleToMs(input.idleTimeout, input.idleUnit));
  	resetUnlockFailures();
- }
- 
- export function unlockUserKey(input: {key: string; idleTimeout: number; idleUnit: IdleUnit}): void {
- 	try {
- 		verifyKeyViaCanary(input.key);
- 	} catch (err) {
- 		recordUnlockFailure();
- 		throw err;
- 	}
- 	setVaultSession(input.key, idleToMs(input.idleTimeout, input.idleUnit));
- 	resetUnlockFailures();
- }
- 
--export function modifyUserKey(input: {oldKey: string; newKey: string; confirmNewKey: string}): void {
-+export function modifyUserKey(input: {
-+	oldKey: string;
-+	newKey: string;
-+	confirmNewKey: string;
-+	hint?: string;
-+}): void {
- 	if (input.newKey !== input.confirmNewKey) {
- 		throw validationError("涓ゆ杈撳叆鐨勬柊瀵嗛挜涓嶄竴鑷?);
- 	}
- 	if (input.newKey.length < 6) {
+@@ -186,10 +194,11 @@ export function modifyUserKey(input: {
  		throw validationError("瀵嗛挜闀垮害涓嶈兘灏戜簬 6 浣?);
  	}
-+	const normalizedHint = input.hint !== undefined ? normalizeUserKeyHint(input.hint) : undefined;
+ 	const normalizedHint = input.hint !== undefined ? normalizeUserKeyHint(input.hint) : undefined;
  	verifyKeyViaCanary(input.oldKey);
  	reencryptAllCiphers(input.oldKey, input.newKey);
++	reencryptAllRedisAccounts(input.oldKey, input.newKey);
  	writeCanary(input.newKey);
-+	if (normalizedHint !== undefined) {
-+		setUserKeyHint(normalizedHint);
-+	}
+ 	if (normalizedHint !== undefined) {
+ 		setUserKeyHint(normalizedHint);
+ 	}
  	const idleMs = getVaultSessionIdleTimeoutMs() || 30 * 60_000;
- 	setVaultSession(input.newKey, idleMs);
- }
+@@ -198,10 +207,11 @@ export function modifyUserKey(input: {
  
  export function resetToDefaultKey(input: {oldKey: string}): void {
  	verifyKeyViaCanary(input.oldKey);
  	// 閲嶇疆涓洪粯璁ゅ悓鏃舵竻绌哄叏閮ㄥ姞瀵嗕俊鎭紙鍚牎楠岃锛? 	deleteAllCiphers();
++	deleteAllRedisAccounts();
  	setUserKeyEnabled(false);
-+	clearUserKeyHint();
+ 	clearUserKeyHint();
  	clearVaultSession();
  	resetUnlockFailures();
  }
- 
+@@ -209,10 +219,11 @@ export function resetToDefaultKey(input: {oldKey: string}): void {
  export function wipeResetAfterFailures(): void {
  	if (getUnlockFailCount() < 3) {
  		throw validationError("瀵嗛挜閿欒娆℃暟涓嶈冻锛屾棤娉曢噸缃?);
  	}
  	deleteAllCiphers();
++	deleteAllRedisAccounts();
  	setUserKeyEnabled(false);
-+	clearUserKeyHint();
+ 	clearUserKeyHint();
  	clearVaultSession();
  	resetUnlockFailures();
  }
+diff --git a/server/tests/configStore.test.ts b/server/tests/configStore.test.ts
+index ea17946..685dbba 100644
+--- a/server/tests/configStore.test.ts
++++ b/server/tests/configStore.test.ts
+@@ -2,68 +2,68 @@ import {describe, it, beforeEach, afterEach} from "node:test";
+ import assert from "node:assert/strict";
+ import fs from "fs";
+ import path from "path";
+ import os from "os";
+ 
+-process.env.CONFIG_ENCRYPTION_KEY = "test-env-key-at-least-32-characters-long";
+-
+ let tmpDir: string;
+ 
+ beforeEach(() => {
+ 	tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "config-store-"));
+ 	process.env.CONFIG_STORE_DIR = tmpDir;
+ });
+ 
+-afterEach(async () => {
++afterEach(() => {
+ 	delete process.env.CONFIG_STORE_DIR;
+ 	fs.rmSync(tmpDir, {recursive: true, force: true});
+-	const {lockConfig} = await import("../src/utils/configStore.js");
+-	lockConfig();
+ });
+ 
+ describe("configStore", () => {
+-	it("creates and lists redis connections without password in response", async () => {
+-		const {createRedisConnection, listRedisConnections} = await import("../src/utils/configStore.js");
+-		const conn = createRedisConnection({
+-			name: "local",
+-			host: "127.0.0.1",
+-			port: 6379,
+-			password: "secret123"
+-		});
+-		assert.equal(conn.hasPassword, true);
+-		assert.equal((conn as Record<string, unknown>).password, undefined);
+-		const list = listRedisConnections();
+-		assert.equal(list.length, 1);
+-		assert.equal(list[0].name, "local");
++	it("creates default config with localFiles only", async () => {
++		const {loadConfigFile} = await import("../src/utils/configStore.js");
++		const cfg = loadConfigFile();
++		assert.equal(cfg.version, 1);
++		assert.ok(cfg.localFiles);
++		assert.equal((cfg as Record<string, unknown>).redis, undefined);
++		assert.equal((cfg as Record<string, unknown>).security, undefined);
+ 	});
+ 
+-	it("update keeps password when password field empty", async () => {
+-		const {createRedisConnection, updateRedisConnection, getRedisConnectionPassword} = await import("../src/utils/configStore.js");
+-		const created = createRedisConnection({name: "a", host: "127.0.0.1", port: 6379, password: "old"});
+-		updateRedisConnection(created.id, {name: "a", host: "127.0.0.1", port: 6379});
+-		assert.equal(getRedisConnectionPassword(created.id), "old");
+-	});
++	it("strips redis and security on load and persists cleanup", async () => {
++		const configPath = path.join(tmpDir, "configs.json");
++		fs.writeFileSync(
++			configPath,
++			JSON.stringify(
++				{
++					version: 1,
++					security: {masterPasswordEnabled: true, masterPasswordSalt: "x", masterPasswordVerifier: "y"},
++					redis: {connections: [{id: "1", name: "old"}]},
++					localFiles: {projects: []}
++				},
++				null,
++				2
++			)
++		);
+ 
+-	it("omits keyDelimiter when colon default", async () => {
+-		const {createRedisConnection, listRedisConnections} = await import("../src/utils/configStore.js");
+-		const conn = createRedisConnection({
+-			name: "delim-default",
+-			host: "127.0.0.1",
+-			port: 6379,
+-			keyDelimiter: ":"
+-		});
+-		const listed = listRedisConnections().find(c => c.id === conn.id);
+-		assert.equal(listed?.keyDelimiter, undefined);
++		const {loadConfigFile} = await import("../src/utils/configStore.js");
++		const cfg = loadConfigFile();
++		assert.equal((cfg as Record<string, unknown>).redis, undefined);
++		assert.equal((cfg as Record<string, unknown>).security, undefined);
++		assert.ok(cfg.localFiles);
++
++		const onDisk = JSON.parse(fs.readFileSync(configPath, "utf8"));
++		assert.equal(onDisk.redis, undefined);
++		assert.equal(onDisk.security, undefined);
++		assert.ok(onDisk.localFiles);
+ 	});
+ 
+-	it("stores non-default keyDelimiter", async () => {
+-		const {createRedisConnection, listRedisConnections} = await import("../src/utils/configStore.js");
+-		const conn = createRedisConnection({
+-			name: "delim-slash",
+-			host: "127.0.0.1",
+-			port: 6379,
+-			keyDelimiter: "/"
++	it("saveConfigFileMutate strips legacy sections on write", async () => {
++		const {loadConfigFile, saveConfigFileMutate} = await import("../src/utils/configStore.js");
++		loadConfigFile();
++		saveConfigFileMutate((cfg) => {
++			(cfg as Record<string, unknown>).redis = {connections: []};
++			(cfg as Record<string, unknown>).security = {masterPasswordEnabled: false};
+ 		});
+-		const listed = listRedisConnections().find(c => c.id === conn.id);
+-		assert.equal(listed?.keyDelimiter, "/");
++
++		const onDisk = JSON.parse(fs.readFileSync(path.join(tmpDir, "configs.json"), "utf8"));
++		assert.equal(onDisk.redis, undefined);
++		assert.equal(onDisk.security, undefined);
+ 	});
+ });
 diff --git a/server/tests/vaultService.test.ts b/server/tests/vaultService.test.ts
-index dbd8b69..a067264 100644
+index a067264..1a919b7 100644
 --- a/server/tests/vaultService.test.ts
 +++ b/server/tests/vaultService.test.ts
-@@ -40,21 +40,29 @@ describe("vaultService", () => {
+@@ -154,10 +154,54 @@ describe("vaultService", () => {
+ 			/鎻愮ず|64|闀垮害/
+ 		);
+ 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
  	});
  
- 	it("setUserKey reencrypts; resetToDefault clears all ciphers", async () => {
- 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
- 		const svc = await import("../src/utils/vaultService.js");
- 		const {getCipher, CIPHER_ID_CANARY} = await import("../src/utils/vaultDb.js");
- 		ensureVaultDb();
- 		svc.putCipherPlain("demo1", JSON.stringify({password: "p@ss"}));
--		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 1, idleUnit: "hours"});
-+		svc.setUserKey({
-+			key: "secret1",
-+			confirmKey: "secret1",
-+			idleTimeout: 1,
-+			idleUnit: "hours",
-+			hint: "my hint",
-+		});
- 		assert.equal(svc.getCipherPlain("demo1"), JSON.stringify({password: "p@ss"}));
- 		assert.ok(getCipher(CIPHER_ID_CANARY));
-+		assert.equal(svc.getVaultStatus().keyHint, "my hint");
- 		svc.resetToDefaultKey({oldKey: "secret1"});
- 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
-+		assert.equal(svc.getVaultStatus().keyHint, null);
- 		assert.equal(getCipher(CIPHER_ID_CANARY), null);
- 		assert.equal(getCipher("demo1"), null);
- 	});
- 
- 	it("setUserKey twice fails with guard message", async () => {
- 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
- 		const svc = await import("../src/utils/vaultService.js");
- 		ensureVaultDb();
-@@ -100,9 +108,83 @@ describe("vaultService", () => {
- 		clearVaultSession();
- 		for (let i = 0; i < 3; i++) {
- 			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
- 		}
- 		svc.wipeResetAfterFailures();
- 		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
- 		assert.throws(() => svc.getCipherPlain("demo1"));
- 	});
++	it("setUserKey and modifyUserKey reencrypt redis accounts; connect still works", async () => {
++		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
++		const svc = await import("../src/utils/vaultService.js");
++		const store = await import("../src/utils/redisAccountStore.js");
++		ensureVaultDb();
 +
-+	it("setUserKey stores hint; status returns it when locked; wipe clears", async () => {
++		const created = store.createRedisAccount({
++			name: "vault-rotate",
++			host: "127.0.0.1",
++			port: 6379,
++			password: "redis-secret"
++		});
++
++		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
++		assert.equal(store.getRedisAccountForConnect(created.id).password, "redis-secret");
++
++		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
++		assert.equal(store.getRedisAccountForConnect(created.id).password, "redis-secret");
++	});
++
++	it("resetToDefaultKey and wipeResetAfterFailures clear redis accounts", async () => {
 +		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 +		const svc = await import("../src/utils/vaultService.js");
 +		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
++		const store = await import("../src/utils/redisAccountStore.js");
 +		ensureVaultDb();
-+		svc.setUserKey({
-+			key: "secret1",
-+			confirmKey: "secret1",
-+			idleTimeout: 30,
-+			idleUnit: "minutes",
-+			hint: "  pet name  ",
-+		});
-+		assert.equal(svc.getVaultStatus().keyHint, "pet name");
++
++		store.createRedisAccount({name: "wipe-a", host: "h", port: 6379, password: "p1"});
++		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
++		assert.equal(store.listRedisAccounts().length, 1);
++
++		svc.resetToDefaultKey({oldKey: "secret1"});
++		assert.equal(store.listRedisAccounts().length, 0);
++
++		store.createRedisAccount({name: "wipe-b", host: "h", port: 6379, password: "p2"});
++		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
 +		clearVaultSession();
-+		assert.equal(svc.getVaultStatus().unlocked, false);
-+		assert.equal(svc.getVaultStatus().keyHint, "pet name");
 +		for (let i = 0; i < 3; i++) {
 +			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
 +		}
 +		svc.wipeResetAfterFailures();
-+		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
-+		assert.equal(svc.getVaultStatus().keyHint, null);
++		assert.equal(store.listRedisAccounts().length, 0);
 +	});
 +
-+	it("setUserKey overlong hint rejects before enabling user key", async () => {
-+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
-+		const svc = await import("../src/utils/vaultService.js");
-+		ensureVaultDb();
-+		assert.throws(
-+			() =>
-+				svc.setUserKey({
-+					key: "secret1",
-+					confirmKey: "secret1",
-+					idleTimeout: 30,
-+					idleUnit: "minutes",
-+					hint: "x".repeat(65),
-+				}),
-+			/鎻愮ず|64|闀垮害/
-+		);
-+		assert.equal(svc.getVaultStatus().userKeyEnabled, false);
-+	});
-+
-+	it("modifyUserKey omit keeps hint; empty string clears; overlong rejects", async () => {
-+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
-+		const svc = await import("../src/utils/vaultService.js");
-+		ensureVaultDb();
-+		svc.setUserKey({
-+			key: "secret1",
-+			confirmKey: "secret1",
-+			idleTimeout: 30,
-+			idleUnit: "minutes",
-+			hint: "remember me",
-+		});
-+		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
-+		assert.equal(svc.getVaultStatus().keyHint, "remember me");
-+		svc.modifyUserKey({
-+			oldKey: "secret2",
-+			newKey: "secret3",
-+			confirmNewKey: "secret3",
-+			hint: "",
-+		});
-+		assert.equal(svc.getVaultStatus().keyHint, null);
-+		assert.throws(
-+			() =>
-+				svc.modifyUserKey({
-+					oldKey: "secret3",
-+					newKey: "secret3",
-+					confirmNewKey: "secret3",
-+					hint: "x".repeat(65),
-+				}),
-+			/鎻愮ず|64|闀垮害/
-+		);
-+	});
- });
+ 	it("modifyUserKey omit keeps hint; empty string clears; overlong rejects", async () => {
+ 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+ 		const svc = await import("../src/utils/vaultService.js");
+ 		ensureVaultDb();
+ 		svc.setUserKey({
+
+===== NEW server/src/utils/snowflake.ts =====
+
+let seq = 0;
+let lastMs = 0;
+const EPOCH = 1704067200000n; // 2024-01-01 UTC
+const WORKER = 1n;
+
+export function nextSnowflakeId(): string {
+	let ms = BigInt(Date.now());
+	if (ms === BigInt(lastMs)) {
+		seq = (seq + 1) & 0xfff;
+		if (seq === 0) {
+			while (ms <= BigInt(lastMs)) ms = BigInt(Date.now());
+		}
+	} else {
+		seq = 0;
+	}
+	lastMs = Number(ms);
+	const id = ((ms - EPOCH) << 22n) | (WORKER << 12n) | BigInt(seq);
+	return id.toString();
+}
+
+
+===== NEW server/src/utils/redisAccountStore.ts =====
+
+import {nextSnowflakeId} from "./snowflake.js";
+import {vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
+import {getVaultDb, unixNow} from "./vaultDb.js";
+import {requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
+
+export type RedisAccountPublic = {
+	id: string;
+	name: string;
+	host: string;
+	port: number;
+	db: number;
+	tls: boolean;
+	keyDelimiter?: string;
+	hasUsername: boolean;
+	hasPassword: boolean;
+	updateAt: number;
+};
+
+export type RedisAccountInput = {
+	name: string;
+	host: string;
+	port: number;
+	db?: number;
+	username?: string;
+	password?: string;
+	tls?: boolean;
+	keyDelimiter?: string;
+};
+
+type RedisAccountRow = {
+	id: string;
+	update_at: number;
+	name: string;
+	host: string;
+	port: number;
+	db: number;
+	tls: number;
+	key_delimiter: string | null;
+	username_enc: string;
+	password_enc: string;
+	has_username: number;
+	has_password: number;
+};
+
+function normalizeKeyDelimiter(input?: string): string | null {
+	const d = input?.trim();
+	if (!d || d === ":") return null;
+	if (d.length > 4) throw Object.assign(new Error("Key 鍒嗛殧绗﹂暱搴︿笉鑳借秴杩?4"), {statusCode: 400});
+	return d;
+}
+
+function rowToPublic(row: RedisAccountRow): RedisAccountPublic {
+	return {
+		id: row.id,
+		name: row.name,
+		host: row.host,
+		port: row.port,
+		db: row.db,
+		tls: row.tls === 1,
+		keyDelimiter: row.key_delimiter ?? undefined,
+		hasUsername: row.has_username === 1,
+		hasPassword: row.has_password === 1,
+		updateAt: row.update_at
+	};
+}
+
+function getRow(id: string): RedisAccountRow | null {
+	return getVaultDb()
+		.prepare(`SELECT * FROM redis_account WHERE id = ?`)
+		.get(id) as RedisAccountRow | undefined ?? null;
+}
+
+function assertUniqueName(name: string, excludeId?: string): void {
+	const row = excludeId
+		? (getVaultDb()
+				.prepare(`SELECT id FROM redis_account WHERE name = ? AND id != ?`)
+				.get(name.trim(), excludeId) as {id: string} | undefined)
+		: (getVaultDb()
+				.prepare(`SELECT id FROM redis_account WHERE name = ?`)
+				.get(name.trim()) as {id: string} | undefined);
+	if (row) {
+		throw Object.assign(new Error("杩炴帴鍚嶇О宸插瓨鍦?), {statusCode: 400});
+	}
+}
+
+function decryptCredential(enc: string): string {
+	return vaultDecrypt(enc, resolveActiveKeyMaterial());
+}
+
+function hasPlainUsername(plain: string): boolean {
+	return Boolean(plain.trim());
+}
+
+function hasPlainPassword(plain: string): boolean {
+	return plain.length > 0;
+}
+
+export function listRedisAccounts(): RedisAccountPublic[] {
+	const rows = getVaultDb()
+		.prepare(`SELECT * FROM redis_account ORDER BY name`)
+		.all() as RedisAccountRow[];
+	return rows.map(rowToPublic);
+}
+
+export function createRedisAccount(input: RedisAccountInput): RedisAccountPublic {
+	requireVaultUnlocked();
+	assertUniqueName(input.name);
+
+	const usernamePlain = input.username?.trim() ?? "";
+	const passwordPlain = input.password ?? "";
+	const keyMaterial = resolveActiveKeyMaterial();
+	const now = unixNow();
+	const id = nextSnowflakeId();
+
+	getVaultDb()
+		.prepare(
+			`INSERT INTO redis_account (
+				id, update_at, name, host, port, db, tls, key_delimiter,
+				username_enc, password_enc, has_username, has_password
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		)
+		.run(
+			id,
+			now,
+			input.name.trim(),
+			input.host.trim(),
+			input.port || 6379,
+			input.db ?? 0,
+			input.tls ? 1 : 0,
+			normalizeKeyDelimiter(input.keyDelimiter),
+			vaultEncrypt(usernamePlain, keyMaterial),
+			vaultEncrypt(passwordPlain, keyMaterial),
+			hasPlainUsername(usernamePlain) ? 1 : 0,
+			hasPlainPassword(passwordPlain) ? 1 : 0
+		);
+
+	return rowToPublic(getRow(id)!);
+}
+
+export function updateRedisAccount(id: string, input: RedisAccountInput): RedisAccountPublic {
+	requireVaultUnlocked();
+	const existing = getRow(id);
+	if (!existing) {
+		throw Object.assign(new Error("杩炴帴涓嶅瓨鍦?), {statusCode: 404});
+	}
+	assertUniqueName(input.name, id);
+
+	const usernamePlain = input.username !== undefined ? input.username.trim() : decryptCredential(existing.username_enc);
+	let passwordPlain: string;
+	if (input.password !== undefined && input.password !== "") {
+		passwordPlain = input.password;
+	} else {
+		passwordPlain = decryptCredential(existing.password_enc);
+	}
+
+	const db = input.db !== undefined ? input.db : existing.db;
+	const tls = input.tls !== undefined ? (input.tls ? 1 : 0) : existing.tls;
+	const keyDelimiter =
+		input.keyDelimiter !== undefined ? normalizeKeyDelimiter(input.keyDelimiter) : existing.key_delimiter;
+
+	const keyMaterial = resolveActiveKeyMaterial();
+	const now = unixNow();
+
+	getVaultDb()
+		.prepare(
+			`UPDATE redis_account SET
+				update_at = ?, name = ?, host = ?, port = ?, db = ?, tls = ?, key_delimiter = ?,
+				username_enc = ?, password_enc = ?, has_username = ?, has_password = ?
+			WHERE id = ?`
+		)
+		.run(
+			now,
+			input.name.trim(),
+			input.host.trim(),
+			input.port || existing.port,
+			db,
+			tls,
+			keyDelimiter,
+			vaultEncrypt(usernamePlain, keyMaterial),
+			vaultEncrypt(passwordPlain, keyMaterial),
+			hasPlainUsername(usernamePlain) ? 1 : 0,
+			hasPlainPassword(passwordPlain) ? 1 : 0,
+			id
+		);
+
+	return rowToPublic(getRow(id)!);
+}
+
+export function deleteRedisAccount(id: string): void {
+	requireVaultUnlocked();
+	const result = getVaultDb().prepare(`DELETE FROM redis_account WHERE id = ?`).run(id);
+	if (result.changes === 0) {
+		throw Object.assign(new Error("杩炴帴涓嶅瓨鍦?), {statusCode: 404});
+	}
+}
+
+export function getRedisAccountForConnect(id: string): {
+	id: string;
+	name: string;
+	host: string;
+	port: number;
+	db: number;
+	tls: boolean;
+	keyDelimiter?: string;
+	username: string;
+	password: string;
+} {
+	requireVaultUnlocked();
+	const row = getRow(id);
+	if (!row) {
+		throw Object.assign(new Error("杩炴帴涓嶅瓨鍦?), {statusCode: 404});
+	}
+	return {
+		id: row.id,
+		name: row.name,
+		host: row.host,
+		port: row.port,
+		db: row.db,
+		tls: row.tls === 1,
+		keyDelimiter: row.key_delimiter ?? undefined,
+		username: decryptCredential(row.username_enc),
+		password: decryptCredential(row.password_enc)
+	};
+}
+
+export function reencryptAllRedisAccounts(fromKey: string, toKey: string): void {
+	const database = getVaultDb();
+	const reencrypt = database.transaction(() => {
+		const rows = database.prepare(`SELECT * FROM redis_account ORDER BY id`).all() as RedisAccountRow[];
+		const now = unixNow();
+		const update = database.prepare(
+			`UPDATE redis_account SET username_enc = ?, password_enc = ?, update_at = ? WHERE id = ?`
+		);
+		for (const row of rows) {
+			const usernamePlain = vaultDecrypt(row.username_enc, fromKey);
+			const passwordPlain = vaultDecrypt(row.password_enc, fromKey);
+			update.run(
+				vaultEncrypt(usernamePlain, toKey),
+				vaultEncrypt(passwordPlain, toKey),
+				now,
+				row.id
+			);
+		}
+	});
+	reencrypt();
+}
+
+export function deleteAllRedisAccounts(): void {
+	getVaultDb().prepare(`DELETE FROM redis_account`).run();
+}
+
+
+===== NEW server/tests/redisAccountStore.test.ts =====
+
+import {describe, it, beforeEach, afterEach} from "node:test";
+import assert from "node:assert/strict";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+let tmp: string;
+
+beforeEach(() => {
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "redis-acct-"));
+	process.env.SQLITE_DIR = tmp;
+});
+
+afterEach(async () => {
+	const {closeVaultDb} = await import("../src/utils/vaultDb.js");
+	const {clearVaultSession, resetUnlockFailures} = await import("../src/utils/vaultSession.js");
+	closeVaultDb();
+	clearVaultSession();
+	resetUnlockFailures();
+	delete process.env.SQLITE_DIR;
+	fs.rmSync(tmp, {recursive: true, force: true});
+});
+
+describe("redisAccountStore", () => {
+	it("create + list: list works; hasPassword when set; public DTO has no password", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/redisAccountStore.js");
+		ensureVaultDb();
+
+		const created = store.createRedisAccount({
+			name: "local",
+			host: "127.0.0.1",
+			port: 6379,
+			db: 0,
+			username: "redis-user",
+			password: "secret-pass",
+			tls: false
+		});
+
+		assert.equal(created.name, "local");
+		assert.equal(created.host, "127.0.0.1");
+		assert.equal(created.hasUsername, true);
+		assert.equal(created.hasPassword, true);
+		assert.ok(created.id);
+		assert.ok(typeof created.updateAt === "number");
+		assert.ok(!("password" in created));
+		assert.ok(!("username" in created));
+
+		const listed = store.listRedisAccounts();
+		assert.equal(listed.length, 1);
+		assert.equal(listed[0].id, created.id);
+		assert.equal(listed[0].hasPassword, true);
+		assert.ok(!("password" in listed[0]));
+	});
+
+	it("create without unlock when user key enabled throws 403", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
+		const store = await import("../src/utils/redisAccountStore.js");
+		ensureVaultDb();
+
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		clearVaultSession();
+
+		assert.throws(
+			() =>
+				store.createRedisAccount({
+					name: "locked",
+					host: "127.0.0.1",
+					port: 6379
+				}),
+			(err: Error) => {
+				assert.equal((err as {statusCode?: number}).statusCode, 403);
+				return true;
+			}
+		);
+	});
+
+	it("getRedisAccountForConnect decrypts username and password", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/redisAccountStore.js");
+		ensureVaultDb();
+
+		const created = store.createRedisAccount({
+			name: "connect",
+			host: "10.0.0.1",
+			port: 6380,
+			username: "u1",
+			password: "p1"
+		});
+
+		const conn = store.getRedisAccountForConnect(created.id);
+		assert.equal(conn.username, "u1");
+		assert.equal(conn.password, "p1");
+		assert.equal(conn.host, "10.0.0.1");
+		assert.equal(conn.port, 6380);
+	});
+
+	it("update preserves omitted db, tls, and keyDelimiter", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/redisAccountStore.js");
+		ensureVaultDb();
+
+		const created = store.createRedisAccount({
+			name: "partial",
+			host: "127.0.0.1",
+			port: 6379,
+			db: 2,
+			tls: true,
+			keyDelimiter: "/",
+			password: "pw"
+		});
+
+		store.updateRedisAccount(created.id, {
+			name: "partial-renamed",
+			host: "127.0.0.1",
+			port: 6379
+		});
+
+		const listed = store.listRedisAccounts().find((c) => c.id === created.id);
+		assert.equal(listed?.name, "partial-renamed");
+		assert.equal(listed?.db, 2);
+		assert.equal(listed?.tls, true);
+		assert.equal(listed?.keyDelimiter, "/");
+	});
+
+	it("update with omitted password keeps old password", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/redisAccountStore.js");
+		ensureVaultDb();
+
+		const created = store.createRedisAccount({
+			name: "upd",
+			host: "127.0.0.1",
+			port: 6379,
+			password: "keep-me"
+		});
+
+		store.updateRedisAccount(created.id, {
+			name: "upd-renamed",
+			host: "127.0.0.1",
+			port: 6379
+		});
+
+		const conn = store.getRedisAccountForConnect(created.id);
+		assert.equal(conn.password, "keep-me");
+		assert.equal(conn.name, "upd-renamed");
+	});
+
+	it("deleteAllRedisAccounts empties table", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/redisAccountStore.js");
+		ensureVaultDb();
+
+		store.createRedisAccount({name: "a", host: "h", port: 6379});
+		store.createRedisAccount({name: "b", host: "h", port: 6379});
+		assert.equal(store.listRedisAccounts().length, 2);
+
+		store.deleteAllRedisAccounts();
+		assert.equal(store.listRedisAccounts().length, 0);
+	});
+});
+
+
+===== NEW client/src/components/VaultUnlockModal.tsx =====
+
+import {useEffect, useState} from "react";
+import {Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Typography, message} from "antd";
+import vault, {type VaultIdleUnit, type VaultStatus} from "../http/vault.ts";
+
+const {Text} = Typography;
+
+const idleUnitOptions = [
+	{value: "minutes" as const, label: "鍒嗛挓"},
+	{value: "hours" as const, label: "灏忔椂"},
+];
+
+export type VaultUnlockModalProps = {
+	open: boolean;
+	onCancel: () => void;
+	onUnlocked: () => void;
+};
+
+export default function VaultUnlockModal({open, onCancel, onUnlocked}: VaultUnlockModalProps) {
+	const [status, setStatus] = useState<VaultStatus | null>(null);
+	const [submitting, setSubmitting] = useState(false);
+	const [form] = Form.useForm<{
+		key: string;
+		idleTimeout: number;
+		idleUnit: VaultIdleUnit;
+	}>();
+
+	const refreshStatus = async () => {
+		try {
+			const res = await vault.getStatus();
+			if (res.code === 200 && res.result) {
+				setStatus(res.result);
+			}
+		} catch {
+			// ignore
+		}
+	};
+
+	useEffect(() => {
+		if (!open) return;
+		form.setFieldsValue({idleTimeout: 30, idleUnit: "minutes"});
+		void refreshStatus();
+	}, [open, form]);
+
+	const handleUnlock = async () => {
+		try {
+			const values = await form.validateFields();
+			setSubmitting(true);
+			try {
+				const res = await vault.unlock(values);
+				if (res.code === 200) {
+					message.success("宸茶В閿?);
+					form.resetFields();
+					onUnlocked();
+				} else {
+					message.error(res.message || "瀵嗛挜涓嶆纭?);
+					await refreshStatus();
+				}
+			} finally {
+				setSubmitting(false);
+			}
+		} catch {
+			// validation failed
+		}
+	};
+
+	const handleWipeReset = async () => {
+		setSubmitting(true);
+		try {
+			const res = await vault.wipeReset();
+			if (res.code === 200) {
+				message.success("宸查噸缃负璁惧榛樿鍔犲瘑");
+				form.resetFields();
+				onUnlocked();
+			} else {
+				message.error(res.message || "閲嶇疆澶辫触");
+				await refreshStatus();
+			}
+		} finally {
+			setSubmitting(false);
+		}
+	};
+
+	const showWipe = (status?.failCount ?? 0) >= 3;
+
+	return (
+		<Modal
+			title="杈撳叆瀵嗛挜"
+			open={open}
+			onCancel={onCancel}
+			footer={[
+				...(showWipe
+					? [
+							<Popconfirm
+								key="wipe"
+								title="纭閲嶇疆瀵嗛挜锛?
+								description="閲嶇疆鍚庡皢鍒犻櫎鍏ㄩ儴宸蹭繚瀛樼殑鍔犲瘑璐﹀彿瀵嗙爜绛夊嚟鎹紝骞舵仮澶嶄负璁惧榛樿鍔犲瘑銆傛鎿嶄綔涓嶅彲鎭㈠銆傝嫢浠嶈寰楀瘑閽ワ紝鍙彇娑堝悗缁х画灏濊瘯杈撳叆銆?
+								okText="纭閲嶇疆"
+								cancelText="鍙栨秷"
+								okButtonProps={{danger: true}}
+								onConfirm={() => void handleWipeReset()}
+							>
+								<Button danger loading={submitting}>
+									閲嶇疆瀵嗛挜
+								</Button>
+							</Popconfirm>,
+						]
+					: []),
+				<Button key="cancel" onClick={onCancel}>
+					鍙栨秷
+				</Button>,
+				<Button key="ok" type="primary" loading={submitting} onClick={() => void handleUnlock()}>
+					瑙ｉ攣
+				</Button>,
+			]}
+			destroyOnHidden
+		>
+			<Form form={form} layout="vertical" initialValues={{idleTimeout: 30, idleUnit: "minutes"}}>
+				{status?.keyHint ? (
+					<Text type="secondary" style={{display: "block", marginBottom: 12}}>
+						鎻愮ず锛歿status.keyHint}
+					</Text>
+				) : null}
+				<Form.Item name="key" label="瀵嗛挜" rules={[{required: true, message: "璇疯緭鍏ュ瘑閽?}]}>
+					<Input.Password />
+				</Form.Item>
+				<Form.Item label="涓嶆椿璺冭秴鏃?>
+					<Space.Compact style={{width: "100%"}}>
+						<Form.Item
+							name="idleTimeout"
+							noStyle
+							rules={[{required: true, type: "number", min: 1, message: "鑷冲皯涓?1"}]}
+						>
+							<InputNumber min={1} style={{width: "60%"}} />
+						</Form.Item>
+						<Form.Item name="idleUnit" noStyle rules={[{required: true}]}>
+							<Select options={idleUnitOptions} style={{width: "40%"}} />
+						</Form.Item>
+					</Space.Compact>
+				</Form.Item>
+			</Form>
+		</Modal>
+	);
+}
+

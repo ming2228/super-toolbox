@@ -1,56 +1,68 @@
-# Task 5 Report: Home page UI — layout + key modals
+# Task 5 Report: Docs cleanup + regression (COS multi-account)
 
-**Status:** Done  
-**Branch:** `feature/local-credential-encryption`  
-**Commit:** `276e354` — `feat(vault): home key controls and tool tile grid`
+**Status:** Complete  
+**Date:** 2026-08-09
 
-## Files
+## Step 1: Grep runtime leftovers
 
-| File | Action |
-|------|--------|
-| `client/src/http/vault.ts` | Created — status/set-key/unlock/modify-key/reset-to-default/wipe-reset/lock/ciphers |
-| `client/src/http/index.ts` | Export `vault` |
-| `client/src/http/defaultInstance.ts` | Added `put` for `PUT /vault/ciphers/:id` |
-| `client/src/pages/HomePage.tsx` | Fixed header + scrollable tile grid + Set/Unlock/Manage modals |
-| `client/src/App.css` | `.home-page*` layout classes |
+Searched `server/src` and `client/src` for `COS_SECRET|COS_CDN|COS_REGION`:
 
-**Not touched:** `RedisPage.tsx` (left unstaged).
+| Location | Matches |
+|----------|---------|
+| `server/src` | **0** |
+| `client/src` | **0** |
 
-## UI behavior
+No runtime code changes required — Tasks 1–4 already removed env-based COS usage.
 
-- Header button:
-  - `!userKeyEnabled` → `设置密钥` → SetKey modal (key/confirm + idle timeout number + minutes/hours)
-  - `userKeyEnabled && !unlocked` → `输入密钥` → Unlock modal; wipe Popconfirm when `failCount >= 3`
-  - `userKeyEnabled && unlocked` → `设置密钥` → Manage: old key → 修改密钥 / 重置密钥 (reset-to-default, no wipe Popconfirm)
-- Wipe copy: title `确认重置密钥？`; body and buttons per brief
-- Unlock failure surfaces server message (expected `密钥不正确`); refreshes status for failCount
-- Status refreshed on mount and after every successful key op
+Other repo references (unchanged per scope): `.env.example`, `CLAUDE.md` (updated), `TENCENT_COS_SDK_DOC.md` (SDK sample), design/plan docs under `docs/superpowers/`.
 
-## Verification
+## Step 2: Docs updates
 
-- `npx tsc --noEmit -p client/tsconfig.json` — pass
-- `GET http://localhost:3000/vault/status` — `code:200` (backend up)
-- Full browser E2E (set → lock → 3 bad unlocks → wipe; manage reset keeps cipher) not run in this session
+### `.env.example`
 
-## Concerns
+- Kept `CONFIG_ENCRYPTION_KEY` as active.
+- Commented out legacy COS vars with obsolete notice; noted multi-account COS is managed via Vault UI.
 
-1. ~~Manage “下一步” only stores the old key client-side; canary check runs on modify/reset API call (no dedicated verify endpoint).~~ **Fixed:** “下一步” calls `POST /vault/unlock` with 30-minute idle to verify old key before choose step.
-2. ~~`refreshStatus` silently leaves button disabled on failure.~~ **Fixed:** shows `message.error` on non-200 or network error.
-3. ~~`validateFields()` rejections could become unhandled promise rejections.~~ **Fixed:** wrapped in try/catch in all modal submit handlers.
+### `CLAUDE.md`
 
-## Review fixes (post Task 5)
+- Replaced “Required for Tencent COS” env block with `CONFIG_ENCRYPTION_KEY` + Vault-managed COS accounts.
+- Marked `COS_SECRET_*`, `COS_REGION`, `COS_CDN_DOMAINS` as obsolete/unused at runtime.
+- Added `cosAccountStore.ts` to architecture under server utils/routes context.
+- No Redis or other unrelated doc sections modified.
 
-**Commit:** `4424c7c` — `fix(vault): harden home key modal UX`
+## Step 3: Tests
 
-### Changes
+### Targeted
 
-- Manage modal “下一步”: server-side verify via `vault.unlock({ key: oldKey, idleTimeout: 30, idleUnit: "minutes" })`; on failure show `密钥不正确` and stay on `oldKey`; loading on button during verify.
-- `refreshStatus`: `message.error` when `getStatus` returns non-200 or throws.
-- `handleSetKey`, `handleUnlock`, `handleManageOldKeyNext`, `handleModifyKey`: `validateFields()` wrapped in try/catch.
-
-### Verification
-
-```text
-$ npx tsc --noEmit -p client/tsconfig.json
-(exit 0, no output)
+```bash
+node --import tsx --test server/tests/cosAccountStore.test.ts server/tests/vaultService.test.ts
 ```
+
+| Suite | Pass | Fail |
+|-------|------|------|
+| cosAccountStore | 6 | 0 |
+| vaultService | 12 | 0 |
+| **Total** | **18** | **0** |
+
+### Full suite
+
+```bash
+npm test
+```
+
+| Metric | Value |
+|--------|-------|
+| Suites | 38 |
+| Tests | 108 |
+| Pass | 108 |
+| Fail | 0 |
+| Duration | ~3.6s |
+
+## Step 4: Commit
+
+Not committed (per task constraints).
+
+## Files changed
+
+- `.env.example`
+- `CLAUDE.md`
