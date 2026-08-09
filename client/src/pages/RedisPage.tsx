@@ -216,6 +216,17 @@ function RedisKeyLabel({value}: {value: string}) {
 		return () => observer.disconnect();
 	}, [value, syncTruncation]);
 
+	const wasOpenRef = useRef(false);
+	useEffect(() => {
+		if (open) {
+			wasOpenRef.current = true;
+			return;
+		}
+		if (!wasOpenRef.current) return;
+		wasOpenRef.current = false;
+		window.getSelection()?.removeAllRanges();
+	}, [open]);
+
 	useEffect(() => {
 		if (!open) return;
 		let cleanup: (() => void) | undefined;
@@ -615,7 +626,12 @@ export default function RedisPage() {
 		setSelectedKey("");
 		setKeyDetail(null);
 		setFilterInput("");
-		reloadRootTree();
+		treeDataRef.current = [];
+		treeMetaRef.current.clear();
+		setTreeData([]);
+		setRootMeta({cursor: "0", hasMore: false});
+		setExpandedKeys([]);
+		reloadRootTree(""); // 显式清空，避免闭包仍带上旧搜索条件
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- 仅连接切换/解锁后自动加载
 	}, [activeId, loading, status?.masterPasswordEnabled, status?.unlocked]);
 

@@ -15,6 +15,7 @@ import CodeConvertPage from './pages/CodeConvertPage'
 import DbMigratePage from './pages/DbMigratePage'
 import LanShareConfigPage from './pages/LanShareConfigPage'
 import LanShareBrowsePage from './pages/LanShareBrowsePage'
+import DocumentViewerPage from './pages/DocumentViewerPage'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -41,6 +42,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/lan-share" element={<LanShareConfigPage />} />
             <Route path="/share/:project/*" element={<LanShareBrowsePage />} />
             <Route path="/share/:project" element={<LanShareBrowsePage />} />
+            <Route path="/document-viewer" element={<DocumentViewerPage />} />
           </Routes>
         </BrowserRouter>
       </App>

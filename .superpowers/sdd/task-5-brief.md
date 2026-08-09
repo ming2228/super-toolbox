@@ -1,121 +1,102 @@
-﻿### Task 5: PlyrPlayer 缁挱 / 杩涘害 / 鎴抚
+### Task 5: Home page UI — layout + key modals
 
 **Files:**
-- Modify: `client/src/components/PlyrPlayer.tsx`
+- Create: `client/src/http/vault.ts`
+- Modify: `client/src/http/index.ts`
+- Modify: `client/src/pages/HomePage.tsx`
+- Modify: `client/src/App.css`
 
 **Interfaces:**
-- Consumes: `resolveMediaMeta`, `saveMediaProgress`, `uploadMediaCover`
-- Props 鎵╁睍锛?
-```typescript
-type PlyrPlayerProps = {
-  src: string;
-  autoPlay?: boolean;
-  projectId?: string;
-  relPath?: string; // alias/rel...
-};
-```
+- Produces client API mirroring Task 4
+- UI states for header button:
+  - `!userKeyEnabled` → label `设置密钥` → modal SetKey
+  - `userKeyEnabled && !unlocked` → label `输入密钥` → modal Unlock (show wipe reset if `failCount >= 3`)
+  - `userKeyEnabled && unlocked` → label `设置密钥` → modal Manage (修改密钥 / 重置密钥, both require old key first)
 
-- [ ] **Step 1: 鍦ㄥ垱寤?video / Plyr 鍚庡鍔?meta 閫昏緫**
+**Copy:**
+- Unlock error: `密钥不正确`
+- Wipe confirm title: `确认重置密钥？`
+- Wipe confirm body: `重置后将删除全部已保存的加密账号密码等凭据，并恢复为设备默认加密。此操作不可恢复。若仍记得密钥，可取消后继续尝试输入。`
+- Buttons: `取消` / `确认重置`
 
-浼唬鐮侊紙鍐欏叆 effect 鍐咃紝渚濊禆 `[autoPlay, src, projectId, relPath]`锛夛細
+- [ ] **Step 1: Add `client/src/http/vault.ts` and export from `http/index.ts`**
 
-```typescript
-let contentMd5: string | null = null;
-let coverUploaded = false;
-let lastSent = 0;
+Use `defaultInstance` / `apiUrl("/vault")` same as `client/src/http/redis.ts` pattern (no unlock token header).
 
-const report = (pos: number, dur: number | null) => {
-  if (!projectId || !relPath || !contentMd5) return;
-  void localFiles.saveMediaProgress({
-    projectId,
-    contentMd5,
-    path: relPath,
-    position: pos,
-    duration: dur
-  });
-};
+- [ ] **Step 2: Restyle HomePage layout**
 
-const tryCaptureCover = async (videoEl: HTMLVideoElement) => {
-  if (!projectId || !contentMd5 || coverUploaded) return;
-  try {
-    const w = videoEl.videoWidth;
-    const h = videoEl.videoHeight;
-    if (!w || !h) return;
-    const canvas = document.createElement("canvas");
-    const maxW = 480;
-    const scale = Math.min(1, maxW / w);
-    canvas.width = Math.round(w * scale);
-    canvas.height = Math.round(h * scale);
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.85));
-    if (!blob) return;
-    const r = await localFiles.uploadMediaCover(projectId, contentMd5, blob);
-    if (r.code === 200) coverUploaded = true;
-  } catch {
-    // ignore
-  }
-};
-
-if (projectId && relPath) {
-  void localFiles.resolveMediaMeta(projectId, relPath).then(async (res) => {
-    if (res.code !== 200 || !res.result) return;
-    contentMd5 = res.result.contentMd5;
-    coverUploaded = res.result.hasCover;
-    const pos = res.result.position;
-    const dur = res.result.duration;
-    const canResume =
-      pos > 5 && (dur == null || dur <= 0 || pos < dur - 15);
-    const applyResume = () => {
-      if (!canResume || !player) return;
-      try {
-        player.currentTime = pos;
-      } catch {
-        // ignore
-      }
-    };
-    player?.on("loadedmetadata", applyResume);
-    // 鑻ュ凡 ready 涔熷彲绔嬪嵆 applyResume
-    if (!coverUploaded) {
-      player?.on("playing", () => {
-        window.setTimeout(() => void tryCaptureCover(video), 400);
-      });
-    }
-  });
-}
-
-// Plyr timeupdate / pause锛?
-player.on("timeupdate", () => {
-  const now = Date.now();
-  if (now - lastSent < 5000) return;
-  lastSent = now;
-  report(player.currentTime, player.duration || null);
-});
-player.on("pause", () => report(player.currentTime, player.duration || null));
-
-// cleanup: report once; remove listeners
-```
-
-- [ ] **Step 2: LanShareBrowsePage 浼犲叆 props**
+Structure:
 
 ```tsx
-<PlyrPlayer
-  key={playing}
-  src={fileUrl(project, playing)}
-  autoPlay
-  projectId={/* 闇€瑕佺敤 route 鍙嶆煡 id锛氳 Task 6 */}
-  relPath={playing}
-/>
+<div className="home-page">
+  <header className="home-page-header">
+    <div>
+      <Title level={2} style={{margin: 0}}>Node Tools</Title>
+      <Text type="secondary">工具集</Text>
+    </div>
+    <Button type="primary" onClick={openKeyModal}>{buttonLabel}</Button>
+  </header>
+  <div className="home-page-grid-scroll">
+    <div className="home-page-grid">
+      {menuItems.map(... tile Card ...)}
+    </div>
+  </div>
+  {/* Modals: SetKey / Unlock / Manage */}
+</div>
 ```
 
-鑻ユ祻瑙堥〉鐩墠鍙湁 `project` route 瀛楃涓诧細鍦?Task 6 鍔犺浇椤圭洰鍒楄〃鎴?`resolve` 鏀逛负鍚屾椂鎺ュ彈 `projectRoute`锛堣涓嬶級銆?
+CSS (`App.css`):
 
-**API 寰皟锛堟帹鑽愶紝鍑忓皯鍓嶇鏌?id锛夛細** `resolve` / `progress` / `batch` / `recent` / `cover` 鐨?`projectId` 鏀逛负涔熸帴鍙?**椤圭洰 route**锛堜笌娴忚 URL 涓€鑷达級銆傚湪璺敱灞傦細`const project = getLocalFilesProjectById(id) || getLocalFilesProjectByRoute(id)`銆傝鍒掓寜姝ゅ疄鐜帮紝娴忚椤电户缁敤 route 瀛楃涓插嵆鍙€?
+```css
+.home-page {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 16px 20px 0;
+  box-sizing: border-box;
+}
+.home-page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-shrink: 0;
+  padding-bottom: 12px;
+}
+.home-page-grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 24px;
+}
+.home-page-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+.home-page-grid .ant-card {
+  height: 100%;
+}
+```
 
-- [ ] **Step 3: 娴忚鍣ㄦ墜娴?*  
-鎵撳紑鏌愯棰?鈫?鎷栧埌涓棿 鈫?鍒锋柊 鈫?搴斾粠涓棿缁挱锛涘垪琛ㄥ簲閫愭笎鍑虹幇灏侀潰銆?
+On mount: `vault.getStatus()` → local state. After every successful key op, refresh status.
 
-- [ ] **Step 4: Commit**锛堜粎褰撶敤鎴疯姹傛彁浜ゆ椂鎵ц锛?
+Modals use Ant Design `Modal` + `Form` + `Input.Password` + `InputNumber` + `Select` for unit. Manage modal: steps — enter old key, then choose 修改 (new+confirm → modify-key) or 重置为默认 (→ reset-to-default, **no** wipe Popconfirm). Unlock modal: after failCount≥3 show Danger `重置密钥` opening Popconfirm then `wipe-reset`.
+
+- [ ] **Step 3: Manual UI check**
+
+Run `npm run dev`. Verify: header fixed; grid scrolls; button labels flip across set → lock session (refresh page or call lock) → unlock; 3 bad unlocks reveal wipe; manage reset keeps a previously PUT cipher (use curl to seed if no UI for put yet).
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add client/src/http/vault.ts client/src/http/index.ts client/src/pages/HomePage.tsx client/src/App.css
+git commit -m "$(cat <<'EOF'
+feat(vault): home key controls and tool tile grid
+
+EOF
+)"
+```
 
 ---
+

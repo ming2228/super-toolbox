@@ -1,78 +1,110 @@
-# Task 1 Report: Install better-sqlite3 + file MD5 helper
+# Task 1 Report: Vault crypto + device key material
 
-## Status: DONE_WITH_CONCERNS
+## Status: DONE
 
 ## Summary
 
-Installed `better-sqlite3` and `@types/better-sqlite3`, implemented streaming `md5File` helper, and added TDD test coverage per task brief.
+Implemented vault-specific AES-256-GCM encryption helpers and device key material retrieval as specified in the task brief. Followed TDD: failing test first, then implementation, then green tests.
 
-## Steps Completed
+## Commits
 
-| Step | Action | Result |
-|------|--------|--------|
-| 1 | `npm install better-sqlite3` + `npm install -D @types/better-sqlite3` | Added to `package.json` |
-| 2 | Created `server/tests/fileContentHash.test.ts` | Verbatim from brief |
-| 3 | Ran test before implementation | FAIL — `ERR_MODULE_NOT_FOUND` for `fileContentHash.js` |
-| 4 | Created `server/src/utils/fileContentHash.ts` | Verbatim from brief |
-| 5 | Ran focused + full test suite | PASS — 1/1 focused, 77/77 full suite |
-| 6 | Committed Task 1 files only | `a2c2682` |
+| SHA | Subject |
+|-----|---------|
+| `5eee9c1` | feat(vault): add AES-GCM crypto and device key material |
 
-## Commit
+## Files Changed (committed)
 
-- **SHA:** `a2c2682`
-- **Subject:** `feat(lan-share): add file MD5 helper and better-sqlite3`
-- **Files committed:**
-  - `package.json`
-  - `server/src/utils/fileContentHash.ts`
-  - `server/tests/fileContentHash.test.ts`
+| File | Action |
+|------|--------|
+| `package.json` | Modified — added `node-machine-id@^1.1.12` |
+| `server/src/utils/vaultCrypto.ts` | Created |
+| `server/src/utils/deviceKey.ts` | Created |
+| `server/tests/vaultCrypto.test.ts` | Created |
+
+## Files Intentionally Not Modified
+
+- `server/src/utils/cryptoHelper.ts` — Redis/COS still use `CONFIG_ENCRYPTION_KEY` (per task scope)
+- `client/src/pages/RedisPage.tsx` — unrelated dirty file, left unstaged
+- `.superpowers/sdd/*` — planning artifacts, not part of Task 1 commit
+
+## TDD Steps Executed
+
+1. **Install dependency** — `npm install node-machine-id` ✓
+2. **Write failing test** — `server/tests/vaultCrypto.test.ts` created ✓
+3. **Verify failure** — `ERR_MODULE_NOT_FOUND` for `vaultCrypto.js` ✓
+4. **Implement `vaultCrypto.ts`** — AES-256-GCM with scrypt key derivation ✓
+5. **Implement `deviceKey.ts`** — `machineIdSync(true)` wrapper ✓
+6. **Run tests** — vaultCrypto 2/2 pass; full suite 82/82 pass ✓
+7. **Commit** — only Task 1 files staged ✓
 
 ## Test Results
 
 ```
-# Focused
-node --import tsx --test server/tests/fileContentHash.test.ts
-→ 1 pass, 0 fail
+▶ vaultCrypto
+  ✔ round-trips plaintext
+  ✔ fails decrypt with wrong key
+✔ vaultCrypto
 
-# Full suite
-npm test
-→ 77 pass, 0 fail (includes new md5File test)
+Full suite: 82 tests, 82 pass, 0 fail
 ```
+
+Command: `node --import tsx --test server/tests/vaultCrypto.test.ts` and `npm test`
+
+## Implementation Details
+
+### `vaultCrypto.ts`
+
+- **`VAULT_CANARY_PLAIN`**: `"node-tools-key-canary-v1"` — exported for future vault unlock verification
+- **Key derivation**: `scryptSync(keyMaterial, "node-tools-vault-v1", 32, {N:16384, r:8, p:1, maxmem:64MB})`
+- **Encrypt layout**: `base64(iv[12] || authTag[16] || ciphertext)`
+- **Decrypt**: validates auth tag via GCM; empty ciphertext throws `"密文为空"`
+- **Separate from `cryptoHelper.ts`**: uses distinct salt (`node-tools-vault-v1` vs `node-tools-config-v1`)
+
+### `deviceKey.ts`
+
+- **`getDeviceKeyMaterial()`**: returns `machineIdSync(true)` (original machine id, stable across reboots)
+- JSDoc warns not to log return value
 
 ## Self-Review
 
 ### Correctness
 
-- `md5File` uses Node `crypto.createHash("md5")` with `fs.createReadStream` — streams large files without loading into memory.
-- Returns lowercase hex via `hash.digest("hex")` (Node default).
-- Test validates: 32-char length, lowercase, content change produces different hash.
+- Round-trip encrypt/decrypt verified by test
+- Wrong key material triggers GCM auth failure (matches `/失败|fail|unable|auth|bad/i`)
+- Random IV per encryption ensures different ciphertext for same plaintext
+- Scrypt parameters match existing `cryptoHelper.ts` conventions (N=16384, r=8, p=1)
 
-### Brief compliance
+### Scope Compliance
 
-- Dependencies match brief exactly.
-- Test and implementation files match brief verbatim.
-- TDD flow followed: failing test → implement → pass.
+- No changes to Redis/COS/.env migration paths
+- No modification to existing `cryptoHelper.ts`
+- No vault routes, storage, or UI — crypto primitives only (Phase 1 Task 1)
 
-### Concerns
+### Security Notes
 
-1. **`package-lock.json` not committed** — File is listed in `.gitignore` and is not tracked by git. `npm install` updated local `package-lock.json` but it cannot be staged. Reproducible installs rely on `package.json` semver ranges only unless lockfile policy changes.
+- Key material is never logged in implementation code
+- GCM provides authenticated encryption (tamper detection)
+- Device key relies on OS machine id — acceptable for local-only default key material; master password layer will be added in later tasks
 
-2. **`better-sqlite3` native build scripts** — npm reported `allow-scripts` warning for `better-sqlite3@13.0.2` (`node-gyp rebuild`). Install succeeded on this machine; CI/other environments may need `npm approve-scripts better-sqlite3` or equivalent if native module fails to compile.
+### Gaps / Concerns
 
-3. **Dependency unused in this task** — `better-sqlite3` is installed but not imported yet; expected per plan (Task 2+ builds `mediaMetaStore`).
+1. **`package-lock.json` not committed** — brief listed it in `git add`, but `.gitignore` excludes `package-lock.json`. Only `package.json` was committed; lockfile exists locally with `node-machine-id` resolved.
+2. **No unit test for `deviceKey.ts`** — brief did not require one; function is a thin wrapper around `node-machine-id`.
+3. **No `@types/node-machine-id`** — package ships without types; acceptable for a one-liner wrapper.
 
-### Unrelated WIP preserved
+## Verification Commands
 
-Did not stage or commit: LanShare UI, PlyrPlayer, vite host, docs, localFiles routes/store, progress files.
+```bash
+node --import tsx --test server/tests/vaultCrypto.test.ts
+npm test
+git show --stat 5eee9c1
+```
 
-## Files Created/Modified (Task 1 scope)
+## Ready for Next Task
 
-| File | Change |
-|------|--------|
-| `package.json` | +`better-sqlite3`, +`@types/better-sqlite3` |
-| `server/src/utils/fileContentHash.ts` | New — `md5File` export |
-| `server/tests/fileContentHash.test.ts` | New — md5File test |
-| `package-lock.json` | Updated locally, gitignored |
+Task 1 deliverables complete. Downstream tasks can import:
 
-## Ready for Task 2
-
-`md5File` is available for cover-file content hashing in upcoming `mediaMetaStore` SQLite layer.
+```ts
+import {vaultEncrypt, vaultDecrypt, VAULT_CANARY_PLAIN} from "./utils/vaultCrypto.js";
+import {getDeviceKeyMaterial} from "./utils/deviceKey.js";
+```

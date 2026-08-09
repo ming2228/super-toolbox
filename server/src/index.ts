@@ -24,6 +24,14 @@ import {redisRoutes} from "./routes/redis.js";
 import {codeConvertRoutes} from "./routes/codeConvert.js";
 import {dbMigrateRoutes} from "./routes/dbMigrate.js";
 import {localFilesRoutes} from "./routes/localFiles.js";
+import {documentViewerRoutes} from "./routes/documentViewer.js";
+import {vaultRoutes} from "./routes/vault.js";
+import {ensureSqliteDir} from "./utils/sqlitePath.js";
+import {ensureVaultDb} from "./utils/vaultDb.js";
+
+// 确保项目根目录 .sqlite/ 存在（各 store 打开库时再建表）
+ensureSqliteDir();
+ensureVaultDb();
 
 const fastify = Fastify({
 	logger: {
@@ -58,6 +66,8 @@ await fastify.register(redisRoutes, {prefix: "/redis"});
 await fastify.register(codeConvertRoutes, {prefix: "/codeConvert"});
 await fastify.register(dbMigrateRoutes, {prefix: "/dbMigrate"});
 await fastify.register(localFilesRoutes, {prefix: "/localFiles"});
+await fastify.register(documentViewerRoutes, {prefix: "/documentViewer"});
+await fastify.register(vaultRoutes, {prefix: "/vault"});
 
 // 服务端公共资源目录：挂载为 /static/（先于 client SPA 静态目录注册）
 const serverAssetsDir = path.join(__dirname, "assets");
@@ -94,7 +104,8 @@ if (fs.existsSync(clientDist)) {
 		"/redis",
 		"/code-convert",
 		"/db-migrate",
-		"/lan-share"
+		"/lan-share",
+		"/document-viewer"
 	]);
 	const API_PREFIXES = [
 		"/json",
@@ -104,6 +115,8 @@ if (fs.existsSync(clientDist)) {
 		"/codeConvert",
 		"/dbMigrate",
 		"/localFiles",
+		"/documentViewer",
+		"/vault",
 		"/assets"
 	];
 
