@@ -1,6 +1,11 @@
 import type {FastifyInstance} from "fastify";
 import {Result} from "../entity/Result.js";
-import type {MigrationSelection, MysqlConnectionConfig, MysqlServerConfig} from "../types/dbMigrate.js";
+import type {
+	DbMapping,
+	MigrationSelection,
+	MysqlConnectionConfig,
+	MysqlServerConfig
+} from "../types/dbMigrate.js";
 import * as jobStore from "../utils/migrateJobStore.js";
 import * as migrate from "../utils/mysqlMigrateService.js";
 
@@ -15,6 +20,29 @@ function isServer(v: unknown): v is MysqlServerConfig {
 	if (!v || typeof v !== "object") return false;
 	const o = v as Record<string, unknown>;
 	return typeof o.host === "string" && typeof o.user === "string" && typeof o.password === "string";
+}
+
+function isSelection(v: unknown): v is MigrationSelection {
+	if (!v || typeof v !== "object") return false;
+	const o = v as Record<string, unknown>;
+	return (
+		Array.isArray(o.tables) &&
+		Array.isArray(o.views) &&
+		Array.isArray(o.procedures) &&
+		Array.isArray(o.functions) &&
+		Array.isArray(o.triggers) &&
+		Array.isArray(o.events)
+	);
+}
+
+function isMapping(v: unknown): v is DbMapping {
+	if (!v || typeof v !== "object") return false;
+	const o = v as Record<string, unknown>;
+	return (
+		typeof o.sourceDatabase === "string" &&
+		typeof o.targetDatabase === "string" &&
+		isSelection(o.selection)
+	);
 }
 
 export async function dbMigrateRoutes(fastify: FastifyInstance) {
@@ -55,23 +83,73 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 		}
 		try {
 			const body = request.body as {
-				source?: MysqlConnectionConfig;
-				target?: MysqlConnectionConfig;
-				selection?: MigrationSelection;
+				source?: MysqlServerConfig;
+				target?: MysqlServerConfig;
+				mappings?: unknown;
 			};
-			if (!isConn(body.source) || !isConn(body.target) || !body.selection) {
+			if (
+				!isServer(body.source) ||
+				!isServer(body.target) ||
+				!Array.isArray(body.mappings) ||
+				body.mappings.length === 0 ||
+				!body.mappings.every(isMapping)
+			) {
 				jobStore.markFailed(job.id, "参数不完整");
 				return Result.error(400, "参数不完整");
 			}
-			const wantsData = (body.selection.tables ?? []).some((t) => t.migrateData);
-			if (migrate.isSameMysqlDatabase(body.source, body.target) && wantsData) {
-				jobStore.markFailed(job.id, "源与目标不能是同一数据库（迁数据会死循环）");
-				return Result.error(
-					400,
-					"源与目标是同一数据库：不能迁移表数据（无唯一键时 INSERT 会无限增长）。请改用另一个库作目标，或只勾选结构迁移。"
-				);
+
+			for (const m of body.mappings) {
+				if (
+					!migrate.isValidMysqlDatabaseName(m.sourceDatabase) ||
+					!migrate.isValidMysqlDatabaseName(m.targetDatabase)
+				) {
+					jobStore.markFailed(job.id, "数据库名称不合法");
+					return Result.error(400, "数据库名称不合法");
+				}
+				if (migrate.mappingHasForbiddenSelfDataCopy(body.source, body.target, m)) {
+					jobStore.markFailed(job.id, "源与目标不能是同一数据库（迁数据会死循环）");
+					return Result.error(
+						400,
+						"源与目标是同一数据库：不能迁移表数据（无唯一键时 INSERT 会无限增长）。请改用另一个库作目标，或只勾选结构迁移。"
+					);
+				}
 			}
-			const {selection, autoSchemaTables} = await migrate.normalizeSelection(body.selection, body.target);
+
+			const autoSchemaTables: string[] = [];
+			const normalizedMappings: DbMapping[] = [];
+
+			for (const m of body.mappings) {
+				const targetCfg = migrate.withDatabase(body.target, m.targetDatabase);
+				let exists = false;
+				try {
+					exists = await migrate.databaseExistsOnServer(body.target, m.targetDatabase);
+				} catch (e) {
+					jobStore.markFailed(job.id, e instanceof Error ? e.message : "检查目标库失败");
+					return Result.errorMsg(e instanceof Error ? e.message : "检查目标库失败");
+				}
+
+				if (!exists) {
+					const tables = m.selection.tables.map((t) => {
+						if (t.migrateData && !t.migrateSchema) {
+							autoSchemaTables.push(`${m.targetDatabase}.${t.name}`);
+							return {...t, migrateSchema: true};
+						}
+						return {...t};
+					});
+					normalizedMappings.push({
+						...m,
+						selection: {...m.selection, tables}
+					});
+				} else {
+					const {selection, autoSchemaTables: auto} = await migrate.normalizeSelection(
+						m.selection,
+						targetCfg
+					);
+					autoSchemaTables.push(...auto.map((t) => `${m.targetDatabase}.${t}`));
+					normalizedMappings.push({...m, selection});
+				}
+			}
+
 			if (autoSchemaTables.length) {
 				jobStore.appendLog(
 					job.id,
@@ -79,7 +157,8 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 					`已自动补上表结构迁移: ${autoSchemaTables.join(", ")}`
 				);
 			}
-			migrate.startMigrationJob(job.id, body.source, body.target, selection);
+
+			migrate.startMigrationJob(job.id, body.source, body.target, normalizedMappings);
 			return Result.ok({jobId: job.id, autoSchemaTables});
 		} catch (e) {
 			const msg = e instanceof Error ? e.message : "创建任务失败";

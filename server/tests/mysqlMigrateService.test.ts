@@ -8,6 +8,7 @@ import {
 	isSameMysqlDatabase,
 	isSameMysqlServer,
 	isValidMysqlDatabaseName,
+	mappingHasForbiddenSelfDataCopy,
 	normalizeMysqlHost,
 	serializeCellValue,
 	withDatabase
@@ -149,5 +150,62 @@ describe("withDatabase / computeMappingsWorkTotal", () => {
 			{sourceDatabase: "b", targetDatabase: "b2", selection: emptySel}
 		];
 		assert.equal(computeMappingsWorkTotal(mappings, 1), 3); // 1+1 schemas + 1 create
+	});
+});
+
+describe("mappingHasForbiddenSelfDataCopy", () => {
+	const server = (over: Partial<MysqlServerConfig> = {}): MysqlServerConfig => ({
+		host: "127.0.0.1",
+		port: 3306,
+		user: "root",
+		password: "x",
+		...over
+	});
+	const sel = (migrateData: boolean): MigrationSelection => ({
+		tables: [{name: "t", migrateSchema: true, migrateData}],
+		views: [],
+		procedures: [],
+		functions: [],
+		triggers: [],
+		events: []
+	});
+
+	it("true when same server, same db name, and migrateData", () => {
+		const m: DbMapping = {
+			sourceDatabase: "app",
+			targetDatabase: "app",
+			selection: sel(true)
+		};
+		assert.equal(mappingHasForbiddenSelfDataCopy(server(), server({host: "localhost"}), m), true);
+	});
+
+	it("false when databases differ", () => {
+		const m: DbMapping = {
+			sourceDatabase: "app",
+			targetDatabase: "app_copy",
+			selection: sel(true)
+		};
+		assert.equal(mappingHasForbiddenSelfDataCopy(server(), server(), m), false);
+	});
+
+	it("false when same db but schema-only", () => {
+		const m: DbMapping = {
+			sourceDatabase: "app",
+			targetDatabase: "app",
+			selection: sel(false)
+		};
+		assert.equal(mappingHasForbiddenSelfDataCopy(server(), server(), m), false);
+	});
+
+	it("false when different servers even with same db name", () => {
+		const m: DbMapping = {
+			sourceDatabase: "app",
+			targetDatabase: "app",
+			selection: sel(true)
+		};
+		assert.equal(
+			mappingHasForbiddenSelfDataCopy(server(), server({host: "192.168.1.1"}), m),
+			false
+		);
 	});
 });

@@ -1,6 +1,7 @@
 import mysql, {type Connection, type ResultSetHeader, type RowDataPacket} from "mysql2/promise";
 import type {
 	DbMapping,
+	MigrateLogLevel,
 	MigrationSelection,
 	MysqlConnectionConfig,
 	MysqlServerConfig,
@@ -16,6 +17,13 @@ const VIEW_MAX_ROUNDS = 3;
 const DATA_HEARTBEAT_ROWS = 5000;
 
 type SchemaObjectType = "table" | "view" | "function" | "procedure" | "trigger" | "event";
+
+/** Set per mapping so migrate* helpers log with `[src→tgt]` prefix. */
+let activeLogPrefix = "";
+
+function jobLog(jobId: string, level: MigrateLogLevel, message: string) {
+	jobStore.appendLog(jobId, level, activeLogPrefix ? `${activeLogPrefix}${message}` : message);
+}
 
 export function toPoolOptions(cfg: MysqlConnectionConfig) {
 	return {
@@ -82,6 +90,17 @@ export function withDatabase(server: MysqlServerConfig, database: string): Mysql
 
 export function computeMappingsWorkTotal(mappings: DbMapping[], createDbCount: number): number {
 	return mappings.reduce((sum, m) => sum + computeWorkTotal(m.selection), 0) + createDbCount;
+}
+
+/** Same server + same DB name + any migrateData — reject at job create. */
+export function mappingHasForbiddenSelfDataCopy(
+	source: MysqlServerConfig,
+	target: MysqlServerConfig,
+	m: DbMapping
+): boolean {
+	if (!isSameMysqlServer(source, target)) return false;
+	if (m.sourceDatabase !== m.targetDatabase) return false;
+	return m.selection.tables.some((t) => t.migrateData);
 }
 
 async function createConnection(cfg: MysqlConnectionConfig): Promise<Connection> {
@@ -238,6 +257,83 @@ function errMessage(e: unknown): string {
 	return e instanceof Error ? e.message : String(e);
 }
 
+export async function databaseExists(conn: Connection, name: string): Promise<boolean> {
+	const [rows] = await conn.query<RowDataPacket[]>(
+		`SELECT 1 AS ok FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ? LIMIT 1`,
+		[name]
+	);
+	return rows.length > 0;
+}
+
+export async function databaseExistsOnServer(
+	server: MysqlServerConfig,
+	name: string
+): Promise<boolean> {
+	const conn = await mysql.createConnection(toServerPoolOptions(server));
+	try {
+		return await databaseExists(conn, name);
+	} finally {
+		await conn.end();
+	}
+}
+
+export async function buildCreateDatabaseSql(
+	sourceConn: Connection,
+	sourceDb: string,
+	targetDb: string
+): Promise<string> {
+	try {
+		const [rows] = await sourceConn.query<RowDataPacket[]>(
+			`SHOW CREATE DATABASE ${quoteIdent(sourceDb)}`
+		);
+		const raw = rows[0]
+			? String(Object.values(rows[0]).find((v) => String(v).includes("CREATE")) ?? "")
+			: "";
+		if (raw) {
+			const escaped = sourceDb.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+			const quoted = quoteIdent(sourceDb).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+			const replaced = raw.replace(
+				new RegExp(`DATABASE\\s+(?:${quoted}|${escaped})`, "i"),
+				`DATABASE ${quoteIdent(targetDb)}`
+			);
+			if (replaced !== raw) return replaced;
+		}
+	} catch {
+		/* fall through */
+	}
+	return `CREATE DATABASE ${quoteIdent(targetDb)} DEFAULT CHARACTER SET utf8mb4`;
+}
+
+/**
+ * Create target DB when missing. Progress +1 only when create is attempted
+ * (caller pre-counts missing DBs into total). Success and fail both bump.
+ */
+export async function ensureTargetDatabase(
+	jobId: string,
+	sourceConn: Connection,
+	targetConn: Connection,
+	sourceDb: string,
+	targetDb: string,
+	doneRef: {done: number; total: number}
+): Promise<"ok" | "fail" | "cancelled"> {
+	if (cancelled(jobId)) return "cancelled";
+	if (await databaseExists(targetConn, targetDb)) {
+		return "ok";
+	}
+	jobStore.setPhase(jobId, "createDatabase");
+	try {
+		const sql = await buildCreateDatabaseSql(sourceConn, sourceDb, targetDb);
+		jobLog(jobId, "info", `目标库不存在，执行: ${sql}`);
+		await targetConn.query(sql);
+		finishSuccess(jobId, `创建数据库 ${targetDb}`, doneRef);
+		return "ok";
+	} catch (e) {
+		if (isFatalConnectionError(e)) throw e;
+		finishFail(jobId, `FAIL create database ${targetDb}: ${errMessage(e)}`, doneRef);
+		return "fail";
+	}
+}
+
 export function isFatalConnectionError(e: unknown): boolean {
 	if (!e || typeof e !== "object") return false;
 	const err = e as {fatal?: boolean; code?: string};
@@ -357,19 +453,19 @@ function bumpDone(jobId: string, doneRef: {done: number; total: number}) {
 }
 
 function finishSkip(jobId: string, type: string, name: string, doneRef: {done: number; total: number}) {
-	jobStore.appendLog(jobId, "skip", `SKIP existing ${type} ${name}`);
+	jobLog(jobId, "skip", `SKIP existing ${type} ${name}`);
 	jobStore.bumpCount(jobId, "skip");
 	bumpDone(jobId, doneRef);
 }
 
 function finishSuccess(jobId: string, message: string, doneRef: {done: number; total: number}) {
-	jobStore.appendLog(jobId, "success", message);
+	jobLog(jobId, "success", message);
 	jobStore.bumpCount(jobId, "success");
 	bumpDone(jobId, doneRef);
 }
 
 function finishFail(jobId: string, message: string, doneRef: {done: number; total: number}) {
-	jobStore.appendLog(jobId, "error", message);
+	jobLog(jobId, "error", message);
 	jobStore.bumpCount(jobId, "fail");
 	bumpDone(jobId, doneRef);
 }
@@ -377,7 +473,7 @@ function finishFail(jobId: string, message: string, doneRef: {done: number; tota
 function cancelled(jobId: string): boolean {
 	if (!jobStore.isCancelRequested(jobId)) return false;
 	jobStore.markCancelled(jobId);
-	jobStore.appendLog(jobId, "warn", "任务已取消");
+	jobLog(jobId, "warn", "任务已取消");
 	return true;
 }
 
@@ -401,7 +497,7 @@ async function migrateTableSchemas(
 			const raw = await fetchCreateSql(sourceConn, "table", name);
 			const {sql: stripped, changed} = stripDefiner(raw);
 			if (changed) {
-				jobStore.appendLog(jobId, "info", `已剥离 DEFINER: table ${name}`);
+				jobLog(jobId, "info", `已剥离 DEFINER: table ${name}`);
 			}
 			const {createTable, foreignKeys: fks} = splitCreateTableAndForeignKeys(stripped);
 			await targetConn.query(createTable);
@@ -441,7 +537,7 @@ async function migrateViews(
 				const raw = await fetchCreateSql(sourceConn, "view", name);
 				const {sql: stripped, changed} = stripDefiner(raw);
 				if (changed) {
-					jobStore.appendLog(jobId, "info", `已剥离 DEFINER: view ${name}`);
+					jobLog(jobId, "info", `已剥离 DEFINER: view ${name}`);
 				}
 				await targetConn.query(stripped);
 				finishSuccess(jobId, `创建视图 ${name}`, doneRef);
@@ -452,7 +548,7 @@ async function migrateViews(
 					continue;
 				}
 				nextRemaining.push(name);
-				jobStore.appendLog(
+				jobLog(
 					jobId,
 					"warn",
 					`视图 ${name} 第 ${round} 轮创建失败，将重试: ${errMessage(e)}`
@@ -489,7 +585,7 @@ async function migrateNamedObjects(
 			const raw = await fetchCreateSql(sourceConn, type, name);
 			const {sql: stripped, changed} = stripDefiner(raw);
 			if (changed) {
-				jobStore.appendLog(jobId, "info", `已剥离 DEFINER: ${type} ${name}`);
+				jobLog(jobId, "info", `已剥离 DEFINER: ${type} ${name}`);
 			}
 			await targetConn.query(stripped);
 			finishSuccess(jobId, `创建${type} ${name}`, doneRef);
@@ -551,7 +647,7 @@ async function migrateTriggers(
 			const raw = await fetchCreateSql(sourceConn, "trigger", name);
 			const {sql: stripped, changed} = stripDefiner(raw);
 			if (changed) {
-				jobStore.appendLog(jobId, "info", `已剥离 DEFINER: trigger ${name}`);
+				jobLog(jobId, "info", `已剥离 DEFINER: trigger ${name}`);
 			}
 			await targetConn.query(stripped);
 			finishSuccess(jobId, `创建触发器 ${name}`, doneRef);
@@ -585,7 +681,7 @@ async function applyForeignKeys(
 		} catch (e) {
 			if (isFatalConnectionError(e)) throw e;
 			if (isDuplicateObjectError(e)) {
-				jobStore.appendLog(jobId, "skip", `SKIP existing foreignKey (${alterSql.slice(0, 80)}…)`);
+				jobLog(jobId, "skip", `SKIP existing foreignKey (${alterSql.slice(0, 80)}…)`);
 				jobStore.bumpCount(jobId, "skip");
 				bumpDone(jobId, doneRef);
 				continue;
@@ -697,7 +793,7 @@ async function migrateTableData(
 			const snapshotCount = await countTableRows(sourceConn, name);
 			const pkCols = await fetchPrimaryKeyColumns(sourceConn, sourceDb, name);
 			const mode = pkCols.length > 0 ? `主键 ${pkCols.join(",")}` : "OFFSET（无主键）";
-			jobStore.appendLog(
+			jobLog(
 				jobId,
 				"info",
 				`开始复制表 ${name}：快照 ${snapshotCount} 行，分页方式 ${mode}`
@@ -727,7 +823,7 @@ async function migrateTableData(
 						attemptError = e;
 						if (isFatalConnectionError(e)) throw e;
 						if (attempt === 0) {
-							jobStore.appendLog(
+							jobLog(
 								jobId,
 								"warn",
 								`表 ${name} 批次 read=${read} 失败，重试一次: ${errMessage(e)}`
@@ -748,7 +844,7 @@ async function migrateTableData(
 				const skipped = batch.length - affected;
 				if (skipped > 0) {
 					ignored += skipped;
-					jobStore.appendLog(
+					jobLog(
 						jobId,
 						"warn",
 						`表 ${name} 批次忽略 ${skipped} 行（INSERT IGNORE，read=${read}）`
@@ -763,7 +859,7 @@ async function migrateTableData(
 				}
 
 				if (read >= nextHeartbeat) {
-					jobStore.appendLog(
+					jobLog(
 						jobId,
 						"info",
 						`表 ${name} 进度：已读 ${read}/${snapshotCount} 行，写入 ${copied} 行`
@@ -792,170 +888,243 @@ async function migrateTableData(
 	return "ok";
 }
 
+/** Run existing migrate* pipeline for one DB pair. Connections must already be bound to those DBs. */
+async function migrateMappingObjects(
+	jobId: string,
+	sourceConn: Connection,
+	targetConn: Connection,
+	sourceDb: string,
+	targetDb: string,
+	selection: MigrationSelection,
+	doneRef: {done: number; total: number}
+): Promise<"ok" | "cancelled"> {
+	const foreignKeys: string[] = [];
+	const schemaTables = selection.tables.filter((t) => t.migrateSchema).map((t) => t.name);
+	const dataTables = selection.tables.filter((t) => t.migrateData).map((t) => t.name);
+
+	if (
+		(await migrateTableSchemas(
+			jobId,
+			sourceConn,
+			targetConn,
+			targetDb,
+			schemaTables,
+			doneRef,
+			foreignKeys
+		)) === "cancelled"
+	) {
+		return "cancelled";
+	}
+	if (
+		(await migrateViews(jobId, sourceConn, targetConn, targetDb, selection.views, doneRef)) ===
+		"cancelled"
+	) {
+		return "cancelled";
+	}
+	if (
+		(await migrateNamedObjects(
+			jobId,
+			sourceConn,
+			targetConn,
+			targetDb,
+			"function",
+			selection.functions,
+			"functions",
+			doneRef
+		)) === "cancelled"
+	) {
+		return "cancelled";
+	}
+	if (
+		(await migrateNamedObjects(
+			jobId,
+			sourceConn,
+			targetConn,
+			targetDb,
+			"procedure",
+			selection.procedures,
+			"procedures",
+			doneRef
+		)) === "cancelled"
+	) {
+		return "cancelled";
+	}
+	if (
+		(await migrateTriggers(
+			jobId,
+			sourceConn,
+			targetConn,
+			sourceDb,
+			targetDb,
+			selection.triggers,
+			doneRef
+		)) === "cancelled"
+	) {
+		return "cancelled";
+	}
+	if (
+		(await migrateNamedObjects(
+			jobId,
+			sourceConn,
+			targetConn,
+			targetDb,
+			"event",
+			selection.events,
+			"events",
+			doneRef
+		)) === "cancelled"
+	) {
+		return "cancelled";
+	}
+	if ((await applyForeignKeys(jobId, targetConn, foreignKeys, doneRef)) === "cancelled") {
+		return "cancelled";
+	}
+	if (
+		(await migrateTableData(
+			jobId,
+			sourceConn,
+			targetConn,
+			sourceDb,
+			targetDb,
+			dataTables,
+			doneRef
+		)) === "cancelled"
+	) {
+		return "cancelled";
+	}
+	return "ok";
+}
+
 /**
- * Fire-and-forget async migration runner. Updates migrateJobStore for status/logs/counts.
- * Never logs passwords.
+ * Fire-and-forget async migration runner over multiple DB mappings.
+ * Updates migrateJobStore for status/logs/counts. Never logs passwords.
  */
 export function startMigrationJob(
 	jobId: string,
-	source: MysqlConnectionConfig,
-	target: MysqlConnectionConfig,
-	selection: MigrationSelection
+	source: MysqlServerConfig,
+	target: MysqlServerConfig,
+	mappings: DbMapping[]
 ): void {
 	void (async () => {
 		jobStore.markRunning(jobId);
-		const total = computeWorkTotal(selection);
-		const doneRef = {done: 0, total};
-		jobStore.setProgress(jobId, 0, total);
-		jobStore.appendLog(
-			jobId,
-			"info",
-			`开始迁移 ${source.host}/${source.database} → ${target.host}/${target.database}`
-		);
+		activeLogPrefix = "";
 
-		let sourceConn: Connection | null = null;
-		let targetConn: Connection | null = null;
+		let serverSourceConn: Connection | null = null;
+		let serverTargetConn: Connection | null = null;
 		try {
-			const foreignKeys: string[] = [];
-			const schemaTables = selection.tables.filter((t) => t.migrateSchema).map((t) => t.name);
-			let dataTables = selection.tables.filter((t) => t.migrateData).map((t) => t.name);
+			serverSourceConn = await mysql.createConnection(toServerPoolOptions(source));
+			serverTargetConn = await mysql.createConnection(toServerPoolOptions(target));
 
-			// Same host+port+database: INSERT IGNORE into the table being SELECTed can grow forever
-			// when the table has no unique key (common footgun for "local → local" tests).
-			if (isSameMysqlDatabase(source, target) && dataTables.length > 0) {
-				for (const name of dataTables) {
-					jobStore.appendLog(
-						jobId,
-						"warn",
-						`跳过表数据 ${name}：源与目标为同一库，迁入会读到刚写入的行导致死循环`
-					);
-					jobStore.bumpCount(jobId, "skip");
-					bumpDone(jobId, doneRef);
+			let createDbCount = 0;
+			for (const m of mappings) {
+				if (!(await databaseExists(serverTargetConn, m.targetDatabase))) {
+					createDbCount += 1;
 				}
-				dataTables = [];
 			}
 
-			sourceConn = await mysql.createConnection(toPoolOptions(source));
-			targetConn = await mysql.createConnection(toPoolOptions(target));
+			const doneRef = {done: 0, total: computeMappingsWorkTotal(mappings, createDbCount)};
+			jobStore.setProgress(jobId, 0, doneRef.total);
+			jobLog(
+				jobId,
+				"info",
+				`开始迁移 ${source.host} → ${target.host}，共 ${mappings.length} 个库映射` +
+					(createDbCount ? `（将创建 ${createDbCount} 个目标库）` : "")
+			);
 
-			if (
-				(await migrateTableSchemas(
-					jobId,
-					sourceConn,
-					targetConn,
-					target.database,
-					schemaTables,
-					doneRef,
-					foreignKeys
-				)) === "cancelled"
-			) {
-				return;
-			}
+			for (let i = 0; i < mappings.length; i++) {
+				const m = mappings[i];
+				if (cancelled(jobId)) return;
 
-			if (
-				(await migrateViews(
+				activeLogPrefix = `[${m.sourceDatabase}→${m.targetDatabase}] `;
+				jobLog(jobId, "info", "开始库映射迁移");
+
+				const createResult = await ensureTargetDatabase(
 					jobId,
-					sourceConn,
-					targetConn,
-					target.database,
-					selection.views,
+					serverSourceConn,
+					serverTargetConn,
+					m.sourceDatabase,
+					m.targetDatabase,
 					doneRef
-				)) === "cancelled"
-			) {
-				return;
+				);
+				if (createResult === "cancelled") return;
+				if (createResult === "fail") {
+					const skipUnits = computeWorkTotal(m.selection);
+					if (skipUnits > 0) {
+						jobLog(jobId, "warn", `建库失败，跳过该映射的 ${skipUnits} 个对象迁移单位`);
+						doneRef.done += skipUnits;
+						jobStore.setProgress(jobId, doneRef.done, doneRef.total);
+					}
+					continue;
+				}
+
+				let sourceDbConn: Connection | null = null;
+				let targetDbConn: Connection | null = null;
+				try {
+					const srcCfg = withDatabase(source, m.sourceDatabase);
+					const tgtCfg = withDatabase(target, m.targetDatabase);
+					sourceDbConn = await createConnection(srcCfg);
+					targetDbConn = await createConnection(tgtCfg);
+
+					let selection = m.selection;
+					if (isSameMysqlDatabase(srcCfg, tgtCfg)) {
+						const dataNames = selection.tables
+							.filter((t) => t.migrateData)
+							.map((t) => t.name);
+						if (dataNames.length > 0) {
+							for (const name of dataNames) {
+								jobLog(
+									jobId,
+									"warn",
+									`跳过表数据 ${name}：源与目标为同一库，迁入会读到刚写入的行导致死循环`
+								);
+								jobStore.bumpCount(jobId, "skip");
+								bumpDone(jobId, doneRef);
+							}
+							selection = {
+								...selection,
+								tables: selection.tables.map((t) =>
+									t.migrateData ? {...t, migrateData: false} : t
+								)
+							};
+						}
+					}
+
+					if (
+						(await migrateMappingObjects(
+							jobId,
+							sourceDbConn,
+							targetDbConn,
+							m.sourceDatabase,
+							m.targetDatabase,
+							selection,
+							doneRef
+						)) === "cancelled"
+					) {
+						return;
+					}
+				} finally {
+					await sourceDbConn?.end().catch(() => undefined);
+					await targetDbConn?.end().catch(() => undefined);
+				}
 			}
 
-			if (
-				(await migrateNamedObjects(
-					jobId,
-					sourceConn,
-					targetConn,
-					target.database,
-					"function",
-					selection.functions,
-					"functions",
-					doneRef
-				)) === "cancelled"
-			) {
-				return;
-			}
-
-			if (
-				(await migrateNamedObjects(
-					jobId,
-					sourceConn,
-					targetConn,
-					target.database,
-					"procedure",
-					selection.procedures,
-					"procedures",
-					doneRef
-				)) === "cancelled"
-			) {
-				return;
-			}
-
-			if (
-				(await migrateTriggers(
-					jobId,
-					sourceConn,
-					targetConn,
-					source.database,
-					target.database,
-					selection.triggers,
-					doneRef
-				)) === "cancelled"
-			) {
-				return;
-			}
-
-			if (
-				(await migrateNamedObjects(
-					jobId,
-					sourceConn,
-					targetConn,
-					target.database,
-					"event",
-					selection.events,
-					"events",
-					doneRef
-				)) === "cancelled"
-			) {
-				return;
-			}
-
-			if ((await applyForeignKeys(jobId, targetConn, foreignKeys, doneRef)) === "cancelled") {
-				return;
-			}
-
-			if (
-				(await migrateTableData(
-					jobId,
-					sourceConn,
-					targetConn,
-					source.database,
-					target.database,
-					dataTables,
-					doneRef
-				)) === "cancelled"
-			) {
-				return;
-			}
-
+			activeLogPrefix = "";
 			if (jobStore.isCancelRequested(jobId)) {
 				jobStore.markCancelled(jobId);
-				jobStore.appendLog(jobId, "warn", "任务已取消");
+				jobLog(jobId, "warn", "任务已取消");
 				return;
 			}
 			jobStore.markCompleted(jobId);
-			jobStore.appendLog(jobId, "success", "迁移完成");
+			jobLog(jobId, "success", "迁移完成");
 		} catch (e) {
+			activeLogPrefix = "";
 			const msg = errMessage(e);
-			jobStore.appendLog(jobId, "error", msg);
+			jobLog(jobId, "error", msg);
 			jobStore.markFailed(jobId, msg);
 		} finally {
-			await sourceConn?.end().catch(() => undefined);
-			await targetConn?.end().catch(() => undefined);
+			activeLogPrefix = "";
+			await serverSourceConn?.end().catch(() => undefined);
+			await serverTargetConn?.end().catch(() => undefined);
 		}
 	})();
 }
