@@ -1,13 +1,17 @@
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
 import {
+	computeMappingsWorkTotal,
 	computeWorkTotal,
 	isDuplicateObjectError,
 	isSameMysqlDatabase,
+	isSameMysqlServer,
+	isValidMysqlDatabaseName,
 	normalizeMysqlHost,
-	serializeCellValue
+	serializeCellValue,
+	withDatabase
 } from "../src/utils/mysqlMigrateService.ts";
-import type {MigrationSelection, MysqlConnectionConfig} from "../src/types/dbMigrate.js";
+import type {DbMapping, MigrationSelection, MysqlConnectionConfig, MysqlServerConfig} from "../src/types/dbMigrate.js";
 
 describe("computeWorkTotal", () => {
 	it("counts schema tables, data tables, and non-table names", () => {
@@ -88,5 +92,52 @@ describe("isSameMysqlDatabase", () => {
 		assert.equal(isSameMysqlDatabase(base(), base({database: "other"})), false);
 		assert.equal(isSameMysqlDatabase(base(), base({port: 3307})), false);
 		assert.equal(isSameMysqlDatabase(base(), base({host: "192.168.1.1"})), false);
+	});
+});
+
+describe("isValidMysqlDatabaseName", () => {
+	it("accepts alnum underscore dollar up to 64", () => {
+		assert.equal(isValidMysqlDatabaseName("bzg_test_v1"), true);
+		assert.equal(isValidMysqlDatabaseName("A$1"), true);
+		assert.equal(isValidMysqlDatabaseName(""), false);
+		assert.equal(isValidMysqlDatabaseName("bad-name"), false);
+		assert.equal(isValidMysqlDatabaseName("a".repeat(65)), false);
+	});
+});
+
+describe("isSameMysqlServer", () => {
+	const s = (over: Partial<MysqlServerConfig> = {}): MysqlServerConfig => ({
+		host: "127.0.0.1",
+		port: 3306,
+		user: "root",
+		password: "x",
+		...over
+	});
+	it("treats localhost aliases as same server", () => {
+		assert.equal(isSameMysqlServer(s({host: "localhost"}), s({host: "127.0.0.1"})), true);
+		assert.equal(isSameMysqlServer(s(), s({port: 3307})), false);
+	});
+});
+
+describe("withDatabase / computeMappingsWorkTotal", () => {
+	it("attaches database", () => {
+		const c = withDatabase({host: "h", user: "u", password: "p"}, "db1");
+		assert.equal(c.database, "db1");
+		assert.equal(c.host, "h");
+	});
+	it("sums selection totals plus createDbCount", () => {
+		const emptySel = {
+			tables: [{name: "t", migrateSchema: true, migrateData: false}],
+			views: [] as string[],
+			procedures: [] as string[],
+			functions: [] as string[],
+			triggers: [] as string[],
+			events: [] as string[]
+		};
+		const mappings: DbMapping[] = [
+			{sourceDatabase: "a", targetDatabase: "a2", selection: emptySel},
+			{sourceDatabase: "b", targetDatabase: "b2", selection: emptySel}
+		];
+		assert.equal(computeMappingsWorkTotal(mappings, 1), 3); // 1+1 schemas + 1 create
 	});
 });

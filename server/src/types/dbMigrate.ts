@@ -6,6 +6,19 @@ export interface MysqlConnectionConfig {
 	database: string;
 }
 
+export interface MysqlServerConfig {
+	host: string;
+	port?: number;
+	user: string;
+	password: string;
+}
+
+export interface DbMapping {
+	sourceDatabase: string;
+	targetDatabase: string;
+	selection: MigrationSelection;
+}
+
 export interface TableInfo {
 	name: string;
 	engine: string | null;

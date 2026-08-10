@@ -1,7 +1,9 @@
 import mysql, {type Connection, type ResultSetHeader, type RowDataPacket} from "mysql2/promise";
 import type {
+	DbMapping,
 	MigrationSelection,
 	MysqlConnectionConfig,
+	MysqlServerConfig,
 	SourceObjects,
 	TableInfo
 } from "../types/dbMigrate.js";
@@ -40,6 +42,35 @@ export function isSameMysqlDatabase(a: MysqlConnectionConfig, b: MysqlConnection
 		(a.port ?? 3306) === (b.port ?? 3306) &&
 		a.database === b.database
 	);
+}
+
+export function isValidMysqlDatabaseName(name: string): boolean {
+	return name.length > 0 && name.length <= 64 && /^[A-Za-z0-9_$]+$/.test(name);
+}
+
+export function isSameMysqlServer(a: MysqlServerConfig, b: MysqlServerConfig): boolean {
+	return (
+		normalizeMysqlHost(a.host) === normalizeMysqlHost(b.host) &&
+		(a.port ?? 3306) === (b.port ?? 3306)
+	);
+}
+
+export function toServerPoolOptions(cfg: MysqlServerConfig) {
+	return {
+		host: cfg.host,
+		port: cfg.port ?? 3306,
+		user: cfg.user,
+		password: cfg.password,
+		multipleStatements: false
+	};
+}
+
+export function withDatabase(server: MysqlServerConfig, database: string): MysqlConnectionConfig {
+	return {...server, database};
+}
+
+export function computeMappingsWorkTotal(mappings: DbMapping[], createDbCount: number): number {
+	return mappings.reduce((sum, m) => sum + computeWorkTotal(m.selection), 0) + createDbCount;
 }
 
 async function createConnection(cfg: MysqlConnectionConfig): Promise<Connection> {
