@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
 	computeMappingsWorkTotal,
 	computeWorkTotal,
+	countUniqueMissingTargets,
 	filterUserDatabases,
 	isDuplicateObjectError,
 	isSameMysqlDatabase,
@@ -130,6 +131,15 @@ describe("isSameMysqlServer", () => {
 	});
 });
 
+describe("countUniqueMissingTargets", () => {
+	it("dedupes shared missing target names", () => {
+		assert.equal(countUniqueMissingTargets(["newdb", "newdb"]), 1);
+		assert.equal(countUniqueMissingTargets(["a", "b", "a"]), 2);
+		assert.equal(countUniqueMissingTargets([]), 0);
+		assert.equal(countUniqueMissingTargets(["only"]), 1);
+	});
+});
+
 describe("withDatabase / computeMappingsWorkTotal", () => {
 	it("attaches database", () => {
 		const c = withDatabase({host: "h", user: "u", password: "p"}, "db1");
@@ -150,6 +160,23 @@ describe("withDatabase / computeMappingsWorkTotal", () => {
 			{sourceDatabase: "b", targetDatabase: "b2", selection: emptySel}
 		];
 		assert.equal(computeMappingsWorkTotal(mappings, 1), 3); // 1+1 schemas + 1 create
+	});
+	it("uses unique createDbCount when mappings share a target", () => {
+		const emptySel = {
+			tables: [{name: "t", migrateSchema: true, migrateData: false}],
+			views: [] as string[],
+			procedures: [] as string[],
+			functions: [] as string[],
+			triggers: [] as string[],
+			events: [] as string[]
+		};
+		const mappings: DbMapping[] = [
+			{sourceDatabase: "a", targetDatabase: "newdb", selection: emptySel},
+			{sourceDatabase: "b", targetDatabase: "newdb", selection: emptySel}
+		];
+		const createDbCount = countUniqueMissingTargets(["newdb", "newdb"]);
+		assert.equal(createDbCount, 1);
+		assert.equal(computeMappingsWorkTotal(mappings, createDbCount), 3); // 1+1 schemas + 1 create
 	});
 });
 

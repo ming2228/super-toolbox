@@ -129,13 +129,15 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 				}
 
 				if (!exists) {
-					const tables = m.selection.tables.map((t) => {
-						if (t.migrateData && !t.migrateSchema) {
-							autoSchemaTables.push(`${m.targetDatabase}.${t.name}`);
-							return {...t, migrateSchema: true};
-						}
-						return {...t};
-					});
+					const tables = m.selection.tables
+						.map((t) => {
+							if (t.migrateData && !t.migrateSchema) {
+								autoSchemaTables.push(`${m.targetDatabase}.${t.name}`);
+								return {...t, migrateSchema: true};
+							}
+							return {...t};
+						})
+						.filter((t) => t.migrateSchema || t.migrateData);
 					normalizedMappings.push({
 						...m,
 						selection: {...m.selection, tables}

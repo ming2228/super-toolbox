@@ -92,6 +92,11 @@ export function computeMappingsWorkTotal(mappings: DbMapping[], createDbCount: n
 	return mappings.reduce((sum, m) => sum + computeWorkTotal(m.selection), 0) + createDbCount;
 }
 
+/** Count unique missing target DB names (shared targets must not over-count create progress). */
+export function countUniqueMissingTargets(names: string[]): number {
+	return new Set(names).size;
+}
+
 /** Same server + same DB name + any migrateData — reject at job create. */
 export function mappingHasForbiddenSelfDataCopy(
 	source: MysqlServerConfig,
@@ -472,6 +477,7 @@ function finishFail(jobId: string, message: string, doneRef: {done: number; tota
 
 function cancelled(jobId: string): boolean {
 	if (!jobStore.isCancelRequested(jobId)) return false;
+	activeLogPrefix = "";
 	jobStore.markCancelled(jobId);
 	jobLog(jobId, "warn", "任务已取消");
 	return true;
@@ -1015,12 +1021,13 @@ export function startMigrationJob(
 			serverSourceConn = await mysql.createConnection(toServerPoolOptions(source));
 			serverTargetConn = await mysql.createConnection(toServerPoolOptions(target));
 
-			let createDbCount = 0;
+			const missingTargetNames: string[] = [];
 			for (const m of mappings) {
 				if (!(await databaseExists(serverTargetConn, m.targetDatabase))) {
-					createDbCount += 1;
+					missingTargetNames.push(m.targetDatabase);
 				}
 			}
+			const createDbCount = countUniqueMissingTargets(missingTargetNames);
 
 			const doneRef = {done: 0, total: computeMappingsWorkTotal(mappings, createDbCount)};
 			jobStore.setProgress(jobId, 0, doneRef.total);
