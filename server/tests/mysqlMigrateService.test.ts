@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import {
 	computeWorkTotal,
 	isDuplicateObjectError,
+	isSameMysqlDatabase,
+	normalizeMysqlHost,
 	serializeCellValue
 } from "../src/utils/mysqlMigrateService.ts";
-import type {MigrationSelection} from "../src/types/dbMigrate.js";
+import type {MigrationSelection, MysqlConnectionConfig} from "../src/types/dbMigrate.js";
 
 describe("computeWorkTotal", () => {
 	it("counts schema tables, data tables, and non-table names", () => {
@@ -60,5 +62,31 @@ describe("isDuplicateObjectError", () => {
 		assert.equal(isDuplicateObjectError({message: "Duplicate column name 'x'"}), false);
 		assert.equal(isDuplicateObjectError({message: "Duplicate key name"}), false);
 		assert.equal(isDuplicateObjectError({message: "syntax error"}), false);
+	});
+});
+
+describe("isSameMysqlDatabase", () => {
+	const base = (over: Partial<MysqlConnectionConfig> = {}): MysqlConnectionConfig => ({
+		host: "127.0.0.1",
+		port: 3306,
+		user: "root",
+		password: "x",
+		database: "db1",
+		...over
+	});
+
+	it("normalizes loopback hosts", () => {
+		assert.equal(normalizeMysqlHost("127.0.0.1"), "localhost");
+		assert.equal(normalizeMysqlHost("LOCALHOST"), "localhost");
+		assert.equal(normalizeMysqlHost("::1"), "localhost");
+		assert.equal(normalizeMysqlHost("db.example.com"), "db.example.com");
+	});
+
+	it("detects same schema across localhost aliases", () => {
+		assert.equal(isSameMysqlDatabase(base({host: "localhost"}), base({host: "127.0.0.1"})), true);
+		assert.equal(isSameMysqlDatabase(base(), base({port: undefined})), true);
+		assert.equal(isSameMysqlDatabase(base(), base({database: "other"})), false);
+		assert.equal(isSameMysqlDatabase(base(), base({port: 3307})), false);
+		assert.equal(isSameMysqlDatabase(base(), base({host: "192.168.1.1"})), false);
 	});
 });

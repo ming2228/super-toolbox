@@ -10,6 +10,8 @@ import {splitCreateTableAndForeignKeys, stripDefiner} from "./mysqlDdlNormalize.
 
 const DATA_BATCH_SIZE = 1000;
 const VIEW_MAX_ROUNDS = 3;
+/** Log a heartbeat while copying a large table so the UI does not look frozen. */
+const DATA_HEARTBEAT_ROWS = 5000;
 
 type SchemaObjectType = "table" | "view" | "function" | "procedure" | "trigger" | "event";
 
@@ -22,6 +24,22 @@ export function toPoolOptions(cfg: MysqlConnectionConfig) {
 		database: cfg.database,
 		multipleStatements: false
 	};
+}
+
+/** Normalize loopback hosts so localhost / 127.0.0.1 / ::1 compare equal. */
+export function normalizeMysqlHost(host: string): string {
+	const h = host.trim().toLowerCase();
+	if (h === "127.0.0.1" || h === "::1" || h === "localhost") return "localhost";
+	return h;
+}
+
+/** True when both configs point at the same MySQL schema (host+port+database). */
+export function isSameMysqlDatabase(a: MysqlConnectionConfig, b: MysqlConnectionConfig): boolean {
+	return (
+		normalizeMysqlHost(a.host) === normalizeMysqlHost(b.host) &&
+		(a.port ?? 3306) === (b.port ?? 3306) &&
+		a.database === b.database
+	);
 }
 
 async function createConnection(cfg: MysqlConnectionConfig): Promise<Connection> {
@@ -539,10 +557,68 @@ async function insertIgnoreBatch(
 	return result.affectedRows;
 }
 
+export async function fetchPrimaryKeyColumns(
+	conn: Connection,
+	database: string,
+	table: string
+): Promise<string[]> {
+	const [rows] = await conn.query<RowDataPacket[]>(
+		`SELECT COLUMN_NAME AS name
+		 FROM INFORMATION_SCHEMA.STATISTICS
+		 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY'
+		 ORDER BY SEQ_IN_INDEX`,
+		[database, table]
+	);
+	return rows.map((r) => String(r.name));
+}
+
+async function countTableRows(conn: Connection, table: string): Promise<number> {
+	const [rows] = await conn.query<RowDataPacket[]>(
+		`SELECT COUNT(*) AS cnt FROM ${quoteIdent(table)}`
+	);
+	return Number(rows[0]?.cnt ?? 0);
+}
+
+async function fetchDataBatch(
+	sourceConn: Connection,
+	sourceDb: string,
+	table: string,
+	pkCols: string[],
+	state: {offset: number; lastKey: unknown[] | null},
+	limit: number
+): Promise<RowDataPacket[]> {
+	const q = quoteIdent(table);
+	if (pkCols.length > 0) {
+		const order = pkCols.map(quoteIdent).join(",");
+		if (!state.lastKey) {
+			const [batch] = await sourceConn.query<RowDataPacket[]>(
+				`SELECT * FROM ${q} ORDER BY ${order} LIMIT ?`,
+				[limit]
+			);
+			return batch;
+		}
+		const tupleCols = `(${order})`;
+		const tuplePlaceholders = `(${pkCols.map(() => "?").join(",")})`;
+		const [batch] = await sourceConn.query<RowDataPacket[]>(
+			`SELECT * FROM ${q} WHERE ${tupleCols} > ${tuplePlaceholders} ORDER BY ${order} LIMIT ?`,
+			[...state.lastKey, limit]
+		);
+		return batch;
+	}
+	// No PK: OFFSET capped by caller via snapshot count. Prefer sourceDb for clarity in logs only.
+	void sourceDb;
+	const [batch] = await sourceConn.query<RowDataPacket[]>(
+		`SELECT * FROM ${q} LIMIT ? OFFSET ?`,
+		[limit, state.offset]
+	);
+	return batch;
+}
+
 async function migrateTableData(
 	jobId: string,
 	sourceConn: Connection,
 	targetConn: Connection,
+	sourceDb: string,
 	targetDb: string,
 	tableNames: string[],
 	doneRef: {done: number; total: number}
@@ -556,16 +632,29 @@ async function migrateTableData(
 				finishFail(jobId, `FAIL data ${name}: 目标不存在表`, doneRef);
 				continue;
 			}
-			let offset = 0;
+
+			// Snapshot row count before writes. Prevents infinite loops when source===target and the
+			// table has no unique key (INSERT IGNORE never dedupes; OFFSET keeps reading new rows).
+			const snapshotCount = await countTableRows(sourceConn, name);
+			const pkCols = await fetchPrimaryKeyColumns(sourceConn, sourceDb, name);
+			const mode = pkCols.length > 0 ? `主键 ${pkCols.join(",")}` : "OFFSET（无主键）";
+			jobStore.appendLog(
+				jobId,
+				"info",
+				`开始复制表 ${name}：快照 ${snapshotCount} 行，分页方式 ${mode}`
+			);
+
+			const state = {offset: 0, lastKey: null as unknown[] | null};
+			let read = 0;
 			let copied = 0;
 			let ignored = 0;
 			let tableFailed = false;
-			for (;;) {
+			let nextHeartbeat = DATA_HEARTBEAT_ROWS;
+
+			while (read < snapshotCount) {
 				if (cancelled(jobId)) return "cancelled";
-				const [batch] = await sourceConn.query<RowDataPacket[]>(
-					`SELECT * FROM ${quoteIdent(name)} LIMIT ? OFFSET ?`,
-					[DATA_BATCH_SIZE, offset]
-				);
+				const limit = Math.min(DATA_BATCH_SIZE, snapshotCount - read);
+				const batch = await fetchDataBatch(sourceConn, sourceDb, name, pkCols, state, limit);
 				if (batch.length === 0) break;
 
 				let affected = 0;
@@ -582,7 +671,7 @@ async function migrateTableData(
 							jobStore.appendLog(
 								jobId,
 								"warn",
-								`表 ${name} 批次 offset=${offset} 失败，重试一次: ${errMessage(e)}`
+								`表 ${name} 批次 read=${read} 失败，重试一次: ${errMessage(e)}`
 							);
 						}
 					}
@@ -603,16 +692,33 @@ async function migrateTableData(
 					jobStore.appendLog(
 						jobId,
 						"warn",
-						`表 ${name} 批次忽略 ${skipped} 行（INSERT IGNORE，offset=${offset}）`
+						`表 ${name} 批次忽略 ${skipped} 行（INSERT IGNORE，read=${read}）`
 					);
 				}
 				copied += affected;
-				offset += batch.length;
-				if (batch.length < DATA_BATCH_SIZE) break;
+				read += batch.length;
+				state.offset = read;
+				if (pkCols.length > 0) {
+					const last = batch[batch.length - 1];
+					state.lastKey = pkCols.map((c) => last[c]);
+				}
+
+				if (read >= nextHeartbeat) {
+					jobStore.appendLog(
+						jobId,
+						"info",
+						`表 ${name} 进度：已读 ${read}/${snapshotCount} 行，写入 ${copied} 行`
+					);
+					nextHeartbeat += DATA_HEARTBEAT_ROWS;
+				}
 			}
 			if (!tableFailed) {
 				const ignoreNote = ignored > 0 ? `，忽略冲突 ${ignored} 行` : "";
-				finishSuccess(jobId, `表数据 ${name}: 写入 ${copied} 行${ignoreNote}`, doneRef);
+				finishSuccess(
+					jobId,
+					`表数据 ${name}: 读取 ${read} 行，写入 ${copied} 行${ignoreNote}`,
+					doneRef
+				);
 			}
 		} catch (e) {
 			if (isFatalConnectionError(e)) throw e;
@@ -651,12 +757,27 @@ export function startMigrationJob(
 		let sourceConn: Connection | null = null;
 		let targetConn: Connection | null = null;
 		try {
-			sourceConn = await mysql.createConnection(toPoolOptions(source));
-			targetConn = await mysql.createConnection(toPoolOptions(target));
-
 			const foreignKeys: string[] = [];
 			const schemaTables = selection.tables.filter((t) => t.migrateSchema).map((t) => t.name);
-			const dataTables = selection.tables.filter((t) => t.migrateData).map((t) => t.name);
+			let dataTables = selection.tables.filter((t) => t.migrateData).map((t) => t.name);
+
+			// Same host+port+database: INSERT IGNORE into the table being SELECTed can grow forever
+			// when the table has no unique key (common footgun for "local → local" tests).
+			if (isSameMysqlDatabase(source, target) && dataTables.length > 0) {
+				for (const name of dataTables) {
+					jobStore.appendLog(
+						jobId,
+						"warn",
+						`跳过表数据 ${name}：源与目标为同一库，迁入会读到刚写入的行导致死循环`
+					);
+					jobStore.bumpCount(jobId, "skip");
+					bumpDone(jobId, doneRef);
+				}
+				dataTables = [];
+			}
+
+			sourceConn = await mysql.createConnection(toPoolOptions(source));
+			targetConn = await mysql.createConnection(toPoolOptions(target));
 
 			if (
 				(await migrateTableSchemas(
@@ -753,6 +874,7 @@ export function startMigrationJob(
 					jobId,
 					sourceConn,
 					targetConn,
+					source.database,
 					target.database,
 					dataTables,
 					doneRef

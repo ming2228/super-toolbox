@@ -47,6 +47,14 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 				jobStore.markFailed(job.id, "参数不完整");
 				return Result.error(400, "参数不完整");
 			}
+			const wantsData = (body.selection.tables ?? []).some((t) => t.migrateData);
+			if (migrate.isSameMysqlDatabase(body.source, body.target) && wantsData) {
+				jobStore.markFailed(job.id, "源与目标不能是同一数据库（迁数据会死循环）");
+				return Result.error(
+					400,
+					"源与目标是同一数据库：不能迁移表数据（无唯一键时 INSERT 会无限增长）。请改用另一个库作目标，或只勾选结构迁移。"
+				);
+			}
 			const {selection, autoSchemaTables} = await migrate.normalizeSelection(body.selection, body.target);
 			if (autoSchemaTables.length) {
 				jobStore.appendLog(
