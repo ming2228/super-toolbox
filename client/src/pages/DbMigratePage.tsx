@@ -28,6 +28,7 @@ import {
 	StopOutlined
 } from "@ant-design/icons";
 import dbMigrate, {
+	type DbMapping,
 	type MigrateJobPublic,
 	type MigrateLogEntry,
 	type MysqlConnectionConfig,
@@ -149,6 +150,30 @@ function dbHasAnySelection(st: DbSelectionState): boolean {
 		st.triggers.length > 0 ||
 		st.events.length > 0
 	);
+}
+
+function selectionCounts(st: DbSelectionState) {
+	const tables = Object.values(st.tableSel).filter((t) => t.migrateSchema || t.migrateData);
+	return {
+		tables: tables.length,
+		views: st.views.length,
+		procedures: st.procedures.length,
+		functions: st.functions.length,
+		triggers: st.triggers.length,
+		events: st.events.length
+	};
+}
+
+function formatSelectionCounts(c: ReturnType<typeof selectionCounts>): string {
+	const parts = [
+		`表 ${c.tables}`,
+		`视图 ${c.views}`,
+		`存储过程 ${c.procedures}`,
+		`函数 ${c.functions}`,
+		`触发器 ${c.triggers}`,
+		`事件 ${c.events}`
+	];
+	return parts.join(" · ");
 }
 
 function objectCheckboxTab(
@@ -538,6 +563,7 @@ export default function DbMigratePage() {
 	const [logs, setLogs] = useState<MigrateLogEntry[]>([]);
 	const [logLevelFilter, setLogLevelFilter] = useState<string[]>([]);
 	const [logSearch, setLogSearch] = useState("");
+	const [starting, setStarting] = useState(false);
 	const [cancelling, setCancelling] = useState(false);
 	const lastLogIndexRef = useRef(-1);
 	const logBoxRef = useRef<HTMLDivElement>(null);
@@ -655,6 +681,18 @@ export default function DbMigratePage() {
 		}),
 		[mappings, byDb]
 	);
+
+	const sharedTargetGroups = useMemo(() => {
+		const byTarget = new Map<string, string[]>();
+		for (const m of mappings) {
+			const key = m.targetDatabase.trim();
+			if (!key) continue;
+			const list = byTarget.get(key) ?? [];
+			list.push(m.sourceDatabase);
+			byTarget.set(key, list);
+		}
+		return [...byTarget.entries()].filter(([, sources]) => sources.length > 1);
+	}, [mappings]);
 
 	const loadObjectsForDb = async (sourceDb: string, force = false) => {
 		const cur = byDbRef.current[sourceDb];
@@ -797,6 +835,54 @@ export default function DbMigratePage() {
 			message.error("请求失败");
 		} finally {
 			setCancelling(false);
+		}
+	};
+
+	const handleStart = async () => {
+		if (!hasAnySelection) {
+			message.warning("请至少选择一个迁移对象");
+			return;
+		}
+		setStarting(true);
+		try {
+			const payload: DbMapping[] = mappings.map((row) => {
+				const s = byDb[row.sourceDatabase] ?? emptyDbSelection();
+				return {
+					sourceDatabase: row.sourceDatabase,
+					targetDatabase: row.targetDatabase,
+					selection: {
+						tables: Object.values(s.tableSel).filter(
+							(t) => t.migrateSchema || t.migrateData
+						),
+						views: s.views,
+						procedures: s.procedures,
+						functions: s.functions,
+						triggers: s.triggers,
+						events: s.events
+					}
+				};
+			});
+			const res = await dbMigrate.createJob(
+				normalizeServer(source),
+				normalizeServer(target),
+				payload
+			);
+			if (res.code === 200 && res.result) {
+				setJobId(res.result.jobId);
+				setAutoSchemaTables(res.result.autoSchemaTables ?? []);
+				setJob(null);
+				setLogs([]);
+				setLogLevelFilter([]);
+				setLogSearch("");
+				lastLogIndexRef.current = -1;
+				setCurrent(4);
+			} else {
+				message.error(res.message || "创建任务失败");
+			}
+		} catch {
+			message.error("请求失败");
+		} finally {
+			setStarting(false);
 		}
 	};
 
@@ -1074,27 +1160,60 @@ export default function DbMigratePage() {
 				{current === 3 && (
 					<Flex vertical gap="middle">
 						<Card title="确认">
-							<Flex vertical gap="small">
-								{mappings.map((m) => (
-									<Text key={m.sourceDatabase}>
-										{m.sourceDatabase} → {m.targetDatabase}
-										{!targetDatabases.includes(m.targetDatabase) && (
-											<Tag color="processing" style={{marginLeft: 8}}>
-												将创建
-											</Tag>
-										)}
-									</Text>
-								))}
-								<Alert
-									type="info"
-									showIcon
-									message="创建任务将在后续任务中接入"
-								/>
+							<Flex vertical gap="middle">
+								{sharedTargetGroups.length > 0 && (
+									<Alert
+										type="warning"
+										showIcon
+										message="多个源库映射到同一目标库"
+										description={sharedTargetGroups
+											.map(
+												([targetDb, sources]) =>
+													`${sources.join("、")} → ${targetDb}`
+											)
+											.join("；")}
+									/>
+								)}
+								{mappings.map((m) => {
+									const st = byDb[m.sourceDatabase] ?? emptyDbSelection();
+									const counts = selectionCounts(st);
+									const willCreate =
+										m.targetDatabase.length > 0 &&
+										!targetDatabases.includes(m.targetDatabase);
+									return (
+										<Flex
+											key={m.sourceDatabase}
+											vertical
+											gap={4}
+											style={{
+												paddingBottom: 8,
+												borderBottom: "1px solid rgba(0,0,0,0.06)"
+											}}
+										>
+											<Flex align="center" gap="small" wrap="wrap">
+												<Text code>{m.sourceDatabase}</Text>
+												<Text type="secondary">→</Text>
+												<Text code>{m.targetDatabase}</Text>
+												{willCreate && (
+													<Tag color="processing">将创建</Tag>
+												)}
+											</Flex>
+											<Text type="secondary" style={{fontSize: 12}}>
+												{formatSelectionCounts(counts)}
+											</Text>
+										</Flex>
+									);
+								})}
 							</Flex>
 						</Card>
 						<Flex justify="space-between">
 							<Button onClick={() => setCurrent(2)}>上一步</Button>
-							<Button type="primary" disabled>
+							<Button
+								type="primary"
+								loading={starting}
+								disabled={!hasAnySelection}
+								onClick={() => void handleStart()}
+							>
 								开始迁移
 							</Button>
 						</Flex>
