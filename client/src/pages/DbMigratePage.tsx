@@ -5,6 +5,7 @@ import {
 	AutoComplete,
 	Button,
 	Card,
+	Checkbox,
 	Flex,
 	Form,
 	Input,
@@ -13,10 +14,13 @@ import {
 	Select,
 	Space,
 	Steps,
+	Table,
+	Tabs,
 	Tag,
 	Typography,
 	message
 } from "antd";
+import type {ColumnsType, TableProps} from "antd/es/table";
 import {
 	ArrowLeftOutlined,
 	CopyOutlined,
@@ -26,7 +30,11 @@ import {
 import dbMigrate, {
 	type MigrateJobPublic,
 	type MigrateLogEntry,
-	type MysqlServerConfig
+	type MysqlConnectionConfig,
+	type MysqlServerConfig,
+	type SourceObjects,
+	type TableInfo,
+	type TableSelection
 } from "../http/dbMigrate.ts";
 
 const {Title, Text} = Typography;
@@ -76,6 +84,368 @@ function connValid(c: MysqlServerConfig): boolean {
 
 function isValidMysqlDatabaseName(name: string): boolean {
 	return name.length > 0 && name.length <= 64 && /^[A-Za-z0-9_$]+$/.test(name);
+}
+
+function withDatabase(server: MysqlServerConfig, database: string): MysqlConnectionConfig {
+	return {...server, database};
+}
+
+function formatBytes(n: number) {
+	if (n < 1024) return `${n} B`;
+	if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
+	if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+	return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
+
+type TableSortField = "name" | "engine" | "tableRows" | "dataLength" | "indexLength";
+type TableSortOrder = "ascend" | "descend";
+
+function compareTables(a: TableInfo, b: TableInfo, field: TableSortField): number {
+	switch (field) {
+		case "name":
+			return a.name.localeCompare(b.name);
+		case "engine":
+			return (a.engine || "").localeCompare(b.engine || "");
+		case "tableRows":
+			return Number(a.tableRows) - Number(b.tableRows);
+		case "dataLength":
+			return Number(a.dataLength) - Number(b.dataLength);
+		case "indexLength":
+			return Number(a.indexLength) - Number(b.indexLength);
+	}
+}
+
+type DbSelectionState = {
+	objects: SourceObjects | null;
+	tableSel: Record<string, TableSelection>;
+	views: string[];
+	procedures: string[];
+	functions: string[];
+	triggers: string[];
+	events: string[];
+	loading: boolean;
+};
+
+function emptyDbSelection(): DbSelectionState {
+	return {
+		objects: null,
+		tableSel: {},
+		views: [],
+		procedures: [],
+		functions: [],
+		triggers: [],
+		events: [],
+		loading: false
+	};
+}
+
+function dbHasAnySelection(st: DbSelectionState): boolean {
+	const tableHit = Object.values(st.tableSel).some((t) => t.migrateSchema || t.migrateData);
+	return (
+		tableHit ||
+		st.views.length > 0 ||
+		st.procedures.length > 0 ||
+		st.functions.length > 0 ||
+		st.triggers.length > 0 ||
+		st.events.length > 0
+	);
+}
+
+function objectCheckboxTab(
+	items: {name: string; label?: string}[],
+	selected: string[],
+	onChange: (v: string[]) => void,
+	emptyText: string
+) {
+	if (!items.length) {
+		return <Text type="secondary">{emptyText}</Text>;
+	}
+	return (
+		<Checkbox.Group
+			style={{width: "100%"}}
+			value={selected}
+			onChange={(vals) => onChange(vals as string[])}
+		>
+			<Flex vertical gap={4} style={{maxHeight: 220, overflow: "auto"}}>
+				{items.map((item) => (
+					<Checkbox key={item.name} value={item.name}>
+						{item.label ?? item.name}
+					</Checkbox>
+				))}
+			</Flex>
+		</Checkbox.Group>
+	);
+}
+
+function SourceDbObjectPicker({
+	state,
+	onChange,
+	onRefresh
+}: {
+	state: DbSelectionState;
+	onChange: (next: DbSelectionState) => void;
+	onRefresh: () => void;
+}) {
+	const [tableFilter, setTableFilter] = useState("");
+	const [tableSortField, setTableSortField] = useState<TableSortField | null>(null);
+	const [tableSortOrder, setTableSortOrder] = useState<TableSortOrder | null>(null);
+
+	const filteredTables = useMemo(() => {
+		const list = state.objects?.tables ?? [];
+		const q = tableFilter.trim().toLowerCase();
+		if (!q) return list;
+		return list.filter((t) => t.name.toLowerCase().includes(q));
+	}, [state.objects, tableFilter]);
+
+	const displayedTables = useMemo(() => {
+		if (!tableSortField || !tableSortOrder) return filteredTables;
+		const dir = tableSortOrder === "ascend" ? 1 : -1;
+		return [...filteredTables].sort((a, b) => compareTables(a, b, tableSortField) * dir);
+	}, [filteredTables, tableSortField, tableSortOrder]);
+
+	const onTableChange: TableProps<TableInfo>["onChange"] = (_pagination, _filters, sorter) => {
+		const s = Array.isArray(sorter) ? sorter[0] : sorter;
+		const key = (s?.columnKey ?? s?.field) as TableSortField | undefined;
+		const order = (s?.order ?? null) as TableSortOrder | null;
+		if (!key || !order) {
+			setTableSortField(null);
+			setTableSortOrder(null);
+			return;
+		}
+		setTableSortField(key);
+		setTableSortOrder(order);
+	};
+
+	const patchTableSel = (updater: (prev: Record<string, TableSelection>) => Record<string, TableSelection>) => {
+		onChange({...state, tableSel: updater(state.tableSel)});
+	};
+
+	const setAllSchema = (checked: boolean) => {
+		patchTableSel((prev) => {
+			const next = {...prev};
+			for (const t of filteredTables) {
+				next[t.name] = {
+					...(next[t.name] ?? {name: t.name, migrateSchema: false, migrateData: false}),
+					migrateSchema: checked
+				};
+			}
+			return next;
+		});
+	};
+
+	const setAllData = (checked: boolean) => {
+		patchTableSel((prev) => {
+			const next = {...prev};
+			for (const t of filteredTables) {
+				next[t.name] = {
+					...(next[t.name] ?? {name: t.name, migrateSchema: false, migrateData: false}),
+					migrateData: checked
+				};
+			}
+			return next;
+		});
+	};
+
+	const clearTableSel = () => {
+		patchTableSel((prev) => {
+			const next = {...prev};
+			for (const t of filteredTables) {
+				next[t.name] = {name: t.name, migrateSchema: false, migrateData: false};
+			}
+			return next;
+		});
+	};
+
+	const tableColumns: ColumnsType<TableInfo> = useMemo(
+		() => [
+			{
+				title: "表名",
+				dataIndex: "name",
+				key: "name",
+				ellipsis: true,
+				sorter: true,
+				sortOrder: tableSortField === "name" ? tableSortOrder : null,
+				sortDirections: ["ascend", "descend"]
+			},
+			{
+				title: "引擎",
+				dataIndex: "engine",
+				key: "engine",
+				width: 90,
+				render: (v: string | null) => v || "-",
+				sorter: true,
+				sortOrder: tableSortField === "engine" ? tableSortOrder : null,
+				sortDirections: ["ascend", "descend"]
+			},
+			{
+				title: "行数",
+				dataIndex: "tableRows",
+				key: "tableRows",
+				width: 90,
+				align: "right",
+				render: (v: number) => Number(v).toLocaleString(),
+				sorter: true,
+				sortOrder: tableSortField === "tableRows" ? tableSortOrder : null,
+				sortDirections: ["ascend", "descend"]
+			},
+			{
+				title: "数据大小",
+				dataIndex: "dataLength",
+				key: "dataLength",
+				width: 110,
+				align: "right",
+				render: (v: number) => formatBytes(Number(v)),
+				sorter: true,
+				sortOrder: tableSortField === "dataLength" ? tableSortOrder : null,
+				sortDirections: ["ascend", "descend"]
+			},
+			{
+				title: "索引大小",
+				dataIndex: "indexLength",
+				key: "indexLength",
+				width: 110,
+				align: "right",
+				render: (v: number) => formatBytes(Number(v)),
+				sorter: true,
+				sortOrder: tableSortField === "indexLength" ? tableSortOrder : null,
+				sortDirections: ["ascend", "descend"]
+			},
+			{
+				title: "迁结构",
+				key: "migrateSchema",
+				width: 80,
+				align: "center",
+				render: (_, row) => (
+					<Checkbox
+						checked={state.tableSel[row.name]?.migrateSchema ?? false}
+						onChange={(e) =>
+							patchTableSel((prev) => ({
+								...prev,
+								[row.name]: {
+									name: row.name,
+									migrateSchema: e.target.checked,
+									migrateData: prev[row.name]?.migrateData ?? false
+								}
+							}))
+						}
+					/>
+				)
+			},
+			{
+				title: "迁数据",
+				key: "migrateData",
+				width: 80,
+				align: "center",
+				render: (_, row) => (
+					<Checkbox
+						checked={state.tableSel[row.name]?.migrateData ?? false}
+						onChange={(e) =>
+							patchTableSel((prev) => ({
+								...prev,
+								[row.name]: {
+									name: row.name,
+									migrateSchema: prev[row.name]?.migrateSchema ?? false,
+									migrateData: e.target.checked
+								}
+							}))
+						}
+					/>
+				)
+			}
+		],
+		// state.tableSel identity changes with onChange; columns need fresh checkboxes
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+		[state.tableSel, tableSortField, tableSortOrder, state]
+	);
+
+	return (
+		<Flex vertical gap="middle" style={{flex: 1, minHeight: 0}}>
+			<Flex wrap="wrap" gap="small" align="center">
+				<Input
+					allowClear
+					placeholder="过滤表名"
+					value={tableFilter}
+					onChange={(e) => setTableFilter(e.target.value)}
+					style={{maxWidth: 260}}
+				/>
+				<Button onClick={() => setAllSchema(true)}>全选结构</Button>
+				<Button onClick={() => setAllData(true)}>全选数据</Button>
+				<Button onClick={clearTableSel}>清空</Button>
+				<Button loading={state.loading} onClick={onRefresh}>
+					刷新
+				</Button>
+			</Flex>
+
+			<Table<TableInfo>
+				size="small"
+				rowKey="name"
+				loading={state.loading}
+				columns={tableColumns}
+				dataSource={displayedTables}
+				onChange={onTableChange}
+				pagination={{pageSize: 10, showSizeChanger: true}}
+				scroll={{x: 720}}
+			/>
+
+			<Tabs
+				items={[
+					{
+						key: "views",
+						label: `视图 (${state.views.length}/${state.objects?.views.length ?? 0})`,
+						children: objectCheckboxTab(
+							state.objects?.views ?? [],
+							state.views,
+							(views) => onChange({...state, views}),
+							"无视图"
+						)
+					},
+					{
+						key: "procedures",
+						label: `存储过程 (${state.procedures.length}/${state.objects?.procedures.length ?? 0})`,
+						children: objectCheckboxTab(
+							state.objects?.procedures ?? [],
+							state.procedures,
+							(procedures) => onChange({...state, procedures}),
+							"无存储过程"
+						)
+					},
+					{
+						key: "functions",
+						label: `函数 (${state.functions.length}/${state.objects?.functions.length ?? 0})`,
+						children: objectCheckboxTab(
+							state.objects?.functions ?? [],
+							state.functions,
+							(functions) => onChange({...state, functions}),
+							"无函数"
+						)
+					},
+					{
+						key: "triggers",
+						label: `触发器 (${state.triggers.length}/${state.objects?.triggers.length ?? 0})`,
+						children: objectCheckboxTab(
+							(state.objects?.triggers ?? []).map((t) => ({
+								name: t.name,
+								label: `${t.name} @ ${t.tableName}`
+							})),
+							state.triggers,
+							(triggers) => onChange({...state, triggers}),
+							"无触发器"
+						)
+					},
+					{
+						key: "events",
+						label: `事件 (${state.events.length}/${state.objects?.events.length ?? 0})`,
+						children: objectCheckboxTab(
+							state.objects?.events ?? [],
+							state.events,
+							(events) => onChange({...state, events}),
+							"无事件"
+						)
+					}
+				]}
+			/>
+		</Flex>
+	);
 }
 
 type ConnSide = "source" | "target";
@@ -156,6 +526,11 @@ export default function DbMigratePage() {
 	const [sourceDatabases, setSourceDatabases] = useState<string[]>([]);
 	const [targetDatabases, setTargetDatabases] = useState<string[]>([]);
 	const [mappings, setMappings] = useState<DbMappingDraft[]>([]);
+	const [byDb, setByDb] = useState<Record<string, DbSelectionState>>({});
+	const [activeSourceDb, setActiveSourceDb] = useState<string>("");
+	const byDbRef = useRef(byDb);
+	byDbRef.current = byDb;
+	const loadObjectsGenRef = useRef<Record<string, number>>({});
 
 	const [autoSchemaTables, setAutoSchemaTables] = useState<string[]>([]);
 	const [jobId, setJobId] = useState<string | null>(null);
@@ -172,6 +547,8 @@ export default function DbMigratePage() {
 		setSourceTested(false);
 		setSourceDatabases([]);
 		setMappings([]);
+		setByDb({});
+		setActiveSourceDb("");
 	};
 	const updateTarget = (next: MysqlServerConfig) => {
 		setTarget(next);
@@ -197,9 +574,17 @@ export default function DbMigratePage() {
 						if (side === "source") {
 							setSourceDatabases(dbsRes.result);
 							setSourceTested(true);
+							const allowed = new Set(dbsRes.result);
 							setMappings((prev) =>
-								prev.filter((m) => dbsRes.result!.includes(m.sourceDatabase))
+								prev.filter((m) => allowed.has(m.sourceDatabase))
 							);
+							setByDb((prev) => {
+								const next: Record<string, DbSelectionState> = {};
+								for (const [k, v] of Object.entries(prev)) {
+									if (allowed.has(k)) next[k] = v;
+								}
+								return next;
+							});
 						} else {
 							setTargetDatabases(dbsRes.result);
 							setTargetTested(true);
@@ -230,6 +615,7 @@ export default function DbMigratePage() {
 	);
 
 	const onSourceDatabasesChange = (selected: string[]) => {
+		const selectedSet = new Set(selected);
 		setMappings((prev) => {
 			const bySource = new Map(prev.map((m) => [m.sourceDatabase, m]));
 			return selected.map(
@@ -240,6 +626,14 @@ export default function DbMigratePage() {
 					}
 			);
 		});
+		setByDb((prev) => {
+			const next: Record<string, DbSelectionState> = {};
+			for (const [k, v] of Object.entries(prev)) {
+				if (selectedSet.has(k)) next[k] = v;
+			}
+			return next;
+		});
+		setActiveSourceDb((prev) => (selectedSet.has(prev) ? prev : selected[0] ?? ""));
 	};
 
 	const updateMappingTarget = (sourceDatabase: string, targetDatabase: string) => {
@@ -253,6 +647,85 @@ export default function DbMigratePage() {
 	const mappingsValid =
 		mappings.length >= 1 &&
 		mappings.every((m) => isValidMysqlDatabaseName(m.targetDatabase));
+
+	const hasAnySelection = useMemo(
+		() => mappings.some((m) => {
+			const st = byDb[m.sourceDatabase];
+			return st ? dbHasAnySelection(st) : false;
+		}),
+		[mappings, byDb]
+	);
+
+	const loadObjectsForDb = async (sourceDb: string, force = false) => {
+		const cur = byDbRef.current[sourceDb];
+		if (!force && (cur?.objects != null || cur?.loading)) return;
+
+		const gen = (loadObjectsGenRef.current[sourceDb] =
+			(loadObjectsGenRef.current[sourceDb] ?? 0) + 1);
+
+		const loadingState: DbSelectionState = {
+			...(cur ?? emptyDbSelection()),
+			loading: true,
+			...(force ? {objects: null} : {})
+		};
+		byDbRef.current = {...byDbRef.current, [sourceDb]: loadingState};
+		setByDb((prev) => ({...prev, [sourceDb]: loadingState}));
+
+		try {
+			const res = await dbMigrate.listObjects(
+				withDatabase(normalizeServer(source), sourceDb)
+			);
+			if (gen !== loadObjectsGenRef.current[sourceDb]) return;
+			if (res.code === 200 && res.result) {
+				setByDb((prev) => {
+					const existing = prev[sourceDb] ?? emptyDbSelection();
+					const tableSel: Record<string, TableSelection> = {};
+					for (const t of res.result!.tables) {
+						tableSel[t.name] = existing.tableSel[t.name] ?? {
+							name: t.name,
+							migrateSchema: false,
+							migrateData: false
+						};
+					}
+					const next: DbSelectionState = {
+						...existing,
+						objects: res.result!,
+						tableSel,
+						loading: false
+					};
+					byDbRef.current = {...byDbRef.current, [sourceDb]: next};
+					return {...prev, [sourceDb]: next};
+				});
+			} else {
+				message.error(res.message || "获取对象列表失败");
+				setByDb((prev) => {
+					const next: DbSelectionState = {
+						...(prev[sourceDb] ?? emptyDbSelection()),
+						loading: false
+					};
+					byDbRef.current = {...byDbRef.current, [sourceDb]: next};
+					return {...prev, [sourceDb]: next};
+				});
+			}
+		} catch {
+			if (gen !== loadObjectsGenRef.current[sourceDb]) return;
+			message.error("请求失败");
+			setByDb((prev) => {
+				const next: DbSelectionState = {
+					...(prev[sourceDb] ?? emptyDbSelection()),
+					loading: false
+				};
+				byDbRef.current = {...byDbRef.current, [sourceDb]: next};
+				return {...prev, [sourceDb]: next};
+			});
+		}
+	};
+
+	useEffect(() => {
+		if (current !== 2 || !activeSourceDb) return;
+		void loadObjectsForDb(activeSourceDb);
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [current, activeSourceDb]);
 
 	const targetOptions = useMemo(
 		() => targetDatabases.map((d) => ({value: d})),
@@ -550,7 +1023,11 @@ export default function DbMigratePage() {
 							<Button
 								type="primary"
 								disabled={!mappingsValid}
-								onClick={() => setCurrent(2)}
+								onClick={() => {
+									const first = mappings[0]?.sourceDatabase ?? "";
+									setActiveSourceDb(first);
+									setCurrent(2);
+								}}
 							>
 								下一步
 							</Button>
@@ -559,13 +1036,35 @@ export default function DbMigratePage() {
 				)}
 
 				{current === 2 && (
-					<Flex vertical gap="middle">
-						<Card title="选择对象">
-							<Text type="secondary">对象勾选将在后续任务中完成。</Text>
-						</Card>
+					<Flex vertical gap="middle" style={{flex: 1, minHeight: 0}}>
+						<Tabs
+							activeKey={activeSourceDb || undefined}
+							onChange={(key) => setActiveSourceDb(key)}
+							items={mappings.map((m) => ({
+								key: m.sourceDatabase,
+								label: m.sourceDatabase
+							}))}
+						/>
+						{activeSourceDb ? (
+							<SourceDbObjectPicker
+								key={activeSourceDb}
+								state={byDb[activeSourceDb] ?? emptyDbSelection()}
+								onChange={(next) => {
+									byDbRef.current = {...byDbRef.current, [activeSourceDb]: next};
+									setByDb((prev) => ({...prev, [activeSourceDb]: next}));
+								}}
+								onRefresh={() => void loadObjectsForDb(activeSourceDb, true)}
+							/>
+						) : (
+							<Alert type="info" showIcon message="请先在上一步选择源库" />
+						)}
 						<Flex justify="space-between">
 							<Button onClick={() => setCurrent(1)}>上一步</Button>
-							<Button type="primary" onClick={() => setCurrent(3)}>
+							<Button
+								type="primary"
+								disabled={!hasAnySelection}
+								onClick={() => setCurrent(3)}
+							>
 								下一步
 							</Button>
 						</Flex>
