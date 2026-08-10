@@ -3,11 +3,14 @@ import {apiUrl} from "./apiBase.ts";
 
 const BASE = apiUrl("/dbMigrate");
 
-export interface MysqlConnectionConfig {
+export interface MysqlServerConfig {
 	host: string;
 	port?: number;
 	user: string;
 	password: string;
+}
+
+export interface MysqlConnectionConfig extends MysqlServerConfig {
 	database: string;
 }
 
@@ -49,6 +52,12 @@ export interface MigrationSelection {
 	events: string[];
 }
 
+export interface DbMapping {
+	sourceDatabase: string;
+	targetDatabase: string;
+	selection: MigrationSelection;
+}
+
 export interface MigrateLogEntry {
 	index: number;
 	ts: number;
@@ -68,8 +77,12 @@ export interface MigrateJobPublic {
 	error: string | null;
 }
 
-export function testConnection(connection: MysqlConnectionConfig) {
+export function testConnection(connection: MysqlServerConfig | MysqlConnectionConfig) {
 	return defaultInstance.post<{version: string}>(BASE + "/test-connection", {connection});
+}
+
+export function listDatabases(connection: MysqlServerConfig) {
+	return defaultInstance.post<string[]>(BASE + "/databases", {connection});
 }
 
 export function listObjects(connection: MysqlConnectionConfig) {
@@ -77,14 +90,14 @@ export function listObjects(connection: MysqlConnectionConfig) {
 }
 
 export function createJob(
-	source: MysqlConnectionConfig,
-	target: MysqlConnectionConfig,
-	selection: MigrationSelection
+	source: MysqlServerConfig,
+	target: MysqlServerConfig,
+	mappings: DbMapping[]
 ) {
 	return defaultInstance.post<{jobId: string; autoSchemaTables: string[]}>(BASE + "/jobs", {
 		source,
 		target,
-		selection
+		mappings
 	});
 }
 
@@ -97,4 +110,4 @@ export function cancelJob(id: string) {
 	return defaultInstance.post<{ok: boolean}>(BASE + `/jobs/${id}/cancel`);
 }
 
-export default {testConnection, listObjects, createJob, getJob, cancelJob};
+export default {testConnection, listDatabases, listObjects, createJob, getJob, cancelJob};
