@@ -65,6 +65,17 @@ export function toServerPoolOptions(cfg: MysqlServerConfig) {
 	};
 }
 
+export const SYSTEM_DATABASES = new Set([
+	"information_schema",
+	"mysql",
+	"performance_schema",
+	"sys"
+]);
+
+export function filterUserDatabases(names: string[]): string[] {
+	return names.filter((n) => !SYSTEM_DATABASES.has(n));
+}
+
 export function withDatabase(server: MysqlServerConfig, database: string): MysqlConnectionConfig {
 	return {...server, database};
 }
@@ -77,11 +88,28 @@ async function createConnection(cfg: MysqlConnectionConfig): Promise<Connection>
 	return mysql.createConnection(toPoolOptions(cfg));
 }
 
-export async function testConnection(cfg: MysqlConnectionConfig): Promise<{version: string}> {
-	const conn = await createConnection(cfg);
+export async function testConnection(
+	cfg: MysqlServerConfig | MysqlConnectionConfig
+): Promise<{version: string}> {
+	const hasDb = "database" in cfg && Boolean(cfg.database);
+	const conn = await mysql.createConnection(
+		hasDb ? toPoolOptions(cfg as MysqlConnectionConfig) : toServerPoolOptions(cfg)
+	);
 	try {
 		const [rows] = await conn.query<RowDataPacket[]>("SELECT VERSION() AS version");
 		return {version: String(rows[0]?.version ?? "")};
+	} finally {
+		await conn.end();
+	}
+}
+
+export async function listDatabases(cfg: MysqlServerConfig): Promise<string[]> {
+	const conn = await mysql.createConnection(toServerPoolOptions(cfg));
+	try {
+		const [rows] = await conn.query<RowDataPacket[]>(
+			`SELECT SCHEMA_NAME AS name FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY SCHEMA_NAME`
+		);
+		return filterUserDatabases(rows.map((r) => String(r.name)));
 	} finally {
 		await conn.end();
 	}

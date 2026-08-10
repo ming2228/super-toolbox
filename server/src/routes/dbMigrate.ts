@@ -1,6 +1,6 @@
 import type {FastifyInstance} from "fastify";
 import {Result} from "../entity/Result.js";
-import type {MigrationSelection, MysqlConnectionConfig} from "../types/dbMigrate.js";
+import type {MigrationSelection, MysqlConnectionConfig, MysqlServerConfig} from "../types/dbMigrate.js";
 import * as jobStore from "../utils/migrateJobStore.js";
 import * as migrate from "../utils/mysqlMigrateService.js";
 
@@ -11,14 +11,30 @@ function isConn(v: unknown): v is MysqlConnectionConfig {
 		&& typeof o.password === "string";
 }
 
+function isServer(v: unknown): v is MysqlServerConfig {
+	if (!v || typeof v !== "object") return false;
+	const o = v as Record<string, unknown>;
+	return typeof o.host === "string" && typeof o.user === "string" && typeof o.password === "string";
+}
+
 export async function dbMigrateRoutes(fastify: FastifyInstance) {
 	fastify.post("/test-connection", async (request) => {
 		try {
-			const body = request.body as {connection?: MysqlConnectionConfig};
-			if (!isConn(body.connection)) return Result.error(400, "连接信息不完整");
+			const body = request.body as {connection?: MysqlServerConfig | MysqlConnectionConfig};
+			if (!isServer(body.connection)) return Result.error(400, "连接信息不完整");
 			return Result.ok(await migrate.testConnection(body.connection));
 		} catch (e) {
 			return Result.errorMsg(e instanceof Error ? e.message : "连接失败");
+		}
+	});
+
+	fastify.post("/databases", async (request) => {
+		try {
+			const body = request.body as {connection?: MysqlServerConfig};
+			if (!isServer(body.connection)) return Result.error(400, "连接信息不完整");
+			return Result.ok(await migrate.listDatabases(body.connection));
+		} catch (e) {
+			return Result.errorMsg(e instanceof Error ? e.message : "列出数据库失败");
 		}
 	});
 

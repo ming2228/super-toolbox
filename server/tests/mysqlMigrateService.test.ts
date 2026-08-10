@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
 	computeMappingsWorkTotal,
 	computeWorkTotal,
+	filterUserDatabases,
 	isDuplicateObjectError,
 	isSameMysqlDatabase,
 	isSameMysqlServer,
@@ -12,6 +13,15 @@ import {
 	withDatabase
 } from "../src/utils/mysqlMigrateService.ts";
 import type {DbMapping, MigrationSelection, MysqlConnectionConfig, MysqlServerConfig} from "../src/types/dbMigrate.js";
+
+describe("filterUserDatabases", () => {
+	it("drops system schemas", () => {
+		assert.deepEqual(
+			filterUserDatabases(["mysql", "app", "sys", "information_schema", "ok"]),
+			["app", "ok"]
+		);
+	});
+});
 
 describe("computeWorkTotal", () => {
 	it("counts schema tables, data tables, and non-table names", () => {
