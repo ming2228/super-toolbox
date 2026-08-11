@@ -10,6 +10,7 @@ import type {
 } from "../types/dbMigrate.js";
 import * as jobStore from "./migrateJobStore.js";
 import {splitCreateTableAndForeignKeys, stripDefiner} from "./mysqlDdlNormalize.js";
+import {filterRowToColumns, intersectColumns} from "./mysqlDataQuery.js";
 
 const DATA_BATCH_SIZE = 1000;
 const VIEW_MAX_ROUNDS = 3;
@@ -811,6 +812,12 @@ async function migrateTableData(
 
 			// Snapshot row count before writes. Prevents infinite loops when source===target and the
 			// table has no unique key (INSERT IGNORE never dedupes; OFFSET keeps reading new rows).
+			const targetCols = await fetchTableColumnNames(targetConn, targetDb, name);
+			if (targetCols.length === 0) {
+				finishFail(jobId, `FAIL data ${name}: 目标表无列`, doneRef);
+				continue;
+			}
+
 			const snapshotCount = await countTableRows(sourceConn, name);
 			const pkCols = await fetchPrimaryKeyColumns(sourceConn, sourceDb, name);
 			const mode = pkCols.length > 0 ? `主键 ${pkCols.join(",")}` : "OFFSET（无主键）";
@@ -825,6 +832,7 @@ async function migrateTableData(
 			let copied = 0;
 			let ignored = 0;
 			let tableFailed = false;
+			let loggedColumnExtras = false;
 			let nextHeartbeat = DATA_HEARTBEAT_ROWS;
 
 			while (read < snapshotCount) {
@@ -833,11 +841,33 @@ async function migrateTableData(
 				const batch = await fetchDataBatch(sourceConn, sourceDb, name, pkCols, state, limit);
 				if (batch.length === 0) break;
 
+				if (!loggedColumnExtras && batch.length > 0) {
+					const sourceKeys = Object.keys(batch[0] as Record<string, unknown>);
+					const {extra} = intersectColumns(sourceKeys, targetCols);
+					if (extra.length > 0) {
+						jobLog(
+							jobId,
+							"warn",
+							`表 ${name} 源字段不在目标表中，已忽略: ${extra.join(", ")}`
+						);
+						loggedColumnExtras = true;
+					}
+				}
+
+				const filtered = batch
+					.map((row) => filterRowToColumns(row as Record<string, unknown>, targetCols))
+					.filter((row) => Object.keys(row).length > 0);
+				if (filtered.length === 0) {
+					finishFail(jobId, `FAIL data ${name}: 与目标表无共同字段`, doneRef);
+					tableFailed = true;
+					break;
+				}
+
 				let affected = 0;
 				let attemptError: unknown = null;
 				for (let attempt = 0; attempt < 2; attempt++) {
 					try {
-						affected = await insertIgnoreBatch(targetConn, name, batch);
+						affected = await insertIgnoreBatch(targetConn, name, filtered as RowDataPacket[]);
 						attemptError = null;
 						break;
 					} catch (e) {

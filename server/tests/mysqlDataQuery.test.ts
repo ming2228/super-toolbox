@@ -53,6 +53,11 @@ describe("intersectColumns", () => {
 		assert.deepEqual(r.extra, ["x"]);
 		assert.deepEqual(r.missing, ["c"]);
 	});
+
+	it("empty intersection means no insert columns", () => {
+		const mapped = intersectColumns(["a"], ["b"]).mapped;
+		assert.equal(mapped.length, 0);
+	});
 });
 
 describe("filterRowToColumns", () => {
