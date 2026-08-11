@@ -1,4 +1,6 @@
-/** Remove block and line SQL comments (lightweight; not a full lexer). */
+import mysql from "mysql2/promise";
+import type {MysqlConnectionConfig} from "../types/dbMigrate.js";
+import {fetchTableColumnNames, toPoolOptions} from "./mysqlMigrateService.js";
 export function stripSqlComments(sql: string): string {
 	let out = "";
 	let i = 0;
@@ -68,6 +70,50 @@ export function intersectColumns(
 	const extra = left.filter((col) => !rightSet.has(col));
 	const missing = right.filter((col) => !leftSet.has(col));
 	return {mapped, extra, missing};
+}
+
+export function evaluateQueryColumnsAgainstSource(
+	queryColumns: string[],
+	sourceColumns: string[]
+): {mappedColumns: string[]; extraColumns: string[]; missingColumns: string[]} {
+	const {mapped, extra, missing} = intersectColumns(queryColumns, sourceColumns);
+	if (mapped.length === 0) {
+		throw new Error("查询结果没有与源表匹配的字段");
+	}
+	return {mappedColumns: mapped, extraColumns: extra, missingColumns: missing};
+}
+
+export type ValidateDataQueryResult = {
+	ok: true;
+	mappedColumns: string[];
+	extraColumns: string[];
+	missingColumns: string[];
+	userLimit: number | null;
+};
+
+export async function validateDataQuery(
+	cfg: MysqlConnectionConfig,
+	table: string,
+	sql: string
+): Promise<ValidateDataQueryResult> {
+	const trimmed = sql.trim();
+	if (!trimmed) throw new Error("SQL 不能为空");
+	assertSingleSelectQuery(trimmed);
+	const userLimit = parseUserLimit(trimmed);
+
+	const conn = await mysql.createConnection(toPoolOptions(cfg));
+	try {
+		const sourceColumns = await fetchTableColumnNames(conn, cfg.database, table);
+		const base = userLimit != null ? stripOuterLimit(trimmed) : trimmed;
+		const probeSql = `SELECT * FROM (${base}) AS \`_mig_probe\` LIMIT 0`;
+		const [rows, fields] = await conn.query(probeSql);
+		void rows;
+		const queryColumns = (fields as {name: string}[]).map((f) => f.name);
+		const cols = evaluateQueryColumnsAgainstSource(queryColumns, sourceColumns);
+		return {ok: true, ...cols, userLimit};
+	} finally {
+		await conn.end();
+	}
 }
 
 export function filterRowToColumns(

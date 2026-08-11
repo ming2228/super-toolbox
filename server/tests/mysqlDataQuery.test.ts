@@ -6,7 +6,8 @@ import {
 	intersectColumns,
 	filterRowToColumns,
 	buildDataQueryBatchSql,
-	stripOuterLimit
+	stripOuterLimit,
+	evaluateQueryColumnsAgainstSource
 } from "../src/utils/mysqlDataQuery.ts";
 
 describe("assertSingleSelectQuery", () => {
@@ -73,5 +74,21 @@ describe("stripOuterLimit", () => {
 	it("removes trailing LIMIT n and LIMIT n OFFSET m", () => {
 		assert.equal(stripOuterLimit("SELECT * FROM t LIMIT 100").trim(), "SELECT * FROM t");
 		assert.equal(stripOuterLimit("SELECT * FROM t LIMIT 10 OFFSET 5").trim(), "SELECT * FROM t");
+	});
+});
+
+describe("evaluateQueryColumnsAgainstSource", () => {
+	it("throws when no columns match the source table", () => {
+		assert.throws(
+			() => evaluateQueryColumnsAgainstSource(["x", "y"], ["a", "b"]),
+			/查询结果没有与源表匹配的字段/
+		);
+	});
+
+	it("returns mapped, extra, and missing columns", () => {
+		const r = evaluateQueryColumnsAgainstSource(["a", "b", "x"], ["a", "b", "c"]);
+		assert.deepEqual(r.mappedColumns, ["a", "b"]);
+		assert.deepEqual(r.extraColumns, ["x"]);
+		assert.deepEqual(r.missingColumns, ["c"]);
 	});
 });

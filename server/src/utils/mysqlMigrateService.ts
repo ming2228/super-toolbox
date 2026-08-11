@@ -733,6 +733,21 @@ export async function fetchPrimaryKeyColumns(
 	return rows.map((r) => String(r.name));
 }
 
+export async function fetchTableColumnNames(
+	conn: Connection,
+	database: string,
+	table: string
+): Promise<string[]> {
+	const [rows] = await conn.query<RowDataPacket[]>(
+		`SELECT COLUMN_NAME AS name
+		 FROM INFORMATION_SCHEMA.COLUMNS
+		 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+		 ORDER BY ORDINAL_POSITION`,
+		[database, table]
+	);
+	return rows.map((r) => String(r.name));
+}
+
 async function countTableRows(conn: Connection, table: string): Promise<number> {
 	const [rows] = await conn.query<RowDataPacket[]>(
 		`SELECT COUNT(*) AS cnt FROM ${quoteIdent(table)}`
