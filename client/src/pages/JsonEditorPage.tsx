@@ -89,10 +89,10 @@ export default function JsonEditorPage() {
 		if (id === activeFileId) return;
 		await flushActiveEditor();
 		try {
+			await setActiveFileId(id);
 			const full = await fetchFile(id);
 			setFiles((prev) => prev.map((f) => (f.id === id ? full : f)));
 			setActiveId(id);
-			await setActiveFileId(id);
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "打开失败");
 		}
