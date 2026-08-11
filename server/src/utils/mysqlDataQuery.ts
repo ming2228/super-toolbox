@@ -1,6 +1,8 @@
-import mysql from "mysql2/promise";
+import mysql, {type Connection} from "mysql2/promise";
 import type {MysqlConnectionConfig} from "../types/dbMigrate.js";
 import {fetchTableColumnNames, toPoolOptions} from "./mysqlMigrateService.js";
+
+/** Remove block and line SQL comments (lightweight; not a full lexer). */
 export function stripSqlComments(sql: string): string {
 	let out = "";
 	let i = 0;
@@ -41,11 +43,17 @@ export function assertSingleSelectQuery(sql: string): void {
 	}
 }
 
-/** Trailing outer LIMIT/OFFSET only; inner LIMITs in subqueries are ignored (see stripOuterLimit). */
-const TRAILING_LIMIT_NUMERIC = /\s+LIMIT\s+(\d+)(?:\s+OFFSET\s+\d+)?\s*$/i;
-const TRAILING_LIMIT_ANY = /\s+LIMIT\b(?:\s+\S+(?:\s+OFFSET\s+\S+)?)?\s*$/i;
+/** Trailing outer LIMIT only; inner LIMITs in subqueries are ignored (see stripOuterLimit). */
+const TRAILING_LIMIT_OFFSET = /\s+LIMIT\s+\S+\s+OFFSET\s+\S+\s*$/i;
+const TRAILING_LIMIT_NUMERIC = /\s+LIMIT\s+(\d+)\s*$/i;
+const TRAILING_LIMIT_ANY = /\s+LIMIT\b(?:\s+\S+)?\s*$/i;
 
 export function parseUserLimit(sql: string): number | null {
+	if (TRAILING_LIMIT_OFFSET.test(sql)) {
+		throw new Error(
+			"不支持 LIMIT … OFFSET …，请改用 WHERE 条件筛选行，或仅使用常量 LIMIT（不含 OFFSET）"
+		);
+	}
 	const match = sql.match(TRAILING_LIMIT_NUMERIC);
 	if (match) {
 		return Number(match[1]);
@@ -57,7 +65,15 @@ export function parseUserLimit(sql: string): number | null {
 }
 
 export function stripOuterLimit(sql: string): string {
-	return sql.replace(/\s+LIMIT\s+\d+(?:\s+OFFSET\s+\d+)?\s*$/i, "");
+	return sql.replace(/\s+LIMIT\s+\d+\s*$/i, "");
+}
+
+/** Probe result-set column names for a SELECT via LIMIT 0 (no rows). */
+export async function probeQueryColumnNames(conn: Connection, userSql: string): Promise<string[]> {
+	const probeSql = `SELECT * FROM (${userSql}) AS \`_mig_probe\` LIMIT 0`;
+	const [rows, fields] = await conn.query(probeSql);
+	void rows;
+	return (fields as {name: string}[]).map((f) => f.name);
 }
 
 export function intersectColumns(
@@ -105,10 +121,7 @@ export async function validateDataQuery(
 	try {
 		const sourceColumns = await fetchTableColumnNames(conn, cfg.database, table);
 		const base = userLimit != null ? stripOuterLimit(trimmed) : trimmed;
-		const probeSql = `SELECT * FROM (${base}) AS \`_mig_probe\` LIMIT 0`;
-		const [rows, fields] = await conn.query(probeSql);
-		void rows;
-		const queryColumns = (fields as {name: string}[]).map((f) => f.name);
+		const queryColumns = await probeQueryColumnNames(conn, base);
 		const cols = evaluateQueryColumnsAgainstSource(queryColumns, sourceColumns);
 		return {ok: true, ...cols, userLimit};
 	} finally {
@@ -132,7 +145,7 @@ export function filterRowToColumns(
 /**
  * Wrap user SQL as a derived table for server-side batch pagination.
  * Caller should use parseUserLimit to cap total rows; when userLimit !== null,
- * strip the outer LIMIT/OFFSET via stripOuterLimit before calling so pagination
+ * strip the outer LIMIT via stripOuterLimit before calling so pagination
  * controls the row count instead of the user's LIMIT clause.
  */
 export function buildDataQueryBatchSql(

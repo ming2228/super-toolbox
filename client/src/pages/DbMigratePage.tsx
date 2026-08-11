@@ -530,7 +530,7 @@ function SourceDbObjectPicker({
 			/>
 
 			<Modal
-				title={queryModal ? `自定义查询 — ${queryModal.table}` : "自定义查询"}
+				title={queryModal ? `自定义数据查询 — ${queryModal.table}` : "自定义数据查询"}
 				open={Boolean(queryModal)}
 				onCancel={closeQueryModal}
 				destroyOnClose
@@ -555,6 +555,13 @@ function SourceDbObjectPicker({
 					</Button>
 				]}
 			>
+				<Alert
+					type="info"
+					showIcon
+					style={{marginBottom: 12}}
+					message="说明"
+					description="仅单条 SELECT（允许 WITH）；可不写 LIMIT；写了则总数不超过该值；列可少于表字段，多出列插入时剔除。"
+				/>
 				<Input.TextArea
 					rows={8}
 					value={queryModal?.draft ?? ""}

@@ -28,7 +28,16 @@ describe("parseUserLimit", () => {
 	});
 	it("parses trailing LIMIT n", () => {
 		assert.equal(parseUserLimit("SELECT * FROM t LIMIT 100"), 100);
-		assert.equal(parseUserLimit("SELECT * FROM t LIMIT 10 OFFSET 0"), 10);
+	});
+	it("rejects trailing LIMIT … OFFSET …", () => {
+		assert.throws(
+			() => parseUserLimit("SELECT * FROM t LIMIT 10 OFFSET 0"),
+			/OFFSET|WHERE/
+		);
+		assert.throws(
+			() => parseUserLimit("SELECT * FROM t LIMIT 10 OFFSET 5"),
+			/不支持 LIMIT|OFFSET/
+		);
 	});
 	it("ignores inner LIMIT in subqueries; uses outer trailing LIMIT", () => {
 		assert.equal(
@@ -76,9 +85,8 @@ describe("buildDataQueryBatchSql", () => {
 });
 
 describe("stripOuterLimit", () => {
-	it("removes trailing LIMIT n and LIMIT n OFFSET m", () => {
+	it("removes trailing LIMIT n", () => {
 		assert.equal(stripOuterLimit("SELECT * FROM t LIMIT 100").trim(), "SELECT * FROM t");
-		assert.equal(stripOuterLimit("SELECT * FROM t LIMIT 10 OFFSET 5").trim(), "SELECT * FROM t");
 	});
 });
 

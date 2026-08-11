@@ -15,6 +15,7 @@ import {
 	filterRowToColumns,
 	intersectColumns,
 	parseUserLimit,
+	probeQueryColumnNames,
 	stripOuterLimit
 } from "./mysqlDataQuery.js";
 
@@ -824,6 +825,25 @@ async function migrateTableData(
 				continue;
 			}
 
+			let userLimit: number | null = null;
+			let baseSql = "";
+			let sourceKeysForMap: string[];
+			if (dataQuery) {
+				userLimit = parseUserLimit(dataQuery);
+				baseSql = userLimit != null ? stripOuterLimit(dataQuery) : dataQuery;
+				sourceKeysForMap = await probeQueryColumnNames(sourceConn, baseSql);
+			} else {
+				sourceKeysForMap = await fetchTableColumnNames(sourceConn, sourceDb, name);
+			}
+			const {mapped: mappedToTarget, extra: extraVsTarget} = intersectColumns(
+				sourceKeysForMap,
+				targetCols
+			);
+			if (mappedToTarget.length === 0) {
+				finishFail(jobId, `FAIL data ${name}: 与目标表无共同字段`, doneRef);
+				continue;
+			}
+
 			let read = 0;
 			let copied = 0;
 			let ignored = 0;
@@ -832,17 +852,15 @@ async function migrateTableData(
 			let nextHeartbeat = DATA_HEARTBEAT_ROWS;
 
 			const processBatch = async (batch: RowDataPacket[]): Promise<"ok" | "fail"> => {
-				if (!loggedColumnExtras && batch.length > 0) {
-					const sourceKeys = Object.keys(batch[0] as Record<string, unknown>);
-					const {extra} = intersectColumns(sourceKeys, targetCols);
-					if (extra.length > 0) {
+				if (!loggedColumnExtras) {
+					if (extraVsTarget.length > 0) {
 						jobLog(
 							jobId,
 							"warn",
-							`表 ${name} 源字段不在目标表中，已忽略: ${extra.join(", ")}`
+							`表 ${name} 源字段不在目标表中，已忽略: ${extraVsTarget.join(", ")}`
 						);
-						loggedColumnExtras = true;
 					}
+					loggedColumnExtras = true;
 				}
 
 				const filtered = batch
@@ -896,8 +914,6 @@ async function migrateTableData(
 			};
 
 			if (dataQuery) {
-				const userLimit = parseUserLimit(dataQuery);
-				const baseSql = userLimit != null ? stripOuterLimit(dataQuery) : dataQuery;
 				const cap = userLimit ?? Number.POSITIVE_INFINITY;
 				jobLog(
 					jobId,
