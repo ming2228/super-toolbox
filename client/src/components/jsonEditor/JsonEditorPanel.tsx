@@ -6,9 +6,16 @@ import {
 	ShrinkOutlined,
 	VerticalAlignMiddleOutlined
 } from "@ant-design/icons";
-import JSONEditor from "jsoneditor";
-import type {JSONEditorMode} from "jsoneditor";
-import "jsoneditor/dist/jsoneditor.css";
+import {
+	Mode,
+	createJSONEditor,
+	type Content,
+	type JsonEditor,
+	isContentParseError,
+	isContentValidationErrors,
+	isTextContent
+} from "vanilla-jsoneditor";
+import "vanilla-jsoneditor/themes/jse-theme-dark.css";
 import {
 	downloadJsonFile,
 	formatJson,
@@ -17,6 +24,8 @@ import {
 	validateJson
 } from "../../utils/jsonFile.ts";
 import {JSON_PREVIEW_INLINE_LIMIT, parseJsonImportAsync} from "../../utils/jsonFormatAsync.ts";
+
+export type EditorViewMode = "tree" | "text";
 
 export interface JsonEditorPanelHandle {
 	getContent: () => string;
@@ -27,8 +36,28 @@ interface Props {
 	fileId: string;
 	fileName: string;
 	initialContent: string;
-	initialMode?: JSONEditorMode;
+	initialMode?: EditorViewMode;
 	onChange?: (content: string, options?: {immediate?: boolean}) => void;
+}
+
+function resolveStartMode(content: string, initialMode?: EditorViewMode): Mode {
+	if (initialMode === "text") return Mode.text;
+	if (initialMode === "tree") return Mode.tree;
+	if (isLargeJson(content) || !content.trim().includes("\n")) return Mode.text;
+	return Mode.tree;
+}
+
+function contentToText(content: Content): string {
+	if (isTextContent(content)) return content.text;
+	try {
+		return JSON.stringify(content.json, null, 2) ?? "";
+	} catch {
+		return "";
+	}
+}
+
+function toTextContent(text: string): Content {
+	return {text};
 }
 
 const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEditorPanel(
@@ -36,9 +65,12 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	ref
 ) {
 	const containerRef = useRef<HTMLDivElement>(null);
-	const editorRef = useRef<JSONEditor | null>(null);
-	const [mode, setMode] = useState<JSONEditorMode>(
-		initialMode ?? (isLargeJson(initialContent) ? "code" : "tree")
+	const editorRef = useRef<JsonEditor | null>(null);
+	const onChangeRef = useRef(onChange);
+	onChangeRef.current = onChange;
+
+	const [mode, setMode] = useState<EditorViewMode>(
+		resolveStartMode(initialContent, initialMode) === Mode.text ? "text" : "tree"
 	);
 	const [validationError, setValidationError] = useState("");
 
@@ -46,88 +78,73 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		const editor = editorRef.current;
 		if (!editor) return "";
 		try {
-			if (editor.getMode() === "code" || editor.getMode() === "text") {
-				return editor.getText();
-			}
-			return JSON.stringify(editor.get(), null, 2);
+			return contentToText(editor.get());
 		} catch {
-			return editor.getText();
+			return "";
 		}
 	};
 
-	const setContentInEditor = (content: string) => {
+	const setExactTextInEditor = (content: string, preferTextMode = false) => {
 		const editor = editorRef.current;
 		if (!editor) return;
-		try {
-			editor.set(JSON.parse(content));
-		} catch {
-			editor.setText(content);
+		if (preferTextMode && mode !== "text") {
+			setMode("text");
+			editor.updateProps({mode: Mode.text});
 		}
-	};
-
-	/** Put exact text into the editor. `editor.set(obj)` re-pretty-prints in code mode (undoes minify). */
-	const setExactTextInEditor = (content: string) => {
-		const editor = editorRef.current;
-		if (!editor) return;
-		const currentMode = editor.getMode();
-		if (currentMode !== "code" && currentMode !== "text") {
-			editor.setMode("code");
-			setMode("code");
-		}
-		editor.setText(content);
+		editor.set(toTextContent(content));
 	};
 
 	useImperativeHandle(ref, () => ({
 		getContent: getContentFromEditor,
-		setContent: setContentInEditor
+		setContent: (content: string) => setExactTextInEditor(content)
 	}));
 
 	useEffect(() => {
 		if (!containerRef.current) return;
-		const startMode = initialMode ?? (isLargeJson(initialContent) ? "code" : "tree");
-		setMode(startMode);
-		const editor = new JSONEditor(containerRef.current, {
-			mode: startMode,
-			modes: ["tree", "code"],
-			onChangeText: (text) => {
-				setValidationError("");
-				onChange?.(text);
-			},
-			onChangeJSON: () => {
-				setValidationError("");
-				onChange?.(editor.getText());
-			},
-			onValidationError: (errors) => {
-				if (errors.length > 0) {
-					setValidationError(
-						errors
-							.map((e) => ("message" in e && e.message ? String(e.message) : String(e)))
-							.join("; ")
-					);
+		const startMode = resolveStartMode(initialContent, initialMode);
+		setMode(startMode === Mode.text ? "text" : "tree");
+
+		const editor = createJSONEditor({
+			target: containerRef.current,
+			props: {
+				content: toTextContent(initialContent),
+				mode: startMode,
+				mainMenuBar: true,
+				navigationBar: true,
+				statusBar: true,
+				askToFormat: false,
+				onChange: (content, _prev, status) => {
+					setValidationError("");
+					const errors = status.contentErrors;
+					if (errors) {
+						if (isContentParseError(errors)) {
+							setValidationError(errors.parseError.message);
+						} else if (isContentValidationErrors(errors)) {
+							setValidationError(errors.validationErrors.map((e) => e.message).join("; "));
+						}
+					}
+					onChangeRef.current?.(contentToText(content));
+				},
+				onChangeMode: (next) => {
+					setMode(next === Mode.text ? "text" : "tree");
+				},
+				onError: (err) => {
+					message.error(err.message || "编辑器错误");
 				}
 			}
 		});
-		try {
-			// Prefer setText so saved minify/format whitespace is preserved (set() re-prettifies in code mode).
-			editor.setText(initialContent);
-		} catch {
-			try {
-				editor.set(JSON.parse(initialContent));
-			} catch {
-				editor.setText(initialContent);
-			}
-		}
 		editorRef.current = editor;
+
 		return () => {
-			editor.destroy();
+			void editor.destroy();
 			editorRef.current = null;
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- recreate when file changes
 	}, [fileId]);
 
-	const switchMode = (next: JSONEditorMode) => {
+	const switchMode = (next: EditorViewMode) => {
 		setMode(next);
-		editorRef.current?.setMode(next);
+		editorRef.current?.updateProps({mode: next === "text" ? Mode.text : Mode.tree});
 	};
 
 	const runValidate = async () => {
@@ -157,7 +174,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	const applyTransform = (fn: (s: string) => string) => {
 		try {
 			const next = fn(getContentFromEditor());
-			setExactTextInEditor(next);
+			setExactTextInEditor(next, true);
 			onChange?.(next, {immediate: true});
 			setValidationError("");
 		} catch (e) {
@@ -188,10 +205,10 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 				<Space wrap>
 					<Segmented
 						value={mode}
-						onChange={(v) => switchMode(v as JSONEditorMode)}
+						onChange={(v) => switchMode(v as EditorViewMode)}
 						options={[
 							{label: "树形", value: "tree"},
-							{label: "文本", value: "code"}
+							{label: "文本", value: "text"}
 						]}
 					/>
 					<Button onClick={() => void runValidate()}>校验</Button>
@@ -210,7 +227,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 				</Space>
 			</Flex>
 			{validationError && <Alert type="error" showIcon message={validationError} />}
-			<div ref={containerRef} className="json-editor-container flex-1" />
+			<div ref={containerRef} className="json-editor-container jse-theme-dark flex-1" />
 		</Flex>
 	);
 });

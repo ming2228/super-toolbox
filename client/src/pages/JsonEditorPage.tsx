@@ -299,7 +299,7 @@ export default function JsonEditorPage() {
 						initialContent={activeFile.content}
 						initialMode={
 							isLargeJson(activeFile.content) || !activeFile.content.trim().includes("\n")
-								? "code"
+								? "text"
 								: "tree"
 						}
 						onChange={handleEditorChange}
