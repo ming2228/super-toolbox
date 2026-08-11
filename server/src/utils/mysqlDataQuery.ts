@@ -39,15 +39,19 @@ export function assertSingleSelectQuery(sql: string): void {
 	}
 }
 
+/** Trailing outer LIMIT/OFFSET only; inner LIMITs in subqueries are ignored (see stripOuterLimit). */
+const TRAILING_LIMIT_NUMERIC = /\s+LIMIT\s+(\d+)(?:\s+OFFSET\s+\d+)?\s*$/i;
+const TRAILING_LIMIT_ANY = /\s+LIMIT\b(?:\s+\S+(?:\s+OFFSET\s+\S+)?)?\s*$/i;
+
 export function parseUserLimit(sql: string): number | null {
-	if (!/\bLIMIT\b/i.test(sql)) {
-		return null;
+	const match = sql.match(TRAILING_LIMIT_NUMERIC);
+	if (match) {
+		return Number(match[1]);
 	}
-	const match = sql.match(/\bLIMIT\s+(\d+)\b/i);
-	if (!match) {
+	if (TRAILING_LIMIT_ANY.test(sql)) {
 		throw new Error("LIMIT 必须是常量数值，例如 LIMIT 100");
 	}
-	return Number(match[1]);
+	return null;
 }
 
 export function stripOuterLimit(sql: string): string {

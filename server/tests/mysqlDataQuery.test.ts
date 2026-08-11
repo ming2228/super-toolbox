@@ -29,6 +29,17 @@ describe("parseUserLimit", () => {
 		assert.equal(parseUserLimit("SELECT * FROM t LIMIT 100"), 100);
 		assert.equal(parseUserLimit("SELECT * FROM t LIMIT 10 OFFSET 0"), 10);
 	});
+	it("ignores inner LIMIT in subqueries; uses outer trailing LIMIT", () => {
+		assert.equal(
+			parseUserLimit("SELECT * FROM (SELECT * FROM inner LIMIT 10) x LIMIT 100"),
+			100
+		);
+		assert.equal(parseUserLimit("SELECT * FROM (SELECT * FROM inner LIMIT 10) x"), null);
+	});
+	it("ignores LIMIT inside string literals", () => {
+		assert.equal(parseUserLimit("SELECT 'LIMIT 999' FROM t LIMIT 50"), 50);
+		assert.equal(parseUserLimit("SELECT 'LIMIT 999' FROM t WHERE note = 'LIMIT 50'"), null);
+	});
 	it("throws when LIMIT is not a constant", () => {
 		assert.throws(() => parseUserLimit("SELECT * FROM t LIMIT @n"), /LIMIT/);
 	});
