@@ -7,6 +7,7 @@ import type {
 	MysqlServerConfig
 } from "../types/dbMigrate.js";
 import * as jobStore from "../utils/migrateJobStore.js";
+import {validateDataQuery} from "../utils/mysqlDataQuery.js";
 import * as migrate from "../utils/mysqlMigrateService.js";
 
 function isConn(v: unknown): v is MysqlConnectionConfig {
@@ -76,6 +77,22 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 		}
 	});
 
+	fastify.post("/validateDataQuery", async (request) => {
+		try {
+			const body = request.body as {
+				connection?: MysqlConnectionConfig;
+				table?: string;
+				sql?: string;
+			};
+			if (!isConn(body.connection) || typeof body.table !== "string" || typeof body.sql !== "string") {
+				return Result.error(400, "参数不完整");
+			}
+			return Result.ok(await validateDataQuery(body.connection, body.table, body.sql));
+		} catch (e) {
+			return Result.errorMsg(e instanceof Error ? e.message : "校验失败");
+		}
+	});
+
 	fastify.post("/jobs", async (request) => {
 		const job = jobStore.tryBeginJob();
 		if (!job) {
@@ -113,6 +130,22 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 						"源与目标是同一数据库：不能迁移表数据（无唯一键时 INSERT 会无限增长）。请改用另一个库作目标，或只勾选结构迁移。"
 					);
 				}
+				for (const t of m.selection.tables) {
+					if (!t.migrateData) continue;
+					const q = t.dataQuery?.trim();
+					if (!q) continue;
+					try {
+						await validateDataQuery(
+							migrate.withDatabase(body.source, m.sourceDatabase),
+							t.name,
+							q
+						);
+					} catch (e) {
+						const msg = e instanceof Error ? e.message : "自定义查询校验失败";
+						jobStore.markFailed(job.id, `${m.sourceDatabase}.${t.name}: ${msg}`);
+						return Result.error(400, `${m.sourceDatabase}.${t.name}: ${msg}`);
+					}
+				}
 			}
 
 			const autoSchemaTables: string[] = [];
@@ -135,6 +168,10 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 								autoSchemaTables.push(`${m.targetDatabase}.${t.name}`);
 								return {...t, migrateSchema: true};
 							}
+							if (!t.migrateData && t.dataQuery) {
+								const {dataQuery, ...rest} = t;
+								return rest;
+							}
 							return {...t};
 						})
 						.filter((t) => t.migrateSchema || t.migrateData);
@@ -148,7 +185,14 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 						targetCfg
 					);
 					autoSchemaTables.push(...auto.map((t) => `${m.targetDatabase}.${t}`));
-					normalizedMappings.push({...m, selection});
+					const tables = selection.tables.map((t) => {
+						if (!t.migrateData && t.dataQuery) {
+							const {dataQuery, ...rest} = t;
+							return rest;
+						}
+						return t;
+					});
+					normalizedMappings.push({...m, selection: {...selection, tables}});
 				}
 			}
 
