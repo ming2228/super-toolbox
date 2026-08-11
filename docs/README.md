@@ -24,7 +24,7 @@ npm run build
 npm start
 ```
 
-服务端启动时若缺少 `.env`，会从 `.env.example` 自动复制。端口占用时可设 `PORT=3001`。
+端口占用时可设 `PORT=3001`。
 
 ## 技术栈
 
@@ -87,16 +87,14 @@ node-tools/
 - 启用用户密钥后：列表类接口可不解锁；创建/更新/删除连接及实际连接/调 COS SDK **需要解锁**。
 - 擦除/重置用户密钥会清空 Redis/COS 账号表与密文。
 - 编辑连接时用户名/密码留空表示保持原值（通过解密再写回实现）。
-- 腾讯 COS **不再**读取 `.env` 中的 `COS_*`（已废弃）。Redis **不再**使用 `configs.json` 中的 redis 段。
+- 腾讯 COS 凭据走 Vault / 账号表，不依赖环境变量中的 `COS_*`。Redis **不再**使用 `configs.json` 中的 redis 段。
 
 ### 环境变量
 
-见根目录 `.env.example`：
+可通过系统/壳层环境变量配置（无需 `.env` 文件）：
 
 - `CONFIG_ENCRYPTION_KEY`：历史/通用配置相关；局域网共享等仍可能依赖本地配置文件。
-- `COS_SECRET_ID` / `COS_SECRET_KEY` / `COS_REGION` / `COS_CDN_DOMAINS`：已废弃，勿再依赖。
-
-可选：`PORT`、`SQLITE_DIR`、`CONFIG_STORE_DIR`（测试或自定义路径时使用）。
+- 可选：`PORT`、`SQLITE_DIR`、`CONFIG_STORE_DIR`（测试或自定义路径时使用）。
 
 ## 常用命令速查
 
@@ -126,4 +124,3 @@ node-tools/
 ## 相关文件
 
 - 给编码助手的仓库指引：根目录 `CLAUDE.md`（偏实现约定，可与本文互补）
-- 环境变量模板：`.env.example`

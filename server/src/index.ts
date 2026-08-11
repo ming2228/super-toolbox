@@ -1,19 +1,6 @@
 import fs from "fs";
 import path from "path";
 import {fileURLToPath} from "url";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const rootDir = path.join(__dirname, "../..");
-const envPath = path.join(rootDir, ".env");
-const envExamplePath = path.join(rootDir, ".env.example");
-
-// 如果 .env 不存在，从 .env.example 复制
-if (!fs.existsSync(envPath) && fs.existsSync(envExamplePath)) {
-	fs.copyFileSync(envExamplePath, envPath);
-	console.log(".env created from .env.example");
-}
-
-import "dotenv/config";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
@@ -28,6 +15,8 @@ import {documentViewerRoutes} from "./routes/documentViewer.js";
 import {vaultRoutes} from "./routes/vault.js";
 import {ensureSqliteDir} from "./utils/sqlitePath.js";
 import {ensureVaultDb} from "./utils/vaultDb.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // 确保项目根目录 .sqlite/ 存在（各 store 打开库时再建表）
 ensureSqliteDir();
