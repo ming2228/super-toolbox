@@ -9,6 +9,7 @@ import dbMigrate from "./dbMigrate.ts";
 import localFiles from "./localFiles.ts";
 import documentViewer from "./documentViewer.ts";
 import vault from "./vault.ts";
+import jsonEditor from "./jsonEditor.ts";
 
 export {
 	http,
@@ -20,5 +21,6 @@ export {
 	dbMigrate,
 	localFiles,
 	documentViewer,
-	vault
+	vault,
+	jsonEditor
 };
