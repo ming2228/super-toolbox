@@ -10,6 +10,7 @@ import {
 	Form,
 	Input,
 	InputNumber,
+	Modal,
 	Progress,
 	Select,
 	Space,
@@ -205,15 +206,22 @@ function objectCheckboxTab(
 function SourceDbObjectPicker({
 	state,
 	onChange,
-	onRefresh
+	onRefresh,
+	sourceConnection
 }: {
 	state: DbSelectionState;
 	onChange: (next: DbSelectionState) => void;
 	onRefresh: () => void;
+	sourceConnection: MysqlConnectionConfig;
 }) {
 	const [tableFilter, setTableFilter] = useState("");
 	const [tableSortField, setTableSortField] = useState<TableSortField | null>(null);
 	const [tableSortOrder, setTableSortOrder] = useState<TableSortOrder | null>(null);
+	const [queryModal, setQueryModal] = useState<{
+		table: string;
+		draft: string;
+		loading: boolean;
+	} | null>(null);
 
 	const filteredTables = useMemo(() => {
 		const list = state.objects?.tables ?? [];
@@ -347,9 +355,12 @@ function SourceDbObjectPicker({
 							patchTableSel((prev) => ({
 								...prev,
 								[row.name]: {
-									name: row.name,
-									migrateSchema: e.target.checked,
-									migrateData: prev[row.name]?.migrateData ?? false
+									...(prev[row.name] ?? {
+										name: row.name,
+										migrateSchema: false,
+										migrateData: false
+									}),
+									migrateSchema: e.target.checked
 								}
 							}))
 						}
@@ -368,20 +379,97 @@ function SourceDbObjectPicker({
 							patchTableSel((prev) => ({
 								...prev,
 								[row.name]: {
-									name: row.name,
-									migrateSchema: prev[row.name]?.migrateSchema ?? false,
+									...(prev[row.name] ?? {
+										name: row.name,
+										migrateSchema: false,
+										migrateData: false
+									}),
 									migrateData: e.target.checked
 								}
 							}))
 						}
 					/>
 				)
+			},
+			{
+				title: "自定义查询",
+				key: "dataQuery",
+				width: 100,
+				align: "center",
+				render: (_, row) => {
+					const sel = state.tableSel[row.name];
+					const enabled = sel?.migrateData ?? false;
+					const set = Boolean(sel?.dataQuery?.trim());
+					return (
+						<Button
+							type="link"
+							size="small"
+							disabled={!enabled}
+							title={set ? sel?.dataQuery : undefined}
+							onClick={() =>
+								setQueryModal({
+									table: row.name,
+									draft: sel?.dataQuery ?? `SELECT * FROM \`${row.name}\``,
+									loading: false
+								})
+							}
+						>
+							{set ? "已设置" : "设置"}
+						</Button>
+					);
+				}
 			}
 		],
 		// state.tableSel identity changes with onChange; columns need fresh checkboxes
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 		[state.tableSel, tableSortField, tableSortOrder, state]
 	);
+
+	const handleQueryModalOk = async () => {
+		if (!queryModal) return;
+		const {table, draft} = queryModal;
+		setQueryModal({...queryModal, loading: true});
+		try {
+			const res = await dbMigrate.validateDataQuery(sourceConnection, table, draft);
+			if (res.code !== 200 || !res.result) {
+				message.error(res.message || "校验失败");
+				setQueryModal((prev) => (prev ? {...prev, loading: false} : null));
+				return;
+			}
+			const trimmed = draft.trim();
+			patchTableSel((prev) => ({
+				...prev,
+				[table]: {
+					...(prev[table] ?? {name: table, migrateSchema: false, migrateData: false}),
+					dataQuery: trimmed
+				}
+			}));
+			if (res.result.extraColumns.length > 0) {
+				message.success(
+					`已设置（多余列将被忽略：${res.result.extraColumns.join(", ")}）`
+				);
+			} else {
+				message.success("已设置");
+			}
+			setQueryModal(null);
+		} catch {
+			message.error("请求失败");
+			setQueryModal((prev) => (prev ? {...prev, loading: false} : null));
+		}
+	};
+
+	const handleQueryModalClear = () => {
+		if (!queryModal) return;
+		const {table} = queryModal;
+		patchTableSel((prev) => {
+			const cur = prev[table];
+			if (!cur) return prev;
+			const next = {...cur};
+			delete next.dataQuery;
+			return {...prev, [table]: next};
+		});
+		setQueryModal(null);
+	};
 
 	return (
 		<Flex vertical gap="middle" style={{flex: 1, minHeight: 0}}>
@@ -409,8 +497,43 @@ function SourceDbObjectPicker({
 				dataSource={displayedTables}
 				onChange={onTableChange}
 				pagination={{pageSize: 10, showSizeChanger: true}}
-				scroll={{x: 720}}
+				scroll={{x: 820}}
 			/>
+
+			<Modal
+				title={queryModal ? `自定义查询 — ${queryModal.table}` : "自定义查询"}
+				open={Boolean(queryModal)}
+				onCancel={() => setQueryModal(null)}
+				destroyOnClose
+				footer={[
+					<Button key="cancel" onClick={() => setQueryModal(null)}>
+						取消
+					</Button>,
+					<Button key="clear" onClick={handleQueryModalClear}>
+						清除
+					</Button>,
+					<Button
+						key="ok"
+						type="primary"
+						loading={queryModal?.loading}
+						onClick={() => void handleQueryModalOk()}
+					>
+						确定
+					</Button>
+				]}
+			>
+				<Input.TextArea
+					rows={8}
+					value={queryModal?.draft ?? ""}
+					onChange={(e) =>
+						setQueryModal((prev) =>
+							prev ? {...prev, draft: e.target.value} : null
+						)
+					}
+					style={{fontFamily: "monospace"}}
+					placeholder="SELECT ... FROM `table`"
+				/>
+			</Modal>
 
 			<Tabs
 				items={[
@@ -851,9 +974,16 @@ export default function DbMigratePage() {
 					sourceDatabase: row.sourceDatabase,
 					targetDatabase: row.targetDatabase,
 					selection: {
-						tables: Object.values(s.tableSel).filter(
-							(t) => t.migrateSchema || t.migrateData
-						),
+						tables: Object.values(s.tableSel)
+							.filter((t) => t.migrateSchema || t.migrateData)
+							.map((t) => ({
+								name: t.name,
+								migrateSchema: t.migrateSchema,
+								migrateData: t.migrateData,
+								...(t.migrateData && t.dataQuery?.trim()
+									? {dataQuery: t.dataQuery.trim()}
+									: {})
+							})),
 						views: s.views,
 						procedures: s.procedures,
 						functions: s.functions,
@@ -1135,6 +1265,10 @@ export default function DbMigratePage() {
 							<SourceDbObjectPicker
 								key={activeSourceDb}
 								state={byDb[activeSourceDb] ?? emptyDbSelection()}
+								sourceConnection={withDatabase(
+									normalizeServer(source),
+									activeSourceDb
+								)}
 								onChange={(next) => {
 									byDbRef.current = {...byDbRef.current, [activeSourceDb]: next};
 									setByDb((prev) => ({...prev, [activeSourceDb]: next}));
