@@ -100,6 +100,7 @@ if (fs.existsSync(clientDist)) {
 	]);
 	const API_PREFIXES = [
 		"/json",
+		"/jsonEditor",
 		"/tencentCos",
 		"/iconfont",
 		"/redis",
