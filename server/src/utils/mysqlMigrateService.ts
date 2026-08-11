@@ -10,7 +10,13 @@ import type {
 } from "../types/dbMigrate.js";
 import * as jobStore from "./migrateJobStore.js";
 import {splitCreateTableAndForeignKeys, stripDefiner} from "./mysqlDdlNormalize.js";
-import {filterRowToColumns, intersectColumns} from "./mysqlDataQuery.js";
+import {
+	buildDataQueryBatchSql,
+	filterRowToColumns,
+	intersectColumns,
+	parseUserLimit,
+	stripOuterLimit
+} from "./mysqlDataQuery.js";
 
 const DATA_BATCH_SIZE = 1000;
 const VIEW_MAX_ROUNDS = 3;
@@ -797,12 +803,14 @@ async function migrateTableData(
 	targetConn: Connection,
 	sourceDb: string,
 	targetDb: string,
-	tableNames: string[],
+	tables: {name: string; dataQuery?: string}[],
 	doneRef: {done: number; total: number}
 ): Promise<"ok" | "cancelled"> {
 	jobStore.setPhase(jobId, "data");
 	await targetConn.query("SET FOREIGN_KEY_CHECKS=0");
-	for (const name of tableNames) {
+	for (const t of tables) {
+		const name = t.name;
+		const dataQuery = t.dataQuery?.trim() || undefined;
 		if (cancelled(jobId)) return "cancelled";
 		try {
 			if (!(await targetHasTable(targetConn, targetDb, name))) {
@@ -810,24 +818,12 @@ async function migrateTableData(
 				continue;
 			}
 
-			// Snapshot row count before writes. Prevents infinite loops when source===target and the
-			// table has no unique key (INSERT IGNORE never dedupes; OFFSET keeps reading new rows).
 			const targetCols = await fetchTableColumnNames(targetConn, targetDb, name);
 			if (targetCols.length === 0) {
 				finishFail(jobId, `FAIL data ${name}: 目标表无列`, doneRef);
 				continue;
 			}
 
-			const snapshotCount = await countTableRows(sourceConn, name);
-			const pkCols = await fetchPrimaryKeyColumns(sourceConn, sourceDb, name);
-			const mode = pkCols.length > 0 ? `主键 ${pkCols.join(",")}` : "OFFSET（无主键）";
-			jobLog(
-				jobId,
-				"info",
-				`开始复制表 ${name}：快照 ${snapshotCount} 行，分页方式 ${mode}`
-			);
-
-			const state = {offset: 0, lastKey: null as unknown[] | null};
 			let read = 0;
 			let copied = 0;
 			let ignored = 0;
@@ -835,12 +831,7 @@ async function migrateTableData(
 			let loggedColumnExtras = false;
 			let nextHeartbeat = DATA_HEARTBEAT_ROWS;
 
-			while (read < snapshotCount) {
-				if (cancelled(jobId)) return "cancelled";
-				const limit = Math.min(DATA_BATCH_SIZE, snapshotCount - read);
-				const batch = await fetchDataBatch(sourceConn, sourceDb, name, pkCols, state, limit);
-				if (batch.length === 0) break;
-
+			const processBatch = async (batch: RowDataPacket[]): Promise<"ok" | "fail"> => {
 				if (!loggedColumnExtras && batch.length > 0) {
 					const sourceKeys = Object.keys(batch[0] as Record<string, unknown>);
 					const {extra} = intersectColumns(sourceKeys, targetCols);
@@ -859,8 +850,7 @@ async function migrateTableData(
 					.filter((row) => Object.keys(row).length > 0);
 				if (filtered.length === 0) {
 					finishFail(jobId, `FAIL data ${name}: 与目标表无共同字段`, doneRef);
-					tableFailed = true;
-					break;
+					return "fail";
 				}
 
 				let affected = 0;
@@ -888,8 +878,7 @@ async function migrateTableData(
 						`FAIL data ${name}: 批次失败 ${errMessage(attemptError)}`,
 						doneRef
 					);
-					tableFailed = true;
-					break;
+					return "fail";
 				}
 
 				const skipped = batch.length - affected;
@@ -903,19 +892,84 @@ async function migrateTableData(
 				}
 				copied += affected;
 				read += batch.length;
-				state.offset = read;
-				if (pkCols.length > 0) {
-					const last = batch[batch.length - 1];
-					state.lastKey = pkCols.map((c) => last[c]);
-				}
+				return "ok";
+			};
 
-				if (read >= nextHeartbeat) {
-					jobLog(
-						jobId,
-						"info",
-						`表 ${name} 进度：已读 ${read}/${snapshotCount} 行，写入 ${copied} 行`
+			if (dataQuery) {
+				const userLimit = parseUserLimit(dataQuery);
+				const baseSql = userLimit != null ? stripOuterLimit(dataQuery) : dataQuery;
+				const cap = userLimit ?? Number.POSITIVE_INFINITY;
+				jobLog(
+					jobId,
+					"info",
+					`开始自定义查询复制表 ${name}${userLimit != null ? `，LIMIT ${userLimit}` : ""}`
+				);
+
+				while (read < cap) {
+					if (cancelled(jobId)) return "cancelled";
+					const batchSize = Math.min(
+						DATA_BATCH_SIZE,
+						Number.isFinite(cap) ? cap - read : DATA_BATCH_SIZE
 					);
-					nextHeartbeat += DATA_HEARTBEAT_ROWS;
+					if (batchSize <= 0) break;
+					const {sql, params} = buildDataQueryBatchSql(baseSql, read, batchSize);
+					const [batch] = await sourceConn.query<RowDataPacket[]>(sql, params);
+					if (batch.length === 0) break;
+
+					if ((await processBatch(batch)) === "fail") {
+						tableFailed = true;
+						break;
+					}
+
+					if (read >= nextHeartbeat) {
+						const totalNote = userLimit != null ? `/${userLimit}` : "";
+						jobLog(
+							jobId,
+							"info",
+							`表 ${name} 进度：已读 ${read}${totalNote} 行，写入 ${copied} 行`
+						);
+						nextHeartbeat += DATA_HEARTBEAT_ROWS;
+					}
+				}
+			} else {
+				// Snapshot row count before writes. Prevents infinite loops when source===target and the
+				// table has no unique key (INSERT IGNORE never dedupes; OFFSET keeps reading new rows).
+				const snapshotCount = await countTableRows(sourceConn, name);
+				const pkCols = await fetchPrimaryKeyColumns(sourceConn, sourceDb, name);
+				const mode = pkCols.length > 0 ? `主键 ${pkCols.join(",")}` : "OFFSET（无主键）";
+				jobLog(
+					jobId,
+					"info",
+					`开始复制表 ${name}：快照 ${snapshotCount} 行，分页方式 ${mode}`
+				);
+
+				const state = {offset: 0, lastKey: null as unknown[] | null};
+
+				while (read < snapshotCount) {
+					if (cancelled(jobId)) return "cancelled";
+					const limit = Math.min(DATA_BATCH_SIZE, snapshotCount - read);
+					const batch = await fetchDataBatch(sourceConn, sourceDb, name, pkCols, state, limit);
+					if (batch.length === 0) break;
+
+					if ((await processBatch(batch)) === "fail") {
+						tableFailed = true;
+						break;
+					}
+
+					state.offset = read;
+					if (pkCols.length > 0) {
+						const last = batch[batch.length - 1];
+						state.lastKey = pkCols.map((c) => last[c]);
+					}
+
+					if (read >= nextHeartbeat) {
+						jobLog(
+							jobId,
+							"info",
+							`表 ${name} 进度：已读 ${read}/${snapshotCount} 行，写入 ${copied} 行`
+						);
+						nextHeartbeat += DATA_HEARTBEAT_ROWS;
+					}
 				}
 			}
 			if (!tableFailed) {
@@ -951,7 +1005,7 @@ async function migrateMappingObjects(
 ): Promise<"ok" | "cancelled"> {
 	const foreignKeys: string[] = [];
 	const schemaTables = selection.tables.filter((t) => t.migrateSchema).map((t) => t.name);
-	const dataTables = selection.tables.filter((t) => t.migrateData).map((t) => t.name);
+	const dataTables = selection.tables.filter((t) => t.migrateData);
 
 	if (
 		(await migrateTableSchemas(
