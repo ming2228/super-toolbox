@@ -222,6 +222,14 @@ function SourceDbObjectPicker({
 		draft: string;
 		loading: boolean;
 	} | null>(null);
+	const queryModalRef = useRef(queryModal);
+	queryModalRef.current = queryModal;
+	const queryValidateGenRef = useRef(0);
+
+	const closeQueryModal = () => {
+		queryValidateGenRef.current += 1;
+		setQueryModal(null);
+	};
 
 	const filteredTables = useMemo(() => {
 		const list = state.objects?.tables ?? [];
@@ -426,14 +434,22 @@ function SourceDbObjectPicker({
 	);
 
 	const handleQueryModalOk = async () => {
-		if (!queryModal) return;
+		if (!queryModal || queryModal.loading) return;
 		const {table, draft} = queryModal;
+		const gen = queryValidateGenRef.current;
 		setQueryModal({...queryModal, loading: true});
 		try {
 			const res = await dbMigrate.validateDataQuery(sourceConnection, table, draft);
+			if (gen !== queryValidateGenRef.current) return;
+			const modal = queryModalRef.current;
+			if (!modal || modal.table !== table) return;
 			if (res.code !== 200 || !res.result) {
 				message.error(res.message || "校验失败");
-				setQueryModal((prev) => (prev ? {...prev, loading: false} : null));
+				setQueryModal((prev) =>
+					prev && prev.table === table && gen === queryValidateGenRef.current
+						? {...prev, loading: false}
+						: prev
+				);
 				return;
 			}
 			const trimmed = draft.trim();
@@ -453,13 +469,18 @@ function SourceDbObjectPicker({
 			}
 			setQueryModal(null);
 		} catch {
+			if (gen !== queryValidateGenRef.current) return;
 			message.error("请求失败");
-			setQueryModal((prev) => (prev ? {...prev, loading: false} : null));
+			setQueryModal((prev) =>
+				prev && prev.table === table && gen === queryValidateGenRef.current
+					? {...prev, loading: false}
+					: prev
+			);
 		}
 	};
 
 	const handleQueryModalClear = () => {
-		if (!queryModal) return;
+		if (!queryModal || queryModal.loading) return;
 		const {table} = queryModal;
 		patchTableSel((prev) => {
 			const cur = prev[table];
@@ -468,7 +489,7 @@ function SourceDbObjectPicker({
 			delete next.dataQuery;
 			return {...prev, [table]: next};
 		});
-		setQueryModal(null);
+		closeQueryModal();
 	};
 
 	return (
@@ -503,13 +524,17 @@ function SourceDbObjectPicker({
 			<Modal
 				title={queryModal ? `自定义查询 — ${queryModal.table}` : "自定义查询"}
 				open={Boolean(queryModal)}
-				onCancel={() => setQueryModal(null)}
+				onCancel={closeQueryModal}
 				destroyOnClose
 				footer={[
-					<Button key="cancel" onClick={() => setQueryModal(null)}>
+					<Button key="cancel" onClick={closeQueryModal}>
 						取消
 					</Button>,
-					<Button key="clear" onClick={handleQueryModalClear}>
+					<Button
+						key="clear"
+						disabled={queryModal?.loading}
+						onClick={handleQueryModalClear}
+					>
 						清除
 					</Button>,
 					<Button
@@ -525,6 +550,7 @@ function SourceDbObjectPicker({
 				<Input.TextArea
 					rows={8}
 					value={queryModal?.draft ?? ""}
+					disabled={queryModal?.loading}
 					onChange={(e) =>
 						setQueryModal((prev) =>
 							prev ? {...prev, draft: e.target.value} : null
