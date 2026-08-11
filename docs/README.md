@@ -46,7 +46,7 @@ npm start
 | SVG → Iconfont | `/iconfont` | `/iconfont` | SVG 批量转字体包；文字 → path SVG（opentype.js） |
 | Redis 管理 | `/redis` | `/redis` | 多连接；凭据 Vault 加密；Key 树与五类数据结构编辑 |
 | 代码转换 | `/code-convert` | `/codeConvert` | Java 源码 → TypeScript `.d.ts` |
-| 数据库迁移 | `/db-migrate` | `/dbMigrate` | MySQL 架构/数据迁移，后台任务与进度 |
+| 数据库迁移 | `/db-migrate` | `/dbMigrate` | MySQL 架构/数据迁移，后台任务与进度；迁数据支持可选自定义 SELECT（校验后内部分页；写入按目标表列交集过滤） |
 | 局域网共享 | `/lan-share`、`/share/:project/*` | `/localFiles` | 本地目录挂路由，浏览与媒体播放元数据 |
 | 文档阅读 | `/document-viewer` | `/documentViewer` | PDF/DOCX 客户端预览；DOC 服务端转 HTML |
 | Vault（首页入口） | `/`（密钥区） | `/vault` | 用户密钥启停、解锁、修改、失败擦除；密文条目 CRUD |
