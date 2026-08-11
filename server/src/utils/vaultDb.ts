@@ -5,6 +5,8 @@ import {ensureSqliteDir} from "./sqlitePath.js";
 export const VAULT_DB_FILENAME = "app-store.db";
 export const CONFIG_ID_USER_KEY_ENABLED = "user_key_enabled";
 export const CONFIG_ID_USER_KEY_HINT = "user_key_hint";
+export const CONFIG_ID_JSON_EDITOR_ACTIVE = "json_editor_active_file_id";
+export const JSON_EDITOR_ACTIVE_NOTE = "JSON 编辑器当前打开的文件 id";
 export const CIPHER_ID_CANARY = "test";
 export const USER_KEY_ENABLED_NOTE = "1 用户已启用密钥、0 用户未启用密钥";
 export const USER_KEY_HINT_NOTE = "用户密钥提示词（明文，可选）";
@@ -52,6 +54,12 @@ function seedDefaults(database: Database.Database): void {
 			.prepare(`UPDATE app_config SET ${updates.join(", ")} WHERE id = ?`)
 			.run(...params);
 	}
+
+	database
+		.prepare(
+			`INSERT OR IGNORE INTO app_config (id, update_at, content, note) VALUES (?, ?, ?, ?)`
+		)
+		.run(CONFIG_ID_JSON_EDITOR_ACTIVE, unixNow(), "", JSON_EDITOR_ACTIVE_NOTE);
 }
 
 function initSchema(database: Database.Database): void {
@@ -89,6 +97,13 @@ function initSchema(database: Database.Database): void {
 			custom_domain TEXT NOT NULL DEFAULT '{}'
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_cos_account_name ON cos_account(name);
+		CREATE TABLE IF NOT EXISTS json_edit (
+			id TEXT PRIMARY KEY NOT NULL,
+			update_at INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			json_text TEXT NOT NULL
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_json_edit_name ON json_edit(name);
 	`);
 	migrateRedisAccountDropHasFlags(database);
 	seedDefaults(database);
