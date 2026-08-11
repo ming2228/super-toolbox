@@ -102,7 +102,10 @@ export async function jsonEditorRoutes(fastify: FastifyInstance) {
 
 	fastify.put("/active", async (request) => {
 		try {
-			const body = request.body as {activeFileId?: string | null};
+			const body = request.body as {activeFileId?: string | null} | null | undefined;
+			if (body == null || !("activeFileId" in body)) {
+				return Result.error(400, "activeFileId is required");
+			}
 			store.setJsonEditActiveFileId(body.activeFileId ?? null);
 			return Result.ok({activeFileId: store.getJsonEditActiveFileId()});
 		} catch (e) {

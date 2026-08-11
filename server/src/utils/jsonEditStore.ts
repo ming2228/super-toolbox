@@ -84,12 +84,15 @@ export function createJsonEditFile(input: {
 
 export function updateJsonEditFile(
 	id: string,
-	patch: {name?: string; jsonText?: string}
+	patch: {name?: string; jsonText?: string | null}
 ): JsonEditFile {
 	const row = getRow(id);
 	if (!row) throw Object.assign(new Error("文件不存在"), {statusCode: 404});
 	if (patch.name === undefined && patch.jsonText === undefined) {
 		throw Object.assign(new Error("没有可更新的字段"), {statusCode: 400});
+	}
+	if (patch.jsonText === null) {
+		throw Object.assign(new Error("json_text 不能为空"), {statusCode: 400});
 	}
 	let name = row.name;
 	if (patch.name !== undefined) {
@@ -109,7 +112,7 @@ export function deleteJsonEditFile(id: string): void {
 	if (result.changes === 0) {
 		throw Object.assign(new Error("文件不存在"), {statusCode: 404});
 	}
-	const active = getConfigContent(CONFIG_ID_JSON_EDITOR_ACTIVE);
+	const active = getConfigContent(CONFIG_ID_JSON_EDITOR_ACTIVE)?.trim() || null;
 	if (active === id) {
 		upsertConfig(CONFIG_ID_JSON_EDITOR_ACTIVE, "", JSON_EDITOR_ACTIVE_NOTE);
 	}

@@ -57,10 +57,13 @@ export default function JsonEditorPage() {
 			});
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "保存失败");
+			throw e;
 		}
 	}, []);
 
-	const debouncedPersist = useDebouncedCallback(persistFile, 300);
+	const debouncedPersist = useDebouncedCallback((file: JsonEditorFile) => {
+		void persistFile(file).catch(() => {});
+	}, 300);
 
 	useEffect(() => {
 		void (async () => {
@@ -87,7 +90,12 @@ export default function JsonEditorPage() {
 
 	const activateFile = async (id: string) => {
 		if (id === activeFileId) return;
-		await flushActiveEditor();
+		try {
+			await flushActiveEditor();
+		} catch {
+			return;
+		}
+		const previousId = activeFileId;
 		try {
 			await setActiveFileId(id);
 			const full = await fetchFile(id);
@@ -95,11 +103,20 @@ export default function JsonEditorPage() {
 			setActiveId(id);
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "打开失败");
+			try {
+				await setActiveFileId(previousId);
+			} catch {
+				/* best-effort rollback */
+			}
 		}
 	};
 
 	const handleNew = async () => {
-		await flushActiveEditor();
+		try {
+			await flushActiveEditor();
+		} catch {
+			return;
+		}
 		const names = files.map((f) => f.name);
 		const file = createNewFile(names);
 		try {
@@ -116,7 +133,13 @@ export default function JsonEditorPage() {
 		const arr = Array.from(fileList);
 		if (arr.length === 0) return;
 		setImporting(true);
-		await flushActiveEditor();
+		try {
+			await flushActiveEditor();
+		} catch {
+			setImporting(false);
+			setImportLabel("");
+			return;
+		}
 		let names = files.map((f) => f.name);
 		let lastImportedId: string | null = null;
 		for (const file of arr) {
@@ -173,13 +196,34 @@ export default function JsonEditorPage() {
 	};
 
 	const handleDelete = async (id: string) => {
-		await deleteFile(id);
-		const next = files.filter((f) => f.id !== id);
-		setFiles(next);
-		if (activeFileId === id) {
-			const nextId = next[0]?.id ?? null;
-			setActiveId(nextId);
-			await setActiveFileId(nextId);
+		try {
+			await deleteFile(id);
+			const next = files.filter((f) => f.id !== id);
+			setFiles(next);
+			if (activeFileId === id) {
+				const nextId = next[0]?.id ?? null;
+				if (nextId) {
+					try {
+						await setActiveFileId(nextId);
+						const full = await fetchFile(nextId);
+						setFiles((prev) => prev.map((f) => (f.id === nextId ? full : f)));
+						setActiveId(nextId);
+					} catch (e) {
+						message.error(e instanceof Error ? e.message : "打开失败");
+						try {
+							await setActiveFileId(null);
+						} catch {
+							/* best-effort rollback; deleted file cannot be restored */
+						}
+						setActiveId(null);
+					}
+				} else {
+					setActiveId(null);
+					await setActiveFileId(null);
+				}
+			}
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "删除失败");
 		}
 	};
 
@@ -199,10 +243,14 @@ export default function JsonEditorPage() {
 	};
 
 	const handleClearAll = async () => {
-		await clearAll();
-		setFiles([]);
-		setActiveId(null);
-		setDirtyIds(new Set());
+		try {
+			await clearAll();
+			setFiles([]);
+			setActiveId(null);
+			setDirtyIds(new Set());
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "清空失败");
+		}
 	};
 
 	if (loading) {

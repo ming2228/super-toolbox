@@ -71,6 +71,35 @@ describe("jsonEditStore", () => {
 		);
 	});
 
+	it("update rejects null jsonText like create", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/jsonEditStore.js");
+		ensureVaultDb();
+		store.createJsonEditFile({id: "id-n", name: "n.json", jsonText: "{}"});
+		assert.throws(
+			() => store.updateJsonEditFile("id-n", {jsonText: null}),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && /json_text 不能为空/.test(e.message)
+		);
+		assert.throws(
+			() => store.createJsonEditFile({id: "id-c", name: "c.json", jsonText: null as unknown as string}),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && /json_text 不能为空/.test(e.message)
+		);
+	});
+
+	it("delete clears active when stored id has whitespace", async () => {
+		const {ensureVaultDb, upsertConfig, CONFIG_ID_JSON_EDITOR_ACTIVE} = await import(
+			"../src/utils/vaultDb.js"
+		);
+		const store = await import("../src/utils/jsonEditStore.js");
+		ensureVaultDb();
+		const f = store.createJsonEditFile({id: "id-trim", name: "t.json", jsonText: "{}"});
+		upsertConfig(CONFIG_ID_JSON_EDITOR_ACTIVE, `  ${f.id}  `, "JSON 编辑器当前打开的文件 id");
+		store.deleteJsonEditFile(f.id);
+		assert.equal(store.getJsonEditActiveFileId(), null);
+	});
+
 	it("delete active clears active; clearAll empties; dangling active self-heals", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const store = await import("../src/utils/jsonEditStore.js");
