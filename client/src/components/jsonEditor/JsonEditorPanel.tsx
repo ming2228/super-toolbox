@@ -28,7 +28,7 @@ interface Props {
 	fileName: string;
 	initialContent: string;
 	initialMode?: JSONEditorMode;
-	onChange?: (content: string) => void;
+	onChange?: (content: string, options?: {immediate?: boolean}) => void;
 }
 
 const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEditorPanel(
@@ -65,6 +65,18 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		}
 	};
 
+	/** Put exact text into the editor. `editor.set(obj)` re-pretty-prints in code mode (undoes minify). */
+	const setExactTextInEditor = (content: string) => {
+		const editor = editorRef.current;
+		if (!editor) return;
+		const currentMode = editor.getMode();
+		if (currentMode !== "code" && currentMode !== "text") {
+			editor.setMode("code");
+			setMode("code");
+		}
+		editor.setText(content);
+	};
+
 	useImperativeHandle(ref, () => ({
 		getContent: getContentFromEditor,
 		setContent: setContentInEditor
@@ -96,9 +108,14 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 			}
 		});
 		try {
-			editor.set(JSON.parse(initialContent));
-		} catch {
+			// Prefer setText so saved minify/format whitespace is preserved (set() re-prettifies in code mode).
 			editor.setText(initialContent);
+		} catch {
+			try {
+				editor.set(JSON.parse(initialContent));
+			} catch {
+				editor.setText(initialContent);
+			}
 		}
 		editorRef.current = editor;
 		return () => {
@@ -140,8 +157,8 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	const applyTransform = (fn: (s: string) => string) => {
 		try {
 			const next = fn(getContentFromEditor());
-			setContentInEditor(next);
-			onChange?.(next);
+			setExactTextInEditor(next);
+			onChange?.(next, {immediate: true});
 			setValidationError("");
 		} catch (e) {
 			const msg = e instanceof Error ? e.message : "操作失败";

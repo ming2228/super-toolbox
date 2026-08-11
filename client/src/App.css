@@ -384,6 +384,10 @@ body {
   overflow: hidden;
 }
 
+.json-editor-page-header {
+  margin-bottom: 12px;
+}
+
 .json-editor-page-body {
   min-height: 0;
 }

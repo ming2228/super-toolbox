@@ -170,12 +170,16 @@ export default function JsonEditorPage() {
 		setImportLabel("");
 	};
 
-	const handleEditorChange = (content: string) => {
+	const handleEditorChange = (content: string, options?: {immediate?: boolean}) => {
 		if (!activeFile) return;
 		const updated: JsonEditorFile = {...activeFile, content, updatedAt: Date.now()};
 		setFiles((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
 		setDirtyIds((prev) => new Set(prev).add(updated.id));
-		debouncedPersist(updated);
+		if (options?.immediate) {
+			void persistFile(updated).catch(() => {});
+		} else {
+			debouncedPersist(updated);
+		}
 	};
 
 	const handleRename = async (id: string, name: string) => {
@@ -293,7 +297,11 @@ export default function JsonEditorPage() {
 						fileId={activeFile.id}
 						fileName={activeFile.name}
 						initialContent={activeFile.content}
-						initialMode={isLargeJson(activeFile.content) ? "code" : "tree"}
+						initialMode={
+							isLargeJson(activeFile.content) || !activeFile.content.trim().includes("\n")
+								? "code"
+								: "tree"
+						}
 						onChange={handleEditorChange}
 					/>
 				) : (
