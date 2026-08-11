@@ -29,6 +29,7 @@ export default defineConfig({
 			"/localFiles": apiProxy(),
 			"/documentViewer": apiProxy(),
 			"/vault": apiProxy(),
+			"/jsonEditor": apiProxy(),
 			"/assets/fonts": apiProxy()
 		}
 	}
