@@ -50,6 +50,7 @@ export interface TableSelection {
 	name: string;
 	migrateSchema: boolean;
 	migrateData: boolean;
+	dataQuery?: string;
 }
 
 export interface MigrationSelection {

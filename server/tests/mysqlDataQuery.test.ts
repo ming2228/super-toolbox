@@ -1,0 +1,66 @@
+import {describe, it} from "node:test";
+import assert from "node:assert/strict";
+import {
+	assertSingleSelectQuery,
+	parseUserLimit,
+	intersectColumns,
+	filterRowToColumns,
+	buildDataQueryBatchSql,
+	stripOuterLimit
+} from "../src/utils/mysqlDataQuery.ts";
+
+describe("assertSingleSelectQuery", () => {
+	it("accepts SELECT and WITH", () => {
+		assert.doesNotThrow(() => assertSingleSelectQuery("SELECT id FROM t"));
+		assert.doesNotThrow(() => assertSingleSelectQuery("with x as (select 1 a) select a from x"));
+	});
+	it("rejects non-select and multi-statement", () => {
+		assert.throws(() => assertSingleSelectQuery("DELETE FROM t"), /SELECT/);
+		assert.throws(() => assertSingleSelectQuery("SELECT 1; SELECT 2"), /多语句|一条/);
+		assert.throws(() => assertSingleSelectQuery("INSERT INTO t VALUES (1)"), /SELECT/);
+	});
+});
+
+describe("parseUserLimit", () => {
+	it("returns null when no LIMIT", () => {
+		assert.equal(parseUserLimit("SELECT * FROM t WHERE id > 1"), null);
+	});
+	it("parses trailing LIMIT n", () => {
+		assert.equal(parseUserLimit("SELECT * FROM t LIMIT 100"), 100);
+		assert.equal(parseUserLimit("SELECT * FROM t LIMIT 10 OFFSET 0"), 10);
+	});
+	it("throws when LIMIT is not a constant", () => {
+		assert.throws(() => parseUserLimit("SELECT * FROM t LIMIT @n"), /LIMIT/);
+	});
+});
+
+describe("intersectColumns", () => {
+	it("computes mapped extra missing", () => {
+		const r = intersectColumns(["a", "b", "x"], ["a", "b", "c"]);
+		assert.deepEqual(r.mapped.sort(), ["a", "b"]);
+		assert.deepEqual(r.extra, ["x"]);
+		assert.deepEqual(r.missing, ["c"]);
+	});
+});
+
+describe("filterRowToColumns", () => {
+	it("keeps only listed keys", () => {
+		assert.deepEqual(filterRowToColumns({a: 1, b: 2, x: 3}, ["a", "b"]), {a: 1, b: 2});
+	});
+});
+
+describe("buildDataQueryBatchSql", () => {
+	it("wraps user sql as derived table with limit offset params", () => {
+		const {sql, params} = buildDataQueryBatchSql("SELECT id, name FROM t WHERE a=1", 20, 50);
+		assert.match(sql, /FROM\s*\(/i);
+		assert.match(sql, /LIMIT\s*\?/i);
+		assert.deepEqual(params, [50, 20]);
+	});
+});
+
+describe("stripOuterLimit", () => {
+	it("removes trailing LIMIT n and LIMIT n OFFSET m", () => {
+		assert.equal(stripOuterLimit("SELECT * FROM t LIMIT 100").trim(), "SELECT * FROM t");
+		assert.equal(stripOuterLimit("SELECT * FROM t LIMIT 10 OFFSET 5").trim(), "SELECT * FROM t");
+	});
+});

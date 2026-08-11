@@ -1,0 +1,95 @@
+/** Remove block and line SQL comments (lightweight; not a full lexer). */
+export function stripSqlComments(sql: string): string {
+	let out = "";
+	let i = 0;
+	while (i < sql.length) {
+		if (sql.startsWith("/*", i)) {
+			const end = sql.indexOf("*/", i + 2);
+			i = end === -1 ? sql.length : end + 2;
+			continue;
+		}
+		if (sql.startsWith("--", i)) {
+			const end = sql.indexOf("\n", i + 2);
+			i = end === -1 ? sql.length : end + 1;
+			continue;
+		}
+		out += sql[i];
+		i++;
+	}
+	return out;
+}
+
+function firstSignificantKeyword(sql: string): string | null {
+	const stripped = stripSqlComments(sql).trim();
+	const match = stripped.match(/^([A-Za-z_]+)/);
+	return match ? match[1].toUpperCase() : null;
+}
+
+export function assertSingleSelectQuery(sql: string): void {
+	const trimmed = sql.trim();
+	if (!trimmed) {
+		throw new Error("SQL 不能为空");
+	}
+	if (/;\s*\S/.test(trimmed)) {
+		throw new Error("仅允许一条 SELECT 语句，不支持多语句");
+	}
+	const keyword = firstSignificantKeyword(trimmed);
+	if (keyword !== "SELECT" && keyword !== "WITH") {
+		throw new Error("仅允许 SELECT 或 WITH … SELECT 查询");
+	}
+}
+
+export function parseUserLimit(sql: string): number | null {
+	if (!/\bLIMIT\b/i.test(sql)) {
+		return null;
+	}
+	const match = sql.match(/\bLIMIT\s+(\d+)\b/i);
+	if (!match) {
+		throw new Error("LIMIT 必须是常量数值，例如 LIMIT 100");
+	}
+	return Number(match[1]);
+}
+
+export function stripOuterLimit(sql: string): string {
+	return sql.replace(/\s+LIMIT\s+\d+(?:\s+OFFSET\s+\d+)?\s*$/i, "");
+}
+
+export function intersectColumns(
+	left: string[],
+	right: string[]
+): {mapped: string[]; extra: string[]; missing: string[]} {
+	const rightSet = new Set(right);
+	const leftSet = new Set(left);
+	const mapped = left.filter((col) => rightSet.has(col));
+	const extra = left.filter((col) => !rightSet.has(col));
+	const missing = right.filter((col) => !leftSet.has(col));
+	return {mapped, extra, missing};
+}
+
+export function filterRowToColumns(
+	row: Record<string, unknown>,
+	columns: string[]
+): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const col of columns) {
+		if (Object.prototype.hasOwnProperty.call(row, col)) {
+			out[col] = row[col];
+		}
+	}
+	return out;
+}
+
+/**
+ * Wrap user SQL as a derived table for server-side batch pagination.
+ * Caller should use parseUserLimit to cap total rows; when userLimit !== null,
+ * strip the outer LIMIT/OFFSET via stripOuterLimit before calling so pagination
+ * controls the row count instead of the user's LIMIT clause.
+ */
+export function buildDataQueryBatchSql(
+	userSql: string,
+	offset: number,
+	limit: number
+): {sql: string; params: number[]} {
+	const sql = `SELECT * FROM (${userSql}) AS \`_mig_q\` LIMIT ? OFFSET ?`;
+	return {sql, params: [limit, offset]};
+}
