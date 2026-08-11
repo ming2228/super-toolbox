@@ -14,8 +14,8 @@ import {
 	isContentParseError,
 	isContentValidationErrors,
 	isTextContent
-} from "vanilla-jsoneditor";
-import "vanilla-jsoneditor/themes/jse-theme-dark.css";
+} from "vanilla-jsoneditor-cn";
+import "vanilla-jsoneditor-cn/themes/jse-theme-dark.css";
 import {
 	downloadJsonFile,
 	formatJson,
