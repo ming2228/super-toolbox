@@ -2,6 +2,11 @@ import mysql, {type Connection} from "mysql2/promise";
 import type {MysqlConnectionConfig} from "../types/dbMigrate.js";
 import {fetchTableColumnNames, toPoolOptions} from "./mysqlMigrateService.js";
 
+/** Trim whitespace and strip trailing semicolons so SQL can be wrapped as a derived table. */
+export function normalizeUserSql(sql: string): string {
+	return sql.trim().replace(/;+\s*$/, "").trim();
+}
+
 /** Remove block and line SQL comments (lightweight; not a full lexer). */
 export function stripSqlComments(sql: string): string {
 	let out = "";
@@ -30,11 +35,11 @@ function firstSignificantKeyword(sql: string): string | null {
 }
 
 export function assertSingleSelectQuery(sql: string): void {
-	const trimmed = sql.trim();
+	const trimmed = normalizeUserSql(sql);
 	if (!trimmed) {
 		throw new Error("SQL 不能为空");
 	}
-	if (/;\s*\S/.test(trimmed)) {
+	if (/;\s*\S/.test(sql.trim())) {
 		throw new Error("仅允许一条 SELECT 语句，不支持多语句");
 	}
 	const keyword = firstSignificantKeyword(trimmed);
@@ -70,7 +75,8 @@ export function stripOuterLimit(sql: string): string {
 
 /** Probe result-set column names for a SELECT via LIMIT 0 (no rows). */
 export async function probeQueryColumnNames(conn: Connection, userSql: string): Promise<string[]> {
-	const probeSql = `SELECT * FROM (${userSql}) AS \`_mig_probe\` LIMIT 0`;
+	const normalized = normalizeUserSql(userSql);
+	const probeSql = `SELECT * FROM (${normalized}) AS \`_mig_probe\` LIMIT 0`;
 	const [rows, fields] = await conn.query(probeSql);
 	void rows;
 	return (fields as {name: string}[]).map((f) => f.name);
@@ -112,9 +118,9 @@ export async function validateDataQuery(
 	table: string,
 	sql: string
 ): Promise<ValidateDataQueryResult> {
-	const trimmed = sql.trim();
+	const trimmed = normalizeUserSql(sql);
 	if (!trimmed) throw new Error("SQL 不能为空");
-	assertSingleSelectQuery(trimmed);
+	assertSingleSelectQuery(sql);
 	const userLimit = parseUserLimit(trimmed);
 
 	const conn = await mysql.createConnection(toPoolOptions(cfg));
@@ -153,6 +159,7 @@ export function buildDataQueryBatchSql(
 	offset: number,
 	limit: number
 ): {sql: string; params: number[]} {
-	const sql = `SELECT * FROM (${userSql}) AS \`_mig_q\` LIMIT ? OFFSET ?`;
+	const normalized = normalizeUserSql(userSql);
+	const sql = `SELECT * FROM (${normalized}) AS \`_mig_q\` LIMIT ? OFFSET ?`;
 	return {sql, params: [limit, offset]};
 }

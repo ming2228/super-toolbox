@@ -14,6 +14,7 @@ import {
 	buildDataQueryBatchSql,
 	filterRowToColumns,
 	intersectColumns,
+	normalizeUserSql,
 	parseUserLimit,
 	probeQueryColumnNames,
 	stripOuterLimit
@@ -811,7 +812,7 @@ async function migrateTableData(
 	await targetConn.query("SET FOREIGN_KEY_CHECKS=0");
 	for (const t of tables) {
 		const name = t.name;
-		const dataQuery = t.dataQuery?.trim() || undefined;
+		const dataQuery = t.dataQuery ? normalizeUserSql(t.dataQuery) || undefined : undefined;
 		if (cancelled(jobId)) return "cancelled";
 		try {
 			if (!(await targetHasTable(targetConn, targetDb, name))) {

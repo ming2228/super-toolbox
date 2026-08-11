@@ -7,13 +7,28 @@ import {
 	filterRowToColumns,
 	buildDataQueryBatchSql,
 	stripOuterLimit,
+	normalizeUserSql,
 	evaluateQueryColumnsAgainstSource
 } from "../src/utils/mysqlDataQuery.ts";
+
+describe("normalizeUserSql", () => {
+	it("trims whitespace and strips trailing semicolons", () => {
+		assert.equal(
+			normalizeUserSql("  SELECT * FROM order_refund_dish WHERE dish_name = '其他';  "),
+			"SELECT * FROM order_refund_dish WHERE dish_name = '其他'"
+		);
+		assert.equal(normalizeUserSql("SELECT 1;;"), "SELECT 1");
+		assert.equal(normalizeUserSql("SELECT 1"), "SELECT 1");
+	});
+});
 
 describe("assertSingleSelectQuery", () => {
 	it("accepts SELECT and WITH", () => {
 		assert.doesNotThrow(() => assertSingleSelectQuery("SELECT id FROM t"));
 		assert.doesNotThrow(() => assertSingleSelectQuery("with x as (select 1 a) select a from x"));
+		assert.doesNotThrow(() =>
+			assertSingleSelectQuery("SELECT * FROM t WHERE name = '其他';")
+		);
 	});
 	it("rejects non-select and multi-statement", () => {
 		assert.throws(() => assertSingleSelectQuery("DELETE FROM t"), /SELECT/);
@@ -81,6 +96,16 @@ describe("buildDataQueryBatchSql", () => {
 		assert.match(sql, /FROM\s*\(/i);
 		assert.match(sql, /LIMIT\s*\?/i);
 		assert.deepEqual(params, [50, 20]);
+	});
+
+	it("strips trailing semicolon before wrapping as derived table", () => {
+		const {sql} = buildDataQueryBatchSql(
+			"SELECT * FROM order_refund_dish WHERE dish_name = '其他';",
+			0,
+			50
+		);
+		assert.match(sql, /FROM\s*\(\s*SELECT \* FROM order_refund_dish WHERE dish_name = '其他'\s*\)/i);
+		assert.doesNotMatch(sql, /;\s*\)/);
 	});
 });
 
