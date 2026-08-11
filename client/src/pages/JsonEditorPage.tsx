@@ -14,10 +14,12 @@ import {
 } from "../utils/jsonFile.ts";
 import {
 	clearAll,
+	createFile,
 	deleteFile,
+	fetchFile,
 	loadEditorState,
-	putFile,
-	setActiveFileId
+	setActiveFileId,
+	updateFile
 } from "../utils/jsonEditorStorage.ts";
 
 function useDebouncedCallback(fn: (file: JsonEditorFile) => void, ms: number) {
@@ -46,7 +48,8 @@ export default function JsonEditorPage() {
 
 	const persistFile = useCallback(async (file: JsonEditorFile) => {
 		try {
-			await putFile(file);
+			const saved = await updateFile(file.id, {content: file.content});
+			setFiles((prev) => prev.map((f) => (f.id === saved.id ? {...f, ...saved} : f)));
 			setDirtyIds((prev) => {
 				const next = new Set(prev);
 				next.delete(file.id);
@@ -61,10 +64,15 @@ export default function JsonEditorPage() {
 
 	useEffect(() => {
 		void (async () => {
-			const state = await loadEditorState();
-			setFiles(state.files);
-			setActiveId(state.activeFileId);
-			setLoading(false);
+			try {
+				const state = await loadEditorState();
+				setFiles(state.files);
+				setActiveId(state.activeFileId);
+			} catch (e) {
+				message.error(e instanceof Error ? e.message : "加载失败");
+			} finally {
+				setLoading(false);
+			}
 		})();
 	}, []);
 
@@ -80,8 +88,14 @@ export default function JsonEditorPage() {
 	const activateFile = async (id: string) => {
 		if (id === activeFileId) return;
 		await flushActiveEditor();
-		setActiveId(id);
-		await setActiveFileId(id);
+		try {
+			const full = await fetchFile(id);
+			setFiles((prev) => prev.map((f) => (f.id === id ? full : f)));
+			setActiveId(id);
+			await setActiveFileId(id);
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "打开失败");
+		}
 	};
 
 	const handleNew = async () => {
@@ -89,10 +103,10 @@ export default function JsonEditorPage() {
 		const names = files.map((f) => f.name);
 		const file = createNewFile(names);
 		try {
-			await putFile(file);
-			await setActiveFileId(file.id);
-			setFiles((prev) => [file, ...prev]);
-			setActiveId(file.id);
+			const saved = await createFile(file);
+			await setActiveFileId(saved.id);
+			setFiles((prev) => [saved, ...prev]);
+			setActiveId(saved.id);
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "新建失败");
 		}
@@ -118,9 +132,9 @@ export default function JsonEditorPage() {
 					content,
 					updatedAt: Date.now()
 				};
-				await putFile(item);
-				lastImportedId = item.id;
-				setFiles((prev) => [item, ...prev]);
+				const saved = await createFile(item);
+				lastImportedId = saved.id;
+				setFiles((prev) => [saved, ...prev]);
 			} catch {
 				message.error(`无效的 JSON 文件：${file.name}`);
 			}
@@ -148,9 +162,14 @@ export default function JsonEditorPage() {
 			name,
 			files.filter((f) => f.id !== id).map((f) => f.name)
 		);
-		const updated = {...target, name: unique, updatedAt: Date.now()};
-		await persistFile(updated);
-		setFiles((prev) => prev.map((f) => (f.id === id ? updated : f)));
+		try {
+			const saved = await updateFile(id, {name: unique});
+			setFiles((prev) =>
+				prev.map((f) => (f.id === id ? {...f, name: saved.name, updatedAt: saved.updatedAt} : f))
+			);
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "重命名失败");
+		}
 	};
 
 	const handleDelete = async (id: string) => {
@@ -165,11 +184,18 @@ export default function JsonEditorPage() {
 	};
 
 	const handleExport = async (id: string) => {
-		let file = files.find((f) => f.id === id);
-		if (file && id === activeFileId && editorRef.current) {
-			file = {...file, content: editorRef.current.getContent()};
+		try {
+			let file = files.find((f) => f.id === id);
+			if (!file) return;
+			if (id === activeFileId && editorRef.current) {
+				file = {...file, content: editorRef.current.getContent()};
+			} else {
+				file = await fetchFile(id);
+			}
+			downloadJsonFile(file.name, file.content);
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "导出失败");
 		}
-		if (file) downloadJsonFile(file.name, file.content);
 	};
 
 	const handleClearAll = async () => {
