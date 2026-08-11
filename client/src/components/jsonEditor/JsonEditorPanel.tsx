@@ -1,11 +1,6 @@
 import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from "react";
-import {Alert, Button, Flex, Segmented, Space, Typography, message} from "antd";
-import {
-	CopyOutlined,
-	DownloadOutlined,
-	ShrinkOutlined,
-	VerticalAlignMiddleOutlined
-} from "@ant-design/icons";
+import {Alert, Button, Flex, InputNumber, Segmented, Space, Typography, message} from "antd";
+import {CopyOutlined, DownloadOutlined, VerticalAlignMiddleOutlined} from "@ant-design/icons";
 import {
 	Mode,
 	createJSONEditor,
@@ -20,7 +15,6 @@ import {
 	downloadJsonFile,
 	formatJson,
 	isLargeJson,
-	minifyJson,
 	validateJson
 } from "../../utils/jsonFile.ts";
 import {JSON_PREVIEW_INLINE_LIMIT, parseJsonImportAsync} from "../../utils/jsonFormatAsync.ts";
@@ -72,6 +66,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	const [mode, setMode] = useState<EditorViewMode>(
 		resolveStartMode(initialContent, initialMode) === Mode.text ? "text" : "tree"
 	);
+	const [indentSpace, setIndentSpace] = useState(2);
 	const [validationError, setValidationError] = useState("");
 
 	const getContentFromEditor = (): string => {
@@ -171,9 +166,9 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		}
 	};
 
-	const applyTransform = (fn: (s: string) => string) => {
+	const applyFormat = () => {
 		try {
-			const next = fn(getContentFromEditor());
+			const next = formatJson(getContentFromEditor(), indentSpace);
 			setExactTextInEditor(next, true);
 			onChange?.(next, {immediate: true});
 			setValidationError("");
@@ -212,12 +207,19 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 						]}
 					/>
 					<Button onClick={() => void runValidate()}>校验</Button>
-					<Button icon={<VerticalAlignMiddleOutlined />} onClick={() => applyTransform(formatJson)}>
-						格式化
-					</Button>
-					<Button icon={<ShrinkOutlined />} onClick={() => applyTransform(minifyJson)}>
-						压缩
-					</Button>
+					<Space.Compact>
+						<InputNumber
+							min={0}
+							max={10}
+							value={indentSpace}
+							onChange={(v) => setIndentSpace(typeof v === "number" ? v : 2)}
+							title="缩进空格（0 = 压缩）"
+							style={{width: 64}}
+						/>
+						<Button icon={<VerticalAlignMiddleOutlined />} onClick={applyFormat}>
+							格式化
+						</Button>
+					</Space.Compact>
 					<Button icon={<CopyOutlined />} onClick={() => void handleCopy()}>
 						复制
 					</Button>

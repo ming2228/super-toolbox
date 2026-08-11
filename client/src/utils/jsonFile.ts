@@ -7,9 +7,9 @@ export interface JsonEditorFile {
 	updatedAt: number;
 }
 
-export function parseAndFormatJson(raw: string): string {
+export function parseAndFormatJson(raw: string, space = 2): string {
 	const data = JSON.parse(raw.trim()) as unknown;
-	return JSON.stringify(data, null, 2);
+	return JSON.stringify(data, null, space);
 }
 
 export function validateJson(raw: string): {ok: true} | {ok: false; error: string} {
@@ -22,13 +22,14 @@ export function validateJson(raw: string): {ok: true} | {ok: false; error: strin
 	}
 }
 
-export function formatJson(content: string): string {
-	return parseAndFormatJson(content);
+/** @param space 0–10；0 为压缩，其余为缩进空格数 */
+export function formatJson(content: string, space = 2): string {
+	const n = Math.min(10, Math.max(0, Math.floor(Number(space) || 0)));
+	return parseAndFormatJson(content, n);
 }
 
 export function minifyJson(content: string): string {
-	const data = JSON.parse(content.trim()) as unknown;
-	return JSON.stringify(data);
+	return formatJson(content, 0);
 }
 
 export function resolveUniqueFileName(name: string, existingNames: string[]): string {
