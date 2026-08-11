@@ -41,7 +41,16 @@ export interface TableSelection {
 	name: string;
 	migrateSchema: boolean;
 	migrateData: boolean;
+	dataQuery?: string;
 }
+
+export type ValidateDataQueryResult = {
+	ok: true;
+	mappedColumns: string[];
+	extraColumns: string[];
+	missingColumns: string[];
+	userLimit: number | null;
+};
 
 export interface MigrationSelection {
 	tables: TableSelection[];
@@ -110,4 +119,24 @@ export function cancelJob(id: string) {
 	return defaultInstance.post<{ok: boolean}>(BASE + `/jobs/${id}/cancel`);
 }
 
-export default {testConnection, listDatabases, listObjects, createJob, getJob, cancelJob};
+export function validateDataQuery(
+	connection: MysqlConnectionConfig,
+	table: string,
+	sql: string
+) {
+	return defaultInstance.post<ValidateDataQueryResult>(BASE + "/validateDataQuery", {
+		connection,
+		table,
+		sql
+	});
+}
+
+export default {
+	testConnection,
+	listDatabases,
+	listObjects,
+	createJob,
+	getJob,
+	cancelJob,
+	validateDataQuery
+};
