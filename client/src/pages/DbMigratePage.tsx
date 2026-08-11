@@ -210,7 +210,9 @@ function SourceDbObjectPicker({
 	sourceConnection
 }: {
 	state: DbSelectionState;
-	onChange: (next: DbSelectionState) => void;
+	onChange: (
+		next: DbSelectionState | ((prev: DbSelectionState) => DbSelectionState)
+	) => void;
 	onRefresh: () => void;
 	sourceConnection: MysqlConnectionConfig;
 }) {
@@ -225,6 +227,12 @@ function SourceDbObjectPicker({
 	const queryModalRef = useRef(queryModal);
 	queryModalRef.current = queryModal;
 	const queryValidateGenRef = useRef(0);
+
+	useEffect(() => {
+		return () => {
+			queryValidateGenRef.current += 1;
+		};
+	}, []);
 
 	const closeQueryModal = () => {
 		queryValidateGenRef.current += 1;
@@ -258,7 +266,7 @@ function SourceDbObjectPicker({
 	};
 
 	const patchTableSel = (updater: (prev: Record<string, TableSelection>) => Record<string, TableSelection>) => {
-		onChange({...state, tableSel: updater(state.tableSel)});
+		onChange((cur) => ({...cur, tableSel: updater(cur.tableSel)}));
 	};
 
 	const setAllSchema = (checked: boolean) => {
@@ -467,7 +475,7 @@ function SourceDbObjectPicker({
 			} else {
 				message.success("已设置");
 			}
-			setQueryModal(null);
+			closeQueryModal();
 		} catch {
 			if (gen !== queryValidateGenRef.current) return;
 			message.error("请求失败");
@@ -1295,9 +1303,16 @@ export default function DbMigratePage() {
 									normalizeServer(source),
 									activeSourceDb
 								)}
-								onChange={(next) => {
-									byDbRef.current = {...byDbRef.current, [activeSourceDb]: next};
-									setByDb((prev) => ({...prev, [activeSourceDb]: next}));
+								onChange={(nextOrUpdater) => {
+									setByDb((prev) => {
+										const cur = prev[activeSourceDb] ?? emptyDbSelection();
+										const next =
+											typeof nextOrUpdater === "function"
+												? nextOrUpdater(cur)
+												: nextOrUpdater;
+										byDbRef.current = {...byDbRef.current, [activeSourceDb]: next};
+										return {...prev, [activeSourceDb]: next};
+									});
 								}}
 								onRefresh={() => void loadObjectsForDb(activeSourceDb, true)}
 							/>
