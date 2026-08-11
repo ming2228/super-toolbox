@@ -32,7 +32,7 @@ npm start
 |------|------|
 | 后端 | Node.js、Fastify 5、TypeScript（tsx）、better-sqlite3、ioredis、cos-nodejs-sdk-v5 |
 | 前端 | React 19、Vite 8、Ant Design 6、react-router-dom 7 |
-| 存储 | `.sqlite/app-store.db`（Vault / Redis / COS 账号等）、`server/data/configs.json`（局域网共享等本地配置） |
+| 存储 | `.sqlite/app-store.db`（Vault / Redis / COS 账号、`json_edit` 等）、`server/data/configs.json`（局域网共享等本地配置） |
 
 前端主题为暗色（`theme.darkAlgorithm`）。UI 统一使用 Ant Design 组件。
 
@@ -41,7 +41,7 @@ npm start
 | 功能 | 前端路由 | API 前缀 | 说明 |
 |------|----------|----------|------|
 | 字符串工具 | `/json-tools` | `/json` | JSON 格式化（缩进 `0` 为压缩）、Base64、Unix 时间戳 |
-| JSON 编辑器 | `/json-editor` | — | 树/文本双模式，IndexedDB 持久化 |
+| JSON 编辑器 | `/json-editor` | `/jsonEditor` | 树/文本双模式；文件存 `.sqlite/app-store.db`（`json_edit`） |
 | 腾讯 COS | `/tencent-cos` | `/tencentCos` | 多账号；Secret 存 Vault；按连接浏览桶/对象；自定义域名按桶配置 |
 | SVG → Iconfont | `/iconfont` | `/iconfont` | SVG 批量转字体包；文字 → path SVG（opentype.js） |
 | Redis 管理 | `/redis` | `/redis` | 多连接；凭据 Vault 加密；Key 树与五类数据结构编辑 |
@@ -81,7 +81,8 @@ node-tools/
 ### Vault 与敏感配置
 
 - 数据库：`.sqlite/app-store.db`
-  - `app_config` / `cipher_store`：用户密钥状态、提示词、通用密文
+  - `app_config` / `cipher_store`：用户密钥状态、提示词、通用密文；`app_config` 含 `json_editor_active_file_id`
+  - `json_edit`：JSON 编辑器文件（`name` UNIQUE）
   - `redis_account`：Redis 连接元数据 + 加密用户名/密码
   - `cos_account`：COS 连接名、加密 SecretId/SecretKey、按桶的 `custom_domain` JSON
 - 启用用户密钥后：列表类接口可不解锁；创建/更新/删除连接及实际连接/调 COS SDK **需要解锁**。
