@@ -6,7 +6,6 @@ import {
 	Button,
 	Empty,
 	Flex,
-	Image,
 	List,
 	Modal,
 	Space,
@@ -20,7 +19,12 @@ import {
 	FolderOutlined,
 	HomeOutlined,
 	PlayCircleOutlined,
-	ReloadOutlined
+	ReloadOutlined,
+	RotateLeftOutlined,
+	RotateRightOutlined,
+	SwapOutlined,
+	ZoomInOutlined,
+	ZoomOutOutlined
 } from "@ant-design/icons";
 import localFiles, {
 	type LocalFilesDirEntry,
@@ -69,6 +73,87 @@ function formatProgressHint(meta?: MediaMeta): string {
 	return formatClock(meta.position);
 }
 
+function ImagePreviewModal({
+	open,
+	src,
+	title,
+	onClose
+}: {
+	open: boolean;
+	src?: string;
+	title?: string;
+	onClose: () => void;
+}) {
+	const [scale, setScale] = useState(1);
+	const [rotate, setRotate] = useState(0);
+	const [flipX, setFlipX] = useState(false);
+	const [flipY, setFlipY] = useState(false);
+
+	useEffect(() => {
+		if (!open) {
+			setScale(1);
+			setRotate(0);
+			setFlipX(false);
+			setFlipY(false);
+		}
+	}, [open]);
+
+	return (
+		<Modal
+			open={open}
+			title={title || "查看"}
+			footer={null}
+			centered
+			width="auto"
+			destroyOnHidden
+			onCancel={onClose}
+			styles={{body: {padding: 12, maxWidth: "90vw"}}}
+		>
+			<Flex vertical align="center" gap="middle">
+				<div
+					style={{
+						overflow: "auto",
+						maxWidth: "90vw",
+						maxHeight: "70vh",
+						display: "flex",
+						alignItems: "center",
+						justifyContent: "center"
+					}}
+				>
+					{src ? (
+						<img
+							src={src}
+							alt=""
+							draggable={false}
+							style={{
+								display: "block",
+								maxWidth: "90vw",
+								maxHeight: "70vh",
+								transform: `scale(${flipX ? -scale : scale}, ${flipY ? -scale : scale}) rotate(${rotate}deg)`,
+								transition: "transform 0.2s ease"
+							}}
+						/>
+					) : null}
+				</div>
+				<Space wrap>
+					<Button
+						icon={<ZoomInOutlined />}
+						onClick={() => setScale((s) => Math.min(5, Number((s + 0.25).toFixed(2))))}
+					/>
+					<Button
+						icon={<ZoomOutOutlined />}
+						onClick={() => setScale((s) => Math.max(0.25, Number((s - 0.25).toFixed(2))))}
+					/>
+					<Button icon={<RotateLeftOutlined />} onClick={() => setRotate((r) => r - 90)} />
+					<Button icon={<RotateRightOutlined />} onClick={() => setRotate((r) => r + 90)} />
+					<Button icon={<SwapOutlined />} onClick={() => setFlipX((v) => !v)} />
+					<Button icon={<SwapOutlined rotate={90} />} onClick={() => setFlipY((v) => !v)} />
+				</Space>
+			</Flex>
+		</Modal>
+	);
+}
+
 function CoverThumb({meta}: {meta?: MediaMeta}) {
 	const [failedMd5, setFailedMd5] = useState<string | null>(null);
 	// 后台 ensure-covers 完成后 hasCover 变为 true，需清掉先前的加载失败状态
@@ -96,12 +181,20 @@ function CoverThumb({meta}: {meta?: MediaMeta}) {
 	);
 }
 
+type DirDownloadStatus = "packing" | "downloading";
+
+function dirDownloadLabel(status?: DirDownloadStatus): string {
+	if (status === "packing") return "打包中";
+	if (status === "downloading") return "下载中";
+	return "下载";
+}
+
 function EntryActionButtons({
 	isDir,
 	isVideo,
 	isImage,
 	path,
-	zipLoading,
+	dirDownloadStatus,
 	onPlay,
 	onView,
 	onDownloadFile,
@@ -111,23 +204,25 @@ function EntryActionButtons({
 	isVideo: boolean;
 	isImage: boolean;
 	path: string;
-	zipLoading: boolean;
+	dirDownloadStatus?: DirDownloadStatus;
 	onPlay: (path: string) => void;
 	onView: (path: string) => void;
 	onDownloadFile: (path: string) => void;
 	onDownloadDir: (path: string) => void;
 }) {
 	if (isDir) {
+		const busy = Boolean(dirDownloadStatus);
 		return (
 			<Button
 				size="small"
-				loading={zipLoading}
+				loading={busy}
+				disabled={busy}
 				onClick={(e) => {
 					e.stopPropagation();
 					onDownloadDir(path);
 				}}
 			>
-				下载
+				{dirDownloadLabel(dirDownloadStatus)}
 			</Button>
 		);
 	}
@@ -220,7 +315,10 @@ export default function LanShareBrowsePage() {
 	const [error, setError] = useState("");
 	const [playing, setPlaying] = useState<string | null>(null);
 	const [previewImage, setPreviewImage] = useState<string | null>(null);
-	const [zipLoadingPath, setZipLoadingPath] = useState<string | null>(null);
+	/** 按项目内相对路径记录文件夹下载状态，换目录不丢 */
+	const [dirDownloadByPath, setDirDownloadByPath] = useState<
+		Record<string, DirDownloadStatus>
+	>({});
 	const [metaByPath, setMetaByPath] = useState<Record<string, MediaMeta>>({});
 	const [recent, setRecent] = useState<MediaMeta[]>([]);
 	const [singleFile, setSingleFile] = useState<{
@@ -230,7 +328,18 @@ export default function LanShareBrowsePage() {
 		isImage: boolean;
 		path: string;
 	} | null>(null);
-	const zipPollGenRef = useRef(0);
+	const pageAliveRef = useRef(true);
+	const dirDownloadByPathRef = useRef(dirDownloadByPath);
+	dirDownloadByPathRef.current = dirDownloadByPath;
+
+	const clearDirDownload = useCallback((rel: string) => {
+		setDirDownloadByPath((prev) => {
+			if (!(rel in prev)) return prev;
+			const next = {...prev};
+			delete next[rel];
+			return next;
+		});
+	}, []);
 
 	const load = useCallback(async () => {
 		if (!project) return;
@@ -241,7 +350,6 @@ export default function LanShareBrowsePage() {
 		setSingleFile(null);
 		setMetaByPath({});
 		setRecent([]);
-		setZipLoadingPath(null);
 		try {
 			const res = await localFiles.listDir(project, relPath);
 			if (res.code === 200 && res.result) {
@@ -330,11 +438,14 @@ export default function LanShareBrowsePage() {
 
 	useEffect(() => {
 		void load();
-		return () => {
-			zipPollGenRef.current += 1;
-			setZipLoadingPath(null);
-		};
 	}, [load]);
+
+	useEffect(() => {
+		pageAliveRef.current = true;
+		return () => {
+			pageAliveRef.current = false;
+		};
+	}, []);
 
 	const crumbs = useMemo(() => {
 		const parts = relPath ? relPath.split("/") : [];
@@ -369,12 +480,11 @@ export default function LanShareBrowsePage() {
 	};
 
 	const startFolderZip = async (rel: string) => {
-		const gen = ++zipPollGenRef.current;
-		const cancelled = () => gen !== zipPollGenRef.current;
-		setZipLoadingPath(rel);
+		if (dirDownloadByPathRef.current[rel]) return;
+		setDirDownloadByPath((prev) => ({...prev, [rel]: "packing"}));
 		try {
 			const res = await createZipJob(project, rel);
-			if (cancelled()) return;
+			if (!pageAliveRef.current) return;
 			if (res.code !== 200 || !res.result?.jobId) {
 				message.error(res.message || "创建打包任务失败");
 				return;
@@ -382,15 +492,17 @@ export default function LanShareBrowsePage() {
 			const jobId = res.result.jobId;
 			for (;;) {
 				await new Promise((r) => setTimeout(r, 800));
-				if (cancelled()) return;
+				if (!pageAliveRef.current) return;
 				const st = await getZipJob(jobId);
-				if (cancelled()) return;
+				if (!pageAliveRef.current) return;
 				if (st.code !== 200 || !st.result) {
 					message.error(st.message || "查询打包状态失败");
 					return;
 				}
 				if (st.result.status === "ready") {
+					setDirDownloadByPath((prev) => ({...prev, [rel]: "downloading"}));
 					window.location.href = zipJobFileUrl(jobId);
+					await new Promise((r) => setTimeout(r, 1500));
 					return;
 				}
 				if (st.result.status === "error") {
@@ -399,10 +511,10 @@ export default function LanShareBrowsePage() {
 				}
 			}
 		} catch (e) {
-			if (cancelled()) return;
+			if (!pageAliveRef.current) return;
 			message.error(e instanceof Error ? e.message : "打包失败");
 		} finally {
-			if (!cancelled()) setZipLoadingPath(null);
+			if (pageAliveRef.current) clearDirDownload(rel);
 		}
 	};
 
@@ -473,7 +585,6 @@ export default function LanShareBrowsePage() {
 									isVideo={singleFile.isVideo}
 									isImage={singleFile.isImage}
 									path={singleFile.path}
-									zipLoading={false}
 									onPlay={onPlay}
 									onView={onView}
 									onDownloadFile={startDownloadFile}
@@ -599,7 +710,7 @@ export default function LanShareBrowsePage() {
 													isVideo={row.isVideo}
 													isImage={row.isImage}
 													path={path}
-													zipLoading={zipLoadingPath === path}
+													dirDownloadStatus={dirDownloadByPath[path]}
 													onPlay={onPlay}
 													onView={onView}
 													onDownloadFile={startDownloadFile}
@@ -634,16 +745,11 @@ export default function LanShareBrowsePage() {
 				) : null}
 			</Modal>
 
-			<Image
-				style={{display: "none"}}
+			<ImagePreviewModal
+				open={Boolean(previewImage)}
 				src={previewImage ? fileUrl(project, previewImage) : undefined}
-				preview={{
-					visible: Boolean(previewImage),
-					src: previewImage ? fileUrl(project, previewImage) : undefined,
-					onVisibleChange: (visible) => {
-						if (!visible) setPreviewImage(null);
-					}
-				}}
+				title={previewImage || "查看"}
+				onClose={() => setPreviewImage(null)}
 			/>
 		</div>
 	);
