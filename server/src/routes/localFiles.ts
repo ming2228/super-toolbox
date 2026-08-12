@@ -28,22 +28,9 @@ import {
 } from "../utils/mediaMetaStore.js";
 import {extractVideoFrame} from "../utils/extractVideoFrame.js";
 import {needsRemux, spawnRemuxToFmp4} from "../utils/streamRemux.js";
+import {isImage, isVideo} from "../utils/localFilesMedia.js";
 
 const COVER_MAX_BYTES = 2 * 1024 * 1024;
-
-const VIDEO_EXT = new Set([
-	".mp4",
-	".webm",
-	".mkv",
-	".avi",
-	".mov",
-	".m4v",
-	".ts",
-	".flv",
-	".wmv",
-	".mpg",
-	".mpeg"
-]);
 
 const MIME: Record<string, string> = {
 	".mp4": "video/mp4",
@@ -79,10 +66,6 @@ const MIME: Record<string, string> = {
 function guessMime(filePath: string): string {
 	const ext = path.extname(filePath).toLowerCase();
 	return MIME[ext] || "application/octet-stream";
-}
-
-function isVideo(filePath: string): boolean {
-	return VIDEO_EXT.has(path.extname(filePath).toLowerCase());
 }
 
 function parseRange(rangeHeader: string, size: number): {start: number; end: number} | null {
@@ -122,6 +105,7 @@ interface DirEntry {
 	size: number;
 	mtime: string;
 	isVideo: boolean;
+	isImage: boolean;
 }
 
 async function listDirectory(absPath: string, projectRoute: string, relPath: string) {
@@ -141,7 +125,8 @@ async function listDirectory(absPath: string, projectRoute: string, relPath: str
 			type: st.isDirectory() ? "dir" : "file",
 			size: st.isFile() ? st.size : 0,
 			mtime: st.mtime.toISOString(),
-			isVideo: st.isFile() && isVideo(name)
+			isVideo: st.isFile() && isVideo(name),
+			isImage: st.isFile() && isImage(name)
 		});
 	}
 	entries.sort((a, b) => {
@@ -169,7 +154,8 @@ function listProjectFolders(projectRoute: string, folders: {alias: string; name:
 			type: "dir" as const,
 			size: 0,
 			mtime,
-			isVideo: false
+			isVideo: false,
+			isImage: false
 		};
 	});
 	entries.sort((a, b) => a.name.localeCompare(b.name, "zh"));
@@ -774,7 +760,8 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 					name: path.basename(absPath),
 					size: st.size,
 					mtime: st.mtime.toISOString(),
-					isVideo: isVideo(absPath)
+					isVideo: isVideo(absPath),
+					isImage: isImage(absPath)
 				});
 			}
 
