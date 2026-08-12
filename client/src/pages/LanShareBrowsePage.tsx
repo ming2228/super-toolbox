@@ -6,10 +6,14 @@ import {
 	Button,
 	Empty,
 	Flex,
+	Image,
 	List,
+	Modal,
+	Space,
 	Spin,
 	Table,
-	Typography
+	Typography,
+	message
 } from "antd";
 import {
 	FileOutlined,
@@ -21,10 +25,14 @@ import {
 import localFiles, {
 	type LocalFilesDirEntry,
 	type MediaMeta,
+	createZipJob,
+	downloadUrl,
 	fileUrl,
+	getZipJob,
 	playbackUrl,
 	mediaCoverUrl,
-	sharePagePath
+	sharePagePath,
+	zipJobFileUrl
 } from "../http/localFiles.ts";
 import PlyrPlayer from "../components/PlyrPlayer.tsx";
 
@@ -88,6 +96,104 @@ function CoverThumb({meta}: {meta?: MediaMeta}) {
 	);
 }
 
+function EntryActionButtons({
+	isDir,
+	isVideo,
+	isImage,
+	path,
+	zipLoading,
+	onPlay,
+	onView,
+	onDownloadFile,
+	onDownloadDir
+}: {
+	isDir: boolean;
+	isVideo: boolean;
+	isImage: boolean;
+	path: string;
+	zipLoading: boolean;
+	onPlay: (path: string) => void;
+	onView: (path: string) => void;
+	onDownloadFile: (path: string) => void;
+	onDownloadDir: (path: string) => void;
+}) {
+	if (isDir) {
+		return (
+			<Button
+				size="small"
+				loading={zipLoading}
+				onClick={(e) => {
+					e.stopPropagation();
+					onDownloadDir(path);
+				}}
+			>
+				下载
+			</Button>
+		);
+	}
+	if (isVideo) {
+		return (
+			<Space size="small">
+				<Button
+					size="small"
+					type="primary"
+					onClick={(e) => {
+						e.stopPropagation();
+						onPlay(path);
+					}}
+				>
+					播放
+				</Button>
+				<Button
+					size="small"
+					onClick={(e) => {
+						e.stopPropagation();
+						onDownloadFile(path);
+					}}
+				>
+					下载
+				</Button>
+			</Space>
+		);
+	}
+	if (isImage) {
+		return (
+			<Space size="small">
+				<Button
+					size="small"
+					type="primary"
+					onClick={(e) => {
+						e.stopPropagation();
+						onView(path);
+					}}
+				>
+					查看
+				</Button>
+				<Button
+					size="small"
+					onClick={(e) => {
+						e.stopPropagation();
+						onDownloadFile(path);
+					}}
+				>
+					下载
+				</Button>
+			</Space>
+		);
+	}
+	return (
+		<Button
+			size="small"
+			onClick={(e) => {
+				e.stopPropagation();
+				onDownloadFile(path);
+			}}
+		>
+			下载
+		</Button>
+	);
+}
+
 export default function LanShareBrowsePage() {
 	const navigate = useNavigate();
 	const params = useParams();
@@ -113,12 +219,15 @@ export default function LanShareBrowsePage() {
 	const [entries, setEntries] = useState<LocalFilesDirEntry[]>([]);
 	const [error, setError] = useState("");
 	const [playing, setPlaying] = useState<string | null>(null);
+	const [previewImage, setPreviewImage] = useState<string | null>(null);
+	const [zipLoadingPath, setZipLoadingPath] = useState<string | null>(null);
 	const [metaByPath, setMetaByPath] = useState<Record<string, MediaMeta>>({});
 	const [recent, setRecent] = useState<MediaMeta[]>([]);
 	const [singleFile, setSingleFile] = useState<{
 		name: string;
 		size: number;
 		isVideo: boolean;
+		isImage: boolean;
 		path: string;
 	} | null>(null);
 
@@ -127,6 +236,7 @@ export default function LanShareBrowsePage() {
 		setLoading(true);
 		setError("");
 		setPlaying(null);
+		setPreviewImage(null);
 		setSingleFile(null);
 		setMetaByPath({});
 		setRecent([]);
@@ -139,6 +249,7 @@ export default function LanShareBrowsePage() {
 					name?: string;
 					size?: number;
 					isVideo?: boolean;
+					isImage?: boolean;
 					path?: string;
 				};
 				if (data.type === "file") {
@@ -147,9 +258,9 @@ export default function LanShareBrowsePage() {
 						name: data.name || "",
 						size: data.size || 0,
 						isVideo: Boolean(data.isVideo),
+						isImage: Boolean(data.isImage),
 						path: data.path || relPath
 					});
-					if (data.isVideo) setPlaying(data.path || relPath);
 				} else {
 					const list = data.entries || [];
 					setEntries(list);
@@ -242,16 +353,55 @@ export default function LanShareBrowsePage() {
 	}, [navigate, project, relPath]);
 
 	const openEntry = (row: LocalFilesDirEntry) => {
-		const next = joinPath(relPath, row.name);
 		if (row.type === "dir") {
-			navigate(sharePagePath(project, next));
-			return;
+			navigate(sharePagePath(project, joinPath(relPath, row.name)));
 		}
-		if (row.isVideo) {
-			setPlaying(next);
-			return;
+	};
+
+	const startDownloadFile = (rel: string) => {
+		window.location.href = downloadUrl(project, rel);
+	};
+
+	const startFolderZip = async (rel: string) => {
+		setZipLoadingPath(rel);
+		try {
+			const res = await createZipJob(project, rel);
+			if (res.code !== 200 || !res.result?.jobId) {
+				message.error(res.message || "创建打包任务失败");
+				return;
+			}
+			const jobId = res.result.jobId;
+			for (;;) {
+				await new Promise((r) => setTimeout(r, 800));
+				const st = await getZipJob(jobId);
+				if (st.code !== 200 || !st.result) {
+					message.error(st.message || "查询打包状态失败");
+					return;
+				}
+				if (st.result.status === "ready") {
+					window.location.href = zipJobFileUrl(jobId);
+					return;
+				}
+				if (st.result.status === "error") {
+					message.error(st.result.error || "打包失败");
+					return;
+				}
+			}
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "打包失败");
+		} finally {
+			setZipLoadingPath(null);
 		}
-		window.open(fileUrl(project, next), "_blank");
+	};
+
+	const onPlay = (path: string) => {
+		setPreviewImage(null);
+		setPlaying(path);
+	};
+
+	const onView = (path: string) => {
+		setPlaying(null);
+		setPreviewImage(path);
 	};
 
 	if (!project) {
@@ -301,30 +451,22 @@ export default function LanShareBrowsePage() {
 					/>
 				) : (
 					<Spin spinning={loading}>
-						{playing ? (
-							<Flex vertical gap="small" style={{marginBottom: 16}}>
-								<PlyrPlayer
-									key={playing}
-									src={playbackUrl(project, playing)}
-									autoPlay
-									projectId={project}
-									relPath={playing}
-								/>
-								<Text type="secondary">{playing}</Text>
-								{!singleFile ? (
-									<Button onClick={() => setPlaying(null)}>关闭播放</Button>
-								) : null}
-							</Flex>
-						) : null}
-
-						{singleFile && !singleFile.isVideo ? (
+						{singleFile ? (
 							<Flex vertical gap="small" align="flex-start">
 								<Text>
 									{singleFile.name}（{formatSize(singleFile.size)}）
 								</Text>
-								<Button type="primary" href={fileUrl(project, singleFile.path)} target="_blank">
-									打开 / 下载
-								</Button>
+								<EntryActionButtons
+									isDir={false}
+									isVideo={singleFile.isVideo}
+									isImage={singleFile.isImage}
+									path={singleFile.path}
+									zipLoading={false}
+									onPlay={onPlay}
+									onView={onView}
+									onDownloadFile={startDownloadFile}
+									onDownloadDir={startFolderZip}
+								/>
 							</Flex>
 						) : null}
 
@@ -374,10 +516,14 @@ export default function LanShareBrowsePage() {
 								pagination={false}
 								dataSource={entries}
 								locale={{emptyText: loading ? "加载中…" : "空目录"}}
-								onRow={(row) => ({
-									onClick: () => openEntry(row),
-									style: {cursor: "pointer"}
-								})}
+								onRow={(row) =>
+									row.type === "dir"
+										? {
+												onClick: () => openEntry(row),
+												style: {cursor: "pointer"}
+											}
+										: {}
+								}
 								columns={[
 									{
 										title: "名称",
@@ -428,6 +574,27 @@ export default function LanShareBrowsePage() {
 										dataIndex: "mtime",
 										width: 200,
 										render: (mtime: string) => new Date(mtime).toLocaleString()
+									},
+									{
+										title: "操作",
+										key: "actions",
+										width: 160,
+										render: (_: unknown, row) => {
+											const path = joinPath(relPath, row.name);
+											return (
+												<EntryActionButtons
+													isDir={row.type === "dir"}
+													isVideo={row.isVideo}
+													isImage={row.isImage}
+													path={path}
+													zipLoading={zipLoadingPath === path}
+													onPlay={onPlay}
+													onView={onView}
+													onDownloadFile={startDownloadFile}
+													onDownloadDir={startFolderZip}
+												/>
+											);
+										}
 									}
 								]}
 							/>
@@ -435,6 +602,37 @@ export default function LanShareBrowsePage() {
 					</Spin>
 				)}
 			</Flex>
+
+			<Modal
+				open={Boolean(playing)}
+				title={playing || "播放"}
+				footer={null}
+				width={960}
+				destroyOnHidden
+				onCancel={() => setPlaying(null)}
+			>
+				{playing ? (
+					<PlyrPlayer
+						key={playing}
+						src={playbackUrl(project, playing)}
+						autoPlay
+						projectId={project}
+						relPath={playing}
+					/>
+				) : null}
+			</Modal>
+
+			<Image
+				style={{display: "none"}}
+				src={previewImage ? fileUrl(project, previewImage) : undefined}
+				preview={{
+					visible: Boolean(previewImage),
+					src: previewImage ? fileUrl(project, previewImage) : undefined,
+					onVisibleChange: (visible) => {
+						if (!visible) setPreviewImage(null);
+					}
+				}}
+			/>
 		</div>
 	);
 }
