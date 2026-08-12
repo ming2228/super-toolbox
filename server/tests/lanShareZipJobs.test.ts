@@ -8,6 +8,7 @@ import {
 	getZipJob,
 	getZipJobFilePath,
 	finalizeZipJobDownload,
+	markZipJobDownloading,
 	resetZipJobsForTests,
 	sweepExpiredZipJobs
 } from "../src/utils/lanShareZipJobs.ts";
@@ -81,5 +82,44 @@ describe("lanShareZipJobs", () => {
 		const n = sweepExpiredZipJobs(Date.now() + 1000);
 		assert.ok(n >= 1);
 		assert.equal(fs.existsSync(absZipPath), false);
+	});
+
+	it("sweepExpiredZipJobs skips jobs marked downloading; finalize clears", async () => {
+		const job = createOrReuseZipJob({
+			projectRoute: "demo",
+			relPath: "alias/sub",
+			absDir: path.join(mediaDir, "sub"),
+			ttlMs: 1
+		});
+		for (let i = 0; i < 50; i++) {
+			const s = getZipJob(job.jobId);
+			if (s?.status === "ready" || s?.status === "error") break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		assert.equal(getZipJob(job.jobId)?.status, "ready");
+		const {absZipPath} = getZipJobFilePath(job.jobId);
+		markZipJobDownloading(job.jobId);
+		const skipped = sweepExpiredZipJobs(Date.now() + 1000);
+		assert.equal(skipped, 0);
+		assert.ok(fs.existsSync(absZipPath));
+		assert.ok(getZipJob(job.jobId));
+		finalizeZipJobDownload(job.jobId);
+		assert.equal(getZipJob(job.jobId), null);
+		assert.equal(fs.existsSync(absZipPath), false);
+		// After finalize, a new expired job can be swept normally
+		const job2 = createOrReuseZipJob({
+			projectRoute: "demo",
+			relPath: "alias/sub",
+			absDir: path.join(mediaDir, "sub"),
+			ttlMs: 1
+		});
+		for (let i = 0; i < 50; i++) {
+			const s = getZipJob(job2.jobId);
+			if (s?.status === "ready" || s?.status === "error") break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		const n = sweepExpiredZipJobs(Date.now() + 1000);
+		assert.ok(n >= 1);
+		assert.equal(getZipJob(job2.jobId), null);
 	});
 });

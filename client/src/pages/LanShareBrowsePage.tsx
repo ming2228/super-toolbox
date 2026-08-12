@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import type {ReactNode} from "react";
 import {Link, useNavigate, useParams} from "react-router-dom";
 import {
@@ -230,6 +230,7 @@ export default function LanShareBrowsePage() {
 		isImage: boolean;
 		path: string;
 	} | null>(null);
+	const zipPollGenRef = useRef(0);
 
 	const load = useCallback(async () => {
 		if (!project) return;
@@ -240,6 +241,7 @@ export default function LanShareBrowsePage() {
 		setSingleFile(null);
 		setMetaByPath({});
 		setRecent([]);
+		setZipLoadingPath(null);
 		try {
 			const res = await localFiles.listDir(project, relPath);
 			if (res.code === 200 && res.result) {
@@ -328,6 +330,10 @@ export default function LanShareBrowsePage() {
 
 	useEffect(() => {
 		void load();
+		return () => {
+			zipPollGenRef.current += 1;
+			setZipLoadingPath(null);
+		};
 	}, [load]);
 
 	const crumbs = useMemo(() => {
@@ -363,9 +369,12 @@ export default function LanShareBrowsePage() {
 	};
 
 	const startFolderZip = async (rel: string) => {
+		const gen = ++zipPollGenRef.current;
+		const cancelled = () => gen !== zipPollGenRef.current;
 		setZipLoadingPath(rel);
 		try {
 			const res = await createZipJob(project, rel);
+			if (cancelled()) return;
 			if (res.code !== 200 || !res.result?.jobId) {
 				message.error(res.message || "创建打包任务失败");
 				return;
@@ -373,7 +382,9 @@ export default function LanShareBrowsePage() {
 			const jobId = res.result.jobId;
 			for (;;) {
 				await new Promise((r) => setTimeout(r, 800));
+				if (cancelled()) return;
 				const st = await getZipJob(jobId);
+				if (cancelled()) return;
 				if (st.code !== 200 || !st.result) {
 					message.error(st.message || "查询打包状态失败");
 					return;
@@ -388,9 +399,10 @@ export default function LanShareBrowsePage() {
 				}
 			}
 		} catch (e) {
+			if (cancelled()) return;
 			message.error(e instanceof Error ? e.message : "打包失败");
 		} finally {
-			setZipLoadingPath(null);
+			if (!cancelled()) setZipLoadingPath(null);
 		}
 	};
 

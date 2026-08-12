@@ -34,6 +34,7 @@ import {
 	finalizeZipJobDownload,
 	getZipJob,
 	getZipJobFilePath,
+	markZipJobDownloading,
 	sweepExpiredZipJobs
 } from "../utils/lanShareZipJobs.js";
 
@@ -762,6 +763,7 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 		try {
 			const jobId = request.params.jobId;
 			const {absZipPath, filename} = getZipJobFilePath(jobId);
+			markZipJobDownloading(jobId);
 			const st = await fs.promises.stat(absZipPath);
 			reply.header("Content-Type", "application/zip");
 			reply.header(

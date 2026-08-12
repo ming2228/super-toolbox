@@ -26,6 +26,8 @@ interface ZipJob {
 	createdAt: number;
 	readyAt?: number;
 	ttlMs: number;
+	/** True while `/zip-jobs/:id/file` is streaming; protects against TTL sweep */
+	downloading?: boolean;
 }
 
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
@@ -159,10 +161,18 @@ export function getZipJobFilePath(jobId: string): {absZipPath: string; filename:
 	return {absZipPath: job.absZipPath, filename: job.filename};
 }
 
+/** Mark job as in-flight download so TTL sweep will not delete it */
+export function markZipJobDownloading(jobId: string): void {
+	const job = jobsById.get(jobId);
+	if (!job) return;
+	job.downloading = true;
+}
+
 /** Delete zip + remove job (call after download finishes/aborts) */
 export function finalizeZipJobDownload(jobId: string): void {
 	const job = jobsById.get(jobId);
 	if (!job) return;
+	job.downloading = false;
 	removeJob(job);
 }
 
@@ -178,6 +188,7 @@ export function resetZipJobsForTests(): void {
 export function sweepExpiredZipJobs(now: number = Date.now()): number {
 	let removed = 0;
 	for (const job of [...jobsById.values()]) {
+		if (job.downloading) continue;
 		const base = job.readyAt ?? job.createdAt;
 		if (now >= base + job.ttlMs) {
 			removeJob(job);
