@@ -39,7 +39,16 @@ export interface LocalFilesDirEntry {
 	size: number;
 	mtime: string;
 	isVideo: boolean;
+	isImage: boolean;
 }
+
+export type ZipJobPublic = {
+	jobId: string;
+	status: "pending" | "running" | "ready" | "error";
+	progress: {filesDone: number; bytesWritten: number};
+	error?: string;
+	filename?: string;
+};
 
 export interface LocalFilesListing {
 	project: string;
@@ -175,6 +184,27 @@ export function playbackUrl(projectRoute: string, relPath: string, startSec = 0)
 	return `${BASE}/remux/${encodeURIComponent(projectRoute)}/${parts}${q}`;
 }
 
+export function downloadUrl(projectRoute: string, relPath: string): string {
+	const parts = relPath
+		.split("/")
+		.filter(Boolean)
+		.map(encodeURIComponent)
+		.join("/");
+	return `${BASE}/download/${encodeURIComponent(projectRoute)}/${parts}`;
+}
+
+export function createZipJob(project: string, path: string) {
+	return defaultInstance.post<ZipJobPublic>(BASE + "/zip-jobs", {project, path});
+}
+
+export function getZipJob(jobId: string) {
+	return defaultInstance.get<ZipJobPublic>(BASE + `/zip-jobs/${encodeURIComponent(jobId)}`);
+}
+
+export function zipJobFileUrl(jobId: string): string {
+	return `${BASE}/zip-jobs/${encodeURIComponent(jobId)}/file`;
+}
+
 /** 分享页前端路由 */
 export function sharePagePath(projectRoute: string, relPath = ""): string {
 	const parts = relPath.split("/").filter(Boolean).map(encodeURIComponent).join("/");
@@ -201,5 +231,9 @@ export default {
 	fileUrl,
 	needsRemuxPlayback,
 	playbackUrl,
+	downloadUrl,
+	createZipJob,
+	getZipJob,
+	zipJobFileUrl,
 	sharePagePath
 };
