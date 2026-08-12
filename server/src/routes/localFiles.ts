@@ -29,6 +29,13 @@ import {
 import {extractVideoFrame} from "../utils/extractVideoFrame.js";
 import {needsRemux, spawnRemuxToFmp4} from "../utils/streamRemux.js";
 import {isImage, isVideo} from "../utils/localFilesMedia.js";
+import {
+	createOrReuseZipJob,
+	finalizeZipJobDownload,
+	getZipJob,
+	getZipJobFilePath,
+	sweepExpiredZipJobs
+} from "../utils/lanShareZipJobs.js";
 
 const COVER_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -262,6 +269,14 @@ function normalizeCoverMd5Param(raw: string): string {
 }
 
 export async function localFilesRoutes(fastify: FastifyInstance) {
+	let zipSweepTimer: ReturnType<typeof setInterval> | undefined;
+	fastify.addHook("onReady", async () => {
+		zipSweepTimer = setInterval(() => sweepExpiredZipJobs(), 60_000);
+	});
+	fastify.addHook("onClose", async () => {
+		if (zipSweepTimer) clearInterval(zipSweepTimer);
+	});
+
 	fastify.get("/projects", async () => {
 		try {
 			return Result.ok(listLocalFilesProjects());
@@ -708,6 +723,103 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 		serveRemux
 	);
 
+	// /zip-jobs/* and /download/* must be registered before /:project catch-alls
+	fastify.post("/zip-jobs", async (request) => {
+		try {
+			const body = request.body as {project?: string; path?: string};
+			const projectRoute = String(body.project || "");
+			const relPath = normalizeRelPath(String(body.path || ""));
+			const project = getLocalFilesProjectByRoute(projectRoute);
+			if (!project) return Result.error(404, "项目不存在或未配置");
+			const located = resolveProjectLocation(project, relPath);
+			if ("kind" in located) return Result.error(400, "不能打包项目根，请选择具体文件夹");
+			if (!fs.existsSync(located.absPath) || !fs.statSync(located.absPath).isDirectory()) {
+				return Result.error(400, "路径不是目录");
+			}
+			return Result.ok(
+				createOrReuseZipJob({
+					projectRoute,
+					relPath,
+					absDir: located.absPath
+				})
+			);
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.get<{Params: {jobId: string}}>("/zip-jobs/:jobId", async (request) => {
+		try {
+			const job = getZipJob(request.params.jobId);
+			if (!job) return Result.error(404, "Zip job not found");
+			return Result.ok(job);
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.get<{Params: {jobId: string}}>("/zip-jobs/:jobId/file", async (request, reply) => {
+		try {
+			const jobId = request.params.jobId;
+			const {absZipPath, filename} = getZipJobFilePath(jobId);
+			const st = await fs.promises.stat(absZipPath);
+			reply.header("Content-Type", "application/zip");
+			reply.header(
+				"Content-Disposition",
+				`attachment; filename*=UTF-8''${encodeURIComponent(filename)}`
+			);
+			reply.header("Content-Length", st.size);
+			reply.header("Cache-Control", "no-store");
+
+			const finalize = () => finalizeZipJobDownload(jobId);
+			reply.raw.once("close", finalize);
+			reply.raw.once("finish", finalize);
+
+			return reply.send(fs.createReadStream(absZipPath));
+		} catch (err) {
+			const e = err as Error & {statusCode?: number};
+			return reply.code(e.statusCode || 500).send(Result.error(e.statusCode || 500, e.message || "failed"));
+		}
+	});
+
+	const serveDownload = async (
+		request: FastifyRequest<{Params: {project: string; "*": string} | {project: string}}>,
+		reply: FastifyReply
+	) => {
+		try {
+			const projectRoute = request.params.project;
+			const project = getLocalFilesProjectByRoute(projectRoute);
+			if (!project) {
+				return reply.code(404).send(Result.error(404, "项目不存在或未配置"));
+			}
+			const relPath = normalizeRelPath(collectRelPath(request.params as {project: string; "*": string}));
+			if (!relPath) {
+				return reply.code(400).send(Result.error(400, "缺少文件路径"));
+			}
+			const located = resolveProjectLocation(project, relPath);
+			if ("kind" in located) {
+				return reply.code(400).send(Result.error(400, "路径不能为空"));
+			}
+			if (!fs.existsSync(located.absPath)) {
+				return reply.code(404).send(Result.error(404, "文件不存在"));
+			}
+			const st = await fs.promises.stat(located.absPath);
+			if (!st.isFile()) {
+				return reply.code(400).send(Result.error(400, "不是文件"));
+			}
+			reply.header(
+				"Content-Disposition",
+				`attachment; filename*=UTF-8''${encodeURIComponent(path.basename(located.absPath))}`
+			);
+			return await sendFile(request, reply, located.absPath);
+		} catch (err) {
+			const e = err as Error & {statusCode?: number};
+			return reply.code(e.statusCode || 500).send(Result.error(e.statusCode || 500, e.message || "failed"));
+		}
+	};
+
+	fastify.get<{Params: {project: string; "*": string}}>("/download/:project/*", serveDownload);
+
 	const serveProjectPath = async (
 		request: FastifyRequest<{Params: {project: string; "*": string} | {project: string}}>,
 		reply: FastifyReply
@@ -720,7 +832,15 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 
 		try {
 			const projectRoute = request.params.project;
-			if (!projectRoute || projectRoute === "projects" || projectRoute === "fs" || projectRoute === "meta") {
+			if (
+				!projectRoute ||
+				projectRoute === "projects" ||
+				projectRoute === "fs" ||
+				projectRoute === "meta" ||
+				projectRoute === "remux" ||
+				projectRoute === "zip-jobs" ||
+				projectRoute === "download"
+			) {
 				return fail(404, "Not Found");
 			}
 
