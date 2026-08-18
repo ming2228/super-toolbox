@@ -98,6 +98,7 @@ export default function QuickSqlPage() {
 				message.success("项目已创建");
 				await refreshProjects();
 				setActiveId(res.result.id);
+				setSelectedSnippetId(null);
 				setCreateOpen(false);
 				return true;
 			}
