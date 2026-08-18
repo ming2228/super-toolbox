@@ -36,15 +36,78 @@ function stripComments(sql: string): string {
 	return sql.replace(/\/\*[\s\S]*?\*\//g, "").replace(/--.*$/gm, "");
 }
 
-/** Blanks out string literal contents so a stray `;` inside a string isn't mistaken for a statement separator. */
-function stripStringLiterals(sql: string): string {
-	return sql.replace(/'(?:[^'\\]|\\.)*'/g, "''").replace(/"(?:[^"\\]|\\.)*"/g, '""');
+function skipQuoted(sql: string, i: number, quote: string): number {
+	i++;
+	while (i < sql.length) {
+		if (sql[i] === quote && sql[i + 1] === quote) {
+			i += 2;
+			continue;
+		}
+		if (sql[i] === "\\" && quote === "'") {
+			i += 2;
+			continue;
+		}
+		if (sql[i] === quote) return i + 1;
+		i++;
+	}
+	return sql.length;
 }
 
-function hasMultipleStatements(sql: string): boolean {
-	let trimmed = stripComments(stripStringLiterals(sql)).trim();
-	if (trimmed.endsWith(";")) trimmed = trimmed.slice(0, -1).trim();
-	return trimmed.includes(";");
+function lineAt(sql: string, index: number): number {
+	let line = 1;
+	const end = Math.min(index, sql.length);
+	for (let i = 0; i < end; i++) {
+		if (sql[i] === "\n") line++;
+	}
+	return line;
+}
+
+function firstNonSpace(sql: string, from: number): number {
+	let i = from;
+	while (i < sql.length && /\s/.test(sql[i])) i++;
+	return i < sql.length ? i : from;
+}
+
+type StatementSlice = {text: string; startLine: number};
+
+/** Splits on `;` outside strings/comments. Trailing empty/comment-only slices are dropped. */
+function splitStatements(sql: string): StatementSlice[] {
+	const raw: {text: string; start: number}[] = [];
+	let start = 0;
+	let i = 0;
+	while (i < sql.length) {
+		if (sql.startsWith("--", i)) {
+			const nl = sql.indexOf("\n", i);
+			i = nl < 0 ? sql.length : nl + 1;
+			continue;
+		}
+		if (sql.startsWith("/*", i)) {
+			const end = sql.indexOf("*/", i + 2);
+			i = end < 0 ? sql.length : end + 2;
+			continue;
+		}
+		const ch = sql[i];
+		if (ch === "#" && sql[i + 1] !== "{") {
+			const nl = sql.indexOf("\n", i);
+			i = nl < 0 ? sql.length : nl + 1;
+			continue;
+		}
+		if (ch === "'" || ch === '"' || ch === "`") {
+			i = skipQuoted(sql, i, ch);
+			continue;
+		}
+		if (ch === ";") {
+			raw.push({text: sql.slice(start, i), start});
+			start = i + 1;
+			i++;
+			continue;
+		}
+		i++;
+	}
+	raw.push({text: sql.slice(start), start});
+	return raw
+		.map((s) => ({text: s.text, startLine: lineAt(sql, firstNonSpace(sql, s.start))}))
+		.filter((s) => stripComments(s.text).trim() !== "");
 }
 
 function lineFromError(e: ParserSyntaxError): number | null {
@@ -74,12 +137,20 @@ function isColumnRefNode(v: unknown): v is {type: "column_ref"; table: unknown; 
 	return isRecord(v) && v.type === "column_ref";
 }
 
-function collectColumnRefs(node: unknown, out: ColumnRef[]): void {
+function isStatementNode(v: Json): boolean {
+	return v.type === "select" || v.type === "update" || v.type === "insert" || v.type === "delete";
+}
+
+function collectColumnRefs(node: unknown, out: ColumnRef[], nested: Json[]): void {
 	if (Array.isArray(node)) {
-		for (const item of node) collectColumnRefs(item, out);
+		for (const item of node) collectColumnRefs(item, out, nested);
 		return;
 	}
 	if (!isRecord(node)) return;
+	if (isStatementNode(node)) {
+		nested.push(node);
+		return;
+	}
 	if (isColumnRefNode(node)) {
 		const column = typeof node.column === "string" ? node.column : null;
 		const table = typeof node.table === "string" ? node.table : null;
@@ -87,7 +158,7 @@ function collectColumnRefs(node: unknown, out: ColumnRef[]): void {
 		return;
 	}
 	for (const key of Object.keys(node)) {
-		collectColumnRefs(node[key], out);
+		collectColumnRefs(node[key], out, nested);
 	}
 }
 
@@ -107,12 +178,14 @@ function checkTablesAndColumns(stmt: Json, schema: SqlSchema, diagnostics: SqlDi
 	}
 
 	const columnRefs: ColumnRef[] = [];
-	collectColumnRefs(stmt.columns, columnRefs);
-	collectColumnRefs(stmt.where, columnRefs);
-	collectColumnRefs(stmt.groupby, columnRefs);
-	collectColumnRefs(stmt.having, columnRefs);
-	collectColumnRefs(stmt.orderby, columnRefs);
-	collectColumnRefs(tableEntries.map((e) => (e as unknown as Json).on), columnRefs);
+	const nested: Json[] = [];
+	collectColumnRefs(stmt.columns, columnRefs, nested);
+	collectColumnRefs(stmt.where, columnRefs, nested);
+	collectColumnRefs(stmt.groupby, columnRefs, nested);
+	collectColumnRefs(stmt.having, columnRefs, nested);
+	collectColumnRefs(stmt.orderby, columnRefs, nested);
+	collectColumnRefs(stmt.set, columnRefs, nested);
+	collectColumnRefs(tableEntries.map((e) => (e as unknown as Json).on), columnRefs, nested);
 
 	const reportedMissingColumns = new Set<string>();
 	const validTablesForUnqualified = [...new Set(tablesByRef.values())]
@@ -144,6 +217,10 @@ function checkTablesAndColumns(stmt: Json, schema: SqlSchema, diagnostics: SqlDi
 			}
 		}
 	}
+
+	for (const sub of nested) {
+		checkTablesAndColumns(sub, schema, diagnostics);
+	}
 }
 
 function checkInsertValueCount(stmt: Json, diagnostics: SqlDiagnostic[]): void {
@@ -164,35 +241,49 @@ function checkInsertValueCount(stmt: Json, diagnostics: SqlDiagnostic[]): void {
 }
 
 /**
- * Statically validates a single SQL statement against a project schema.
+ * Statically validates one or more SQL statements against a project schema.
  * Only parses the given string with node-sql-parser — never connects to a
  * database.
  */
 export function validateSql(sql: string, dialect: SqlDialect, schema: SqlSchema): SqlValidateResult {
 	if (stripComments(sql).trim() === "") return ok();
 
-	if (hasMultipleStatements(sql)) {
-		return fail([{message: "一次只校验一条语句", line: null}]);
-	}
-
-	if (/^\s*EXPLAIN\s+ANALYZE\b/i.test(sql)) {
-		return fail([{message: "不支持 EXPLAIN ANALYZE", line: null}]);
-	}
+	const statements = splitStatements(sql);
+	if (statements.length === 0) return ok();
 
 	const parser = new Parser();
-	let ast: unknown;
-	try {
-		ast = parser.astify(sql, {database: parserDatabase(dialect)});
-	} catch (e) {
-		const err = e as ParserSyntaxError;
-		return fail([{message: `语法错误：${err.message}`, line: lineFromError(err)}]);
+	const diagnostics: SqlDiagnostic[] = [];
+
+	for (const {text, startLine} of statements) {
+		if (/^\s*EXPLAIN\s+ANALYZE\b/i.test(text)) {
+			diagnostics.push({message: "不支持 EXPLAIN ANALYZE", line: startLine});
+			continue;
+		}
+
+		let ast: unknown;
+		try {
+			ast = parser.astify(text, {database: parserDatabase(dialect)});
+		} catch (e) {
+			const err = e as ParserSyntaxError;
+			const line = lineFromError(err);
+			diagnostics.push({
+				message: `语法错误：${err.message}`,
+				line: line != null ? line + startLine - 1 : startLine
+			});
+			continue;
+		}
+
+		const stmts = Array.isArray(ast) ? ast : [ast];
+		for (const stmt of stmts) {
+			if (!isRecord(stmt)) continue;
+			const before = diagnostics.length;
+			checkTablesAndColumns(stmt, schema, diagnostics);
+			checkInsertValueCount(stmt, diagnostics);
+			for (let i = before; i < diagnostics.length; i++) {
+				if (diagnostics[i].line == null) diagnostics[i].line = startLine;
+			}
+		}
 	}
 
-	const stmt = Array.isArray(ast) ? ast[0] : ast;
-	if (!isRecord(stmt)) return ok();
-
-	const diagnostics: SqlDiagnostic[] = [];
-	checkTablesAndColumns(stmt, schema, diagnostics);
-	checkInsertValueCount(stmt, diagnostics);
 	return fail(diagnostics);
 }

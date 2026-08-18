@@ -1,6 +1,6 @@
-import {useState} from "react";
+import {useMemo, useState} from "react";
 import {Button, Checkbox, Collapse, Empty, Input, Popconfirm, Select, Space, Table, Typography} from "antd";
-import {DeleteOutlined, PlusOutlined} from "@ant-design/icons";
+import {DeleteOutlined, PlusOutlined, ShrinkOutlined} from "@ant-design/icons";
 import type {SqlColumn, SqlForeignKey, SqlForeignKeyAction, SqlIndex, SqlSchema, SqlTable} from "../../http/quickSql.ts";
 
 const FK_ACTIONS: SqlForeignKeyAction[] = ["CASCADE", "RESTRICT", "SET NULL", "NO ACTION", "SET DEFAULT"];
@@ -340,9 +340,26 @@ export type SchemaFormProps = {
 	onChange: (schema: SqlSchema) => void;
 };
 
+function tableMatchesQuery(table: SqlTable, query: string): boolean {
+	const q = query.trim().toLowerCase();
+	if (!q) return true;
+	const name = (table.name || "(未命名表)").toLowerCase();
+	if (name.includes(q) || table.comment.toLowerCase().includes(q)) return true;
+	return table.columns.some((c) => c.name.toLowerCase().includes(q));
+}
+
 /** 表单方式编辑 SqlSchema：表列表 Collapse，每张表包含字段表格、主键多选、索引与外键列表。 */
 export default function SchemaForm({schema, readOnly, onChange}: SchemaFormProps) {
-	const [activeKeys, setActiveKeys] = useState<string[]>(() => schema.tables.map((_, i) => String(i)));
+	const [activeKeys, setActiveKeys] = useState<string[]>([]);
+	const [tableQuery, setTableQuery] = useState("");
+
+	const visibleTables = useMemo(
+		() =>
+			schema.tables
+				.map((table, index) => ({table, index}))
+				.filter(({table}) => tableMatchesQuery(table, tableQuery)),
+		[schema.tables, tableQuery]
+	);
 
 	const updateTable = (index: number, next: SqlTable) => {
 		const tables = schema.tables.slice();
@@ -356,6 +373,7 @@ export default function SchemaForm({schema, readOnly, onChange}: SchemaFormProps
 
 	const addTable = () => {
 		const nextIndex = schema.tables.length;
+		setTableQuery("");
 		onChange({tables: [...schema.tables, emptyTable()]});
 		setActiveKeys((keys) => [...keys, String(nextIndex)]);
 	};
@@ -366,35 +384,60 @@ export default function SchemaForm({schema, readOnly, onChange}: SchemaFormProps
 
 	return (
 		<div className="quick-sql-schema-form">
-			<Collapse
-				activeKey={activeKeys}
-				onChange={(keys) => setActiveKeys(Array.isArray(keys) ? keys : [keys])}
-				items={schema.tables.map((table, index) => ({
-					key: String(index),
-					label: table.name || "(未命名表)",
-					extra: !readOnly && (
-						<Popconfirm
-							title="删除该表？"
-							okText="删除"
-							cancelText="取消"
-							okButtonProps={{danger: true}}
-							onConfirm={() => removeTable(index)}
-						>
-							<span onClick={(e) => e.stopPropagation()}>
-								<Button type="text" danger size="small" icon={<DeleteOutlined />} />
-							</span>
-						</Popconfirm>
-					),
-					children: (
-						<TableEditor
-							table={table}
-							readOnly={readOnly}
-							allTables={schema.tables}
-							onChange={(next) => updateTable(index, next)}
-						/>
-					)
-				}))}
-			/>
+			{schema.tables.length > 0 && (
+				<div className="quick-sql-schema-form-toolbar">
+					<Input
+						allowClear
+						size="small"
+						className="quick-sql-schema-form-search"
+						placeholder="搜索表名、备注或字段"
+						value={tableQuery}
+						onChange={(e) => setTableQuery(e.target.value)}
+					/>
+					<Button
+						size="small"
+						icon={<ShrinkOutlined />}
+						disabled={activeKeys.length === 0}
+						onClick={() => setActiveKeys([])}
+					>
+						收起全部
+					</Button>
+				</div>
+			)}
+			{visibleTables.length === 0 ? (
+				<Empty description={tableQuery.trim() ? "没有匹配的表" : "暂无表结构"} />
+			) : (
+				<Collapse
+					activeKey={activeKeys}
+					destroyOnHidden
+					onChange={(keys) => setActiveKeys(Array.isArray(keys) ? keys : [keys])}
+					items={visibleTables.map(({table, index}) => ({
+						key: String(index),
+						label: table.name || "(未命名表)",
+						extra: !readOnly && (
+							<Popconfirm
+								title="删除该表？"
+								okText="删除"
+								cancelText="取消"
+								okButtonProps={{danger: true}}
+								onConfirm={() => removeTable(index)}
+							>
+								<span onClick={(e) => e.stopPropagation()}>
+									<Button type="text" danger size="small" icon={<DeleteOutlined />} />
+								</span>
+							</Popconfirm>
+						),
+						children: (
+							<TableEditor
+								table={table}
+								readOnly={readOnly}
+								allTables={schema.tables}
+								onChange={(next) => updateTable(index, next)}
+							/>
+						)
+					}))}
+				/>
+			)}
 			{!readOnly && (
 				<Button type="dashed" icon={<PlusOutlined />} onClick={addTable} style={{marginTop: 12}} block>
 					添加表

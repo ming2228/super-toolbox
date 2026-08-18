@@ -65,12 +65,42 @@ describe("validateSql", () => {
 		assert.match(r.diagnostics[0].message, /表不存在：missing/);
 	});
 
-	it("rejects two statements and EXPLAIN ANALYZE", () => {
-		assert.match(validateSql("SELECT 1; SELECT 2", "mysql", baseSchema()).diagnostics[0].message, /一条/);
+	it("rejects EXPLAIN ANALYZE", () => {
 		assert.match(
 			validateSql("EXPLAIN ANALYZE SELECT 1", "mysql", baseSchema()).diagnostics[0].message,
 			/EXPLAIN ANALYZE/
 		);
+	});
+
+	it("validates multiple statements independently", () => {
+		const okBoth = validateSql("SELECT id FROM users; SELECT id FROM orders", "mysql", baseSchema());
+		assert.equal(okBoth.ok, true);
+
+		const mixed = validateSql(
+			"SELECT nope FROM users;\nSELECT id FROM missing",
+			"mysql",
+			baseSchema()
+		);
+		assert.equal(mixed.ok, false);
+		assert.equal(mixed.diagnostics.length, 2);
+		assert.match(mixed.diagnostics[0].message, /列不存在：nope/);
+		assert.equal(mixed.diagnostics[0].line, 1);
+		assert.match(mixed.diagnostics[1].message, /表不存在：missing/);
+		assert.equal(mixed.diagnostics[1].line, 2);
+	});
+
+	it("accepts two updates separated by comments and semicolons", () => {
+		const r = validateSql(
+			`-- 取消关联
+update users set name = '' where id = 1;
+-- 更新用户表
+UPDATE users
+SET name = ''
+WHERE id = 1;`,
+			"mysql",
+			baseSchema()
+		);
+		assert.equal(r.ok, true);
 	});
 
 	it("allows a single trailing semicolon", () => {
@@ -122,5 +152,44 @@ describe("validateSql", () => {
 	it("accepts a matching INSERT", () => {
 		const r = validateSql("INSERT INTO users (id, name) VALUES (1, 'a')", "mysql", baseSchema());
 		assert.equal(r.ok, true);
+	});
+
+	it("checks subquery columns against the inner table, not the outer update table", () => {
+		const schema: SqlSchema = {
+			tables: [
+				{
+					name: "dou_yin_member",
+					comment: "",
+					columns: [
+						{name: "mini_open_id", type: "VARCHAR(64)", nullable: true, comment: "", defaultValue: null}
+					],
+					primaryKey: [],
+					indexes: [],
+					foreignKeys: []
+				},
+				{
+					name: "bzg_mini_user",
+					comment: "",
+					columns: [
+						{name: "openid", type: "VARCHAR(64)", nullable: false, comment: "", defaultValue: null},
+						{name: "mobile", type: "VARCHAR(20)", nullable: true, comment: "", defaultValue: null}
+					],
+					primaryKey: [],
+					indexes: [],
+					foreignKeys: []
+				}
+			]
+		};
+		const sql = `update dou_yin_member set mini_open_id = '' where mini_open_id in (
+  select openid from bzg_mini_user where mobile = '1'
+)`;
+		assert.equal(validateSql(sql, "mysql", schema).ok, true);
+		const missing = validateSql(
+			`update dou_yin_member set mini_open_id = '' where mini_open_id in (select nope from bzg_mini_user)`,
+			"mysql",
+			schema
+		);
+		assert.equal(missing.ok, false);
+		assert.match(missing.diagnostics[0].message, /列不存在：nope/);
 	});
 });

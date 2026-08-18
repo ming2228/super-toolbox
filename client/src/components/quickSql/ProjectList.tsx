@@ -42,12 +42,15 @@ export default function ProjectList({
 				新建项目
 			</Button>
 			<div className="quick-sql-project-list-scroll">
-				{projects.length === 0 && !loading && <Empty description="暂无项目" />}
+				{projects.length === 0 && !loading ? (
+					<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无项目" />
+				) : (
 				<List
 					size="small"
 					split={false}
 					loading={loading}
 					dataSource={projects}
+					locale={{emptyText: "暂无项目"}}
 					renderItem={(item) => (
 						<List.Item
 							className="quick-sql-project-item"
@@ -102,6 +105,7 @@ export default function ProjectList({
 						</List.Item>
 					)}
 				/>
+				)}
 			</div>
 		</div>
 	);

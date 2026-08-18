@@ -1,13 +1,44 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useMemo, useRef, useState} from "react";
 import {Button, Input, Popconfirm, Tabs, message} from "antd";
-import {ReloadOutlined} from "@ant-design/icons";
+import {DownOutlined, ReloadOutlined, UpOutlined} from "@ant-design/icons";
 import quickSql, {type SqlProjectDetail, type SqlSchema} from "../../http/quickSql.ts";
 import {isVaultLockedMessage} from "../../utils/vaultLocked.ts";
 import SchemaForm from "./SchemaForm.tsx";
+import {Compartment, EditorState} from "@codemirror/state";
+import {EditorView, MatchDecorator, Decoration, ViewPlugin} from "@codemirror/view";
+import {basicSetup} from "codemirror";
+import {MySQL, PostgreSQL, SQLite, sql} from "@codemirror/lang-sql";
+import {oneDark} from "@codemirror/theme-one-dark";
 
 const SCHEMA_SAVE_DEBOUNCE_MS = 300;
 
 type SchemaTab = "form" | "ddl";
+const DIALECT = {mysql: MySQL, pgsql: PostgreSQL, sqlite: SQLite} as const;
+
+function escapeRegExp(text: string): string {
+	return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+type SearchMatch = {from: number; to: number};
+
+function findAllMatches(text: string, keyword: string): SearchMatch[] {
+	const q = keyword.trim();
+	if (!q) return [];
+	const re = new RegExp(escapeRegExp(q), "gi");
+	const matches: SearchMatch[] = [];
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(text))) {
+		matches.push({from: m.index, to: m.index + m[0].length});
+		if (m[0].length === 0) re.lastIndex += 1;
+	}
+	return matches;
+}
+
+function buildSqlLanguage(dialect: SqlProjectDetail["dialect"]) {
+	// For DDL editor, we don't need completion schema, so keep schema empty for speed.
+	// `@codemirror/lang-sql` only needs the dialect to tokenize SQL.
+	return sql({dialect: DIALECT[dialect], schema: {tables: []}});
+}
 
 export type SchemaPanelProps = {
 	project: SqlProjectDetail;
@@ -30,6 +61,8 @@ export default function SchemaPanel({project, onProjectUpdate, onNeedVaultUnlock
 	const [activeTab, setActiveTab] = useState<SchemaTab>("form");
 	const [formSchema, setFormSchema] = useState<SqlSchema>(project.schema);
 	const [ddlText, setDdlText] = useState<string>(project.ddl);
+	const [ddlKeyword, setDdlKeyword] = useState<string>("");
+	const [ddlMatchIndex, setDdlMatchIndex] = useState(0);
 	const [refreshing, setRefreshing] = useState(false);
 	const [applying, setApplying] = useState(false);
 
@@ -41,6 +74,8 @@ export default function SchemaPanel({project, onProjectUpdate, onNeedVaultUnlock
 		if (!readOnly) return;
 		setFormSchema(project.schema);
 		setDdlText(project.ddl);
+		setDdlKeyword("");
+		setDdlMatchIndex(0);
 	}, [readOnly, project.schema, project.ddl]);
 
 	useEffect(() => {
@@ -130,6 +165,25 @@ export default function SchemaPanel({project, onProjectUpdate, onNeedVaultUnlock
 		}
 	};
 
+	const ddlMatches = useMemo(() => findAllMatches(ddlText, ddlKeyword), [ddlText, ddlKeyword]);
+	const hasDdlMatches = ddlMatches.length > 0;
+	const goDdlMatch = (delta: number) => {
+		if (!hasDdlMatches) return;
+		setDdlMatchIndex((i) => (i + delta + ddlMatches.length) % ddlMatches.length);
+	};
+	const handleDdlKeywordChange = (next: string) => {
+		setDdlKeyword(next);
+		setDdlMatchIndex(0);
+	};
+
+	useEffect(() => {
+		if (!hasDdlMatches) {
+			if (ddlMatchIndex !== 0) setDdlMatchIndex(0);
+			return;
+		}
+		if (ddlMatchIndex >= ddlMatches.length) setDdlMatchIndex(ddlMatches.length - 1);
+	}, [ddlMatchIndex, ddlMatches.length, hasDdlMatches]);
+
 	const extra = readOnly ? (
 		<Popconfirm
 			title="重新从数据库连接读取表结构？"
@@ -153,6 +207,7 @@ export default function SchemaPanel({project, onProjectUpdate, onNeedVaultUnlock
 				size="small"
 				className="quick-sql-schema-tabs"
 				activeKey={activeTab}
+				destroyOnHidden
 				onChange={handleTabChange}
 				tabBarExtraContent={extra}
 				items={[
@@ -169,17 +224,166 @@ export default function SchemaPanel({project, onProjectUpdate, onNeedVaultUnlock
 						key: "ddl",
 						label: "DDL",
 						children: (
-							<Input.TextArea
-								className="quick-sql-schema-ddl"
-								value={ddlText}
-								readOnly={readOnly}
-								onChange={(e) => setDdlText(e.target.value)}
-								spellCheck={false}
-							/>
+							<div className="quick-sql-schema-ddl-wrap">
+								<div className="quick-sql-schema-ddl-toolbar">
+									<Input
+										allowClear
+										size="small"
+										className="quick-sql-schema-ddl-search"
+										placeholder="搜索并高亮关键字"
+										value={ddlKeyword}
+										onChange={(e) => handleDdlKeywordChange(e.target.value)}
+										onPressEnter={(e) => {
+											e.preventDefault();
+											goDdlMatch(e.shiftKey ? -1 : 1);
+										}}
+									/>
+									<span className="quick-sql-schema-ddl-search-meta">
+										{ddlKeyword.trim() ? `${hasDdlMatches ? ddlMatchIndex + 1 : 0}/${ddlMatches.length}` : ""}
+									</span>
+									<Button
+										size="small"
+										icon={<UpOutlined />}
+										disabled={!hasDdlMatches}
+										aria-label="上一个搜索结果"
+										onClick={() => goDdlMatch(-1)}
+									/>
+									<Button
+										size="small"
+										icon={<DownOutlined />}
+										disabled={!hasDdlMatches}
+										aria-label="下一个搜索结果"
+										onClick={() => goDdlMatch(1)}
+									/>
+								</div>
+
+								<DdlCodeEditor
+									key={project.id}
+									dialect={project.dialect}
+									readOnly={readOnly}
+									value={ddlText}
+									onChange={setDdlText}
+									keyword={ddlKeyword}
+									activeIndex={ddlMatchIndex}
+								/>
+							</div>
 						)
 					}
 				]}
 			/>
 		</div>
 	);
+}
+
+function DdlCodeEditor({
+	dialect,
+	readOnly,
+	value,
+	onChange,
+	keyword,
+	activeIndex
+}: {
+	dialect: SqlProjectDetail["dialect"];
+	readOnly: boolean;
+	value: string;
+	onChange: (v: string) => void;
+	keyword: string;
+	activeIndex: number;
+}) {
+	const containerRef = useRef<HTMLDivElement | null>(null);
+	const viewRef = useRef<EditorView | null>(null);
+
+	const languageCompartment = useRef(new Compartment()).current;
+	const editableCompartment = useRef(new Compartment()).current;
+	const highlightCompartment = useRef(new Compartment()).current;
+
+	const onChangeRef = useRef(onChange);
+	const lastEmittedRef = useRef(value);
+	onChangeRef.current = onChange;
+
+	const highlightExtension = useMemo(() => {
+		const q = keyword.trim();
+		if (!q) return [];
+		const re = new RegExp(escapeRegExp(q), "gi");
+		const deco = Decoration.mark({class: "quick-sql-ddl-highlight"});
+		const decorator = new MatchDecorator({
+			regexp: re,
+			decoration: deco
+		});
+
+		return ViewPlugin.define(
+			(view) => ({
+				decorations: decorator.createDeco(view),
+				update(u) {
+					// eslint-disable-next-line @typescript-eslint/no-explicit-any
+					(this as any).decorations = decorator.updateDeco(u, (this as any).decorations);
+				}
+			}),
+			{decorations: (v) => v.decorations}
+		);
+	}, [keyword]);
+
+	useEffect(() => {
+		if (!containerRef.current) return;
+		const state = EditorState.create({
+			doc: value,
+			extensions: [
+				basicSetup,
+				oneDark,
+				languageCompartment.of(buildSqlLanguage(dialect)),
+				editableCompartment.of(EditorView.editable.of(!readOnly)),
+				highlightCompartment.of(highlightExtension),
+				EditorView.updateListener.of((update) => {
+					if (!update.docChanged) return;
+					const next = update.state.doc.toString();
+					lastEmittedRef.current = next;
+					onChangeRef.current(next);
+				})
+			]
+		});
+		const view = new EditorView({state, parent: containerRef.current});
+		viewRef.current = view;
+		return () => {
+			view.destroy();
+			viewRef.current = null;
+		};
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, []);
+
+	useEffect(() => {
+		const view = viewRef.current;
+		if (!view) return;
+		view.dispatch({
+			effects: [
+				languageCompartment.reconfigure(buildSqlLanguage(dialect)),
+				editableCompartment.reconfigure(EditorView.editable.of(!readOnly)),
+				highlightCompartment.reconfigure(highlightExtension)
+			]
+		});
+	}, [dialect, readOnly, highlightExtension, languageCompartment, editableCompartment, highlightCompartment]);
+
+	useEffect(() => {
+		const view = viewRef.current;
+		if (!view) return;
+		if (value === lastEmittedRef.current) return;
+		const current = view.state.doc.toString();
+		if (current === value) return;
+		lastEmittedRef.current = value;
+		view.dispatch({changes: {from: 0, to: current.length, insert: value}});
+	}, [value]);
+
+	useEffect(() => {
+		const view = viewRef.current;
+		if (!view) return;
+		const matches = findAllMatches(view.state.doc.toString(), keyword);
+		if (!matches.length) return;
+		const i = Math.min(Math.max(0, activeIndex), matches.length - 1);
+		const {from, to} = matches[i];
+		view.dispatch({
+			selection: {anchor: from, head: to},
+			effects: EditorView.scrollIntoView(from, {y: "center"})
+		});
+	}, [keyword, activeIndex]);
+
+	return <div className="quick-sql-ddl-cm-editor" ref={containerRef} />;
 }

@@ -4,8 +4,10 @@ import {EditorView, basicSetup} from "codemirror";
 import {MySQL, PostgreSQL, SQLite, sql} from "@codemirror/lang-sql";
 import {oneDark} from "@codemirror/theme-one-dark";
 import type {SqlDialect, SqlSchema} from "../../http/quickSql.ts";
+import {columnCompletionSource, placeholderCompletionSource, placeholderCompletionTrigger} from "./sqlColumnCompletion.ts";
 
 const DIALECT = {mysql: MySQL, pgsql: PostgreSQL, sqlite: SQLite};
+const IDENT_QUOTE: Record<SqlDialect, string> = {mysql: "`", pgsql: '"', sqlite: "`"};
 
 function schemaMap(schema: SqlSchema): Record<string, string[]> {
 	const out: Record<string, string[]> = {};
@@ -14,7 +16,17 @@ function schemaMap(schema: SqlSchema): Record<string, string[]> {
 }
 
 function buildSqlExtension(dialect: SqlDialect, schema: SqlSchema) {
-	return sql({dialect: DIALECT[dialect], schema: schemaMap(schema)});
+	const sqlDialect = DIALECT[dialect];
+	return [
+		sql({dialect: sqlDialect, schema: schemaMap(schema)}),
+		sqlDialect.language.data.of({
+			autocomplete: columnCompletionSource(schema, IDENT_QUOTE[dialect])
+		}),
+		sqlDialect.language.data.of({
+			autocomplete: placeholderCompletionSource()
+		}),
+		placeholderCompletionTrigger()
+	];
 }
 
 export type SqlEditorProps = {

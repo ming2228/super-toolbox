@@ -2,7 +2,7 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import type {MouseEvent as ReactMouseEvent} from "react";
 import {Link} from "react-router-dom";
 import {Button, Empty, Flex, List, Spin, Typography, message} from "antd";
-import {ArrowLeftOutlined, CheckCircleOutlined} from "@ant-design/icons";
+import {ArrowLeftOutlined, CheckCircleOutlined, CopyOutlined, VerticalAlignMiddleOutlined} from "@ant-design/icons";
 import quickSql, {
 	type SqlProjectCreateBody,
 	type SqlProjectDetail,
@@ -19,6 +19,16 @@ import EditConnectionModal from "../components/quickSql/EditConnectionModal.tsx"
 import FileTreePanel from "../components/quickSql/FileTreePanel.tsx";
 import SqlEditor, {type SqlEditorHandle} from "../components/quickSql/SqlEditor.tsx";
 import SchemaPanel from "../components/quickSql/SchemaPanel.tsx";
+import FillParamsModal from "../components/quickSql/FillParamsModal.tsx";
+import {formatSql} from "../utils/sqlFormat.ts";
+import {
+	loadParamValues,
+	placeholdersToDummySql,
+	saveParamValues,
+	substitutePlaceholders,
+	uniqueParams,
+	validatePlaceholders
+} from "../utils/sqlPlaceholders.ts";
 
 const CONTENT_SAVE_DEBOUNCE_MS = 300;
 const SCHEMA_PANEL_MIN_HEIGHT = 120;
@@ -41,6 +51,7 @@ export default function QuickSqlPage() {
 	const [projectLoading, setProjectLoading] = useState(false);
 	const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const pendingSaveRef = useRef<{snippetId: string; content: string} | null>(null);
+	const validateSeqRef = useRef(0);
 
 	const [schemaHeight, setSchemaHeight] = useState(SCHEMA_PANEL_DEFAULT_HEIGHT);
 
@@ -54,13 +65,15 @@ export default function QuickSqlPage() {
 	const sqlEditorRef = useRef<SqlEditorHandle>(null);
 	const [validateResult, setValidateResult] = useState<SqlValidateResult | null>(null);
 	const [validating, setValidating] = useState(false);
+	const [paramModalOpen, setParamModalOpen] = useState(false);
 
 	const refreshProjects = useCallback(async () => {
 		const res = await quickSql.listProjects();
-		if (res.code === 200 && res.result) {
+		if (res.code === 200 && Array.isArray(res.result)) {
 			setProjects(res.result);
 			return res.result;
 		}
+		message.error(res.message || "加载项目列表失败");
 		return [];
 	}, []);
 
@@ -172,6 +185,7 @@ export default function QuickSqlPage() {
 	useEffect(() => {
 		return () => {
 			void flushPendingSave();
+			validateSeqRef.current++;
 		};
 	}, [flushPendingSave]);
 
@@ -183,6 +197,31 @@ export default function QuickSqlPage() {
 		},
 		[flushPendingSave]
 	);
+
+	const runValidate = useCallback(async (opts: {projectId: string; content: string}) => {
+		const seq = ++validateSeqRef.current;
+		setValidating(true);
+		try {
+			const placeholderIssues = validatePlaceholders(opts.content);
+			if (placeholderIssues.length) {
+				if (seq !== validateSeqRef.current) return;
+				setValidateResult({ok: false, diagnostics: placeholderIssues});
+				return;
+			}
+			const res = await quickSql.validateSql(opts.projectId, placeholdersToDummySql(opts.content));
+			if (seq !== validateSeqRef.current) return;
+			if (res.code === 200 && res.result) {
+				setValidateResult(res.result);
+			} else {
+				message.error(res.message || "校验失败");
+			}
+		} catch (e) {
+			if (seq !== validateSeqRef.current) return;
+			message.error(e instanceof Error ? e.message : "校验失败");
+		} finally {
+			if (seq === validateSeqRef.current) setValidating(false);
+		}
+	}, []);
 
 	const handleContentChange = useCallback(
 		(content: string) => {
@@ -311,24 +350,67 @@ export default function QuickSqlPage() {
 
 	useEffect(() => {
 		setValidateResult(null);
+		setParamModalOpen(false);
+		validateSeqRef.current++;
 	}, [selectedSnippetId]);
 
-	const handleValidate = useCallback(async () => {
+	const handleValidate = useCallback(() => {
 		if (!activeId || !activeSnippet) return;
-		setValidating(true);
-		try {
-			const res = await quickSql.validateSql(activeId, activeSnippet.content);
-			if (res.code === 200 && res.result) {
-				setValidateResult(res.result);
-			} else {
-				message.error(res.message || "校验失败");
-			}
-		} catch (e) {
-			message.error(e instanceof Error ? e.message : "校验失败");
-		} finally {
-			setValidating(false);
+		void runValidate({projectId: activeId, content: activeSnippet.content});
+	}, [activeId, activeSnippet, runValidate]);
+
+	const handleFormat = useCallback(() => {
+		if (!project || !activeSnippet) return;
+		const sql = activeSnippet.content;
+		if (!sql.trim()) {
+			message.info("没有可格式化的 SQL");
+			return;
 		}
-	}, [activeId, activeSnippet]);
+		try {
+			handleContentChange(formatSql(sql, project.dialect));
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "格式化失败");
+		}
+	}, [project, activeSnippet, handleContentChange]);
+
+	const copyText = useCallback(async (text: string) => {
+		try {
+			await navigator.clipboard.writeText(text);
+			message.success("已复制到剪贴板");
+		} catch {
+			message.error("复制失败");
+		}
+	}, []);
+
+	const handleCopy = useCallback(() => {
+		if (!activeSnippet) return;
+		const issues = validatePlaceholders(activeSnippet.content);
+		if (issues.length) {
+			setValidateResult({ok: false, diagnostics: issues});
+			message.error(issues[0].message);
+			return;
+		}
+		if (uniqueParams(activeSnippet.content).length === 0) {
+			void copyText(activeSnippet.content);
+			return;
+		}
+		setParamModalOpen(true);
+	}, [activeSnippet, copyText]);
+
+	const handleCopyWithParams = useCallback(
+		(values: Record<string, string>) => {
+			if (!activeSnippet || !project) return;
+			try {
+				const sql = substitutePlaceholders(activeSnippet.content, values, project.dialect);
+				saveParamValues(activeSnippet.id, values);
+				setParamModalOpen(false);
+				void copyText(sql);
+			} catch (e) {
+				message.error(e instanceof Error ? e.message : "复制失败");
+			}
+		},
+		[activeSnippet, project, copyText]
+	);
 
 	const handleDiagnosticClick = useCallback((line: number | null) => {
 		if (line == null) return;
@@ -384,6 +466,12 @@ export default function QuickSqlPage() {
 						<Flex align="center" gap="small" className="quick-sql-editor-toolbar">
 							<Button size="small" loading={validating} onClick={() => void handleValidate()}>
 								校验
+							</Button>
+							<Button size="small" icon={<VerticalAlignMiddleOutlined />} onClick={handleFormat}>
+								格式化
+							</Button>
+							<Button size="small" icon={<CopyOutlined />} onClick={handleCopy}>
+								复制
 							</Button>
 							<Typography.Text type="secondary" className="quick-sql-validate-hint">
 								{VALIDATE_HINT}
@@ -470,6 +558,14 @@ export default function QuickSqlPage() {
 					pendingUnlockRetryRef.current = null;
 				}}
 				onUnlocked={() => void handleVaultUnlocked()}
+			/>
+
+			<FillParamsModal
+				open={paramModalOpen}
+				params={activeSnippet ? uniqueParams(activeSnippet.content) : []}
+				initialValues={activeSnippet ? loadParamValues(activeSnippet.id) : {}}
+				onCancel={() => setParamModalOpen(false)}
+				onOk={handleCopyWithParams}
 			/>
 		</div>
 	);

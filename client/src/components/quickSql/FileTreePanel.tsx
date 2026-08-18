@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useMemo, useState} from "react";
-import {Button, Dropdown, Empty, Form, Input, Modal, Popconfirm, Space, Spin, Tree, message} from "antd";
+import {Button, Dropdown, Empty, Form, Input, Modal, Popconfirm, Select, Space, Spin, Tree, message} from "antd";
 import type {DataNode} from "antd/es/tree";
 import type {DirectoryTreeProps} from "antd/es/tree/DirectoryTree";
 import type {MenuProps} from "antd";
@@ -47,7 +47,7 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 
 	const [nameModal, setNameModal] = useState<NameModalState | null>(null);
 	const [nameModalSubmitting, setNameModalSubmitting] = useState(false);
-	const [nameForm] = Form.useForm<{name: string}>();
+	const [nameForm] = Form.useForm<{name: string; parentId: string | null}>();
 
 	const fetchTree = useCallback(
 		async (opts?: {silent?: boolean}) => {
@@ -89,8 +89,13 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 
 	const openNameModal = (state: NameModalState) => {
 		setNameModal(state);
-		const initialName = state.mode === "renameFolder" || state.mode === "renameSnippet" ? state.name : "";
-		nameForm.setFieldsValue({name: initialName});
+		if (state.mode === "createFolder") {
+			nameForm.setFieldsValue({name: "", parentId: state.parentId ?? "__root__"});
+		} else if (state.mode === "createSnippet") {
+			nameForm.setFieldsValue({name: "", parentId: state.folderId ?? "__root__"});
+		} else {
+			nameForm.setFieldsValue({name: state.name, parentId: "__root__"});
+		}
 	};
 
 	const handleDelete = useCallback(
@@ -115,16 +120,18 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 
 	const handleNameModalOk = async () => {
 		if (!nameModal || !projectId) return;
-		const {name} = await nameForm.validateFields();
+		const values = await nameForm.validateFields();
+		const {name} = values;
+		const selectedParent = values.parentId === "__root__" ? null : values.parentId;
 		setNameModalSubmitting(true);
 		try {
 			let res;
 			switch (nameModal.mode) {
 				case "createFolder":
-					res = await quickSql.createFolder(projectId, {parentId: nameModal.parentId, name});
+					res = await quickSql.createFolder(projectId, {parentId: selectedParent, name});
 					break;
 				case "createSnippet":
-					res = await quickSql.createSnippet(projectId, {folderId: nameModal.folderId, name});
+					res = await quickSql.createSnippet(projectId, {folderId: selectedParent, name});
 					break;
 				case "renameFolder":
 					res = await quickSql.updateFolder(nameModal.id, {name});
@@ -225,6 +232,27 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 		);
 	};
 
+	const folderSelectOptions = useMemo(() => {
+		const ROOT_VALUE = "__root__";
+		const build = (
+			parentId: string | null,
+			depth: number,
+			parentPath: string
+		): {value: string; label: string; name: string; depth: number}[] => {
+			const children = folders
+				.filter((f) => f.parentId === parentId)
+				.sort((a, b) => a.sortOrder - b.sortOrder);
+			return children.flatMap((f) => {
+				const path = parentPath ? `${parentPath} / ${f.name}` : f.name;
+				return [
+					{value: f.id, label: path, name: f.name, depth},
+					...build(f.id, depth + 1, path)
+				];
+			});
+		};
+		return [{value: ROOT_VALUE, label: "根目录", name: "根目录", depth: 0}, ...build(null, 1, "")];
+	}, [folders]);
+
 	const treeData = useMemo<DataNode[]>(() => {
 		const build = (parentId: string | null): DataNode[] => {
 			const childFolders = folders
@@ -291,20 +319,32 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 				)}
 			</div>
 
-			<Modal
-				title={nameModal ? modalTitles[nameModal.mode] : ""}
-				open={nameModal != null}
-				onCancel={() => setNameModal(null)}
-				onOk={() => void handleNameModalOk()}
-				okButtonProps={{loading: nameModalSubmitting}}
-				destroyOnHidden
-			>
-				<Form form={nameForm} layout="vertical">
-					<Form.Item name="name" label="名称" rules={[{required: true, message: "请输入名称"}]}>
-						<Input maxLength={255} autoFocus />
+		<Modal
+			title={nameModal ? modalTitles[nameModal.mode] : ""}
+			open={nameModal != null}
+			onCancel={() => setNameModal(null)}
+			onOk={() => void handleNameModalOk()}
+			okButtonProps={{loading: nameModalSubmitting}}
+			destroyOnHidden
+		>
+			<Form form={nameForm} layout="vertical">
+				<Form.Item name="name" label="名称" rules={[{required: true, message: "请输入名称"}]}>
+					<Input maxLength={255} autoFocus />
+				</Form.Item>
+				{nameModal && (nameModal.mode === "createFolder" || nameModal.mode === "createSnippet") && (
+					<Form.Item name="parentId" label="父文件夹">
+						<Select
+							options={folderSelectOptions}
+							optionRender={(option) => (
+								<span style={{paddingLeft: (option.data.depth ?? 0) * 16}}>
+									{option.data.name}
+								</span>
+							)}
+						/>
 					</Form.Item>
-				</Form>
-			</Modal>
+				)}
+			</Form>
+		</Modal>
 		</div>
 	);
 }

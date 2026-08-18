@@ -30,6 +30,7 @@ export default defineConfig({
 			"/documentViewer": apiProxy(),
 			"/vault": apiProxy(),
 			"/jsonEditor": apiProxy(),
+			"/quickSql": apiProxy(),
 			"/assets/fonts": apiProxy()
 		}
 	}

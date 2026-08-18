@@ -928,7 +928,7 @@ body {
 .quick-sql-schema {
   height: 220px;
   flex-shrink: 0;
-  overflow: auto;
+  overflow: hidden;
   border-top: 1px solid #303030;
   display: flex;
   flex-direction: column;
@@ -950,6 +950,7 @@ body {
   flex-direction: column;
   min-height: 0;
   flex: 1;
+  height: 100%;
   padding: 0 4px;
 }
 
@@ -958,15 +959,45 @@ body {
   flex-direction: column;
   min-height: 0;
   flex: 1;
+  height: 100%;
+}
+
+.quick-sql-schema-tabs .ant-tabs-nav {
+  flex-shrink: 0;
 }
 
 .quick-sql-schema-tabs .ant-tabs-content-holder {
+  flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
+}
+
+.quick-sql-schema-tabs .ant-tabs-content,
+.quick-sql-schema-tabs .ant-tabs-tabpane {
+  height: 100%;
 }
 
 .quick-sql-schema-tab-body {
+  height: 100%;
+  overflow: auto;
   padding-bottom: 8px;
+}
+
+.quick-sql-schema-form-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ant-color-bg-container);
+  padding-bottom: 8px;
+}
+
+.quick-sql-schema-form-search {
+  flex: 1;
+  min-width: 0;
 }
 
 .quick-sql-schema-table-editor {
@@ -983,10 +1014,91 @@ body {
   margin-bottom: 8px;
 }
 
-.quick-sql-schema-ddl {
-  height: 100% !important;
-  min-height: 140px;
+.quick-sql-schema-ddl-wrap {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.quick-sql-schema-ddl-wrap .ant-input-textarea {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.quick-sql-schema-ddl-toolbar {
+  flex-shrink: 0;
+  padding: 0 2px 8px 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-sql-schema-ddl-search {
+  flex: 1;
+  min-width: 0;
+}
+
+.quick-sql-schema-ddl-search-meta {
+  flex-shrink: 0;
+  min-width: 3.5em;
+  font-size: 12px;
+  line-height: 1;
+  text-align: right;
+  color: var(--ant-color-text-secondary);
+}
+
+.quick-sql-schema-ddl-overlay {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.quick-sql-schema-ddl-highlight-layer {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  pointer-events: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 11px 11px; /* match antd Input.TextArea default padding-ish */
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  color: var(--ant-color-text);
+}
+
+.quick-sql-ddl-highlight {
+  background: rgba(255, 214, 10, 0.35);
+  border-radius: 2px;
+}
+
+.quick-sql-schema-ddl {
+  position: absolute;
+  inset: 0;
+  flex: 1;
+  height: 100% !important;
+  min-height: 0 !important;
+  resize: none;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  /* Show highlight layer underneath; keep caret visible for editing/selection */
+  color: transparent;
+  caret-color: var(--ant-color-text);
+  background: transparent;
+}
+
+.quick-sql-ddl-cm-editor {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.quick-sql-ddl-cm-editor .cm-editor {
+  height: 100%;
+}
+
+.quick-sql-ddl-cm-editor .cm-scroller {
+  overflow: auto;
 }
 
 .quick-sql-file-tree {
@@ -1054,6 +1166,17 @@ body {
 
 .quick-sql-cm-editor .cm-scroller {
   overflow: auto;
+}
+
+/* CodeMirror 智能提示：选中项与列表底色对比要足够明显 */
+.cm-tooltip.cm-tooltip-autocomplete ul li[aria-selected] {
+  background-color: #4d78cc !important;
+  color: #f8f8f2 !important;
+}
+
+.cm-tooltip.cm-tooltip-autocomplete ul li[aria-selected] .cm-completionMatchedText {
+  color: #ffffff;
+  text-decoration-color: #ffffff;
 }
 
 .quick-sql-project-list {
