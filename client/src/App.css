@@ -891,3 +891,40 @@ body {
     max-height: 40%;
   }
 }
+
+/* 快速 SQL：三栏固定高度，中栏/编辑器区内部滚动 */
+.quick-sql-page {
+  padding: 16px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.quick-sql-page-header {
+  flex-shrink: 0;
+  margin-bottom: 12px;
+}
+
+.quick-sql-page-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  align-items: stretch;
+}
+
+.quick-sql-col-projects {
+  width: 220px;
+  flex-shrink: 0;
+  overflow: auto;
+}
+
+.quick-sql-col-tree {
+  width: 260px;
+  flex-shrink: 0;
+  overflow: auto;
+}
+
+.quick-sql-schema {
+  flex-shrink: 0;
+}

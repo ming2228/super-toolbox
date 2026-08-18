@@ -10,6 +10,7 @@ import localFiles from "./localFiles.ts";
 import documentViewer from "./documentViewer.ts";
 import vault from "./vault.ts";
 import jsonEditor from "./jsonEditor.ts";
+import quickSql from "./quickSql.ts";
 
 export {
 	http,
@@ -22,5 +23,6 @@ export {
 	localFiles,
 	documentViewer,
 	vault,
-	jsonEditor
+	jsonEditor,
+	quickSql
 };

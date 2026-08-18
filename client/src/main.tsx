@@ -16,6 +16,7 @@ import DbMigratePage from './pages/DbMigratePage'
 import LanShareConfigPage from './pages/LanShareConfigPage'
 import LanShareBrowsePage from './pages/LanShareBrowsePage'
 import DocumentViewerPage from './pages/DocumentViewerPage'
+import QuickSqlPage from './pages/QuickSqlPage'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -43,6 +44,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/share/:project/*" element={<LanShareBrowsePage />} />
             <Route path="/share/:project" element={<LanShareBrowsePage />} />
             <Route path="/document-viewer" element={<DocumentViewerPage />} />
+            <Route path="/quick-sql" element={<QuickSqlPage />} />
           </Routes>
         </BrowserRouter>
       </App>

@@ -24,6 +24,7 @@ import {
 	SwapOutlined,
 	ShareAltOutlined,
 	FileTextOutlined,
+	ConsoleSqlOutlined,
 } from "@ant-design/icons";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import vault, {type VaultIdleUnit, type VaultStatus} from "../http/vault.ts";
@@ -84,6 +85,12 @@ const menuItems = [
 		title: "文档阅读",
 		description: "PDF / DOCX / DOC 本地预览（DOC 走服务端转换）",
 		icon: FileTextOutlined,
+	},
+	{
+		path: "/quick-sql",
+		title: "快速 SQL",
+		description: "多项目 SQL 编辑与结构管理，支持连库自动同步或自定义结构",
+		icon: ConsoleSqlOutlined,
 	},
 ];
 
