@@ -928,3 +928,41 @@ body {
 .quick-sql-schema {
   flex-shrink: 0;
 }
+
+.quick-sql-project-list {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.quick-sql-project-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.quick-sql-project-item {
+  display: block !important;
+}
+
+.quick-sql-project-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+}
+
+.quick-sql-project-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.quick-sql-project-item-name {
+  min-width: 0;
+  flex: 1;
+}
