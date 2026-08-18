@@ -129,10 +129,13 @@ export default function QuickSqlPage() {
 		};
 	}, [activeId]);
 
-	/** 立即保存尚未落盘的编辑内容（切换 SQL 前 / 组件卸载前调用），避免丢失未保存的修改 */
-	const flushPendingSave = useCallback(async () => {
+	/**
+	 * 立即保存尚未落盘的编辑内容（切换 SQL 前 / 组件卸载前调用），避免丢失未保存的修改。
+	 * 返回 false 表示保存失败，调用方应中止后续的导航（切换 snippet / project）。
+	 */
+	const flushPendingSave = useCallback(async (): Promise<boolean> => {
 		const pending = pendingSaveRef.current;
-		if (!pending) return;
+		if (!pending) return true;
 		if (saveTimerRef.current) {
 			clearTimeout(saveTimerRef.current);
 			saveTimerRef.current = null;
@@ -140,9 +143,14 @@ export default function QuickSqlPage() {
 		pendingSaveRef.current = null;
 		try {
 			const res = await quickSql.updateSnippet(pending.snippetId, {content: pending.content});
-			if (res.code !== 200) message.error(res.message || "保存失败");
+			if (res.code !== 200) {
+				message.error(res.message || "保存失败");
+				return false;
+			}
+			return true;
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "保存失败");
+			return false;
 		}
 	}, []);
 
@@ -154,7 +162,8 @@ export default function QuickSqlPage() {
 
 	const selectSnippet = useCallback(
 		async (id: string | null) => {
-			await flushPendingSave();
+			const ok = await flushPendingSave();
+			if (!ok) return;
 			setSelectedSnippetId(id);
 		},
 		[flushPendingSave]
@@ -180,6 +189,8 @@ export default function QuickSqlPage() {
 		try {
 			const res = await quickSql.createProject(body);
 			if (res.code === 200 && res.result) {
+				const ok = await flushPendingSave();
+				if (!ok) return false;
 				message.success("项目已创建");
 				await refreshProjects();
 				setActiveId(res.result.id);
@@ -198,7 +209,7 @@ export default function QuickSqlPage() {
 		} finally {
 			setCreating(false);
 		}
-	}, [refreshProjects]);
+	}, [refreshProjects, flushPendingSave]);
 
 	const handleVaultUnlocked = useCallback(async () => {
 		setVaultUnlockOpen(false);
@@ -230,7 +241,8 @@ export default function QuickSqlPage() {
 	const handleSelectProject = useCallback(
 		(id: string) => {
 			void (async () => {
-				await flushPendingSave();
+				const ok = await flushPendingSave();
+				if (!ok) return;
 				setActiveId(id);
 				setSelectedSnippetId(null);
 			})();
