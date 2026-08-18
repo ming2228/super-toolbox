@@ -35,6 +35,7 @@ export default function QuickSqlPage() {
 	const [project, setProject] = useState<SqlProjectDetail | null>(null);
 	const [projectLoading, setProjectLoading] = useState(false);
 	const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const pendingSaveRef = useRef<{snippetId: string; content: string} | null>(null);
 
 	const [createOpen, setCreateOpen] = useState(false);
 	const [creating, setCreating] = useState(false);
@@ -128,25 +129,50 @@ export default function QuickSqlPage() {
 		};
 	}, [activeId]);
 
+	/** 立即保存尚未落盘的编辑内容（切换 SQL 前 / 组件卸载前调用），避免丢失未保存的修改 */
+	const flushPendingSave = useCallback(async () => {
+		const pending = pendingSaveRef.current;
+		if (!pending) return;
+		if (saveTimerRef.current) {
+			clearTimeout(saveTimerRef.current);
+			saveTimerRef.current = null;
+		}
+		pendingSaveRef.current = null;
+		try {
+			const res = await quickSql.updateSnippet(pending.snippetId, {content: pending.content});
+			if (res.code !== 200) message.error(res.message || "保存失败");
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "保存失败");
+		}
+	}, []);
+
 	useEffect(() => {
 		return () => {
-			if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+			void flushPendingSave();
 		};
-	}, []);
+	}, [flushPendingSave]);
+
+	const selectSnippet = useCallback(
+		async (id: string | null) => {
+			await flushPendingSave();
+			setSelectedSnippetId(id);
+		},
+		[flushPendingSave]
+	);
 
 	const handleContentChange = useCallback(
 		(content: string) => {
 			const snippetId = selectedSnippetId;
 			if (!snippetId) return;
 			setActiveSnippet((prev) => (prev && prev.id === snippetId ? {...prev, content} : prev));
+			pendingSaveRef.current = {snippetId, content};
 			if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
 			saveTimerRef.current = setTimeout(() => {
-				void quickSql.updateSnippet(snippetId, {content}).then((res) => {
-					if (res.code !== 200) message.error(res.message || "保存失败");
-				});
+				saveTimerRef.current = null;
+				void flushPendingSave();
 			}, CONTENT_SAVE_DEBOUNCE_MS);
 		},
-		[selectedSnippetId]
+		[selectedSnippetId, flushPendingSave]
 	);
 
 	const submitCreate = useCallback(async (body: SqlProjectCreateBody): Promise<boolean> => {
@@ -184,6 +210,7 @@ export default function QuickSqlPage() {
 	const handleDeleteProject = useCallback(async (id: string) => {
 		setDeletingId(id);
 		try {
+			if (activeId === id) await flushPendingSave();
 			const res = await quickSql.deleteProject(id);
 			if (res.code === 200) {
 				message.success("已删除");
@@ -198,12 +225,18 @@ export default function QuickSqlPage() {
 		} finally {
 			setDeletingId("");
 		}
-	}, [activeId, refreshProjects]);
+	}, [activeId, refreshProjects, flushPendingSave]);
 
-	const handleSelectProject = useCallback((id: string) => {
-		setActiveId(id);
-		setSelectedSnippetId(null);
-	}, []);
+	const handleSelectProject = useCallback(
+		(id: string) => {
+			void (async () => {
+				await flushPendingSave();
+				setActiveId(id);
+				setSelectedSnippetId(null);
+			})();
+		},
+		[flushPendingSave]
+	);
 
 	return (
 		<div className="quick-sql-page">
@@ -233,7 +266,7 @@ export default function QuickSqlPage() {
 					<FileTreePanel
 						projectId={activeId || null}
 						selectedSnippetId={selectedSnippetId}
-						onSelectSnippet={setSelectedSnippetId}
+						onSelectSnippet={(id) => void selectSnippet(id)}
 					/>
 				</div>
 				<Flex vertical className="flex-1" style={{minHeight: 0}}>
