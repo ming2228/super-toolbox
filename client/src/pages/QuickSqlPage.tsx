@@ -1,30 +1,28 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import type {MouseEvent as ReactMouseEvent} from "react";
 import {Link} from "react-router-dom";
-import {Button, Empty, Flex, Spin, Typography, message} from "antd";
-import {ArrowLeftOutlined} from "@ant-design/icons";
+import {Button, Empty, Flex, List, Spin, Typography, message} from "antd";
+import {ArrowLeftOutlined, CheckCircleOutlined} from "@ant-design/icons";
 import quickSql, {
 	type SqlProjectCreateBody,
 	type SqlProjectDetail,
 	type SqlProjectPublic,
-	type SqlSnippet
+	type SqlSnippet,
+	type SqlValidateResult
 } from "../http/quickSql.ts";
+import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import ProjectList from "../components/quickSql/ProjectList.tsx";
 import CreateProjectModal from "../components/quickSql/CreateProjectModal.tsx";
 import FileTreePanel from "../components/quickSql/FileTreePanel.tsx";
-import SqlEditor from "../components/quickSql/SqlEditor.tsx";
+import SqlEditor, {type SqlEditorHandle} from "../components/quickSql/SqlEditor.tsx";
 import SchemaPanel from "../components/quickSql/SchemaPanel.tsx";
 
 const CONTENT_SAVE_DEBOUNCE_MS = 300;
 const SCHEMA_PANEL_MIN_HEIGHT = 120;
 const SCHEMA_PANEL_MAX_HEIGHT = 640;
 const SCHEMA_PANEL_DEFAULT_HEIGHT = 220;
-
-/** 后端 vault 未解锁/未设置密钥时抛出的错误均含这两个关键词之一 */
-function isVaultLockedMessage(msg: string): boolean {
-	return msg.includes("解锁") || msg.includes("密钥");
-}
+const VALIDATE_HINT = "基于当前表结构的静态检查，不会执行。";
 
 export default function QuickSqlPage() {
 	const [projects, setProjects] = useState<SqlProjectPublic[]>([]);
@@ -47,7 +45,11 @@ export default function QuickSqlPage() {
 	const [createOpen, setCreateOpen] = useState(false);
 	const [creating, setCreating] = useState(false);
 	const [vaultUnlockOpen, setVaultUnlockOpen] = useState(false);
-	const pendingCreateBodyRef = useRef<SqlProjectCreateBody | null>(null);
+	const pendingUnlockRetryRef = useRef<(() => Promise<void>) | null>(null);
+
+	const sqlEditorRef = useRef<SqlEditorHandle>(null);
+	const [validateResult, setValidateResult] = useState<SqlValidateResult | null>(null);
+	const [validating, setValidating] = useState(false);
 
 	const refreshProjects = useCallback(async () => {
 		const res = await quickSql.listProjects();
@@ -193,6 +195,12 @@ export default function QuickSqlPage() {
 		[selectedSnippetId, flushPendingSave]
 	);
 
+	/** 因 vault 未解锁失败的操作（创建连库项目 / 刷新结构）弹出解锁框，解锁成功后重试同一操作。 */
+	const requestVaultUnlock = useCallback((retry: () => Promise<void>) => {
+		pendingUnlockRetryRef.current = retry;
+		setVaultUnlockOpen(true);
+	}, []);
+
 	const submitCreate = useCallback(async (body: SqlProjectCreateBody): Promise<boolean> => {
 		setCreating(true);
 		try {
@@ -209,8 +217,9 @@ export default function QuickSqlPage() {
 			}
 			const msg = res.message || "创建失败";
 			if (isVaultLockedMessage(msg)) {
-				pendingCreateBodyRef.current = body;
-				setVaultUnlockOpen(true);
+				requestVaultUnlock(async () => {
+					await submitCreate(body);
+				});
 			} else {
 				message.error(msg);
 			}
@@ -218,14 +227,14 @@ export default function QuickSqlPage() {
 		} finally {
 			setCreating(false);
 		}
-	}, [refreshProjects, flushPendingSave]);
+	}, [refreshProjects, flushPendingSave, requestVaultUnlock]);
 
 	const handleVaultUnlocked = useCallback(async () => {
 		setVaultUnlockOpen(false);
-		const pending = pendingCreateBodyRef.current;
-		pendingCreateBodyRef.current = null;
-		if (pending) await submitCreate(pending);
-	}, [submitCreate]);
+		const retry = pendingUnlockRetryRef.current;
+		pendingUnlockRetryRef.current = null;
+		if (retry) await retry();
+	}, []);
 
 	const handleDeleteProject = useCallback(async (id: string) => {
 		setDeletingId(id);
@@ -267,6 +276,32 @@ export default function QuickSqlPage() {
 		},
 		[schemaHeight]
 	);
+
+	useEffect(() => {
+		setValidateResult(null);
+	}, [selectedSnippetId]);
+
+	const handleValidate = useCallback(async () => {
+		if (!activeId || !activeSnippet) return;
+		setValidating(true);
+		try {
+			const res = await quickSql.validateSql(activeId, activeSnippet.content);
+			if (res.code === 200 && res.result) {
+				setValidateResult(res.result);
+			} else {
+				message.error(res.message || "校验失败");
+			}
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "校验失败");
+		} finally {
+			setValidating(false);
+		}
+	}, [activeId, activeSnippet]);
+
+	const handleDiagnosticClick = useCallback((line: number | null) => {
+		if (line == null) return;
+		sqlEditorRef.current?.scrollToLine(line);
+	}, []);
 
 	const handleSelectProject = useCallback(
 		(id: string) => {
@@ -312,6 +347,42 @@ export default function QuickSqlPage() {
 					/>
 				</div>
 				<Flex vertical className="flex-1" style={{minHeight: 0}}>
+					{activeId && selectedSnippetId && project && activeSnippet && (
+						<Flex align="center" gap="small" className="quick-sql-editor-toolbar">
+							<Button size="small" loading={validating} onClick={() => void handleValidate()}>
+								校验
+							</Button>
+							<Typography.Text type="secondary" className="quick-sql-validate-hint">
+								{VALIDATE_HINT}
+							</Typography.Text>
+						</Flex>
+					)}
+					{validateResult && (
+						<div className="quick-sql-validate-result">
+							{validateResult.ok ? (
+								<Typography.Text type="success">
+									<CheckCircleOutlined /> 校验通过，未发现问题
+								</Typography.Text>
+							) : (
+								<List
+									size="small"
+									dataSource={validateResult.diagnostics}
+									renderItem={(d, i) => (
+										<List.Item
+											key={i}
+											className={d.line != null ? "quick-sql-validate-item-clickable" : undefined}
+											onClick={() => handleDiagnosticClick(d.line)}
+										>
+											<Typography.Text type="danger">
+												{d.line != null ? `第 ${d.line} 行：` : ""}
+												{d.message}
+											</Typography.Text>
+										</List.Item>
+									)}
+								/>
+							)}
+						</div>
+					)}
 					<div className="flex-1 quick-sql-editor-container">
 						{!activeId && <Empty description="请选择项目" />}
 						{activeId && !selectedSnippetId && <Empty description="新建或选择一条 SQL" />}
@@ -321,6 +392,7 @@ export default function QuickSqlPage() {
 						{activeId && selectedSnippetId && !snippetLoading && !projectLoading && project && activeSnippet && (
 							<SqlEditor
 								key={activeSnippet.id}
+								ref={sqlEditorRef}
 								dialect={project.dialect}
 								schema={project.schema}
 								value={activeSnippet.content}
@@ -332,7 +404,12 @@ export default function QuickSqlPage() {
 					<div className="quick-sql-schema" style={{height: schemaHeight}}>
 						{!project && <Empty description="请选择项目" />}
 						{project && (
-							<SchemaPanel key={project.id} project={project} onProjectUpdate={setProject} />
+							<SchemaPanel
+								key={project.id}
+								project={project}
+								onProjectUpdate={setProject}
+								onNeedVaultUnlock={requestVaultUnlock}
+							/>
 						)}
 					</div>
 				</Flex>
@@ -349,7 +426,7 @@ export default function QuickSqlPage() {
 				open={vaultUnlockOpen}
 				onCancel={() => {
 					setVaultUnlockOpen(false);
-					pendingCreateBodyRef.current = null;
+					pendingUnlockRetryRef.current = null;
 				}}
 				onUnlocked={() => void handleVaultUnlocked()}
 			/>

@@ -1006,6 +1006,33 @@ body {
   display: inline-block;
 }
 
+.quick-sql-editor-toolbar {
+  flex-shrink: 0;
+  margin-bottom: 8px;
+}
+
+.quick-sql-validate-hint {
+  font-size: 12px;
+}
+
+.quick-sql-validate-result {
+  flex-shrink: 0;
+  max-height: 160px;
+  overflow: auto;
+  margin-bottom: 8px;
+  border: 1px solid #303030;
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+
+.quick-sql-validate-item-clickable {
+  cursor: pointer;
+}
+
+.quick-sql-validate-item-clickable:hover {
+  background: #262626;
+}
+
 .quick-sql-editor-container {
   min-height: 0;
   overflow: hidden;

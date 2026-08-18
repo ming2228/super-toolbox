@@ -1,4 +1,4 @@
-import {useEffect, useRef} from "react";
+import {forwardRef, useEffect, useImperativeHandle, useRef} from "react";
 import {Compartment, EditorState} from "@codemirror/state";
 import {EditorView, basicSetup} from "codemirror";
 import {MySQL, PostgreSQL, SQLite, sql} from "@codemirror/lang-sql";
@@ -25,8 +25,16 @@ export type SqlEditorProps = {
 	readOnly?: boolean;
 };
 
+/** 供外部（如校验结果列表）滚动/定位到编辑器内某一行的命令式接口。 */
+export type SqlEditorHandle = {
+	scrollToLine: (line: number) => void;
+};
+
 /** 挂载 CodeMirror；schema/dialect 变化时通过 Compartment 换语言扩展，不重建整个 editor。 */
-export default function SqlEditor({dialect, schema, value, onChange, readOnly}: SqlEditorProps) {
+const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor(
+	{dialect, schema, value, onChange, readOnly},
+	ref
+) {
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const viewRef = useRef<EditorView | null>(null);
 	const languageCompartment = useRef(new Compartment()).current;
@@ -83,5 +91,23 @@ export default function SqlEditor({dialect, schema, value, onChange, readOnly}: 
 		view.dispatch({changes: {from: 0, to: current.length, insert: value}});
 	}, [value]);
 
+	useImperativeHandle(
+		ref,
+		() => ({
+			scrollToLine(line: number) {
+				const view = viewRef.current;
+				if (!view) return;
+				const totalLines = view.state.doc.lines;
+				const target = Math.min(Math.max(1, Math.floor(line)), totalLines);
+				const {from} = view.state.doc.line(target);
+				view.dispatch({selection: {anchor: from}, scrollIntoView: true});
+				view.focus();
+			}
+		}),
+		[]
+	);
+
 	return <div className="quick-sql-cm-editor" ref={containerRef} />;
-}
+});
+
+export default SqlEditor;

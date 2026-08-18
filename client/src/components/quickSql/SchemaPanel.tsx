@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from "react";
 import {Button, Input, Popconfirm, Tabs, message} from "antd";
 import {ReloadOutlined} from "@ant-design/icons";
 import quickSql, {type SqlProjectDetail, type SqlSchema} from "../../http/quickSql.ts";
+import {isVaultLockedMessage} from "../../utils/vaultLocked.ts";
 import SchemaForm from "./SchemaForm.tsx";
 
 const SCHEMA_SAVE_DEBOUNCE_MS = 300;
@@ -12,6 +13,8 @@ export type SchemaPanelProps = {
 	project: SqlProjectDetail;
 	/** 结构变更（表单 PUT schema / 应用 DDL / 刷新结构）成功后，把最新详情同步回外层项目状态。 */
 	onProjectUpdate: (project: SqlProjectDetail) => void;
+	/** 操作因 vault 未解锁失败时调用；由外层弹出 VaultUnlockModal，解锁成功后调用 retry 重试原操作。 */
+	onNeedVaultUnlock: (retry: () => Promise<void>) => void;
 };
 
 /**
@@ -21,7 +24,7 @@ export type SchemaPanelProps = {
  *
  * 依赖调用方在切换项目时以 `key={project.id}` 重建本组件，本地表单/DDL 编辑态无需跨项目手动重置。
  */
-export default function SchemaPanel({project, onProjectUpdate}: SchemaPanelProps) {
+export default function SchemaPanel({project, onProjectUpdate, onNeedVaultUnlock}: SchemaPanelProps) {
 	const readOnly = project.source === "connection";
 
 	const [activeTab, setActiveTab] = useState<SchemaTab>("form");
@@ -107,11 +110,21 @@ export default function SchemaPanel({project, onProjectUpdate}: SchemaPanelProps
 			if (res.code === 200 && res.result) {
 				message.success("已刷新结构");
 				onProjectUpdate(res.result);
+				return;
+			}
+			const msg = res.message || "刷新结构失败";
+			if (isVaultLockedMessage(msg)) {
+				onNeedVaultUnlock(handleRefreshSchema);
 			} else {
-				message.error(res.message || "刷新结构失败");
+				message.error(msg);
 			}
 		} catch (e) {
-			message.error(e instanceof Error ? e.message : "刷新结构失败");
+			const msg = e instanceof Error ? e.message : "刷新结构失败";
+			if (isVaultLockedMessage(msg)) {
+				onNeedVaultUnlock(handleRefreshSchema);
+			} else {
+				message.error(msg);
+			}
 		} finally {
 			setRefreshing(false);
 		}

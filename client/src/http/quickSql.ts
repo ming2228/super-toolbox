@@ -104,9 +104,14 @@ export type SqlProjectUpdateBody = {
 	password?: string;
 };
 
+export type SqlDiagnostic = {
+	message: string;
+	line: number | null;
+};
+
 export type SqlValidateResult = {
 	ok: boolean;
-	errors: string[];
+	diagnostics: SqlDiagnostic[];
 };
 
 export type QuickSqlActive = {
