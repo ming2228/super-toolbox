@@ -14,6 +14,7 @@ import {localFilesRoutes} from "./routes/localFiles.js";
 import {documentViewerRoutes} from "./routes/documentViewer.js";
 import {vaultRoutes} from "./routes/vault.js";
 import {jsonEditorRoutes} from "./routes/jsonEditor.js";
+import {quickSqlRoutes} from "./routes/quickSql.js";
 import {ensureSqliteDir} from "./utils/sqlitePath.js";
 import {ensureVaultDb} from "./utils/vaultDb.js";
 
@@ -59,6 +60,7 @@ await fastify.register(localFilesRoutes, {prefix: "/localFiles"});
 await fastify.register(documentViewerRoutes, {prefix: "/documentViewer"});
 await fastify.register(vaultRoutes, {prefix: "/vault"});
 await fastify.register(jsonEditorRoutes, {prefix: "/jsonEditor"});
+await fastify.register(quickSqlRoutes, {prefix: "/quickSql"});
 
 // 服务端公共资源目录：挂载为 /static/（先于 client SPA 静态目录注册）
 const serverAssetsDir = path.join(__dirname, "assets");
@@ -96,7 +98,8 @@ if (fs.existsSync(clientDist)) {
 		"/code-convert",
 		"/db-migrate",
 		"/lan-share",
-		"/document-viewer"
+		"/document-viewer",
+		"/quick-sql"
 	]);
 	const API_PREFIXES = [
 		"/json",
@@ -109,6 +112,7 @@ if (fs.existsSync(clientDist)) {
 		"/localFiles",
 		"/documentViewer",
 		"/vault",
+		"/quickSql",
 		"/assets"
 	];
 
