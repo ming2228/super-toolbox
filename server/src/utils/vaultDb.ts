@@ -7,6 +7,10 @@ export const CONFIG_ID_USER_KEY_ENABLED = "user_key_enabled";
 export const CONFIG_ID_USER_KEY_HINT = "user_key_hint";
 export const CONFIG_ID_JSON_EDITOR_ACTIVE = "json_editor_active_file_id";
 export const JSON_EDITOR_ACTIVE_NOTE = "JSON 编辑器当前打开的文件 id";
+export const CONFIG_ID_QUICK_SQL_PROJECT = "quick_sql_active_project_id";
+export const CONFIG_ID_QUICK_SQL_SNIPPET = "quick_sql_active_snippet_id";
+export const QUICK_SQL_ACTIVE_PROJECT_NOTE = "快速 SQL 当前活动项目 id";
+export const QUICK_SQL_ACTIVE_SNIPPET_NOTE = "快速 SQL 当前活动语句 id";
 export const CIPHER_ID_CANARY = "test";
 export const USER_KEY_ENABLED_NOTE = "1 用户已启用密钥、0 用户未启用密钥";
 export const USER_KEY_HINT_NOTE = "用户密钥提示词（明文，可选）";
@@ -60,6 +64,18 @@ function seedDefaults(database: Database.Database): void {
 			`INSERT OR IGNORE INTO app_config (id, update_at, content, note) VALUES (?, ?, ?, ?)`
 		)
 		.run(CONFIG_ID_JSON_EDITOR_ACTIVE, unixNow(), "", JSON_EDITOR_ACTIVE_NOTE);
+
+	database
+		.prepare(
+			`INSERT OR IGNORE INTO app_config (id, update_at, content, note) VALUES (?, ?, ?, ?)`
+		)
+		.run(CONFIG_ID_QUICK_SQL_PROJECT, unixNow(), "", QUICK_SQL_ACTIVE_PROJECT_NOTE);
+
+	database
+		.prepare(
+			`INSERT OR IGNORE INTO app_config (id, update_at, content, note) VALUES (?, ?, ?, ?)`
+		)
+		.run(CONFIG_ID_QUICK_SQL_SNIPPET, unixNow(), "", QUICK_SQL_ACTIVE_SNIPPET_NOTE);
 }
 
 function initSchema(database: Database.Database): void {
@@ -104,6 +120,38 @@ function initSchema(database: Database.Database): void {
 			json_text TEXT NOT NULL
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_json_edit_name ON json_edit(name);
+		CREATE TABLE IF NOT EXISTS sql_project (
+			id TEXT PRIMARY KEY NOT NULL,
+			update_at INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			dialect TEXT NOT NULL,
+			source TEXT NOT NULL,
+			schema_json TEXT NOT NULL,
+			host TEXT,
+			port INTEGER,
+			db_name TEXT,
+			sqlite_path TEXT,
+			username_enc TEXT NOT NULL DEFAULT '',
+			password_enc TEXT NOT NULL DEFAULT ''
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_sql_project_name ON sql_project(name);
+		CREATE TABLE IF NOT EXISTS sql_folder (
+			id TEXT PRIMARY KEY NOT NULL,
+			project_id TEXT NOT NULL,
+			parent_id TEXT,
+			name TEXT NOT NULL,
+			sort_order INTEGER NOT NULL,
+			update_at INTEGER NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS sql_snippet (
+			id TEXT PRIMARY KEY NOT NULL,
+			project_id TEXT NOT NULL,
+			folder_id TEXT,
+			name TEXT NOT NULL,
+			content TEXT NOT NULL,
+			sort_order INTEGER NOT NULL,
+			update_at INTEGER NOT NULL
+		);
 	`);
 	migrateRedisAccountDropHasFlags(database);
 	seedDefaults(database);
