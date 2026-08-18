@@ -68,6 +68,28 @@ describe("introspectSqlite", () => {
 		const names = schema.tables.map((t) => t.name);
 		assert.ok(!names.some((n) => n.startsWith("sqlite_")));
 	});
+
+	it("keeps a UNIQUE(col) autoindex with a stable name, but drops the composite primary key autoindex", () => {
+		const db = new DatabaseCtor(":memory:");
+		db.exec(`
+			CREATE TABLE orders (
+				a INTEGER NOT NULL,
+				b INTEGER NOT NULL,
+				code TEXT NOT NULL,
+				PRIMARY KEY (a, b),
+				UNIQUE (code)
+			);
+		`);
+		const schema = introspectSqlite(db);
+		const orders = schema.tables.find((t) => t.name === "orders")!;
+
+		assert.deepEqual(orders.primaryKey, ["a", "b"]);
+		assert.equal(orders.indexes.length, 1);
+		assert.equal(orders.indexes[0].name, "uq_orders_code");
+		assert.deepEqual(orders.indexes[0].columns, ["code"]);
+		assert.equal(orders.indexes[0].unique, true);
+		assert.ok(!orders.indexes.some((i) => i.name.startsWith("sqlite_autoindex_")));
+	});
 });
 
 describe("introspectMysql", () => {
@@ -229,5 +251,64 @@ describe("introspectPgsql", () => {
 		assert.equal(schema.tables[0].name, "users");
 		assert.equal(schema.tables[0].primaryKey[0], "id");
 		assert.equal(calls.some((s) => /FROM orders/i.test(s)), false);
+	});
+
+	it("keeps two tables' same-named FK constraint columns separate instead of merging them", async () => {
+		// Postgres only requires constraint names to be unique per table, so two different
+		// tables can each declare an `fk_uid` foreign key with different columns.
+		const query: SqlRowsQuery = async (sql) => {
+			if (/information_schema\.tables/i.test(sql)) {
+				return [{table_name: "orders"}, {table_name: "invoices"}];
+			}
+			if (/information_schema\.columns/i.test(sql)) {
+				return [
+					{table_name: "orders", column_name: "id", data_type: "integer", is_nullable: "NO", column_default: null},
+					{
+						table_name: "orders",
+						column_name: "uid",
+						data_type: "integer",
+						is_nullable: "NO",
+						column_default: null
+					},
+					{
+						table_name: "invoices",
+						column_name: "id",
+						data_type: "integer",
+						is_nullable: "NO",
+						column_default: null
+					},
+					{
+						table_name: "invoices",
+						column_name: "user_uid",
+						data_type: "integer",
+						is_nullable: "NO",
+						column_default: null
+					}
+				];
+			}
+			if (/table_constraints/i.test(sql)) {
+				return [
+					{table_name: "orders", constraint_name: "fk_uid", constraint_type: "FOREIGN KEY"},
+					{table_name: "invoices", constraint_name: "fk_uid", constraint_type: "FOREIGN KEY"}
+				];
+			}
+			if (/key_column_usage/i.test(sql)) {
+				return [
+					{table_name: "orders", constraint_name: "fk_uid", column_name: "uid", ordinal_position: 1},
+					{table_name: "invoices", constraint_name: "fk_uid", column_name: "user_uid", ordinal_position: 1}
+				];
+			}
+			if (/referential_constraints/i.test(sql)) return [];
+			throw new Error("unexpected sql: " + sql);
+		};
+
+		const schema = await introspectPgsql(query, "shop");
+		const orders = schema.tables.find((t) => t.name === "orders")!;
+		const invoices = schema.tables.find((t) => t.name === "invoices")!;
+
+		assert.equal(orders.foreignKeys.length, 1);
+		assert.deepEqual(orders.foreignKeys[0].columns, ["uid"]);
+		assert.equal(invoices.foreignKeys.length, 1);
+		assert.deepEqual(invoices.foreignKeys[0].columns, ["user_uid"]);
 	});
 });

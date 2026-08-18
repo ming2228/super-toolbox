@@ -54,6 +54,13 @@ function unescapeSingleQuotes(value: string): string {
 	return value.replace(/''/g, "'");
 }
 
+/** True when `columns` contains exactly the same set of names as `primaryKey` (order-insensitive). */
+function isSameColumnSet(columns: string[], primaryKey: string[]): boolean {
+	if (columns.length !== primaryKey.length) return false;
+	const pkSet = new Set(primaryKey);
+	return columns.every((c) => pkSet.has(c));
+}
+
 function isNumericLiteral(value: string): boolean {
 	return /^-?\d+(\.\d+)?$/.test(value);
 }
@@ -280,7 +287,7 @@ function buildTableFromCreateTable(node: Json): SqlTable {
 		comment,
 		columns,
 		primaryKey: primaryKey.filter((c, i) => primaryKey.indexOf(c) === i),
-		indexes: indexes.filter((idx) => !idx.columns.every((c) => primaryKey.includes(c))),
+		indexes: indexes.filter((idx) => !isSameColumnSet(idx.columns, primaryKey)),
 		foreignKeys
 	};
 }
@@ -296,7 +303,7 @@ function applyCreateIndexStatement(node: Json, tablesByName: Map<string, SqlTabl
 	const cols = Array.isArray(node.index_columns) ? node.index_columns.map(columnRefName) : [];
 	const unique = node.index_type === "unique";
 
-	if (table.primaryKey.length && cols.every((c) => table.primaryKey.includes(c))) return;
+	if (table.primaryKey.length && isSameColumnSet(cols, table.primaryKey)) return;
 	table.indexes.push({name: indexName, columns: cols, unique});
 }
 

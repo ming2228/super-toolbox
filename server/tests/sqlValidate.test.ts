@@ -78,6 +78,26 @@ describe("validateSql", () => {
 		assert.equal(r.ok, true);
 	});
 
+	it("allows a trailing semicolon followed by a line comment", () => {
+		const r = validateSql("SELECT id FROM users; -- comment", "mysql", baseSchema());
+		assert.equal(r.ok, true);
+	});
+
+	it("ignores a semicolon inside a line comment", () => {
+		const r = validateSql("SELECT id FROM users -- has a ; in here\n", "mysql", baseSchema());
+		assert.equal(r.ok, true);
+	});
+
+	it("ignores a semicolon inside a block comment", () => {
+		const r = validateSql("SELECT id FROM users /* has a ; in here */", "mysql", baseSchema());
+		assert.equal(r.ok, true);
+	});
+
+	it("ignores a semicolon inside a block comment even with a trailing terminator", () => {
+		const r = validateSql("SELECT id /* a;b */ FROM users;", "mysql", baseSchema());
+		assert.equal(r.ok, true);
+	});
+
 	it("empty is ok", () => {
 		assert.equal(validateSql("  \n  ", "mysql", baseSchema()).ok, true);
 	});

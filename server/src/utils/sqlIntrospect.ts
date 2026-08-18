@@ -74,12 +74,20 @@ function buildPrimaryKey(columnRows: TableInfoRow[]): string[] {
 		.map((col) => col.name);
 }
 
+/**
+ * sqlite auto-creates an unnamed `sqlite_autoindex_*` for `PRIMARY KEY` (origin `pk`) — that one
+ * duplicates the table's declared primary key and must be skipped. But it also auto-creates one for
+ * `UNIQUE(...)` column/table constraints (origin `u`) — that one is a real, otherwise-invisible
+ * constraint and must be kept, just renamed to something stable (its own name is an sqlite internal
+ * detail that can change across schema edits).
+ */
 function buildIndexes(db: Database.Database, tableName: string): SqlIndex[] {
 	const indexListRows = db.prepare(`PRAGMA index_list(${quoteIdentifier(tableName)})`).all() as IndexListRow[];
 
 	const indexes: SqlIndex[] = [];
 	for (const indexRow of indexListRows) {
-		if (indexRow.name.startsWith("sqlite_autoindex_")) {
+		const isAutoindex = indexRow.name.startsWith("sqlite_autoindex_");
+		if (isAutoindex && indexRow.origin === "pk") {
 			continue;
 		}
 		const infoRows = db.prepare(`PRAGMA index_info(${quoteIdentifier(indexRow.name)})`).all() as IndexInfoRow[];
@@ -87,7 +95,8 @@ function buildIndexes(db: Database.Database, tableName: string): SqlIndex[] {
 			.sort((a, b) => a.seqno - b.seqno)
 			.map((row) => row.name)
 			.filter((name): name is string => name !== null);
-		indexes.push({name: indexRow.name, columns, unique: indexRow.unique === 1});
+		const name = isAutoindex ? `uq_${tableName}_${columns.join("_")}` : indexRow.name;
+		indexes.push({name, columns, unique: indexRow.unique === 1});
 	}
 	return indexes;
 }
@@ -350,6 +359,12 @@ export async function introspectPgsql(query: SqlRowsQuery, database: string): Pr
 
 	const columnsByTable = groupBy(columnRows, (row) => row.table_name);
 	const constraintsByTable = groupBy(constraintRows, (row) => row.table_name);
+	// Postgres only requires constraint names to be unique *per table*, not per schema, so two
+	// tables can each have (say) a `fk_uid` constraint — group by table+name, not name alone, or
+	// their key_column_usage rows would be merged together.
+	const keyColumnsByTableAndConstraint = groupBy(keyColumnRows, (row) => `${row.table_name}::${row.constraint_name}`);
+	// Referenced-side (PK/UNIQUE on the *other* table) lookups can't be scoped to the current table,
+	// so they fall back to a name-only map; this keeps the pre-existing (best-effort) behavior there.
 	const keyColumnsByConstraint = groupBy(keyColumnRows, (row) => row.constraint_name);
 	const referentialByConstraint = new Map(referentialRows.map((row) => [row.constraint_name, row]));
 
@@ -367,7 +382,13 @@ export async function introspectPgsql(query: SqlRowsQuery, database: string): Pr
 
 		const tableConstraints = constraintsByTable.get(name) ?? [];
 
+		/** Columns of a constraint owned by *this* table (PK / UNIQUE / FK's own columns). */
 		const sortedColumnsOf = (constraintName: string) =>
+			[...(keyColumnsByTableAndConstraint.get(`${name}::${constraintName}`) ?? [])].sort(
+				(a, b) => a.ordinal_position - b.ordinal_position
+			);
+		/** Columns of a constraint that may be owned by a *different* table (FK's referenced side). */
+		const sortedColumnsOfAnyTable = (constraintName: string) =>
 			[...(keyColumnsByConstraint.get(constraintName) ?? [])].sort(
 				(a, b) => a.ordinal_position - b.ordinal_position
 			);
@@ -390,7 +411,7 @@ export async function introspectPgsql(query: SqlRowsQuery, database: string): Pr
 			.map((c) => {
 				const rows = sortedColumnsOf(c.constraint_name);
 				const referential = referentialByConstraint.get(c.constraint_name);
-				const refRows = referential ? sortedColumnsOf(referential.unique_constraint_name ?? "") : [];
+				const refRows = referential ? sortedColumnsOfAnyTable(referential.unique_constraint_name ?? "") : [];
 				return {
 					name: c.constraint_name,
 					columns: rows.map((row) => row.column_name),

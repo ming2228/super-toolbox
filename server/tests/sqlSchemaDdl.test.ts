@@ -157,6 +157,39 @@ CREATE TABLE \`t\` (
 		}
 	});
 
+	it("keeps an index whose columns are only a subset (not equal) of a composite primary key", () => {
+		const ddl = `
+CREATE TABLE \`t\` (
+	\`a\` int NOT NULL,
+	\`b\` int NOT NULL,
+	PRIMARY KEY (\`a\`, \`b\`),
+	KEY \`idx_t_a\` (\`a\`)
+);`;
+		const schema = ddlToSchema(ddl, "mysql");
+		assert.deepEqual(schema.tables[0].primaryKey, ["a", "b"]);
+		assert.equal(schema.tables[0].indexes.length, 1);
+		assert.equal(schema.tables[0].indexes[0].name, "idx_t_a");
+		assert.deepEqual(schema.tables[0].indexes[0].columns, ["a"]);
+
+		const roundTripDdl = schemaToDdl(schema, "mysql");
+		const back = ddlToSchema(roundTripDdl, "mysql");
+		assert.deepEqual(back.tables[0].primaryKey, ["a", "b"]);
+		assert.equal(back.tables[0].indexes.length, 1);
+		assert.deepEqual(back.tables[0].indexes[0].columns, ["a"]);
+	});
+
+	it("drops an index that exactly equals the composite primary key", () => {
+		const ddl = `
+CREATE TABLE \`t\` (
+	\`a\` int NOT NULL,
+	\`b\` int NOT NULL,
+	PRIMARY KEY (\`a\`, \`b\`),
+	KEY \`idx_t_ab\` (\`a\`, \`b\`)
+);`;
+		const schema = ddlToSchema(ddl, "mysql");
+		assert.equal(schema.tables[0].indexes.length, 0);
+	});
+
 	it("throws a 400 error with parser message for invalid DDL", () => {
 		assert.throws(
 			() => ddlToSchema("CREATE TABLE (((", "mysql"),

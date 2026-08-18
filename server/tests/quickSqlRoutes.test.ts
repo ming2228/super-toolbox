@@ -263,6 +263,28 @@ describe("quickSql routes: project CRUD + active pointer", () => {
 		assert.equal(JSON.parse(renamed.body).code, 200);
 		assert.equal(JSON.parse(renamed.body).result.name, "new-name");
 	});
+
+	it("PUT /projects/:id rejects a dialect change with 400 and leaves dialect unchanged", async () => {
+		const app = await buildApp();
+		const created = await app.inject({
+			method: "POST",
+			url: "/quickSql/projects",
+			payload: {name: "dialect-locked", dialect: "mysql", source: "custom"}
+		});
+		const project = JSON.parse(created.body).result;
+
+		const res = await app.inject({
+			method: "PUT",
+			url: `/quickSql/projects/${project.id}`,
+			payload: {name: "dialect-locked", dialect: "pgsql"}
+		});
+		assert.equal(JSON.parse(res.body).code, 400);
+
+		const got = await app.inject({method: "GET", url: `/quickSql/projects/${project.id}`});
+		assert.equal(JSON.parse(got.body).result.dialect, "mysql");
+
+		await app.close();
+	});
 });
 
 describe("quickSql routes: connection projects", () => {
@@ -353,6 +375,40 @@ describe("quickSql routes: connection projects", () => {
 			url: `/quickSql/projects/${project.id}/refresh-schema`
 		});
 		assert.equal(JSON.parse(res.body).code, 403);
+
+		await app.close();
+	});
+
+	it("PUT /projects/:id on a connection project rejects a dialect change and still allows editing other fields", async () => {
+		const app = await buildApp();
+		const dbPath = path.join(tmp, "conn3.db");
+		const DatabaseCtor = (await import("better-sqlite3")).default;
+		const db = new DatabaseCtor(dbPath);
+		db.exec(`CREATE TABLE y (id INTEGER PRIMARY KEY);`);
+		db.close();
+
+		const created = await app.inject({
+			method: "POST",
+			url: "/quickSql/projects",
+			payload: {name: "conn-dialect", dialect: "sqlite", source: "connection", sqlitePath: dbPath}
+		});
+		const project = JSON.parse(created.body).result;
+
+		const rejected = await app.inject({
+			method: "PUT",
+			url: `/quickSql/projects/${project.id}`,
+			payload: {name: "conn-dialect", dialect: "mysql"}
+		});
+		assert.equal(JSON.parse(rejected.body).code, 400);
+
+		const renamed = await app.inject({
+			method: "PUT",
+			url: `/quickSql/projects/${project.id}`,
+			payload: {name: "conn-dialect-renamed", sqlitePath: dbPath}
+		});
+		assert.equal(JSON.parse(renamed.body).code, 200);
+		assert.equal(JSON.parse(renamed.body).result.name, "conn-dialect-renamed");
+		assert.equal(JSON.parse(renamed.body).result.dialect, "sqlite");
 
 		await app.close();
 	});

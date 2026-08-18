@@ -79,7 +79,8 @@ async function loadSchemaFromConnection(secrets: ConnectionSecrets): Promise<Sql
 			port: secrets.port ?? 5432,
 			user: secrets.username,
 			password: secrets.password,
-			database: secrets.dbName ?? undefined
+			database: secrets.dbName ?? undefined,
+			connectionTimeoutMillis: 10000
 		});
 		await client.connect();
 		try {
@@ -171,10 +172,13 @@ export async function quickSqlRoutes(fastify: FastifyInstance) {
 		try {
 			const body = request.body as ProjectBody;
 			const existing = projectStore.getProject(request.params.id);
+			if (body.dialect !== undefined && body.dialect !== existing.dialect) {
+				return Result.error(400, "不支持修改数据库类型");
+			}
 			if (existing.source === "connection") {
 				const updated = projectStore.updateConnection(request.params.id, {
 					name: body.name ?? existing.name,
-					dialect: body.dialect ?? existing.dialect,
+					dialect: existing.dialect,
 					host: body.host ?? existing.host ?? undefined,
 					port: body.port ?? existing.port ?? undefined,
 					dbName: body.dbName ?? existing.dbName ?? undefined,

@@ -42,7 +42,7 @@ function stripStringLiterals(sql: string): string {
 }
 
 function hasMultipleStatements(sql: string): boolean {
-	let trimmed = stripStringLiterals(sql).trim();
+	let trimmed = stripComments(stripStringLiterals(sql)).trim();
 	if (trimmed.endsWith(";")) trimmed = trimmed.slice(0, -1).trim();
 	return trimmed.includes(";");
 }

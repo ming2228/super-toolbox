@@ -7,6 +7,7 @@ import quickSql, {
 	type SqlProjectCreateBody,
 	type SqlProjectDetail,
 	type SqlProjectPublic,
+	type SqlProjectUpdateBody,
 	type SqlSnippet,
 	type SqlValidateResult
 } from "../http/quickSql.ts";
@@ -14,6 +15,7 @@ import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import ProjectList from "../components/quickSql/ProjectList.tsx";
 import CreateProjectModal from "../components/quickSql/CreateProjectModal.tsx";
+import EditConnectionModal from "../components/quickSql/EditConnectionModal.tsx";
 import FileTreePanel from "../components/quickSql/FileTreePanel.tsx";
 import SqlEditor, {type SqlEditorHandle} from "../components/quickSql/SqlEditor.tsx";
 import SchemaPanel from "../components/quickSql/SchemaPanel.tsx";
@@ -44,6 +46,8 @@ export default function QuickSqlPage() {
 
 	const [createOpen, setCreateOpen] = useState(false);
 	const [creating, setCreating] = useState(false);
+	const [editingConnection, setEditingConnection] = useState<SqlProjectPublic | null>(null);
+	const [editingConnectionSubmitting, setEditingConnectionSubmitting] = useState(false);
 	const [vaultUnlockOpen, setVaultUnlockOpen] = useState(false);
 	const pendingUnlockRetryRef = useRef<(() => Promise<void>) | null>(null);
 
@@ -185,6 +189,7 @@ export default function QuickSqlPage() {
 			const snippetId = selectedSnippetId;
 			if (!snippetId) return;
 			setActiveSnippet((prev) => (prev && prev.id === snippetId ? {...prev, content} : prev));
+			setValidateResult(null);
 			pendingSaveRef.current = {snippetId, content};
 			if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
 			saveTimerRef.current = setTimeout(() => {
@@ -204,10 +209,10 @@ export default function QuickSqlPage() {
 	const submitCreate = useCallback(async (body: SqlProjectCreateBody): Promise<boolean> => {
 		setCreating(true);
 		try {
+			const flushed = await flushPendingSave();
+			if (!flushed) return false;
 			const res = await quickSql.createProject(body);
 			if (res.code === 200 && res.result) {
-				const ok = await flushPendingSave();
-				if (!ok) return false;
 				message.success("项目已创建");
 				await refreshProjects();
 				setActiveId(res.result.id);
@@ -255,6 +260,33 @@ export default function QuickSqlPage() {
 			setDeletingId("");
 		}
 	}, [activeId, refreshProjects, flushPendingSave]);
+
+	const submitEditConnection = useCallback(
+		async (body: SqlProjectUpdateBody): Promise<boolean> => {
+			if (!editingConnection) return false;
+			setEditingConnectionSubmitting(true);
+			try {
+				const res = await quickSql.updateProject(editingConnection.id, body);
+				if (res.code === 200) {
+					message.success("连接信息已更新");
+					await refreshProjects();
+					if (activeId === editingConnection.id) {
+						const detail = await quickSql.getProject(editingConnection.id);
+						if (detail.code === 200 && detail.result) setProject(detail.result);
+					}
+					return true;
+				}
+				message.error(res.message || "更新失败");
+				return false;
+			} catch (e) {
+				message.error(e instanceof Error ? e.message : "更新失败");
+				return false;
+			} finally {
+				setEditingConnectionSubmitting(false);
+			}
+		},
+		[editingConnection, activeId, refreshProjects]
+	);
 
 	/** 拖拽顶部把手改变底部表结构面板高度（简单实现，不引入 split 库）。 */
 	const handleSchemaResizeStart = useCallback(
@@ -337,6 +369,7 @@ export default function QuickSqlPage() {
 						onSelect={handleSelectProject}
 						onCreate={() => setCreateOpen(true)}
 						onDelete={(id) => void handleDeleteProject(id)}
+						onEditConnection={(p) => setEditingConnection(p)}
 					/>
 				</div>
 				<div className="quick-sql-col-tree">
@@ -420,6 +453,14 @@ export default function QuickSqlPage() {
 				submitting={creating}
 				onCancel={() => setCreateOpen(false)}
 				onSubmit={submitCreate}
+			/>
+
+			<EditConnectionModal
+				open={editingConnection != null}
+				project={editingConnection}
+				submitting={editingConnectionSubmitting}
+				onCancel={() => setEditingConnection(null)}
+				onSubmit={submitEditConnection}
 			/>
 
 			<VaultUnlockModal

@@ -1,5 +1,5 @@
 import {Button, Empty, List, Popconfirm, Space, Tag, Typography} from "antd";
-import {DeleteOutlined, PlusOutlined} from "@ant-design/icons";
+import {DeleteOutlined, EditOutlined, PlusOutlined} from "@ant-design/icons";
 import type {SqlDialect, SqlProjectPublic, SqlProjectSource} from "../../http/quickSql.ts";
 
 const {Text} = Typography;
@@ -22,6 +22,7 @@ export type ProjectListProps = {
 	onSelect: (id: string) => void;
 	onCreate: () => void;
 	onDelete: (id: string) => void;
+	onEditConnection: (project: SqlProjectPublic) => void;
 	deletingId?: string;
 };
 
@@ -32,6 +33,7 @@ export default function ProjectList({
 	onSelect,
 	onCreate,
 	onDelete,
+	onEditConnection,
 	deletingId
 }: ProjectListProps) {
 	return (
@@ -62,8 +64,17 @@ export default function ProjectList({
 									<Text strong ellipsis className="quick-sql-project-item-name">
 										{item.name}
 									</Text>
-									<Space size={0} onClick={(e) => e.stopPropagation()}>
-										<Popconfirm
+								<Space size={0} onClick={(e) => e.stopPropagation()}>
+									{item.source === "connection" && (
+										<Button
+											type="text"
+											size="small"
+											icon={<EditOutlined />}
+											title="编辑连接"
+											onClick={() => onEditConnection(item)}
+										/>
+									)}
+									<Popconfirm
 											title={`删除项目「${item.name}」？`}
 											description="此操作不可恢复"
 											okText="删除"
