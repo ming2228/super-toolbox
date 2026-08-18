@@ -39,6 +39,9 @@ type ForeignKeyListRow = {
 	match: string;
 };
 
+/** 由调用方注入的只读查询函数，禁止在此模块内拼接/执行用户业务 SQL。 */
+export type SqlRowsQuery = (sql: string, params: unknown[]) => Promise<Record<string, unknown>[]>;
+
 const FK_ACTIONS: SqlForeignKeyAction[] = ["CASCADE", "RESTRICT", "SET NULL", "NO ACTION", "SET DEFAULT"];
 
 function normalizeForeignKeyAction(action: string | null | undefined): SqlForeignKeyAction {
@@ -134,4 +137,279 @@ export function introspectSqlite(db: Database.Database): SqlSchema {
 	return {
 		tables: tableRows.map((row) => introspectTable(db, row.name))
 	};
+}
+
+type MysqlTableRow = {
+	TABLE_NAME: string;
+	TABLE_COMMENT: string | null;
+};
+
+type MysqlColumnRow = {
+	TABLE_NAME: string;
+	COLUMN_NAME: string;
+	COLUMN_TYPE: string;
+	IS_NULLABLE: string;
+	COLUMN_COMMENT: string | null;
+	COLUMN_DEFAULT: string | null;
+	COLUMN_KEY: string;
+};
+
+type MysqlStatisticsRow = {
+	TABLE_NAME: string;
+	INDEX_NAME: string;
+	COLUMN_NAME: string;
+	SEQ_IN_INDEX: number;
+	NON_UNIQUE: number | string;
+};
+
+type MysqlKeyColumnUsageRow = {
+	TABLE_NAME: string;
+	CONSTRAINT_NAME: string;
+	COLUMN_NAME: string;
+	ORDINAL_POSITION: number;
+	REFERENCED_TABLE_NAME: string | null;
+	REFERENCED_COLUMN_NAME: string | null;
+};
+
+type MysqlReferentialConstraintRow = {
+	CONSTRAINT_NAME: string;
+	UPDATE_RULE: string;
+	DELETE_RULE: string;
+};
+
+function groupBy<T, K>(rows: T[], key: (row: T) => K): Map<K, T[]> {
+	const groups = new Map<K, T[]>();
+	for (const row of rows) {
+		const group = groups.get(key(row)) ?? [];
+		group.push(row);
+		groups.set(key(row), group);
+	}
+	return groups;
+}
+
+/**
+ * Reads MySQL schema via `information_schema` only, using parameterized queries
+ * (`TABLE_SCHEMA = ?`, bound to `database`). Never executes user/business SQL.
+ */
+export async function introspectMysql(query: SqlRowsQuery, database: string): Promise<SqlSchema> {
+	const tableRows = (await query(
+		`SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'`,
+		[database]
+	)) as unknown as MysqlTableRow[];
+
+	const columnRows = (await query(
+		`SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_COMMENT, COLUMN_DEFAULT, COLUMN_KEY
+		 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION`,
+		[database]
+	)) as unknown as MysqlColumnRow[];
+
+	const statisticsRows = (await query(
+		`SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX, NON_UNIQUE
+		 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND INDEX_NAME <> 'PRIMARY'
+		 ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX`,
+		[database]
+	)) as unknown as MysqlStatisticsRow[];
+
+	const keyColumnRows = (await query(
+		`SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, ORDINAL_POSITION, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+		 FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME IS NOT NULL
+		 ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION`,
+		[database]
+	)) as unknown as MysqlKeyColumnUsageRow[];
+
+	const referentialRows = (await query(
+		`SELECT CONSTRAINT_NAME, UPDATE_RULE, DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ?`,
+		[database]
+	)) as unknown as MysqlReferentialConstraintRow[];
+
+	const referentialByName = new Map(referentialRows.map((row) => [row.CONSTRAINT_NAME, row]));
+	const columnsByTable = groupBy(columnRows, (row) => row.TABLE_NAME);
+	const statisticsByTable = groupBy(statisticsRows, (row) => row.TABLE_NAME);
+	const keyColumnsByTable = groupBy(keyColumnRows, (row) => row.TABLE_NAME);
+
+	const tables: SqlTable[] = tableRows.map((tableRow) => {
+		const name = tableRow.TABLE_NAME;
+		const tableColumnRows = columnsByTable.get(name) ?? [];
+
+		const columns: SqlColumn[] = tableColumnRows.map((col) => ({
+			name: col.COLUMN_NAME,
+			type: col.COLUMN_TYPE,
+			nullable: col.IS_NULLABLE === "YES",
+			comment: col.COLUMN_COMMENT ?? "",
+			defaultValue: col.COLUMN_DEFAULT ?? null
+		}));
+
+		const primaryKey = tableColumnRows.filter((col) => col.COLUMN_KEY === "PRI").map((col) => col.COLUMN_NAME);
+
+		const indexGroups = groupBy(statisticsByTable.get(name) ?? [], (row) => row.INDEX_NAME);
+		const indexes: SqlIndex[] = [...indexGroups.entries()].map(([indexName, rows]) => {
+			const sorted = [...rows].sort((a, b) => a.SEQ_IN_INDEX - b.SEQ_IN_INDEX);
+			return {
+				name: indexName,
+				columns: sorted.map((row) => row.COLUMN_NAME),
+				unique: Number(sorted[0]?.NON_UNIQUE) === 0
+			};
+		});
+
+		const fkGroups = groupBy(keyColumnsByTable.get(name) ?? [], (row) => row.CONSTRAINT_NAME);
+		const foreignKeys: SqlForeignKey[] = [...fkGroups.entries()].map(([constraintName, rows]) => {
+			const sorted = [...rows].sort((a, b) => a.ORDINAL_POSITION - b.ORDINAL_POSITION);
+			const [first] = sorted;
+			const referential = referentialByName.get(constraintName);
+			return {
+				name: constraintName,
+				columns: sorted.map((row) => row.COLUMN_NAME),
+				refTable: first.REFERENCED_TABLE_NAME ?? "",
+				refColumns: sorted.map((row) => row.REFERENCED_COLUMN_NAME ?? ""),
+				onDelete: normalizeForeignKeyAction(referential?.DELETE_RULE),
+				onUpdate: normalizeForeignKeyAction(referential?.UPDATE_RULE)
+			};
+		});
+
+		return {
+			name,
+			comment: tableRow.TABLE_COMMENT ?? "",
+			columns,
+			primaryKey,
+			indexes,
+			foreignKeys
+		};
+	});
+
+	return {tables};
+}
+
+type PgTableRow = {
+	table_name: string;
+};
+
+type PgColumnRow = {
+	table_name: string;
+	column_name: string;
+	data_type: string;
+	is_nullable: string;
+	column_default: string | null;
+};
+
+type PgConstraintRow = {
+	table_name: string;
+	constraint_name: string;
+	constraint_type: string;
+};
+
+type PgKeyColumnRow = {
+	table_name: string;
+	constraint_name: string;
+	column_name: string;
+	ordinal_position: number;
+};
+
+type PgReferentialRow = {
+	constraint_name: string;
+	unique_constraint_name: string | null;
+	update_rule: string;
+	delete_rule: string;
+};
+
+/**
+ * Reads PostgreSQL schema via `information_schema` only (schema fixed to `public`,
+ * `database` bound as `table_catalog = $1`). Never executes user/business SQL.
+ */
+export async function introspectPgsql(query: SqlRowsQuery, database: string): Promise<SqlSchema> {
+	const tableRows = (await query(
+		`SELECT table_name FROM information_schema.tables
+		 WHERE table_catalog = $1 AND table_schema = 'public' AND table_type = 'BASE TABLE'`,
+		[database]
+	)) as unknown as PgTableRow[];
+
+	const columnRows = (await query(
+		`SELECT table_name, column_name, data_type, is_nullable, column_default
+		 FROM information_schema.columns WHERE table_catalog = $1 AND table_schema = 'public'
+		 ORDER BY table_name, ordinal_position`,
+		[database]
+	)) as unknown as PgColumnRow[];
+
+	const constraintRows = (await query(
+		`SELECT table_name, constraint_name, constraint_type FROM information_schema.table_constraints
+		 WHERE table_catalog = $1 AND table_schema = 'public'`,
+		[database]
+	)) as unknown as PgConstraintRow[];
+
+	const keyColumnRows = (await query(
+		`SELECT table_name, constraint_name, column_name, ordinal_position
+		 FROM information_schema.key_column_usage WHERE table_catalog = $1 AND table_schema = 'public'
+		 ORDER BY table_name, constraint_name, ordinal_position`,
+		[database]
+	)) as unknown as PgKeyColumnRow[];
+
+	const referentialRows = (await query(
+		`SELECT constraint_name, unique_constraint_name, update_rule, delete_rule
+		 FROM information_schema.referential_constraints WHERE constraint_catalog = $1 AND constraint_schema = 'public'`,
+		[database]
+	)) as unknown as PgReferentialRow[];
+
+	const columnsByTable = groupBy(columnRows, (row) => row.table_name);
+	const constraintsByTable = groupBy(constraintRows, (row) => row.table_name);
+	const keyColumnsByConstraint = groupBy(keyColumnRows, (row) => row.constraint_name);
+	const referentialByConstraint = new Map(referentialRows.map((row) => [row.constraint_name, row]));
+
+	const tables: SqlTable[] = tableRows.map((tableRow) => {
+		const name = tableRow.table_name;
+		const tableColumnRows = columnsByTable.get(name) ?? [];
+
+		const columns: SqlColumn[] = tableColumnRows.map((col) => ({
+			name: col.column_name,
+			type: col.data_type,
+			nullable: col.is_nullable === "YES",
+			comment: "",
+			defaultValue: col.column_default ?? null
+		}));
+
+		const tableConstraints = constraintsByTable.get(name) ?? [];
+
+		const sortedColumnsOf = (constraintName: string) =>
+			[...(keyColumnsByConstraint.get(constraintName) ?? [])].sort(
+				(a, b) => a.ordinal_position - b.ordinal_position
+			);
+
+		const primaryKeyConstraint = tableConstraints.find((c) => c.constraint_type === "PRIMARY KEY");
+		const primaryKey = primaryKeyConstraint
+			? sortedColumnsOf(primaryKeyConstraint.constraint_name).map((row) => row.column_name)
+			: [];
+
+		const indexes: SqlIndex[] = tableConstraints
+			.filter((c) => c.constraint_type === "UNIQUE")
+			.map((c) => ({
+				name: c.constraint_name,
+				columns: sortedColumnsOf(c.constraint_name).map((row) => row.column_name),
+				unique: true
+			}));
+
+		const foreignKeys: SqlForeignKey[] = tableConstraints
+			.filter((c) => c.constraint_type === "FOREIGN KEY")
+			.map((c) => {
+				const rows = sortedColumnsOf(c.constraint_name);
+				const referential = referentialByConstraint.get(c.constraint_name);
+				const refRows = referential ? sortedColumnsOf(referential.unique_constraint_name ?? "") : [];
+				return {
+					name: c.constraint_name,
+					columns: rows.map((row) => row.column_name),
+					refTable: refRows[0]?.table_name ?? "",
+					refColumns: refRows.map((row) => row.column_name),
+					onDelete: normalizeForeignKeyAction(referential?.delete_rule),
+					onUpdate: normalizeForeignKeyAction(referential?.update_rule)
+				};
+			});
+
+		return {
+			name,
+			comment: "",
+			columns,
+			primaryKey,
+			indexes,
+			foreignKeys
+		};
+	});
+
+	return {tables};
 }
