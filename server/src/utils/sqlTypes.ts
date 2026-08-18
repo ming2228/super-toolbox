@@ -42,6 +42,16 @@ export type SqlSchema = {
 
 export const EMPTY_SQL_SCHEMA: SqlSchema = {tables: []};
 
+/** node-sql-parser 的 `database` 选项值，用于 astify/sqlify。 */
+export function parserDatabase(dialect: SqlDialect): "MySQL" | "PostgresQL" | "Sqlite" {
+	const map: Record<SqlDialect, "MySQL" | "PostgresQL" | "Sqlite"> = {
+		mysql: "MySQL",
+		pgsql: "PostgresQL",
+		sqlite: "Sqlite"
+	};
+	return map[dialect];
+}
+
 export type SqlProjectPublic = {
 	id: string;
 	name: string;
