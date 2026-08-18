@@ -145,11 +145,13 @@ export default function QuickSqlPage() {
 			const res = await quickSql.updateSnippet(pending.snippetId, {content: pending.content});
 			if (res.code !== 200) {
 				message.error(res.message || "保存失败");
+				if (pendingSaveRef.current == null) pendingSaveRef.current = pending;
 				return false;
 			}
 			return true;
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "保存失败");
+			if (pendingSaveRef.current == null) pendingSaveRef.current = pending;
 			return false;
 		}
 	}, []);
