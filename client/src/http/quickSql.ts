@@ -57,6 +57,8 @@ export type SqlProjectPublic = {
 
 export type SqlProjectDetail = SqlProjectPublic & {
 	schema: SqlSchema;
+	/** 由后端 `schemaToDdl(schema, dialect)` 生成，DDL Tab 只读展示/初始化用，前端不重复实现生成器。 */
+	ddl: string;
 };
 
 export type SqlFolder = {

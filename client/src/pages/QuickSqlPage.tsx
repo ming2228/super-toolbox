@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from "react";
+import type {MouseEvent as ReactMouseEvent} from "react";
 import {Link} from "react-router-dom";
 import {Button, Empty, Flex, Spin, Typography, message} from "antd";
 import {ArrowLeftOutlined} from "@ant-design/icons";
@@ -13,8 +14,12 @@ import ProjectList from "../components/quickSql/ProjectList.tsx";
 import CreateProjectModal from "../components/quickSql/CreateProjectModal.tsx";
 import FileTreePanel from "../components/quickSql/FileTreePanel.tsx";
 import SqlEditor from "../components/quickSql/SqlEditor.tsx";
+import SchemaPanel from "../components/quickSql/SchemaPanel.tsx";
 
 const CONTENT_SAVE_DEBOUNCE_MS = 300;
+const SCHEMA_PANEL_MIN_HEIGHT = 120;
+const SCHEMA_PANEL_MAX_HEIGHT = 640;
+const SCHEMA_PANEL_DEFAULT_HEIGHT = 220;
 
 /** 后端 vault 未解锁/未设置密钥时抛出的错误均含这两个关键词之一 */
 function isVaultLockedMessage(msg: string): boolean {
@@ -36,6 +41,8 @@ export default function QuickSqlPage() {
 	const [projectLoading, setProjectLoading] = useState(false);
 	const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const pendingSaveRef = useRef<{snippetId: string; content: string} | null>(null);
+
+	const [schemaHeight, setSchemaHeight] = useState(SCHEMA_PANEL_DEFAULT_HEIGHT);
 
 	const [createOpen, setCreateOpen] = useState(false);
 	const [creating, setCreating] = useState(false);
@@ -240,6 +247,27 @@ export default function QuickSqlPage() {
 		}
 	}, [activeId, refreshProjects, flushPendingSave]);
 
+	/** 拖拽顶部把手改变底部表结构面板高度（简单实现，不引入 split 库）。 */
+	const handleSchemaResizeStart = useCallback(
+		(e: ReactMouseEvent) => {
+			e.preventDefault();
+			const startY = e.clientY;
+			const startHeight = schemaHeight;
+			const onMove = (moveEvent: MouseEvent) => {
+				const delta = startY - moveEvent.clientY;
+				const next = Math.min(SCHEMA_PANEL_MAX_HEIGHT, Math.max(SCHEMA_PANEL_MIN_HEIGHT, startHeight + delta));
+				setSchemaHeight(next);
+			};
+			const onUp = () => {
+				window.removeEventListener("mousemove", onMove);
+				window.removeEventListener("mouseup", onUp);
+			};
+			window.addEventListener("mousemove", onMove);
+			window.addEventListener("mouseup", onUp);
+		},
+		[schemaHeight]
+	);
+
 	const handleSelectProject = useCallback(
 		(id: string) => {
 			void (async () => {
@@ -300,7 +328,13 @@ export default function QuickSqlPage() {
 							/>
 						)}
 					</div>
-					<div className="quick-sql-schema">表结构</div>
+					<div className="quick-sql-schema-resizer" onMouseDown={handleSchemaResizeStart} />
+					<div className="quick-sql-schema" style={{height: schemaHeight}}>
+						{!project && <Empty description="请选择项目" />}
+						{project && (
+							<SchemaPanel key={project.id} project={project} onProjectUpdate={setProject} />
+						)}
+					</div>
 				</Flex>
 			</Flex>
 

@@ -66,4 +66,6 @@ export type SqlProjectPublic = {
 
 export type SqlProjectDetail = SqlProjectPublic & {
 	schema: SqlSchema;
+	/** `schemaToDdl(schema, dialect)`，与 schema 一起返回，避免前端重复实现生成器。 */
+	ddl: string;
 };

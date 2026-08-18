@@ -11,6 +11,7 @@ import {
 	upsertConfig
 } from "./vaultDb.js";
 import {requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
+import {schemaToDdl} from "./sqlSchemaDdl.js";
 import {EMPTY_SQL_SCHEMA, type SqlDialect, type SqlProjectDetail, type SqlProjectPublic, type SqlSchema} from "./sqlTypes.js";
 
 const NAME_MAX = 255;
@@ -72,9 +73,12 @@ function rowToPublic(row: ProjectRow): SqlProjectPublic {
 }
 
 function rowToDetail(row: ProjectRow): SqlProjectDetail {
+	const dialect = row.dialect as SqlDialect;
+	const schema = JSON.parse(row.schema_json) as SqlSchema;
 	return {
 		...rowToPublic(row),
-		schema: JSON.parse(row.schema_json) as SqlSchema
+		schema,
+		ddl: schemaToDdl(schema, dialect)
 	};
 }
 

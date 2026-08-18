@@ -128,6 +128,32 @@ describe("quickSql routes: custom project lifecycle", () => {
 
 		await app.close();
 	});
+
+	it("GET /projects/:id includes a `ddl` string generated from schemaToDdl(schema, dialect)", async () => {
+		const app = await buildApp();
+		const created = await app.inject({
+			method: "POST",
+			url: "/quickSql/projects",
+			payload: {name: "n4", dialect: "mysql", source: "custom"}
+		});
+		const project = JSON.parse(created.body).result;
+		assert.equal(project.ddl, "\n");
+
+		const parsed = await app.inject({
+			method: "POST",
+			url: `/quickSql/projects/${project.id}/parse-ddl`,
+			payload: {ddl: "CREATE TABLE users (id INT NOT NULL, name VARCHAR(50) NOT NULL, PRIMARY KEY (id));"}
+		});
+		assert.match(JSON.parse(parsed.body).result.ddl, /CREATE TABLE `users`/);
+
+		const got = await app.inject({method: "GET", url: `/quickSql/projects/${project.id}`});
+		const gotResult = JSON.parse(got.body).result;
+		assert.match(gotResult.ddl, /CREATE TABLE `users`/);
+		assert.match(gotResult.ddl, /`id` INT NOT NULL/);
+		assert.match(gotResult.ddl, /PRIMARY KEY \(`id`\)/);
+
+		await app.close();
+	});
 });
 
 describe("quickSql routes: folders and snippets tree", () => {
