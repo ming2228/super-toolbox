@@ -247,6 +247,56 @@ describe("vaultService", () => {
 		assert.equal(store.listRedisAccounts().length, 0);
 	});
 
+	it("setUserKey and modifyUserKey reencrypt sql project secrets; secrets still decrypt", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const store = await import("../src/utils/sqlProjectStore.js");
+		ensureVaultDb();
+
+		const created = store.createConnectionProject(
+			{name: "vault-sql-rotate", dialect: "sqlite", sqlitePath: "/tmp/rotate.db", username: "u1", password: "sql-secret"},
+			{tables: []}
+		);
+
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		assert.equal(store.getConnectionSecrets(created.id).password, "sql-secret");
+
+		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
+		assert.equal(store.getConnectionSecrets(created.id).password, "sql-secret");
+	});
+
+	it("resetToDefaultKey and wipeResetAfterFailures clear sql project secrets but keep the project rows", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
+		const store = await import("../src/utils/sqlProjectStore.js");
+		ensureVaultDb();
+
+		const created = store.createConnectionProject(
+			{name: "wipe-sql-a", dialect: "sqlite", sqlitePath: "/tmp/wipe-a.db", username: "u", password: "p1"},
+			{tables: []}
+		);
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		assert.equal(store.getConnectionSecrets(created.id).password, "p1");
+
+		svc.resetToDefaultKey({oldKey: "secret1"});
+		assert.equal(store.getProject(created.id).name, "wipe-sql-a");
+		assert.equal(store.getConnectionSecrets(created.id).password, "");
+
+		const created2 = store.createConnectionProject(
+			{name: "wipe-sql-b", dialect: "sqlite", sqlitePath: "/tmp/wipe-b.db", username: "u", password: "p2"},
+			{tables: []}
+		);
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		clearVaultSession();
+		for (let i = 0; i < 3; i++) {
+			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
+		}
+		svc.wipeResetAfterFailures();
+		assert.equal(store.getProject(created2.id).name, "wipe-sql-b");
+		assert.equal(store.getConnectionSecrets(created2.id).password, "");
+	});
+
 	it("modifyUserKey omit keeps hint; empty string clears; overlong rejects", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const svc = await import("../src/utils/vaultService.js");

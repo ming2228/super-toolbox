@@ -1,6 +1,7 @@
 import {getDeviceKeyMaterial} from "./deviceKey.js";
 import {deleteAllCosAccounts, reencryptAllCosAccounts} from "./cosAccountStore.js";
 import {deleteAllRedisAccounts, reencryptAllRedisAccounts} from "./redisAccountStore.js";
+import {clearSqlProjectSecrets, reencryptAllSqlProjectSecrets} from "./sqlProjectStore.js";
 import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {
 	CIPHER_ID_CANARY,
@@ -165,6 +166,7 @@ export function setUserKey(input: {
 	reencryptAllCiphers(fromKey, input.key);
 	reencryptAllRedisAccounts(fromKey, input.key);
 	reencryptAllCosAccounts(fromKey, input.key);
+	reencryptAllSqlProjectSecrets(fromKey, input.key);
 	writeCanary(input.key);
 	setUserKeyEnabled(true);
 	setUserKeyHint(normalizedHint);
@@ -200,6 +202,7 @@ export function modifyUserKey(input: {
 	reencryptAllCiphers(input.oldKey, input.newKey);
 	reencryptAllRedisAccounts(input.oldKey, input.newKey);
 	reencryptAllCosAccounts(input.oldKey, input.newKey);
+	reencryptAllSqlProjectSecrets(input.oldKey, input.newKey);
 	writeCanary(input.newKey);
 	if (normalizedHint !== undefined) {
 		setUserKeyHint(normalizedHint);
@@ -214,6 +217,7 @@ export function resetToDefaultKey(input: {oldKey: string}): void {
 	deleteAllCiphers();
 	deleteAllRedisAccounts();
 	deleteAllCosAccounts();
+	clearSqlProjectSecrets();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();
 	clearVaultSession();
@@ -227,6 +231,7 @@ export function wipeResetAfterFailures(): void {
 	deleteAllCiphers();
 	deleteAllRedisAccounts();
 	deleteAllCosAccounts();
+	clearSqlProjectSecrets();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();
 	clearVaultSession();
