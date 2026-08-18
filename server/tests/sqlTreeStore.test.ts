@@ -47,4 +47,28 @@ describe("sqlTreeStore", () => {
 		projects.deleteProject(p.id);
 		assert.throws(() => tree.listTree(p.id), (e: Error & {statusCode?: number}) => e.statusCode === 404);
 	});
+
+	it("deleteFolder clears active snippet pointer when active snippet is inside deleted folder or descendant", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const projects = await import("../src/utils/sqlProjectStore.js");
+		const tree = await import("../src/utils/sqlTreeStore.js");
+		ensureVaultDb();
+		const p = projects.createCustomProject({name: "p2", dialect: "mysql"});
+		const folder = tree.createFolder({projectId: p.id, parentId: null, name: "订单"});
+		const nested = tree.createFolder({projectId: p.id, parentId: folder.id, name: "子"});
+		const nestedSql = tree.createSnippet({projectId: p.id, folderId: nested.id, name: "待支付"});
+
+		projects.setQuickSqlActive({projectId: p.id, snippetId: nestedSql.id});
+		tree.deleteFolder(folder.id);
+		const activeAfter = projects.getQuickSqlActive();
+		assert.equal(activeAfter.snippetId, null);
+		assert.equal(activeAfter.projectId, p.id);
+
+		const folder2 = tree.createFolder({projectId: p.id, parentId: null, name: "库存"});
+		const otherSql = tree.createSnippet({projectId: p.id, folderId: null, name: "无关"});
+		projects.setQuickSqlActive({projectId: p.id, snippetId: otherSql.id});
+		tree.deleteFolder(folder2.id);
+		const activeUnaffected = projects.getQuickSqlActive();
+		assert.equal(activeUnaffected.snippetId, otherSql.id);
+	});
 });

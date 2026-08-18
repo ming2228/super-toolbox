@@ -245,8 +245,17 @@ export function deleteFolder(id: string): void {
 	const allFolderIds = [id, ...descendantIds];
 	const db = getVaultDb();
 	const placeholders = allFolderIds.map(() => "?").join(", ");
+	const active = getQuickSqlActive();
+	const activeSnippetDeleted =
+		active.snippetId != null &&
+		(db
+			.prepare(`SELECT 1 FROM sql_snippet WHERE id = ? AND folder_id IN (${placeholders})`)
+			.get(active.snippetId, ...allFolderIds) != null);
 	db.prepare(`DELETE FROM sql_snippet WHERE folder_id IN (${placeholders})`).run(...allFolderIds);
 	db.prepare(`DELETE FROM sql_folder WHERE id IN (${placeholders})`).run(...allFolderIds);
+	if (activeSnippetDeleted) {
+		setQuickSqlActive({projectId: active.projectId, snippetId: null});
+	}
 }
 
 export function createSnippet(input: {
