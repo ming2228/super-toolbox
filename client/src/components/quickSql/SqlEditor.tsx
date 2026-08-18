@@ -1,0 +1,87 @@
+import {useEffect, useRef} from "react";
+import {Compartment, EditorState} from "@codemirror/state";
+import {EditorView, basicSetup} from "codemirror";
+import {MySQL, PostgreSQL, SQLite, sql} from "@codemirror/lang-sql";
+import {oneDark} from "@codemirror/theme-one-dark";
+import type {SqlDialect, SqlSchema} from "../../http/quickSql.ts";
+
+const DIALECT = {mysql: MySQL, pgsql: PostgreSQL, sqlite: SQLite};
+
+function schemaMap(schema: SqlSchema): Record<string, string[]> {
+	const out: Record<string, string[]> = {};
+	for (const t of schema.tables) out[t.name] = t.columns.map((c) => c.name);
+	return out;
+}
+
+function buildSqlExtension(dialect: SqlDialect, schema: SqlSchema) {
+	return sql({dialect: DIALECT[dialect], schema: schemaMap(schema)});
+}
+
+export type SqlEditorProps = {
+	dialect: SqlDialect;
+	schema: SqlSchema;
+	value: string;
+	onChange: (sql: string) => void;
+	readOnly?: boolean;
+};
+
+/** 挂载 CodeMirror；schema/dialect 变化时通过 Compartment 换语言扩展，不重建整个 editor。 */
+export default function SqlEditor({dialect, schema, value, onChange, readOnly}: SqlEditorProps) {
+	const containerRef = useRef<HTMLDivElement | null>(null);
+	const viewRef = useRef<EditorView | null>(null);
+	const languageCompartment = useRef(new Compartment()).current;
+	const editableCompartment = useRef(new Compartment()).current;
+	const onChangeRef = useRef(onChange);
+	const lastEmittedRef = useRef(value);
+	onChangeRef.current = onChange;
+
+	useEffect(() => {
+		if (!containerRef.current) return;
+		const state = EditorState.create({
+			doc: value,
+			extensions: [
+				basicSetup,
+				oneDark,
+				languageCompartment.of(buildSqlExtension(dialect, schema)),
+				editableCompartment.of(EditorView.editable.of(!readOnly)),
+				EditorView.updateListener.of((update) => {
+					if (!update.docChanged) return;
+					const next = update.state.doc.toString();
+					lastEmittedRef.current = next;
+					onChangeRef.current(next);
+				})
+			]
+		});
+		const view = new EditorView({state, parent: containerRef.current});
+		viewRef.current = view;
+		return () => {
+			view.destroy();
+			viewRef.current = null;
+		};
+		// only mount once per component instance; callers remount via `key` to load a new document
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, []);
+
+	useEffect(() => {
+		const view = viewRef.current;
+		if (!view) return;
+		view.dispatch({effects: languageCompartment.reconfigure(buildSqlExtension(dialect, schema))});
+	}, [dialect, schema, languageCompartment]);
+
+	useEffect(() => {
+		const view = viewRef.current;
+		if (!view) return;
+		view.dispatch({effects: editableCompartment.reconfigure(EditorView.editable.of(!readOnly))});
+	}, [readOnly, editableCompartment]);
+
+	useEffect(() => {
+		const view = viewRef.current;
+		if (!view || value === lastEmittedRef.current) return;
+		const current = view.state.doc.toString();
+		if (current === value) return;
+		lastEmittedRef.current = value;
+		view.dispatch({changes: {from: 0, to: current.length, insert: value}});
+	}, [value]);
+
+	return <div className="quick-sql-cm-editor" ref={containerRef} />;
+}

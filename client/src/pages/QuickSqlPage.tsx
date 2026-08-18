@@ -2,11 +2,19 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import {Link} from "react-router-dom";
 import {Button, Empty, Flex, Spin, Typography, message} from "antd";
 import {ArrowLeftOutlined} from "@ant-design/icons";
-import quickSql, {type SqlProjectCreateBody, type SqlProjectPublic, type SqlSnippet} from "../http/quickSql.ts";
+import quickSql, {
+	type SqlProjectCreateBody,
+	type SqlProjectDetail,
+	type SqlProjectPublic,
+	type SqlSnippet
+} from "../http/quickSql.ts";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import ProjectList from "../components/quickSql/ProjectList.tsx";
 import CreateProjectModal from "../components/quickSql/CreateProjectModal.tsx";
 import FileTreePanel from "../components/quickSql/FileTreePanel.tsx";
+import SqlEditor from "../components/quickSql/SqlEditor.tsx";
+
+const CONTENT_SAVE_DEBOUNCE_MS = 300;
 
 /** 后端 vault 未解锁/未设置密钥时抛出的错误均含这两个关键词之一 */
 function isVaultLockedMessage(msg: string): boolean {
@@ -23,6 +31,10 @@ export default function QuickSqlPage() {
 	const [activeSnippet, setActiveSnippet] = useState<SqlSnippet | null>(null);
 	const [snippetLoading, setSnippetLoading] = useState(false);
 	const [activeRestored, setActiveRestored] = useState(false);
+
+	const [project, setProject] = useState<SqlProjectDetail | null>(null);
+	const [projectLoading, setProjectLoading] = useState(false);
+	const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	const [createOpen, setCreateOpen] = useState(false);
 	const [creating, setCreating] = useState(false);
@@ -89,6 +101,53 @@ export default function QuickSqlPage() {
 			cancelled = true;
 		};
 	}, [selectedSnippetId]);
+
+	useEffect(() => {
+		let cancelled = false;
+		if (!activeId) {
+			setProject(null);
+			return;
+		}
+		setProjectLoading(true);
+		void quickSql
+			.getProject(activeId)
+			.then((res) => {
+				if (cancelled) return;
+				if (res.code === 200 && res.result) {
+					setProject(res.result);
+				} else {
+					message.error(res.message || "加载项目详情失败");
+					setProject(null);
+				}
+			})
+			.finally(() => {
+				if (!cancelled) setProjectLoading(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [activeId]);
+
+	useEffect(() => {
+		return () => {
+			if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+		};
+	}, []);
+
+	const handleContentChange = useCallback(
+		(content: string) => {
+			const snippetId = selectedSnippetId;
+			if (!snippetId) return;
+			setActiveSnippet((prev) => (prev && prev.id === snippetId ? {...prev, content} : prev));
+			if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+			saveTimerRef.current = setTimeout(() => {
+				void quickSql.updateSnippet(snippetId, {content}).then((res) => {
+					if (res.code !== 200) message.error(res.message || "保存失败");
+				});
+			}, CONTENT_SAVE_DEBOUNCE_MS);
+		},
+		[selectedSnippetId]
+	);
 
 	const submitCreate = useCallback(async (body: SqlProjectCreateBody): Promise<boolean> => {
 		setCreating(true);
@@ -178,18 +237,20 @@ export default function QuickSqlPage() {
 					/>
 				</div>
 				<Flex vertical className="flex-1" style={{minHeight: 0}}>
-					<div className="flex-1 quick-sql-editor-placeholder">
+					<div className="flex-1 quick-sql-editor-container">
 						{!activeId && <Empty description="请选择项目" />}
-						{activeId && !selectedSnippetId && <Empty description="请选择 SQL 文件" />}
-						{activeId && selectedSnippetId && (
-							snippetLoading ? (
-								<Spin />
-							) : (
-								<div className="quick-sql-editor-placeholder-content">
-									<Typography.Text strong>{activeSnippet?.name}</Typography.Text>
-									<pre>{activeSnippet?.content}</pre>
-								</div>
-							)
+						{activeId && !selectedSnippetId && <Empty description="新建或选择一条 SQL" />}
+						{activeId && selectedSnippetId && (snippetLoading || projectLoading || !project || !activeSnippet) && (
+							<Spin />
+						)}
+						{activeId && selectedSnippetId && !snippetLoading && !projectLoading && project && activeSnippet && (
+							<SqlEditor
+								key={activeSnippet.id}
+								dialect={project.dialect}
+								schema={project.schema}
+								value={activeSnippet.content}
+								onChange={handleContentChange}
+							/>
 						)}
 					</div>
 					<div className="quick-sql-schema">表结构</div>

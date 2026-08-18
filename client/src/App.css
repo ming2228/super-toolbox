@@ -946,14 +946,27 @@ body {
   display: inline-block;
 }
 
-.quick-sql-editor-placeholder {
-  overflow: auto;
-  padding: 8px;
+.quick-sql-editor-container {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
 }
 
-.quick-sql-editor-placeholder-content pre {
-  white-space: pre-wrap;
-  word-break: break-all;
+.quick-sql-cm-editor {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.quick-sql-cm-editor .cm-editor {
+  height: 100%;
+}
+
+.quick-sql-cm-editor .cm-scroller {
+  overflow: auto;
 }
 
 .quick-sql-project-list {
