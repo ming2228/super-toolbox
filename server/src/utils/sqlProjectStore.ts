@@ -138,9 +138,20 @@ export function renameProject(id: string, name: string): SqlProjectPublic {
 }
 
 export function deleteProject(id: string): void {
-	const result = getVaultDb().prepare(`DELETE FROM sql_project WHERE id = ?`).run(id);
-	if (result.changes === 0) {
-		throw Object.assign(new Error("项目不存在"), {statusCode: 404});
+	const existing = getRow(id);
+	if (!existing) throw Object.assign(new Error("项目不存在"), {statusCode: 404});
+	const db = getVaultDb();
+	const active = getQuickSqlActive();
+	const activeSnippetInProject =
+		active.snippetId != null &&
+		db.prepare(`SELECT 1 FROM sql_snippet WHERE id = ? AND project_id = ?`).get(active.snippetId, id) != null;
+	db.prepare(`DELETE FROM sql_snippet WHERE project_id = ?`).run(id);
+	db.prepare(`DELETE FROM sql_folder WHERE project_id = ?`).run(id);
+	db.prepare(`DELETE FROM sql_project WHERE id = ?`).run(id);
+	if (active.projectId === id) {
+		setQuickSqlActive({projectId: null, snippetId: null});
+	} else if (activeSnippetInProject) {
+		setQuickSqlActive({projectId: active.projectId, snippetId: null});
 	}
 }
 
