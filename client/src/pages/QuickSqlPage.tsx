@@ -1,11 +1,12 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import {Link} from "react-router-dom";
-import {Button, Flex, Typography, message} from "antd";
+import {Button, Empty, Flex, Spin, Typography, message} from "antd";
 import {ArrowLeftOutlined} from "@ant-design/icons";
-import quickSql, {type SqlProjectCreateBody, type SqlProjectPublic} from "../http/quickSql.ts";
+import quickSql, {type SqlProjectCreateBody, type SqlProjectPublic, type SqlSnippet} from "../http/quickSql.ts";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import ProjectList from "../components/quickSql/ProjectList.tsx";
 import CreateProjectModal from "../components/quickSql/CreateProjectModal.tsx";
+import FileTreePanel from "../components/quickSql/FileTreePanel.tsx";
 
 /** 后端 vault 未解锁/未设置密钥时抛出的错误均含这两个关键词之一 */
 function isVaultLockedMessage(msg: string): boolean {
@@ -17,6 +18,11 @@ export default function QuickSqlPage() {
 	const [projectsLoading, setProjectsLoading] = useState(true);
 	const [activeId, setActiveId] = useState("");
 	const [deletingId, setDeletingId] = useState("");
+
+	const [selectedSnippetId, setSelectedSnippetId] = useState<string | null>(null);
+	const [activeSnippet, setActiveSnippet] = useState<SqlSnippet | null>(null);
+	const [snippetLoading, setSnippetLoading] = useState(false);
+	const [activeRestored, setActiveRestored] = useState(false);
 
 	const [createOpen, setCreateOpen] = useState(false);
 	const [creating, setCreating] = useState(false);
@@ -33,8 +39,56 @@ export default function QuickSqlPage() {
 	}, []);
 
 	useEffect(() => {
-		void refreshProjects().finally(() => setProjectsLoading(false));
+		void (async () => {
+			const list = await refreshProjects();
+			try {
+				const res = await quickSql.getActive();
+				if (res.code === 200 && res.result) {
+					const {projectId, snippetId} = res.result;
+					if (projectId && list.some((p) => p.id === projectId)) {
+						setActiveId(projectId);
+						setSelectedSnippetId(snippetId ?? null);
+					}
+				}
+			} catch {
+				/* best-effort restore, ignore failures */
+			} finally {
+				setProjectsLoading(false);
+				setActiveRestored(true);
+			}
+		})();
 	}, [refreshProjects]);
+
+	useEffect(() => {
+		if (!activeRestored) return;
+		void quickSql.setActive({projectId: activeId || null, snippetId: selectedSnippetId});
+	}, [activeRestored, activeId, selectedSnippetId]);
+
+	useEffect(() => {
+		let cancelled = false;
+		if (!selectedSnippetId) {
+			setActiveSnippet(null);
+			return;
+		}
+		setSnippetLoading(true);
+		void quickSql
+			.getSnippet(selectedSnippetId)
+			.then((res) => {
+				if (cancelled) return;
+				if (res.code === 200 && res.result) {
+					setActiveSnippet(res.result);
+				} else {
+					message.error(res.message || "加载 SQL 内容失败");
+					setActiveSnippet(null);
+				}
+			})
+			.finally(() => {
+				if (!cancelled) setSnippetLoading(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [selectedSnippetId]);
 
 	const submitCreate = useCallback(async (body: SqlProjectCreateBody): Promise<boolean> => {
 		setCreating(true);
@@ -73,7 +127,10 @@ export default function QuickSqlPage() {
 			const res = await quickSql.deleteProject(id);
 			if (res.code === 200) {
 				message.success("已删除");
-				if (activeId === id) setActiveId("");
+				if (activeId === id) {
+					setActiveId("");
+					setSelectedSnippetId(null);
+				}
 				await refreshProjects();
 			} else {
 				message.error(res.message || "删除失败");
@@ -82,6 +139,11 @@ export default function QuickSqlPage() {
 			setDeletingId("");
 		}
 	}, [activeId, refreshProjects]);
+
+	const handleSelectProject = useCallback((id: string) => {
+		setActiveId(id);
+		setSelectedSnippetId(null);
+	}, []);
 
 	return (
 		<div className="quick-sql-page">
@@ -102,14 +164,33 @@ export default function QuickSqlPage() {
 						activeId={activeId}
 						loading={projectsLoading}
 						deletingId={deletingId}
-						onSelect={setActiveId}
+						onSelect={handleSelectProject}
 						onCreate={() => setCreateOpen(true)}
 						onDelete={(id) => void handleDeleteProject(id)}
 					/>
 				</div>
-				<div className="quick-sql-col-tree">文件树</div>
+				<div className="quick-sql-col-tree">
+					<FileTreePanel
+						projectId={activeId || null}
+						selectedSnippetId={selectedSnippetId}
+						onSelectSnippet={setSelectedSnippetId}
+					/>
+				</div>
 				<Flex vertical className="flex-1" style={{minHeight: 0}}>
-					<div className="flex-1">编辑器</div>
+					<div className="flex-1 quick-sql-editor-placeholder">
+						{!activeId && <Empty description="请选择项目" />}
+						{activeId && !selectedSnippetId && <Empty description="请选择 SQL 文件" />}
+						{activeId && selectedSnippetId && (
+							snippetLoading ? (
+								<Spin />
+							) : (
+								<div className="quick-sql-editor-placeholder-content">
+									<Typography.Text strong>{activeSnippet?.name}</Typography.Text>
+									<pre>{activeSnippet?.content}</pre>
+								</div>
+							)
+						)}
+					</div>
 					<div className="quick-sql-schema">表结构</div>
 				</Flex>
 			</Flex>
