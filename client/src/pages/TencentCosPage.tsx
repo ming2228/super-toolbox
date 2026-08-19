@@ -20,7 +20,8 @@ import {
 	Card,
 	List,
 	Form,
-	message
+	message,
+	ColorPicker
 } from "antd";
 import {
 	FileOutlined,
@@ -39,6 +40,13 @@ import {tencentCos, vault} from "../http";
 import type {VaultStatus} from "../http/vault.ts";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import {utils} from "../utils";
+import {
+	DEFAULT_IMAGE_CONVERT_CONFIG,
+	cloneConvertConfig,
+	isConvertibleImageFile,
+	CONVERT_FORMAT_OPTIONS,
+	type ImageConvertConfig
+} from "../utils/cosImageConvert.ts";
 
 const ITEM_HEIGHT = 56;
 const ITEM_GAP = 10;
@@ -237,6 +245,8 @@ export default function TencentCosPage() {
 	// 上传弹窗相关
 	const [uploadModalVisible, setUploadModalVisible] = useState(false);
 	const [renamePrefix, setRenamePrefix] = useState("");
+	const [globalConvert, setGlobalConvert] = useState<ImageConvertConfig>(DEFAULT_IMAGE_CONVERT_CONFIG);
+	const convertSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const [uploadFiles, setUploadFiles] = useState<UploadFileItem[]>([]);
 	const [uploading, setUploading] = useState(false);
 	// 默认域名类型-名称
@@ -277,6 +287,8 @@ export default function TencentCosPage() {
 		errorMsg?: string;
 		dimensions?: string;
 		mediaType?: "image" | "video";
+		convert: ImageConvertConfig;
+		convertCustomized: boolean;
 	}
 
 	// 弹窗相关
@@ -524,6 +536,20 @@ export default function TencentCosPage() {
 			setUploadExpireUnit("minutes");
 			setUploadModalVisible(true);
 
+			try {
+				const cfgRes = await tencentCos.getImageConvertConfig();
+				if (cfgRes.success && cfgRes.result) {
+					setGlobalConvert(cfgRes.result);
+				} else {
+					setGlobalConvert(DEFAULT_IMAGE_CONVERT_CONFIG);
+					if (!cfgRes.success) {
+						notification.warning({title: "提示", description: cfgRes.message || "读取转换配置失败，已用默认值"});
+					}
+				}
+			} catch {
+				setGlobalConvert(DEFAULT_IMAGE_CONVERT_CONFIG);
+			}
+
 			// 获取域名列表
 			try {
 				const res = await tencentCos.getBucketDomain({
@@ -552,6 +578,37 @@ export default function TencentCosPage() {
 		setUploadModalVisible(false);
 		setUploadFiles([]);
 		setUploadDomains([]);
+	};
+
+	const persistGlobalConvert = (next: ImageConvertConfig, immediate: boolean) => {
+		setGlobalConvert(next);
+		setUploadFiles(prev => prev.map(f => f.convertCustomized ? f : {...f, convert: cloneConvertConfig(next)}));
+		const save = () => {
+			void tencentCos.saveImageConvertConfig(next).then(res => {
+				if (!res.success) {
+					notification.warning({title: "提示", description: res.message || "保存转换配置失败"});
+				}
+			});
+		};
+		if (convertSaveTimer.current) clearTimeout(convertSaveTimer.current);
+		if (immediate) save();
+		else convertSaveTimer.current = setTimeout(save, 300);
+	};
+
+	const patchFileConvert = (id: string, patch: Partial<ImageConvertConfig>) => {
+		setUploadFiles(prev => prev.map(f => f.id !== id ? f : {
+			...f,
+			convertCustomized: true,
+			convert: {...f.convert, ...patch}
+		}));
+	};
+
+	const resetFileConvert = (id: string) => {
+		setUploadFiles(prev => prev.map(f => f.id !== id ? f : {
+			...f,
+			convertCustomized: false,
+			convert: cloneConvertConfig(globalConvert)
+		}));
 	};
 
 	// 格式化文件大小（数字）
@@ -629,7 +686,9 @@ export default function TencentCosPage() {
 				status: "pending" as const,
 				progress: 0,
 				dimensions,
-				mediaType
+				mediaType,
+				convert: cloneConvertConfig(globalConvert),
+				convertCustomized: false
 			};
 		}));
 		setUploadFiles(prev => [...prev, ...newFiles]);
@@ -695,7 +754,8 @@ export default function TencentCosPage() {
 					Prefix: prefix,
 					files: [item.file],
 					renamePrefix: renamePrefix,
-					urlConfig: buildUploadUrlConfig()
+					urlConfig: buildUploadUrlConfig(),
+					convert: item.convert
 				});
 
 				if (res.success && res.result?.files?.[0]) {
@@ -1502,6 +1562,61 @@ export default function TencentCosPage() {
 								 onChange={(e) => setRenamePrefix(e.target.value)}/>
 				</div>
 
+				<div style={{
+					marginBottom: 16,
+					padding: 12,
+					background: "#1f1f1f",
+					borderRadius: 8,
+					flexShrink: 0
+				}}>
+					<div style={{display: "flex", alignItems: "center", gap: 8, marginBottom: globalConvert.format === "none" || globalConvert.format === "png" ? 0 : 12}}>
+						<Typography.Text style={{flexShrink: 0}}>统一转换格式</Typography.Text>
+						<Select
+							value={globalConvert.format}
+							style={{flex: 1}}
+							options={CONVERT_FORMAT_OPTIONS}
+							onChange={(format) => persistGlobalConvert({...globalConvert, format}, true)}
+						/>
+					</div>
+					{globalConvert.format === "jpeg" && (
+						<div style={{display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap"}}>
+							<Typography.Text>质量</Typography.Text>
+							<InputNumber
+								min={1}
+								max={100}
+								value={globalConvert.jpegQuality}
+								onChange={(v) => persistGlobalConvert({...globalConvert, jpegQuality: v || 100}, false)}
+							/>
+							<Typography.Text>透明底色</Typography.Text>
+							<ColorPicker
+								value={globalConvert.matteColor}
+								onChange={(c) => persistGlobalConvert({...globalConvert, matteColor: c.toHexString()}, false)}
+							/>
+						</div>
+					)}
+					{globalConvert.format === "webp" && (
+						<div style={{display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap"}}>
+							<Checkbox
+								checked={globalConvert.webpLossless}
+								onChange={(e) => persistGlobalConvert({...globalConvert, webpLossless: e.target.checked}, true)}
+							>
+								无损
+							</Checkbox>
+							{!globalConvert.webpLossless && (
+								<>
+									<Typography.Text>质量</Typography.Text>
+									<InputNumber
+										min={1}
+										max={100}
+										value={globalConvert.webpQuality}
+										onChange={(v) => persistGlobalConvert({...globalConvert, webpQuality: v || 100}, false)}
+									/>
+								</>
+							)}
+						</div>
+					)}
+				</div>
+
 				{/* 文件列表 */}
 				{uploadFiles.length > 0 && (
 					<div style={{display: "flex", flexDirection: "column", gap: 8, overflowY: "auto", flex: 1, minHeight: 0}}>
@@ -1620,6 +1735,78 @@ export default function TencentCosPage() {
 											{item.dimensions && <span>{item.dimensions} | </span>}
 											{formatFileSize(item.file.size)}
 										</div>
+										{isConvertibleImageFile(item.file) && (
+											item.status === "pending" ? (
+												<div style={{display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 8}}>
+													<Select
+														size="small"
+														value={item.convert.format}
+														options={CONVERT_FORMAT_OPTIONS}
+														style={{minWidth: 100}}
+														onChange={(format) => patchFileConvert(item.id, {format})}
+													/>
+													{item.convert.format === "jpeg" && (
+														<>
+															<Typography.Text>质量</Typography.Text>
+															<InputNumber
+																size="small"
+																min={1}
+																max={100}
+																value={item.convert.jpegQuality}
+																onChange={(v) => patchFileConvert(item.id, {jpegQuality: v || 100})}
+															/>
+															<Typography.Text>透明底色</Typography.Text>
+															<ColorPicker
+																size="small"
+																value={item.convert.matteColor}
+																onChange={(c) => patchFileConvert(item.id, {matteColor: c.toHexString()})}
+															/>
+														</>
+													)}
+													{item.convert.format === "webp" && (
+														<>
+															<Checkbox
+																checked={item.convert.webpLossless}
+																onChange={(e) => patchFileConvert(item.id, {webpLossless: e.target.checked})}
+															>
+																无损
+															</Checkbox>
+															{!item.convert.webpLossless && (
+																<>
+																	<Typography.Text>质量</Typography.Text>
+																	<InputNumber
+																		size="small"
+																		min={1}
+																		max={100}
+																		value={item.convert.webpQuality}
+																		onChange={(v) => patchFileConvert(item.id, {webpQuality: v || 100})}
+																	/>
+																</>
+															)}
+														</>
+													)}
+													{item.convertCustomized && (
+														<>
+															<Tag>已单独设置</Tag>
+															<Button
+																type="link"
+																size="small"
+																onClick={() => resetFileConvert(item.id)}
+																style={{padding: 0}}
+															>
+																恢复跟随全局
+															</Button>
+														</>
+													)}
+												</div>
+											) : (
+												item.convert.format === "none" ? null : (
+													<div style={{color: "#999", fontSize: 12, marginTop: 4}}>
+														{`→ ${item.convert.format.toUpperCase()}`}
+													</div>
+												)
+											)
+										)}
 										{item.status === "uploading" && (
 											<Progress percent={item.progress} size="small"/>
 										)}
