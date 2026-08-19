@@ -39,6 +39,11 @@ export function cloneConvertConfig(cfg: ImageConvertConfig): ImageConvertConfig 
 	};
 }
 
+/** ColorPicker `toHexString()` may include alpha (`#rrggbbaa`); server matte is `#` + 6 hex digits. */
+export function matteHexFromPicker(hex: string): string {
+	return hex.slice(0, 7);
+}
+
 export const CONVERT_FORMAT_OPTIONS = [
 	{value: "none" as const, label: "不转换"},
 	{value: "jpeg" as const, label: "JPEG"},

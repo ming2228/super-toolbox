@@ -45,6 +45,7 @@ import {
 	cloneConvertConfig,
 	isConvertibleImageFile,
 	CONVERT_FORMAT_OPTIONS,
+	matteHexFromPicker,
 	type ImageConvertConfig
 } from "../utils/cosImageConvert.ts";
 
@@ -527,6 +528,11 @@ export default function TencentCosPage() {
 		return prefix.split("/").filter(Boolean);
 	};
 
+	const applyGlobalConvert = (next: ImageConvertConfig) => {
+		setGlobalConvert(next);
+		setUploadFiles(prev => prev.map(f => f.convertCustomized ? f : {...f, convert: cloneConvertConfig(next)}));
+	};
+
 	// 打开上传弹窗
 	const openUploadModal = async () => {
 		void withVaultUnlock(async () => {
@@ -539,15 +545,15 @@ export default function TencentCosPage() {
 			try {
 				const cfgRes = await tencentCos.getImageConvertConfig();
 				if (cfgRes.success && cfgRes.result) {
-					setGlobalConvert(cfgRes.result);
+					applyGlobalConvert(cfgRes.result);
 				} else {
-					setGlobalConvert(DEFAULT_IMAGE_CONVERT_CONFIG);
+					applyGlobalConvert(DEFAULT_IMAGE_CONVERT_CONFIG);
 					if (!cfgRes.success) {
 						notification.warning({title: "提示", description: cfgRes.message || "读取转换配置失败，已用默认值"});
 					}
 				}
 			} catch {
-				setGlobalConvert(DEFAULT_IMAGE_CONVERT_CONFIG);
+				applyGlobalConvert(DEFAULT_IMAGE_CONVERT_CONFIG);
 			}
 
 			// 获取域名列表
@@ -581,8 +587,7 @@ export default function TencentCosPage() {
 	};
 
 	const persistGlobalConvert = (next: ImageConvertConfig, immediate: boolean) => {
-		setGlobalConvert(next);
-		setUploadFiles(prev => prev.map(f => f.convertCustomized ? f : {...f, convert: cloneConvertConfig(next)}));
+		applyGlobalConvert(next);
 		const save = () => {
 			void tencentCos.saveImageConvertConfig(next).then(res => {
 				if (!res.success) {
@@ -1589,8 +1594,9 @@ export default function TencentCosPage() {
 							/>
 							<Typography.Text>透明底色</Typography.Text>
 							<ColorPicker
+								disabledAlpha
 								value={globalConvert.matteColor}
-								onChange={(c) => persistGlobalConvert({...globalConvert, matteColor: c.toHexString()}, false)}
+								onChange={(c) => persistGlobalConvert({...globalConvert, matteColor: matteHexFromPicker(c.toHexString())}, false)}
 							/>
 						</div>
 					)}
@@ -1758,8 +1764,9 @@ export default function TencentCosPage() {
 															<Typography.Text>透明底色</Typography.Text>
 															<ColorPicker
 																size="small"
+																disabledAlpha
 																value={item.convert.matteColor}
-																onChange={(c) => patchFileConvert(item.id, {matteColor: c.toHexString()})}
+																onChange={(c) => patchFileConvert(item.id, {matteColor: matteHexFromPicker(c.toHexString())})}
 															/>
 														</>
 													)}
