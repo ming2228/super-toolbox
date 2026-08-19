@@ -2,12 +2,18 @@ import {describe, it} from "node:test";
 import assert from "node:assert/strict";
 import sharp from "sharp";
 import {
+	buildConvertedObjectKey,
 	convertUploadImage,
 	isConvertibleImage,
+	originalExtension,
 	targetContentType,
 	targetExtension
 } from "../src/utils/convertUploadImage.js";
-import {DEFAULT_IMAGE_CONVERT_CONFIG, type ImageConvertConfig} from "../src/utils/imageConvertConfig.js";
+import {
+	DEFAULT_IMAGE_CONVERT_CONFIG,
+	normalizeImageConvertConfig,
+	type ImageConvertConfig
+} from "../src/utils/imageConvertConfig.js";
 
 async function rgbaPng(r: number, g: number, b: number, a: number) {
 	return sharp({
@@ -127,5 +133,28 @@ describe("convertUploadImage", () => {
 			assert.equal(meta.format, "png");
 			assert.equal(meta.pages == null || meta.pages === 1, true);
 		}
+	});
+});
+
+describe("upload convert prepare", () => {
+	it("originalExtension keeps leading dot", () => {
+		assert.equal(originalExtension("a.PNG"), ".PNG");
+		assert.equal(originalExtension("noext"), ".noext");
+	});
+
+	it("invalid convert JSON normalizes to none", () => {
+		assert.equal(normalizeImageConvertConfig(undefined).format, "none");
+		let parsed: unknown = null;
+		try {
+			parsed = JSON.parse("{");
+		} catch {
+			parsed = null;
+		}
+		assert.equal(normalizeImageConvertConfig(parsed).format, "none");
+	});
+
+	it("buildConvertedObjectKey uses converted ext", () => {
+		const key = buildConvertedObjectKey("folder/", "pre", ".jpg");
+		assert.match(key, /^folder\/pre_\d+_[A-Za-z0-9]{8}\.jpg$/);
 	});
 });

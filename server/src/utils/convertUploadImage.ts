@@ -1,6 +1,16 @@
 import path from "path";
 import sharp from "sharp";
 import type {ImageConvertConfig, ImageConvertFormat} from "./imageConvertConfig.js";
+import utils from "./utils.js";
+
+export function originalExtension(originalName: string): string {
+	const parts = originalName.split(".");
+	return "." + parts[parts.length - 1];
+}
+
+export function buildConvertedObjectKey(prefix: string, renamePrefix: string | undefined, ext: string): string {
+	return prefix + utils.randomFileName(renamePrefix) + ext;
+}
 
 const MIME = new Set([
 	"image/jpeg",

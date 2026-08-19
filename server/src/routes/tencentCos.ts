@@ -1,7 +1,6 @@
 import {FastifyInstance} from "fastify";
 import COS from "cos-nodejs-sdk-v5";
 import {Result} from "../entity/Result.js";
-import {utils} from "../utils/index.js";
 import {
 	createCosAccount,
 	deleteCosAccount,
@@ -12,7 +11,16 @@ import {
 	type CosCustomDomainMap
 } from "../utils/cosAccountStore.js";
 import {customDomainsToRules, getCosClient} from "../utils/cosClient.js";
-import {getImageConvertConfig, saveImageConvertConfig} from "../utils/imageConvertConfig.js";
+import {
+	buildConvertedObjectKey,
+	convertUploadImage,
+	originalExtension
+} from "../utils/convertUploadImage.js";
+import {
+	getImageConvertConfig,
+	normalizeImageConvertConfig,
+	saveImageConvertConfig
+} from "../utils/imageConvertConfig.js";
 
 function handleError(err: unknown) {
 	const e = err as Error & {statusCode?: number};
@@ -48,6 +56,7 @@ interface UploadParams {
 	Region: string;
 	renamePrefix?: string;
 	urlConfig?: string;
+	convert?: string;
 }
 
 interface UploadFileItem {
@@ -58,6 +67,7 @@ interface UploadFileItem {
 	Region: string;
 	ContentLength: number;
 	ContentType: string;
+	ext?: string;
 }
 
 function headObject(cos: COS, params: COS.HeadObjectParams): Promise<Result<COS.HeadObjectResult>> {
@@ -232,10 +242,39 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 					ContentLength: buffer.length,
 					ContentType: part.mimetype as string
 				} as UploadFileItem;
-				const fileNameSplit = fileItem.OriginalName.split(".");
-				fileItem.Key = commonParams.Prefix + utils.randomFileName(commonParams.renamePrefix) + "." + fileNameSplit[fileNameSplit.length - 1];
 
 				files.push(fileItem);
+			}
+		}
+
+		let convertCfg = normalizeImageConvertConfig(null);
+		if (commonParams.convert) {
+			try {
+				convertCfg = normalizeImageConvertConfig(JSON.parse(commonParams.convert));
+			} catch {
+				convertCfg = normalizeImageConvertConfig(null);
+			}
+		}
+
+		for (const fileItem of files) {
+			try {
+				const converted = await convertUploadImage({
+					body: fileItem.Body,
+					mime: fileItem.ContentType,
+					originalName: fileItem.OriginalName,
+					convert: convertCfg
+				});
+				const ext = converted.skipped ? originalExtension(fileItem.OriginalName) : converted.ext;
+				if (!converted.skipped) {
+					fileItem.Body = converted.body;
+					fileItem.ContentType = converted.contentType;
+					fileItem.ContentLength = converted.body.length;
+				}
+				fileItem.ext = ext;
+				fileItem.Key = buildConvertedObjectKey(commonParams.Prefix, commonParams.renamePrefix, ext);
+			} catch (err) {
+				const message = err instanceof Error ? err.message : "转换失败";
+				return Result.errorMsg(message.startsWith("转换失败") ? message : `转换失败：${message}`);
 			}
 		}
 
@@ -250,9 +289,8 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 				Region: commonParams.Region,
 				Key: fileItem.Key
 			});
-			const fileNameSplit = fileItem.OriginalName.split(".");
 			while (queryObj.getCode() === 200) {
-				fileItem.Key = commonParams.Prefix + utils.randomFileName(commonParams.renamePrefix) + "." + fileNameSplit[fileNameSplit.length - 1];
+				fileItem.Key = buildConvertedObjectKey(commonParams.Prefix, commonParams.renamePrefix, fileItem.ext);
 				queryObj = await headObject(cos, {
 					Bucket: commonParams.Bucket,
 					Region: commonParams.Region,
