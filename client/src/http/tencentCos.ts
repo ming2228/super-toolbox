@@ -1,6 +1,7 @@
 import defaultInstance from "./defaultInstance.ts";
 
 import {apiUrl} from "./apiBase.ts";
+import type {ImageConvertConfig} from "../utils/cosImageConvert.ts";
 
 const BASE_URL = apiUrl("/tencentCos");
 
@@ -48,6 +49,14 @@ function getUrl(options: TencentCos.GetObjectUrlParams & {connectionId: string})
 	return defaultInstance.post<TencentCos.GetObjectUrlResult>(BASE_URL + "/url", options);
 }
 
+function getImageConvertConfig() {
+	return defaultInstance.get<ImageConvertConfig>(BASE_URL + "/imageConvertConfig");
+}
+
+function saveImageConvertConfig(data: Partial<ImageConvertConfig>) {
+	return defaultInstance.put<ImageConvertConfig>(BASE_URL + "/imageConvertConfig", data);
+}
+
 /**
  * 上传文件
  */
@@ -64,6 +73,7 @@ function uploadFile(params: {
 		UseAccelerate?: boolean;
 		Domain?: string;
 	};
+	convert?: ImageConvertConfig;
 }): Promise<AppClient.Result<TencentCos.UploadFileResult>> {
 	if (!params.files.length) {
 		return Promise.resolve({
@@ -81,6 +91,9 @@ function uploadFile(params: {
 	formData.append("Prefix", params.Prefix);
 	params.renamePrefix && formData.append("renamePrefix", params.renamePrefix);
 	params.urlConfig && formData.append("urlConfig", JSON.stringify(params.urlConfig));
+	if (params.convert) {
+		formData.append("convert", JSON.stringify(params.convert));
+	}
 
 	for (const file of params.files) {
 		formData.append("file", file);
@@ -112,6 +125,8 @@ export default {
 	fileList,
 	getBucketDomain,
 	getUrl,
+	getImageConvertConfig,
+	saveImageConvertConfig,
 	uploadFile,
 	deleteFile,
 	createFolder
