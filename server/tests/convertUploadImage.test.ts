@@ -6,6 +6,7 @@ import {
 	convertUploadImage,
 	isConvertibleImage,
 	originalExtension,
+	sourceMatchesConvertFormat,
 	targetContentType,
 	targetExtension
 } from "../src/utils/convertUploadImage.js";
@@ -39,6 +40,15 @@ describe("convertUploadImage helpers", () => {
 		assert.equal(isConvertibleImage("image/svg+xml", "a.svg"), false);
 		assert.equal(isConvertibleImage("video/mp4", "a.mp4"), false);
 		assert.equal(isConvertibleImage("application/octet-stream", "photo.tiff"), true);
+	});
+
+	it("detects when source already matches target format", () => {
+		assert.equal(sourceMatchesConvertFormat("image/png", "a.png", "png"), true);
+		assert.equal(sourceMatchesConvertFormat("image/jpeg", "a.jpg", "jpeg"), true);
+		assert.equal(sourceMatchesConvertFormat("", "photo.JPEG", "jpeg"), true);
+		assert.equal(sourceMatchesConvertFormat("image/png", "a.png", "webp"), false);
+		assert.equal(sourceMatchesConvertFormat("image/gif", "a.gif", "png"), false);
+		assert.equal(sourceMatchesConvertFormat("image/png", "a.png", "none"), false);
 	});
 });
 
@@ -105,7 +115,7 @@ describe("convertUploadImage", () => {
 		assert.equal(meta.hasAlpha, true);
 	});
 
-	it("writes png lossless and gif as a single frame", async () => {
+	it("skips when source format already matches the target", async () => {
 		const png = await rgbaPng(0, 0, 255, 1);
 		const pngOut = await convertUploadImage({
 			body: png,
@@ -113,11 +123,23 @@ describe("convertUploadImage", () => {
 			originalName: "a.png",
 			convert: {...DEFAULT_IMAGE_CONVERT_CONFIG, format: "png"}
 		});
-		assert.equal(pngOut.skipped, false);
-		if (!pngOut.skipped) {
-			assert.equal((await sharp(pngOut.body).metadata()).format, "png");
-		}
+		assert.equal(pngOut.skipped, true);
+		if (pngOut.skipped) assert.equal(pngOut.body, png);
 
+		const jpeg = await sharp({
+			create: {width: 2, height: 2, channels: 3, background: {r: 1, g: 2, b: 3}}
+		}).jpeg().toBuffer();
+		const jpegOut = await convertUploadImage({
+			body: jpeg,
+			mime: "image/jpeg",
+			originalName: "a.jpg",
+			convert: {...DEFAULT_IMAGE_CONVERT_CONFIG, format: "jpeg", jpegQuality: 50}
+		});
+		assert.equal(jpegOut.skipped, true);
+		if (jpegOut.skipped) assert.equal(jpegOut.body, jpeg);
+	});
+
+	it("writes gif as a single png frame", async () => {
 		const gif = await sharp({
 			create: {width: 1, height: 1, channels: 3, background: {r: 1, g: 2, b: 3}}
 		}).gif().toBuffer();

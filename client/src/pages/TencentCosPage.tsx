@@ -33,7 +33,8 @@ import {
 	FolderOutlined,
 	HomeOutlined,
 	PlusOutlined,
-	EditOutlined
+	EditOutlined,
+	EyeOutlined
 } from "@ant-design/icons";
 import {useVirtualizer} from "@tanstack/react-virtual";
 import {tencentCos, vault} from "../http";
@@ -44,6 +45,7 @@ import {
 	DEFAULT_IMAGE_CONVERT_CONFIG,
 	cloneConvertConfig,
 	isConvertibleImageFile,
+	fileMatchesConvertFormat,
 	CONVERT_FORMAT_OPTIONS,
 	matteHexFromPicker,
 	type ImageConvertConfig
@@ -274,6 +276,9 @@ export default function TencentCosPage() {
 	const [uploadExpireUnit, setUploadExpireUnit] = useState<"minutes" | "hours" | "days">("minutes");
 	const [previewImage, setPreviewImage] = useState<string | null>(null);
 	const [previewVideo, setPreviewVideo] = useState<string | null>(null);
+	const [convertPreviewOriginal, setConvertPreviewOriginal] = useState<string | null>(null);
+	const [convertPreviewUrl, setConvertPreviewUrl] = useState<string | null>(null);
+	const [convertPreviewingId, setConvertPreviewingId] = useState<string | null>(null);
 
 	interface UploadFileItem {
 		id: string;
@@ -530,7 +535,11 @@ export default function TencentCosPage() {
 
 	const applyGlobalConvert = (next: ImageConvertConfig) => {
 		setGlobalConvert(next);
-		setUploadFiles(prev => prev.map(f => f.convertCustomized ? f : {...f, convert: cloneConvertConfig(next)}));
+		setUploadFiles(prev => prev.map(f =>
+			f.convertCustomized || f.status === "uploading" || f.status === "success" || f.status === "error"
+				? f
+				: {...f, convert: cloneConvertConfig(next)}
+		));
 	};
 
 	// 打开上传弹窗
@@ -584,6 +593,7 @@ export default function TencentCosPage() {
 		setUploadModalVisible(false);
 		setUploadFiles([]);
 		setUploadDomains([]);
+		closeConvertPreview();
 	};
 
 	const persistGlobalConvert = (next: ImageConvertConfig, immediate: boolean) => {
@@ -614,6 +624,31 @@ export default function TencentCosPage() {
 			convertCustomized: false,
 			convert: cloneConvertConfig(globalConvert)
 		}));
+	};
+
+	const closeConvertPreview = () => {
+		setConvertPreviewOriginal(null);
+		if (convertPreviewUrl) {
+			URL.revokeObjectURL(convertPreviewUrl);
+			setConvertPreviewUrl(null);
+		}
+	};
+
+	const previewConvertedFile = async (item: UploadFileItem) => {
+		if (item.convert.format === "none") return;
+		if (fileMatchesConvertFormat(item.file, item.convert.format)) return;
+		setConvertPreviewingId(item.id);
+		const res = await tencentCos.previewConvert(item.file, item.convert);
+		setConvertPreviewingId(null);
+		if (!res.ok) {
+			notification.error({title: "预览失败", description: res.message});
+			return;
+		}
+		if (convertPreviewUrl) {
+			URL.revokeObjectURL(convertPreviewUrl);
+		}
+		setConvertPreviewOriginal(item.preview || null);
+		setConvertPreviewUrl(res.url);
 	};
 
 	// 格式化文件大小（数字）
@@ -1805,6 +1840,16 @@ export default function TencentCosPage() {
 															</Button>
 														</>
 													)}
+													{item.convert.format !== "none" && !fileMatchesConvertFormat(item.file, item.convert.format) && (
+													<Button
+														size="small"
+														icon={<EyeOutlined/>}
+														loading={convertPreviewingId === item.id}
+														onClick={() => void previewConvertedFile(item)}
+													>
+														预览转换
+													</Button>
+													)}
 												</div>
 											) : (
 												item.convert.format === "none" ? null : (
@@ -1885,6 +1930,73 @@ export default function TencentCosPage() {
 					alt="预览"
 					style={{maxWidth: "90vw", maxHeight: "85vh", display: "block"}}
 				/>
+			</Modal>
+
+			{/* 转换对照预览 */}
+			<Modal
+				open={!!convertPreviewUrl}
+				closable={false}
+				onCancel={closeConvertPreview}
+				footer={null}
+				centered
+				width="auto"
+				styles={{
+					content: {
+						padding: 12,
+						maxWidth: "100vw",
+						maxHeight: "100vh",
+						boxSizing: "border-box"
+					},
+					body: {
+						padding: 0,
+						overflow: "hidden"
+					}
+				}}
+			>
+				<div style={{
+					display: "flex",
+					gap: 12,
+					alignItems: "flex-start",
+					maxWidth: "calc(100vw - 24px)",
+					maxHeight: "calc(100vh - 24px)"
+				}}>
+					<div style={{display: "flex", flexDirection: "column", alignItems: "center", minWidth: 0, flex: "0 1 auto"}}>
+						<Typography.Text style={{marginBottom: 8, flexShrink: 0}}>原图</Typography.Text>
+						{convertPreviewOriginal ? (
+							<img
+								draggable={false}
+								src={convertPreviewOriginal}
+								alt="原图"
+								style={{
+									display: "block",
+									width: "auto",
+									height: "auto",
+									maxWidth: "calc(50vw - 18px)",
+									maxHeight: "calc(100vh - 56px)",
+									objectFit: "contain"
+								}}
+							/>
+						) : (
+							<div style={{color: "#999", padding: 24}}>无原图预览</div>
+						)}
+					</div>
+					<div style={{display: "flex", flexDirection: "column", alignItems: "center", minWidth: 0, flex: "0 1 auto"}}>
+						<Typography.Text style={{marginBottom: 8, flexShrink: 0}}>转换预览</Typography.Text>
+						<img
+							draggable={false}
+							src={convertPreviewUrl || ""}
+							alt="转换预览"
+							style={{
+								display: "block",
+								width: "auto",
+								height: "auto",
+								maxWidth: "calc(50vw - 18px)",
+								maxHeight: "calc(100vh - 56px)",
+								objectFit: "contain"
+							}}
+						/>
+					</div>
+				</div>
 			</Modal>
 
 			{/* 视频预览弹窗 */}

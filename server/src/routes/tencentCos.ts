@@ -204,6 +204,58 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 		return Result.ok(saveImageConvertConfig(request.body));
 	});
 
+	fastify.post("/previewConvert", async (request, reply) => {
+		let convertRaw = "";
+		let fileBuf: Buffer | null = null;
+		let filename = "";
+		let mimetype = "";
+
+		// @ts-ignore
+		for await (const part of request.parts()) {
+			if (part.type === "field" && part.fieldname === "convert") {
+				convertRaw = part.value as string;
+			} else if (part.type === "file") {
+				fileBuf = await part.toBuffer() as Buffer;
+				filename = part.filename as string;
+				mimetype = part.mimetype as string;
+			}
+		}
+
+		if (!fileBuf) {
+			return Result.error(400, "未选择文件");
+		}
+
+		let convertCfg = normalizeImageConvertConfig(null);
+		if (convertRaw) {
+			try {
+				convertCfg = normalizeImageConvertConfig(JSON.parse(convertRaw));
+			} catch {
+				convertCfg = normalizeImageConvertConfig(null);
+			}
+		}
+
+		if (convertCfg.format === "none") {
+			return Result.error(400, "当前为不转换，无需预览");
+		}
+
+		try {
+			const converted = await convertUploadImage({
+				body: fileBuf,
+				mime: mimetype,
+				originalName: filename,
+				convert: convertCfg
+			});
+			if (converted.skipped) {
+				return Result.error(400, "该文件不支持转换预览");
+			}
+			reply.type(converted.contentType);
+			return reply.send(converted.body);
+		} catch (err) {
+			const message = err instanceof Error ? err.message : "转换失败";
+			return Result.errorMsg(message.startsWith("转换失败") ? message : `转换失败：${message}`);
+		}
+	});
+
 	fastify.post("/getService", async (request) => {
 		const body = request.body as {connectionId?: string; Region?: string};
 		const cos = resolveCos(body.connectionId);

@@ -29,6 +29,29 @@ export function isConvertibleImageFile(file: File): boolean {
 	return CONVERTIBLE.has((file.type || "").toLowerCase());
 }
 
+const FORMAT_MIMES: Record<Exclude<ImageConvertFormat, "none">, string[]> = {
+	jpeg: ["image/jpeg"],
+	png: ["image/png"],
+	webp: ["image/webp"]
+};
+
+const FORMAT_EXTS: Record<Exclude<ImageConvertFormat, "none">, string[]> = {
+	jpeg: [".jpg", ".jpeg"],
+	png: [".png"],
+	webp: [".webp"]
+};
+
+/** True when the file is already the selected convert target (no format change). */
+export function fileMatchesConvertFormat(file: File, format: ImageConvertFormat): boolean {
+	if (format === "none") return false;
+	const mime = (file.type || "").toLowerCase();
+	if (FORMAT_MIMES[format].includes(mime)) return true;
+	const name = file.name || "";
+	const dot = name.lastIndexOf(".");
+	const ext = dot >= 0 ? name.slice(dot).toLowerCase() : "";
+	return FORMAT_EXTS[format].includes(ext);
+}
+
 export function cloneConvertConfig(cfg: ImageConvertConfig): ImageConvertConfig {
 	return {
 		format: cfg.format,

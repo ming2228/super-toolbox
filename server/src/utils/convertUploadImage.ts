@@ -30,6 +30,26 @@ export function isConvertibleImage(mime: string, originalName: string): boolean 
 	return EXT.has(ext);
 }
 
+const TARGET_MIMES: Record<Exclude<ImageConvertFormat, "none">, string[]> = {
+	jpeg: ["image/jpeg"],
+	png: ["image/png"],
+	webp: ["image/webp"]
+};
+
+const TARGET_EXTS: Record<Exclude<ImageConvertFormat, "none">, string[]> = {
+	jpeg: [".jpg", ".jpeg"],
+	png: [".png"],
+	webp: [".webp"]
+};
+
+export function sourceMatchesConvertFormat(mime: string, originalName: string, format: ImageConvertFormat): boolean {
+	if (format === "none") return false;
+	const lowerMime = (mime || "").toLowerCase();
+	if (TARGET_MIMES[format].includes(lowerMime)) return true;
+	const ext = path.extname(originalName || "").toLowerCase();
+	return TARGET_EXTS[format].includes(ext);
+}
+
 export function targetExtension(format: ImageConvertFormat): string | null {
 	if (format === "jpeg") return ".jpg";
 	if (format === "png") return ".png";
@@ -65,6 +85,9 @@ export async function convertUploadImage(input: {
 }): Promise<ConvertUploadResult> {
 	const format = input.convert.format;
 	if (format === "none" || !isConvertibleImage(input.mime, input.originalName)) {
+		return {skipped: true, body: input.body};
+	}
+	if (sourceMatchesConvertFormat(input.mime, input.originalName, format)) {
 		return {skipped: true, body: input.body};
 	}
 	const ext = targetExtension(format);

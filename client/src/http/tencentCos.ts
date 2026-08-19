@@ -1,3 +1,4 @@
+import axios from "axios";
 import defaultInstance from "./defaultInstance.ts";
 
 import {apiUrl} from "./apiBase.ts";
@@ -55,6 +56,38 @@ function getImageConvertConfig() {
 
 function saveImageConvertConfig(data: Partial<ImageConvertConfig>) {
 	return defaultInstance.put<ImageConvertConfig>(BASE_URL + "/imageConvertConfig", data);
+}
+
+async function previewConvert(file: File, convert: ImageConvertConfig): Promise<{ok: true; url: string} | {ok: false; message: string}> {
+	const formData = new FormData();
+	formData.append("file", file);
+	formData.append("convert", JSON.stringify(convert));
+	try {
+		const res = await axios.post(BASE_URL + "/previewConvert", formData, {
+			responseType: "blob",
+			timeout: 60 * 1000
+		});
+		const contentType = String(res.headers["content-type"] || res.data?.type || "");
+		if (contentType.includes("json")) {
+			const json = JSON.parse(await res.data.text()) as {code?: number; message?: string};
+			if (json.code !== 200) {
+				return {ok: false, message: json.message || "预览失败"};
+			}
+			return {ok: false, message: "预览失败"};
+		}
+		return {ok: true, url: URL.createObjectURL(res.data)};
+	} catch (err: unknown) {
+		const e = err as {message?: string; response?: {data?: Blob}};
+		if (e.response?.data instanceof Blob) {
+			try {
+				const json = JSON.parse(await e.response.data.text()) as {message?: string};
+				return {ok: false, message: json.message || "预览失败"};
+			} catch {
+				// fall through
+			}
+		}
+		return {ok: false, message: typeof e.message === "string" ? e.message : "预览失败"};
+	}
 }
 
 /**
@@ -127,6 +160,7 @@ export default {
 	getUrl,
 	getImageConvertConfig,
 	saveImageConvertConfig,
+	previewConvert,
 	uploadFile,
 	deleteFile,
 	createFolder
