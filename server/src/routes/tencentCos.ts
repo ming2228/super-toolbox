@@ -12,6 +12,7 @@ import {
 	type CosCustomDomainMap
 } from "../utils/cosAccountStore.js";
 import {customDomainsToRules, getCosClient} from "../utils/cosClient.js";
+import {getImageConvertConfig, saveImageConvertConfig} from "../utils/imageConvertConfig.js";
 
 function handleError(err: unknown) {
 	const e = err as Error & {statusCode?: number};
@@ -183,6 +184,14 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 		} catch (e) {
 			return handleError(e);
 		}
+	});
+
+	fastify.get("/imageConvertConfig", async () => {
+		return Result.ok(getImageConvertConfig());
+	});
+
+	fastify.put("/imageConvertConfig", async (request) => {
+		return Result.ok(saveImageConvertConfig(request.body));
 	});
 
 	fastify.post("/getService", async (request) => {
