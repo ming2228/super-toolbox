@@ -17,6 +17,7 @@ import LanShareConfigPage from './pages/LanShareConfigPage'
 import LanShareBrowsePage from './pages/LanShareBrowsePage'
 import DocumentViewerPage from './pages/DocumentViewerPage'
 import QuickSqlPage from './pages/QuickSqlPage'
+import GlobalVaultHandler from './components/GlobalVaultHandler'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -30,6 +31,7 @@ createRoot(document.getElementById('root')!).render(
       }}
     >
       <App>
+        <GlobalVaultHandler />
         <BrowserRouter>
           <Routes>
             <Route path="/" element={<HomePage />} />

@@ -4,6 +4,7 @@ export interface MysqlConnectionConfig {
 	user: string;
 	password: string;
 	database: string;
+	connId?: string;
 }
 
 export interface MysqlServerConfig {
@@ -11,6 +12,7 @@ export interface MysqlServerConfig {
 	port?: number;
 	user: string;
 	password: string;
+	connId?: string;
 }
 
 export interface DbMapping {

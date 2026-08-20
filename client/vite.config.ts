@@ -31,6 +31,7 @@ export default defineConfig({
 			"/vault": apiProxy(),
 			"/jsonEditor": apiProxy(),
 			"/quickSql": apiProxy(),
+			"/mysqlConn": apiProxy(),
 			"/assets/fonts": apiProxy()
 		}
 	}

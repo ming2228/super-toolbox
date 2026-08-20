@@ -1,5 +1,6 @@
 import {getDeviceKeyMaterial} from "./deviceKey.js";
 import {deleteAllCosAccounts, reencryptAllCosAccounts} from "./cosAccountStore.js";
+import {deleteAllMysqlConns, reencryptAllMysqlConns} from "./mysqlConnStore.js";
 import {deleteAllRedisAccounts, reencryptAllRedisAccounts} from "./redisAccountStore.js";
 import {clearSqlProjectSecrets, reencryptAllSqlProjectSecrets} from "./sqlProjectStore.js";
 import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
@@ -35,7 +36,7 @@ function validationError(message: string): Error {
 }
 
 function lockedError(message: string): Error {
-	return Object.assign(new Error(message), {statusCode: 403});
+	return Object.assign(new Error(message), {statusCode: 403, vaultLocked: true});
 }
 
 export function idleToMs(value: number, unit: IdleUnit): number {
@@ -167,6 +168,7 @@ export function setUserKey(input: {
 	reencryptAllRedisAccounts(fromKey, input.key);
 	reencryptAllCosAccounts(fromKey, input.key);
 	reencryptAllSqlProjectSecrets(fromKey, input.key);
+	reencryptAllMysqlConns(fromKey, input.key);
 	writeCanary(input.key);
 	setUserKeyEnabled(true);
 	setUserKeyHint(normalizedHint);
@@ -203,6 +205,7 @@ export function modifyUserKey(input: {
 	reencryptAllRedisAccounts(input.oldKey, input.newKey);
 	reencryptAllCosAccounts(input.oldKey, input.newKey);
 	reencryptAllSqlProjectSecrets(input.oldKey, input.newKey);
+	reencryptAllMysqlConns(input.oldKey, input.newKey);
 	writeCanary(input.newKey);
 	if (normalizedHint !== undefined) {
 		setUserKeyHint(normalizedHint);
@@ -217,6 +220,7 @@ export function resetToDefaultKey(input: {oldKey: string}): void {
 	deleteAllCiphers();
 	deleteAllRedisAccounts();
 	deleteAllCosAccounts();
+	deleteAllMysqlConns();
 	clearSqlProjectSecrets();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();
@@ -231,6 +235,7 @@ export function wipeResetAfterFailures(): void {
 	deleteAllCiphers();
 	deleteAllRedisAccounts();
 	deleteAllCosAccounts();
+	deleteAllMysqlConns();
 	clearSqlProjectSecrets();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();

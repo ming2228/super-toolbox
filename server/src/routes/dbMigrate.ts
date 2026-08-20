@@ -9,10 +9,14 @@ import type {
 import * as jobStore from "../utils/migrateJobStore.js";
 import {validateDataQuery} from "../utils/mysqlDataQuery.js";
 import * as migrate from "../utils/mysqlMigrateService.js";
+import {getMysqlConnSecrets} from "../utils/mysqlConnStore.js";
 
 function isConn(v: unknown): v is MysqlConnectionConfig {
 	if (!v || typeof v !== "object") return false;
 	const o = v as Record<string, unknown>;
+	if (typeof o.connId === "string" && typeof o.database === "string") {
+		return true;
+	}
 	return typeof o.host === "string" && typeof o.user === "string" && typeof o.database === "string"
 		&& typeof o.password === "string";
 }
@@ -20,6 +24,9 @@ function isConn(v: unknown): v is MysqlConnectionConfig {
 function isServer(v: unknown): v is MysqlServerConfig {
 	if (!v || typeof v !== "object") return false;
 	const o = v as Record<string, unknown>;
+	if (typeof o.connId === "string") {
+		return true;
+	}
 	return typeof o.host === "string" && typeof o.user === "string" && typeof o.password === "string";
 }
 
@@ -46,14 +53,51 @@ function isMapping(v: unknown): v is DbMapping {
 	);
 }
 
+async function resolveServerConfig(cfg: MysqlServerConfig): Promise<MysqlServerConfig> {
+	if (cfg.connId) {
+		const secrets = getMysqlConnSecrets(cfg.connId);
+		return {
+			host: secrets.host,
+			port: secrets.port,
+			user: secrets.user,
+			password: secrets.password
+		};
+	}
+	return cfg;
+}
+
+async function resolveConnectionConfig(cfg: MysqlConnectionConfig): Promise<MysqlConnectionConfig> {
+	if (cfg.connId) {
+		const secrets = getMysqlConnSecrets(cfg.connId);
+		return {
+			host: secrets.host,
+			port: secrets.port,
+			user: secrets.user,
+			password: secrets.password,
+			database: cfg.database
+		};
+	}
+	return cfg;
+}
+
+function handleError(err: unknown) {
+	const e = err as Error & {statusCode?: number; vaultLocked?: boolean};
+	if (e.statusCode === 403 && e.vaultLocked) return Result.vaultLockedError(e.message);
+	if (e.statusCode === 403) return Result.error(403, e.message);
+	if (e.statusCode === 404) return Result.error(404, e.message);
+	if (e.statusCode === 400) return Result.error(400, e.message);
+	return Result.errorMsg(e instanceof Error ? e.message : "操作失败");
+}
+
 export async function dbMigrateRoutes(fastify: FastifyInstance) {
 	fastify.post("/test-connection", async (request) => {
 		try {
 			const body = request.body as {connection?: MysqlServerConfig | MysqlConnectionConfig};
 			if (!isServer(body.connection)) return Result.error(400, "连接信息不完整");
-			return Result.ok(await migrate.testConnection(body.connection));
+			const resolved = await resolveServerConfig(body.connection);
+			return Result.ok(await migrate.testConnection(resolved));
 		} catch (e) {
-			return Result.errorMsg(e instanceof Error ? e.message : "连接失败");
+			return handleError(e);
 		}
 	});
 
@@ -61,9 +105,10 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 		try {
 			const body = request.body as {connection?: MysqlServerConfig};
 			if (!isServer(body.connection)) return Result.error(400, "连接信息不完整");
-			return Result.ok(await migrate.listDatabases(body.connection));
+			const resolved = await resolveServerConfig(body.connection);
+			return Result.ok(await migrate.listDatabases(resolved));
 		} catch (e) {
-			return Result.errorMsg(e instanceof Error ? e.message : "列出数据库失败");
+			return handleError(e);
 		}
 	});
 
@@ -71,9 +116,10 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 		try {
 			const body = request.body as {connection?: MysqlConnectionConfig};
 			if (!isConn(body.connection)) return Result.error(400, "连接信息不完整");
-			return Result.ok(await migrate.listObjects(body.connection));
+			const resolved = await resolveConnectionConfig(body.connection);
+			return Result.ok(await migrate.listObjects(resolved));
 		} catch (e) {
-			return Result.errorMsg(e instanceof Error ? e.message : "列出对象失败");
+			return handleError(e);
 		}
 	});
 
@@ -87,9 +133,10 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 			if (!isConn(body.connection) || typeof body.table !== "string" || typeof body.sql !== "string") {
 				return Result.error(400, "参数不完整");
 			}
-			return Result.ok(await validateDataQuery(body.connection, body.table, body.sql));
+			const resolved = await resolveConnectionConfig(body.connection);
+			return Result.ok(await validateDataQuery(resolved, body.table, body.sql));
 		} catch (e) {
-			return Result.errorMsg(e instanceof Error ? e.message : "校验失败");
+			return handleError(e);
 		}
 	});
 
@@ -115,6 +162,9 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 				return Result.error(400, "参数不完整");
 			}
 
+			const resolvedSource = await resolveServerConfig(body.source);
+			const resolvedTarget = await resolveServerConfig(body.target);
+
 			for (const m of body.mappings) {
 				if (
 					!migrate.isValidMysqlDatabaseName(m.sourceDatabase) ||
@@ -123,7 +173,7 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 					jobStore.markFailed(job.id, "数据库名称不合法");
 					return Result.error(400, "数据库名称不合法");
 				}
-				if (migrate.mappingHasForbiddenSelfDataCopy(body.source, body.target, m)) {
+				if (migrate.mappingHasForbiddenSelfDataCopy(resolvedSource, resolvedTarget, m)) {
 					jobStore.markFailed(job.id, "源与目标不能是同一数据库（迁数据会死循环）");
 					return Result.error(
 						400,
@@ -136,7 +186,7 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 					if (!q) continue;
 					try {
 						await validateDataQuery(
-							migrate.withDatabase(body.source, m.sourceDatabase),
+							migrate.withDatabase(resolvedSource, m.sourceDatabase),
 							t.name,
 							q
 						);
@@ -152,10 +202,10 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 			const normalizedMappings: DbMapping[] = [];
 
 			for (const m of body.mappings) {
-				const targetCfg = migrate.withDatabase(body.target, m.targetDatabase);
+				const targetCfg = migrate.withDatabase(resolvedTarget, m.targetDatabase);
 				let exists = false;
 				try {
-					exists = await migrate.databaseExistsOnServer(body.target, m.targetDatabase);
+					exists = await migrate.databaseExistsOnServer(resolvedTarget, m.targetDatabase);
 				} catch (e) {
 					jobStore.markFailed(job.id, e instanceof Error ? e.message : "检查目标库失败");
 					return Result.errorMsg(e instanceof Error ? e.message : "检查目标库失败");
@@ -204,7 +254,7 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 				);
 			}
 
-			migrate.startMigrationJob(job.id, body.source, body.target, normalizedMappings);
+			migrate.startMigrationJob(job.id, resolvedSource, resolvedTarget, normalizedMappings);
 			return Result.ok({jobId: job.id, autoSchemaTables});
 		} catch (e) {
 			const msg = e instanceof Error ? e.message : "创建任务失败";

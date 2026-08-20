@@ -152,6 +152,16 @@ function initSchema(database: Database.Database): void {
 			sort_order INTEGER NOT NULL,
 			update_at INTEGER NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS mysql_conn (
+			id TEXT PRIMARY KEY NOT NULL,
+			update_at INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			host TEXT NOT NULL,
+			port INTEGER NOT NULL,
+			user TEXT NOT NULL,
+			password_enc TEXT NOT NULL
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_mysql_conn_name ON mysql_conn(name);
 	`);
 	migrateRedisAccountDropHasFlags(database);
 	seedDefaults(database);
@@ -272,4 +282,8 @@ export function listCipherIds(opts?: {includeCanary?: boolean}): string[] {
 
 export function deleteAllCiphers(): void {
 	getVaultDb().prepare(`DELETE FROM cipher_store`).run();
+}
+
+export function deleteAllMysqlConns(): void {
+	getVaultDb().prepare(`DELETE FROM mysql_conn`).run();
 }

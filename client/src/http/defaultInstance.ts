@@ -7,6 +7,12 @@ const instance: AxiosInstance = axios.create({
 	}
 });
 
+let vaultUnlockHandler: (() => void) | null = null;
+
+export function setVaultUnlockHandler(handler: () => void) {
+	vaultUnlockHandler = handler;
+}
+
 instance.interceptors.request.use(function (config) {
 	// FormData 时删除 Content-Type，让浏览器自动设置 boundary
 	if (config.data instanceof FormData) {
@@ -23,11 +29,18 @@ instance.interceptors.request.use(function (config) {
 });
 
 instance.interceptors.response.use(function (response) {
-	return typeof response.data === "object" ? response.data : {
+	const data: AppClient.Result = typeof response.data === "object" ? response.data : {
 		result: response.data,
 		code: 200,
 		message: "success"
 	};
+	
+	// 统一处理 vaultLocked 错误
+	if (!data.success && data.vaultLocked && vaultUnlockHandler) {
+		vaultUnlockHandler();
+	}
+	
+	return data;
 }, function (error): AppClient.Result {
 	return {
 		result: null,

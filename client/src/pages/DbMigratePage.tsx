@@ -38,6 +38,8 @@ import dbMigrate, {
 	type TableInfo,
 	type TableSelection
 } from "../http/dbMigrate.ts";
+import MysqlConnSelectModal from "../components/dbMigrate/MysqlConnSelectModal.tsx";
+import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 
 const {Title, Text} = Typography;
 
@@ -75,11 +77,13 @@ function normalizeServer(c: MysqlServerConfig): MysqlServerConfig {
 		host: c.host.trim(),
 		port: c.port ?? 3306,
 		user: c.user.trim(),
-		password: c.password
+		password: c.password,
+		connId: c.connId
 	};
 }
 
 function connValid(c: MysqlServerConfig): boolean {
+	if (c.connId) return true;
 	const n = normalizeServer(c);
 	return Boolean(n.host && n.user && n.port && n.port > 0);
 }
@@ -501,7 +505,7 @@ function SourceDbObjectPicker({
 	};
 
 	return (
-		<Flex vertical gap="middle" style={{flex: 1, minHeight: 0}}>
+		<Flex vertical gap="middle">
 			<Flex wrap="wrap" gap="small" align="center">
 				<Input
 					allowClear
@@ -645,7 +649,9 @@ function ConnectionFormCard({
 	onChange,
 	tested,
 	testing,
-	onTest
+	onTest,
+	onSelectSaved,
+	savedConnName
 }: {
 	title: string;
 	value: MysqlServerConfig;
@@ -653,7 +659,13 @@ function ConnectionFormCard({
 	tested: boolean;
 	testing: boolean;
 	onTest: () => void;
+	onSelectSaved: () => void;
+	savedConnName?: string;
 }) {
+	const handleFieldChange = (field: keyof MysqlServerConfig, val: string | number) => {
+		onChange({...value, [field]: val, connId: undefined});
+	};
+
 	return (
 		<Card
 			title={
@@ -663,12 +675,20 @@ function ConnectionFormCard({
 				</Flex>
 			}
 			style={{flex: 1, minWidth: 280}}
+			extra={
+				<Space size="small">
+					{savedConnName && <Tag color="blue">{savedConnName}</Tag>}
+					<Button size="small" onClick={onSelectSaved}>
+						选择已有连接
+					</Button>
+				</Space>
+			}
 		>
 			<Form layout="vertical" size="middle">
 				<Form.Item label="主机" required>
 					<Input
 						value={value.host}
-						onChange={(e) => onChange({...value, host: e.target.value})}
+						onChange={(e) => handleFieldChange("host", e.target.value)}
 						placeholder="127.0.0.1"
 					/>
 				</Form.Item>
@@ -678,20 +698,20 @@ function ConnectionFormCard({
 						min={1}
 						max={65535}
 						value={value.port}
-						onChange={(port) => onChange({...value, port: port ?? 3306})}
+						onChange={(port) => handleFieldChange("port", port ?? 3306)}
 					/>
 				</Form.Item>
 				<Form.Item label="用户" required>
 					<Input
 						value={value.user}
-						onChange={(e) => onChange({...value, user: e.target.value})}
+						onChange={(e) => handleFieldChange("user", e.target.value)}
 						placeholder="root"
 					/>
 				</Form.Item>
 				<Form.Item label="密码">
 					<Input.Password
 						value={value.password}
-						onChange={(e) => onChange({...value, password: e.target.value})}
+						onChange={(e) => handleFieldChange("password", e.target.value)}
 						placeholder="密码"
 					/>
 				</Form.Item>
@@ -708,9 +728,15 @@ export default function DbMigratePage() {
 
 	const [source, setSource] = useState<MysqlServerConfig>(emptyServer);
 	const [target, setTarget] = useState<MysqlServerConfig>(emptyServer);
+	const [sourceConnName, setSourceConnName] = useState<string>("");
+	const [targetConnName, setTargetConnName] = useState<string>("");
 	const [sourceTested, setSourceTested] = useState(false);
 	const [targetTested, setTargetTested] = useState(false);
 	const [testingSide, setTestingSide] = useState<ConnSide | null>(null);
+	const [sourceSelectOpen, setSourceSelectOpen] = useState(false);
+	const [targetSelectOpen, setTargetSelectOpen] = useState(false);
+	const [vaultUnlockOpen, setVaultUnlockOpen] = useState(false);
+	const pendingUnlockRetryRef = useRef<(() => Promise<void>) | null>(null);
 
 	const [sourceDatabases, setSourceDatabases] = useState<string[]>([]);
 	const [targetDatabases, setTargetDatabases] = useState<string[]>([]);
@@ -734,6 +760,7 @@ export default function DbMigratePage() {
 
 	const updateSource = (next: MysqlServerConfig) => {
 		setSource(next);
+		setSourceConnName("");
 		setSourceTested(false);
 		setSourceDatabases([]);
 		setMappings([]);
@@ -742,8 +769,14 @@ export default function DbMigratePage() {
 	};
 	const updateTarget = (next: MysqlServerConfig) => {
 		setTarget(next);
+		setTargetConnName("");
 		setTargetTested(false);
 		setTargetDatabases([]);
+	};
+
+	const requestVaultUnlock = (retry: () => Promise<void>) => {
+		pendingUnlockRetryRef.current = retry;
+		setVaultUnlockOpen(true);
 	};
 
 	const handleTest = async (side: ConnSide) => {
@@ -1182,6 +1215,8 @@ export default function DbMigratePage() {
 								tested={sourceTested}
 								testing={testingSide === "source"}
 								onTest={() => void handleTest("source")}
+								onSelectSaved={() => setSourceSelectOpen(true)}
+								savedConnName={sourceConnName}
 							/>
 							<ConnectionFormCard
 								title="目标实例"
@@ -1190,6 +1225,8 @@ export default function DbMigratePage() {
 								tested={targetTested}
 								testing={testingSide === "target"}
 								onTest={() => void handleTest("target")}
+								onSelectSaved={() => setTargetSelectOpen(true)}
+								savedConnName={targetConnName}
 							/>
 						</Flex>
 						<Flex justify="flex-end" gap="small">
@@ -1292,8 +1329,9 @@ export default function DbMigratePage() {
 					</Flex>
 				)}
 
-				{current === 2 && (
-					<Flex vertical gap="middle" style={{flex: 1, minHeight: 0}}>
+			{current === 2 && (
+				<Flex vertical style={{height: "calc(100vh - 200px)", minHeight: 500}}>
+					<div style={{flexShrink: 0}}>
 						<Tabs
 							activeKey={activeSourceDb || undefined}
 							onChange={(key) => setActiveSourceDb(key)}
@@ -1302,6 +1340,8 @@ export default function DbMigratePage() {
 								label: m.sourceDatabase
 							}))}
 						/>
+					</div>
+					<div style={{flex: 1, overflow: "auto", minHeight: 0, paddingBottom: 12}}>
 						{activeSourceDb ? (
 							<SourceDbObjectPicker
 								key={activeSourceDb}
@@ -1326,6 +1366,8 @@ export default function DbMigratePage() {
 						) : (
 							<Alert type="info" showIcon message="请先在上一步选择源库" />
 						)}
+					</div>
+					<div style={{flexShrink: 0, paddingTop: 12, borderTop: "1px solid #f0f0f0"}}>
 						<Flex justify="space-between">
 							<Button onClick={() => setCurrent(1)}>上一步</Button>
 							<Button
@@ -1336,8 +1378,9 @@ export default function DbMigratePage() {
 								下一步
 							</Button>
 						</Flex>
-					</Flex>
-				)}
+					</div>
+				</Flex>
+			)}
 
 				{current === 3 && (
 					<Flex vertical gap="middle">
@@ -1545,6 +1588,41 @@ export default function DbMigratePage() {
 					</Flex>
 				)}
 			</Flex>
+			<MysqlConnSelectModal
+				open={sourceSelectOpen}
+				onCancel={() => setSourceSelectOpen(false)}
+				onNeedVaultUnlock={requestVaultUnlock}
+				onSelect={(connId, connName) => {
+					setSource({host: "", port: 3306, user: "", password: "", connId});
+					setSourceConnName(connName);
+					setSourceTested(false);
+					setSourceSelectOpen(false);
+				}}
+			/>
+			<MysqlConnSelectModal
+				open={targetSelectOpen}
+				onCancel={() => setTargetSelectOpen(false)}
+				onNeedVaultUnlock={requestVaultUnlock}
+				onSelect={(connId, connName) => {
+					setTarget({host: "", port: 3306, user: "", password: "", connId});
+					setTargetConnName(connName);
+					setTargetTested(false);
+					setTargetSelectOpen(false);
+				}}
+			/>
+			<VaultUnlockModal
+				open={vaultUnlockOpen}
+				onCancel={() => {
+					setVaultUnlockOpen(false);
+					pendingUnlockRetryRef.current = null;
+				}}
+				onUnlocked={() => {
+					setVaultUnlockOpen(false);
+					const retry = pendingUnlockRetryRef.current;
+					pendingUnlockRetryRef.current = null;
+					if (retry) void retry();
+				}}
+			/>
 		</div>
 	);
 }

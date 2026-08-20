@@ -6,7 +6,8 @@ import * as redisService from "../utils/redisService.js";
 import {requireVaultUnlocked} from "../utils/vaultService.js";
 
 function handleError(err: unknown) {
-	const e = err as Error & {statusCode?: number};
+	const e = err as Error & {statusCode?: number; vaultLocked?: boolean};
+	if (e.statusCode === 403 && e.vaultLocked) return Result.vaultLockedError(e.message);
 	if (e.statusCode === 403) return Result.error(403, e.message);
 	if (e.statusCode === 404) return Result.error(404, e.message);
 	if (e.statusCode === 400) return Result.error(400, e.message);

@@ -8,6 +8,7 @@ export interface MysqlServerConfig {
 	port?: number;
 	user: string;
 	password: string;
+	connId?: string;
 }
 
 export interface MysqlConnectionConfig extends MysqlServerConfig {

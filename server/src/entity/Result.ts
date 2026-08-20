@@ -6,6 +6,7 @@ export class Result<T> {
   private success: boolean;
   private message: string;
   private result: T | null;
+  private vaultLocked?: boolean;
 
   static ok<T>(result: T | null = null): Result<T> {
     return new Result<T>(200, "success", result);
@@ -13,6 +14,12 @@ export class Result<T> {
 
   static error<T>(code: number = 500, message?: string, result?: T): Result<T> {
     return new Result<T>(code, message || Result.MSG_FAIN, result);
+  }
+
+  static vaultLockedError<T>(message?: string): Result<T> {
+    const result = new Result<T>(403, message || "请先解锁密钥");
+    result.vaultLocked = true;
+    return result;
   }
 
   static errorMsg<T>(message?: string, result?: T): Result<T> {
