@@ -802,9 +802,21 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 	// /zip-jobs/* and /download/* must be registered before /:project catch-alls
 	fastify.post("/zip-jobs", async (request) => {
 		try {
-			const body = request.body as {project?: string; path?: string};
+			const body = request.body as {project?: string; path?: string; files?: string[]};
 			const projectRoute = String(body.project || "");
 			const relPath = normalizeRelPath(String(body.path || ""));
+			const files = body.files;
+
+			// Validate files parameter
+			if (files !== undefined) {
+				if (!Array.isArray(files)) {
+					return Result.error(400, "files 参数必须是数组");
+				}
+				if (files.length === 0) {
+					return Result.error(400, "请至少选择一个文件");
+				}
+			}
+
 			const project = getLocalFilesProjectByRoute(projectRoute);
 			if (!project) return Result.error(404, "项目不存在或未配置");
 			const located = resolveProjectLocation(project, relPath);
@@ -816,7 +828,8 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 				createOrReuseZipJob({
 					projectRoute,
 					relPath,
-					absDir: located.absPath
+					absDir: located.absPath,
+					files
 				})
 			);
 		} catch (err) {
