@@ -39,6 +39,7 @@ import localFiles, {
 	zipJobFileUrl
 } from "../http/localFiles.ts";
 import PlyrPlayer from "../components/PlyrPlayer.tsx";
+import FolderTreeSelectModal from "../components/lanShare/FolderTreeSelectModal.tsx";
 
 const {Title, Text} = Typography;
 
@@ -328,6 +329,8 @@ export default function LanShareBrowsePage() {
 		isImage: boolean;
 		path: string;
 	} | null>(null);
+	const [treeModalOpen, setTreeModalOpen] = useState(false);
+	const [selectedFolderPath, setSelectedFolderPath] = useState<string>("");
 	const pageAliveRef = useRef(true);
 	const dirDownloadByPathRef = useRef(dirDownloadByPath);
 	dirDownloadByPathRef.current = dirDownloadByPath;
@@ -480,10 +483,17 @@ export default function LanShareBrowsePage() {
 	};
 
 	const startFolderZip = async (rel: string) => {
+		setSelectedFolderPath(rel);
+		setTreeModalOpen(true);
+	};
+
+	const handleTreeConfirm = async (selectedFiles: string[]) => {
+		setTreeModalOpen(false);
+		const rel = selectedFolderPath;
 		if (dirDownloadByPathRef.current[rel]) return;
 		setDirDownloadByPath((prev) => ({...prev, [rel]: "packing"}));
 		try {
-			const res = await createZipJob(project, rel);
+			const res = await createZipJob(project, rel, selectedFiles);
 			if (!pageAliveRef.current) return;
 			if (res.code !== 200 || !res.result?.jobId) {
 				message.error(res.message || "创建打包任务失败");
@@ -750,6 +760,14 @@ export default function LanShareBrowsePage() {
 				src={previewImage ? fileUrl(project, previewImage) : undefined}
 				title={previewImage || "查看"}
 				onClose={() => setPreviewImage(null)}
+			/>
+
+			<FolderTreeSelectModal
+				open={treeModalOpen}
+				project={project}
+				path={selectedFolderPath}
+				onCancel={() => setTreeModalOpen(false)}
+				onConfirm={handleTreeConfirm}
 			/>
 		</div>
 	);
