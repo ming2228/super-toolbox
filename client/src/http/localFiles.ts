@@ -50,6 +50,13 @@ export type ZipJobPublic = {
 	filename?: string;
 };
 
+export interface TreeNode {
+	name: string;
+	type: "file" | "dir";
+	path: string;
+	children?: TreeNode[];
+}
+
 export interface LocalFilesListing {
 	project: string;
 	path: string;
@@ -193,8 +200,12 @@ export function downloadUrl(projectRoute: string, relPath: string): string {
 	return `${BASE}/download/${encodeURIComponent(projectRoute)}/${parts}`;
 }
 
-export function createZipJob(project: string, path: string) {
-	return defaultInstance.post<ZipJobPublic>(BASE + "/zip-jobs", {project, path});
+export function getDirectoryTree(project: string, path: string) {
+	return defaultInstance.post<TreeNode>(BASE + "/tree", {project, path});
+}
+
+export function createZipJob(project: string, path: string, files?: string[]) {
+	return defaultInstance.post<ZipJobPublic>(BASE + "/zip-jobs", {project, path, files});
 }
 
 export function getZipJob(jobId: string) {
@@ -232,6 +243,7 @@ export default {
 	needsRemuxPlayback,
 	playbackUrl,
 	downloadUrl,
+	getDirectoryTree,
 	createZipJob,
 	getZipJob,
 	zipJobFileUrl,
