@@ -37,6 +37,7 @@ import {
 	markZipJobDownloading,
 	sweepExpiredZipJobs
 } from "../utils/lanShareZipJobs.js";
+import type {TreeNode} from "../types/lanShare.js";
 
 const COVER_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -171,6 +172,80 @@ function listProjectFolders(projectRoute: string, folders: {alias: string; name:
 		project: projectRoute,
 		path: "",
 		entries
+	};
+}
+
+const MAX_TREE_NODES = 10000;
+const MAX_TREE_DEPTH = 20;
+
+async function buildFolderTree(
+	absPath: string,
+	relPath: string,
+	depth: number,
+	stats: {nodeCount: number}
+): Promise<TreeNode | null> {
+	if (depth > MAX_TREE_DEPTH) {
+		throw new Error("目录层级过深");
+	}
+	if (stats.nodeCount > MAX_TREE_NODES) {
+		throw new Error("文件数量过多，请分批下载");
+	}
+
+	let st: fs.Stats;
+	try {
+		st = await fs.promises.stat(absPath);
+	} catch {
+		return null;
+	}
+
+	stats.nodeCount++;
+
+	const name = path.basename(absPath);
+	const key = relPath.replace(/\\/g, "/");
+
+	if (st.isFile()) {
+		return {
+			key,
+			title: name,
+			type: "file",
+			size: st.size,
+			isVideo: isVideo(name),
+			isImage: isImage(name)
+		};
+	}
+
+	if (!st.isDirectory()) {
+		return null;
+	}
+
+	let names: string[];
+	try {
+		names = await fs.promises.readdir(absPath);
+	} catch {
+		return null;
+	}
+
+	const children: TreeNode[] = [];
+	for (const childName of names) {
+		if (childName === "." || childName === "..") continue;
+		const childAbsPath = path.join(absPath, childName);
+		const childRelPath = path.join(relPath, childName);
+		const childNode = await buildFolderTree(childAbsPath, childRelPath, depth + 1, stats);
+		if (childNode) {
+			children.push(childNode);
+		}
+	}
+
+	children.sort((a, b) => {
+		if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
+		return a.title.localeCompare(b.title, "zh");
+	});
+
+	return {
+		key,
+		title: name,
+		type: "dir",
+		children
 	};
 }
 
@@ -821,6 +896,56 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 	};
 
 	fastify.get<{Params: {project: string; "*": string}}>("/download/:project/*", serveDownload);
+
+	const getTreeStructure = async (
+		request: FastifyRequest<{Params: {project: string; "*": string}}>,
+		reply: FastifyReply
+	) => {
+		try {
+			const projectRoute = request.params.project;
+			const project = getLocalFilesProjectByRoute(projectRoute);
+			if (!project) {
+				return reply.code(404).send(Result.error(404, "项目不存在或未配置"));
+			}
+			if (!project.folders.length) {
+				return reply.code(403).send(Result.error(403, "项目未配置任何访问文件夹"));
+			}
+
+			const relPath = collectRelPath(request.params);
+			if (!relPath) {
+				return reply.code(400).send(Result.error(400, "路径不能为空"));
+			}
+
+			const located = resolveProjectLocation(project, relPath);
+			if ("kind" in located) {
+				return reply.code(400).send(Result.error(400, "路径不能为空"));
+			}
+
+			if (!fs.existsSync(located.absPath)) {
+				return reply.code(404).send(Result.error(404, "目录不存在"));
+			}
+
+			const st = await fs.promises.stat(located.absPath);
+			if (!st.isDirectory()) {
+				return reply.code(400).send(Result.error(400, "不是目录"));
+			}
+
+			const stats = {nodeCount: 0};
+			const tree = await buildFolderTree(located.absPath, relPath, 0, stats);
+
+			if (!tree) {
+				return reply.code(500).send(Result.error(500, "无法读取目录结构"));
+			}
+
+			return Result.ok({tree, totalNodes: stats.nodeCount});
+		} catch (err) {
+			const e = err as Error & {statusCode?: number};
+			const code = e.statusCode || 500;
+			return reply.code(code).send(Result.error(code, e.message || "failed"));
+		}
+	};
+
+	fastify.get<{Params: {project: string; "*": string}}>("/tree/:project/*", getTreeStructure);
 
 	const serveProjectPath = async (
 		request: FastifyRequest<{Params: {project: string; "*": string} | {project: string}}>,
