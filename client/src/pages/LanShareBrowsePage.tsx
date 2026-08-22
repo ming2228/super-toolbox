@@ -36,7 +36,8 @@ import localFiles, {
 	playbackUrl,
 	mediaCoverUrl,
 	sharePagePath,
-	zipJobFileUrl
+	zipJobFileUrl,
+	type SelectedItem
 } from "../http/localFiles.ts";
 import PlyrPlayer from "../components/PlyrPlayer.tsx";
 import FolderTreeSelectModal from "../components/lanShare/FolderTreeSelectModal.tsx";
@@ -487,13 +488,13 @@ export default function LanShareBrowsePage() {
 		setTreeModalOpen(true);
 	};
 
-	const handleTreeConfirm = async (selectedFiles: string[]) => {
+	const handleTreeConfirm = async (selectedItems: SelectedItem[]) => {
 		setTreeModalOpen(false);
 		const rel = selectedFolderPath;
 		if (dirDownloadByPathRef.current[rel]) return;
 		setDirDownloadByPath((prev) => ({...prev, [rel]: "packing"}));
 		try {
-			const res = await createZipJob(project, rel, selectedFiles);
+			const res = await createZipJob(project, rel, selectedItems);
 			if (!pageAliveRef.current) return;
 			if (res.code !== 200 || !res.result?.jobId) {
 				message.error(res.message || "创建打包任务失败");

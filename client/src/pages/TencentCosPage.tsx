@@ -1941,7 +1941,7 @@ export default function TencentCosPage() {
 				centered
 				width="auto"
 				styles={{
-					content: {
+					container: {
 						padding: 12,
 						maxWidth: "100vw",
 						maxHeight: "100vh",

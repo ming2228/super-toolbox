@@ -28,8 +28,8 @@ interface ZipJob {
 	ttlMs: number;
 	/** True while `/zip-jobs/:id/file` is streaming; protects against TTL sweep */
 	downloading?: boolean;
-	/** Optional list of file paths to pack (relative to project root) */
-	files?: string[];
+	/** Optional list of paths to pack (relative to project root); can be files or dirs */
+	items?: string[];
 }
 
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
@@ -104,42 +104,40 @@ function runZip(job: ZipJob): void {
 
 	archive.pipe(output);
 
-	if (job.files && job.files.length > 0) {
-		// Pack selected files only
+	if (job.items && job.items.length > 0) {
+		// Pack selected files and directories
 		const dirRelPath = normalizeRelPath(job.reuseKey.split("\0")[1] || "");
-		for (const fileRel of job.files) {
-			const normalizedFileRel = normalizeRelPath(fileRel);
-			const normalizedDirRel = normalizeRelPath(dirRelPath);
+		const normalizedDirRel = normalizeRelPath(dirRelPath);
+		for (const itemRel of job.items) {
+			const normalizedItemRel = normalizeRelPath(itemRel);
 
-			// Security check: ensure file is within the directory
-			if (!normalizedFileRel.startsWith(normalizedDirRel)) {
-				console.warn(`Skipping file outside directory: ${fileRel}`);
+			// Security check: ensure item is within the directory
+			if (!normalizedItemRel.startsWith(normalizedDirRel)) {
+				console.warn(`Skipping item outside directory: ${itemRel}`);
 				continue;
 			}
 
-			// Construct absolute path
-			// Since absDir is the absolute path of the directory, we need to get project root first
-			// We'll compute the relative path from dirRelPath to fileRel
+			// Compute relative path from dirRelPath to itemRel
 			const relativeToDir = normalizedDirRel
-				? normalizedFileRel.substring(normalizedDirRel.length).replace(/^\/+/, "")
-				: normalizedFileRel;
+				? normalizedItemRel.substring(normalizedDirRel.length).replace(/^\/+/, "")
+				: normalizedItemRel;
 
-			const fileAbsPath = path.join(job.absDir, relativeToDir);
+			const itemAbsPath = path.join(job.absDir, relativeToDir);
 
-			// Check if file exists and is a file
-			if (!fs.existsSync(fileAbsPath)) {
-				console.warn(`File not found, skipping: ${fileRel}`);
+			if (!fs.existsSync(itemAbsPath)) {
+				console.warn(`Path not found, skipping: ${itemRel}`);
 				continue;
 			}
 
-			const stats = fs.statSync(fileAbsPath);
-			if (!stats.isFile()) {
-				console.warn(`Not a file, skipping: ${fileRel}`);
-				continue;
+			const stats = fs.statSync(itemAbsPath);
+			if (stats.isDirectory()) {
+				// Pack entire directory with its relative path inside the zip
+				archive.directory(itemAbsPath, relativeToDir);
+			} else if (stats.isFile()) {
+				archive.file(itemAbsPath, {name: relativeToDir});
+			} else {
+				console.warn(`Not a file or directory, skipping: ${itemRel}`);
 			}
-
-			// Add file to archive with its relative path
-			archive.file(fileAbsPath, {name: relativeToDir});
 		}
 	} else {
 		// Pack entire directory (existing behavior)
@@ -154,7 +152,7 @@ export function createOrReuseZipJob(input: {
 	relPath: string;
 	absDir: string;
 	ttlMs?: number;
-	files?: string[];
+	items?: string[];
 }): ZipJobPublic {
 	const reuseKey = `${input.projectRoute}\0${normalizeRelPath(input.relPath)}`;
 	const existingId = jobsByKey.get(reuseKey);
@@ -179,7 +177,7 @@ export function createOrReuseZipJob(input: {
 		reuseKey,
 		createdAt: Date.now(),
 		ttlMs: input.ttlMs ?? DEFAULT_TTL_MS,
-		files: input.files
+		items: input.items
 	};
 	jobsById.set(jobId, job);
 	jobsByKey.set(reuseKey, jobId);

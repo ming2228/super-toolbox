@@ -20,5 +20,7 @@ declare namespace AppClient {
     children?: TreeNode[];
     isVideo?: boolean;
     isImage?: boolean;
+    /** Lazy-load hint */
+    hasChildren?: boolean;
   }
 }

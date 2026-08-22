@@ -9,10 +9,14 @@ import {
 	clearUserKeyHint,
 	deleteAllCiphers,
 	getCipher,
+	getRedisKeyFilterPreference as getRedisKeyFilterPreferenceFromDb,
+	getRedisSelectedDbPreferences as getRedisSelectedDbPreferencesFromDb,
 	getUserKeyHint,
 	getVaultDb,
 	isUserKeyEnabled,
 	normalizeUserKeyHint,
+	setRedisKeyFilterPreference as setRedisKeyFilterPreferenceInDb,
+	setRedisSelectedDbPreferences as setRedisSelectedDbPreferencesInDb,
 	setUserKeyEnabled,
 	setUserKeyHint,
 	unixNow,
@@ -30,6 +34,24 @@ import {
 } from "./vaultSession.js";
 
 export type IdleUnit = "minutes" | "hours";
+
+export type RedisKeyFilterPreference = {locked: boolean; value: string};
+
+export function getRedisKeyFilterPreference(): RedisKeyFilterPreference {
+	return getRedisKeyFilterPreferenceFromDb();
+}
+
+export function setRedisKeyFilterPreference(preference: RedisKeyFilterPreference): void {
+	setRedisKeyFilterPreferenceInDb(preference);
+}
+
+export function getRedisSelectedDbPreferences(): Record<string, number> {
+	return getRedisSelectedDbPreferencesFromDb();
+}
+
+export function setRedisSelectedDbPreferences(preferences: Record<string, number>): void {
+	setRedisSelectedDbPreferencesInDb(preferences);
+}
 
 function validationError(message: string): Error {
 	return Object.assign(new Error(message), {statusCode: 400});

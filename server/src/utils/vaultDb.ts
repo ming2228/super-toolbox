@@ -9,8 +9,12 @@ export const CONFIG_ID_JSON_EDITOR_ACTIVE = "json_editor_active_file_id";
 export const JSON_EDITOR_ACTIVE_NOTE = "JSON 编辑器当前打开的文件 id";
 export const CONFIG_ID_QUICK_SQL_PROJECT = "quick_sql_active_project_id";
 export const CONFIG_ID_QUICK_SQL_SNIPPET = "quick_sql_active_snippet_id";
+export const CONFIG_ID_REDIS_KEY_FILTER = "redis_key_filter_preference";
+export const CONFIG_ID_REDIS_SELECTED_DBS = "redis_selected_db_preferences";
 export const QUICK_SQL_ACTIVE_PROJECT_NOTE = "快速 SQL 当前活动项目 id";
 export const QUICK_SQL_ACTIVE_SNIPPET_NOTE = "快速 SQL 当前活动语句 id";
+export const REDIS_KEY_FILTER_NOTE = "Redis Keys 搜索值及锁定状态";
+export const REDIS_SELECTED_DBS_NOTE = "Redis 连接最近选择的 DB";
 export const CIPHER_ID_CANARY = "test";
 export const USER_KEY_ENABLED_NOTE = "1 用户已启用密钥、0 用户未启用密钥";
 export const USER_KEY_HINT_NOTE = "用户密钥提示词（明文，可选）";
@@ -225,6 +229,47 @@ export function isUserKeyEnabled(): boolean {
 
 export function setUserKeyEnabled(enabled: boolean): void {
 	upsertConfig(CONFIG_ID_USER_KEY_ENABLED, enabled ? "1" : "0", USER_KEY_ENABLED_NOTE);
+}
+
+export function getRedisKeyFilterPreference(): {locked: boolean; value: string} {
+	const content = getConfigContent(CONFIG_ID_REDIS_KEY_FILTER);
+	if (!content) return {locked: false, value: ""};
+	try {
+		const parsed = JSON.parse(content) as {locked?: unknown; value?: unknown};
+		return {
+			locked: parsed.locked === true,
+			value: typeof parsed.value === "string" ? parsed.value : ""
+		};
+	} catch {
+		return {locked: false, value: ""};
+	}
+}
+
+export function setRedisKeyFilterPreference(preference: {locked: boolean; value: string}): void {
+	if (preference.value.length > 512) {
+		throw Object.assign(new Error("Redis 搜索值最多 512 个字符"), {statusCode: 400});
+	}
+	upsertConfig(CONFIG_ID_REDIS_KEY_FILTER, JSON.stringify(preference), REDIS_KEY_FILTER_NOTE);
+}
+
+export function getRedisSelectedDbPreferences(): Record<string, number> {
+	const content = getConfigContent(CONFIG_ID_REDIS_SELECTED_DBS);
+	if (!content) return {};
+	try {
+		const parsed = JSON.parse(content) as Record<string, unknown>;
+		return Object.fromEntries(
+			Object.entries(parsed).filter(([, db]) => Number.isInteger(db) && (db as number) >= 0)
+		) as Record<string, number>;
+	} catch {
+		return {};
+	}
+}
+
+export function setRedisSelectedDbPreferences(preferences: Record<string, number>): void {
+	const normalized = Object.fromEntries(
+		Object.entries(preferences).filter(([, db]) => Number.isInteger(db) && db >= 0)
+	);
+	upsertConfig(CONFIG_ID_REDIS_SELECTED_DBS, JSON.stringify(normalized), REDIS_SELECTED_DBS_NOTE);
 }
 
 export function getUserKeyHint(): string | null {

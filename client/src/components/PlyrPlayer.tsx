@@ -291,7 +291,7 @@ export default function PlyrPlayer({
 					};
 
 					player.on("loadedmetadata", applyResume);
-					if (player.media && (player.media as HTMLVideoElement).readyState >= 1) {
+					if (video.readyState >= 1) {
 						applyResume();
 					}
 				});

@@ -1,4 +1,4 @@
-import axios, {type AxiosInstance, type AxiosRequestConfig} from "axios";
+import axios, {type AxiosInstance, type AxiosRequestConfig, type AxiosResponse} from "axios";
 
 const instance: AxiosInstance = axios.create({
 	timeout: 60 * 1000,
@@ -19,36 +19,36 @@ instance.interceptors.request.use(function (config) {
 		config.headers.set("Content-Type", void 0);
 	}
 	return config;
-}, (error): AppClient.Result => {
-	return {
-		result: null,
-		code: 500,
-		success: false,
-		message: typeof error === "string" ? error : typeof error.message === "string" ? error.message : "fail"
-	};
 });
 
-instance.interceptors.response.use(function (response) {
-	const data: AppClient.Result = typeof response.data === "object" ? response.data : {
-		result: response.data,
+function normalizeResult<T>(data: unknown): AppClient.Result<T> {
+	if (typeof data === "object" && data !== null && "code" in data && "message" in data && "success" in data) {
+		const result = data as AppClient.Result<T>;
+		if (!result.success && result.vaultLocked && vaultUnlockHandler) {
+			vaultUnlockHandler();
+		}
+		return result;
+	}
+	return {
+		result: data as T,
 		code: 200,
+		success: true,
 		message: "success"
 	};
-	
-	// 统一处理 vaultLocked 错误
-	if (!data.success && data.vaultLocked && vaultUnlockHandler) {
-		vaultUnlockHandler();
-	}
-	
-	return data;
-}, function (error): AppClient.Result {
+}
+
+function errorResult<T>(error: unknown): AppClient.Result<T> {
 	return {
-		result: null,
+		result: null as T,
 		code: 500,
 		success: false,
-		message: typeof error === "string" ? error : typeof error.message === "string" ? error.message : "fail"
+		message: error instanceof Error ? error.message : typeof error === "string" ? error : "fail"
 	};
-});
+}
+
+function request<T>(promise: Promise<AxiosResponse<T>>): Promise<AppClient.Result<T>> {
+	return promise.then((response) => normalizeResult<T>(response.data)).catch((error: unknown) => errorResult<T>(error));
+}
 
 function formatUri(uri: string, data: any) {
 	if (data === null || data === void 0) {
@@ -71,19 +71,19 @@ function formatUri(uri: string, data: any) {
 }
 
 function get<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
-	return instance.get<T, AppClient.Result<T>>(formatUri(uri, data), config);
+	return request(instance.get<T>(formatUri(uri, data), config));
 }
 
 function post<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
-	return instance.post<T, AppClient.Result<T>>(uri, data, config);
+	return request(instance.post<T>(uri, data, config));
 }
 
 function put<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
-	return instance.put<T, AppClient.Result<T>>(uri, data, config);
+	return request(instance.put<T>(uri, data, config));
 }
 
 function del<T = any>(uri: string, config?: AxiosRequestConfig) {
-	return instance.delete<T, AppClient.Result<T>>(uri, config);
+	return request(instance.delete<T>(uri, config));
 }
 
 export default {

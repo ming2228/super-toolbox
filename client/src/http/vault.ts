@@ -16,6 +16,22 @@ function getStatus() {
 	return defaultInstance.get<VaultStatus>(BASE_URL + "/status");
 }
 
+function getRedisKeyFilterPreference() {
+	return defaultInstance.get<{locked: boolean; value: string}>(BASE_URL + "/redis-key-filter");
+}
+
+function setRedisKeyFilterPreference(body: {locked: boolean; value: string}) {
+	return defaultInstance.put<null>(BASE_URL + "/redis-key-filter", body);
+}
+
+function getRedisSelectedDbPreferences() {
+	return defaultInstance.get<Record<string, number>>(BASE_URL + "/redis-selected-dbs");
+}
+
+function setRedisSelectedDbPreferences(body: Record<string, number>) {
+	return defaultInstance.put<null>(BASE_URL + "/redis-selected-dbs", body);
+}
+
 function setKey(body: {
 	key: string;
 	confirmKey: string;
@@ -65,6 +81,10 @@ function getCipher(id: string) {
 
 export default {
 	getStatus,
+	getRedisKeyFilterPreference,
+	setRedisKeyFilterPreference,
+	getRedisSelectedDbPreferences,
+	setRedisSelectedDbPreferences,
 	setKey,
 	verifyKey,
 	unlock,

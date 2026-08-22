@@ -177,6 +177,90 @@ function listProjectFolders(projectRoute: string, folders: {alias: string; name:
 
 const MAX_TREE_NODES = 10000;
 const MAX_TREE_DEPTH = 20;
+const MAX_DIR_ENTRY_CHILDREN = 5000;
+
+async function buildFolderTreeSingleLevel(
+	absPath: string,
+	relPath: string,
+	stats: {nodeCount: number}
+): Promise<TreeNode | null> {
+	let st: fs.Stats;
+	try {
+		st = await fs.promises.stat(absPath);
+	} catch {
+		return null;
+	}
+
+	stats.nodeCount++;
+
+	const name = path.basename(absPath);
+	const key = relPath.replace(/\\/g, "/");
+
+	if (st.isFile()) {
+		return {
+			key,
+			title: name,
+			type: "file",
+			size: st.size,
+			isVideo: isVideo(name),
+			isImage: isImage(name)
+		};
+	}
+
+	if (!st.isDirectory()) {
+		return null;
+	}
+
+	let names: string[];
+	try {
+		names = await fs.promises.readdir(absPath);
+	} catch {
+		return null;
+	}
+
+	const children: TreeNode[] = [];
+	for (const childName of names) {
+		if (childName === "." || childName === "..") continue;
+		if (children.length >= MAX_DIR_ENTRY_CHILDREN) break;
+		const childAbsPath = path.join(absPath, childName);
+		const childRelPath = path.join(relPath, childName);
+
+		let childStat: fs.Stats;
+		try {
+			childStat = await fs.promises.stat(childAbsPath);
+		} catch {
+			continue;
+		}
+
+		const childNode: TreeNode = {
+			key: childRelPath.replace(/\\/g, "/"),
+			title: childName,
+			type: childStat.isDirectory() ? "dir" : "file"
+		};
+		if (childStat.isFile()) {
+			childNode.size = childStat.size;
+			childNode.isVideo = isVideo(childName);
+			childNode.isImage = isImage(childName);
+		}
+		// Mark dirs with hasChildren flag for lazy loading
+		if (childStat.isDirectory()) {
+			(childNode as TreeNode & {hasChildren?: boolean}).hasChildren = true;
+		}
+		children.push(childNode);
+	}
+
+	children.sort((a, b) => {
+		if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
+		return a.title.localeCompare(b.title, "zh");
+	});
+
+	return {
+		key,
+		title: name,
+		type: "dir",
+		children
+	};
+}
 
 async function buildFolderTree(
 	absPath: string,
@@ -228,6 +312,7 @@ async function buildFolderTree(
 	const children: TreeNode[] = [];
 	for (const childName of names) {
 		if (childName === "." || childName === "..") continue;
+		if (stats.nodeCount > MAX_TREE_NODES) break;
 		const childAbsPath = path.join(absPath, childName);
 		const childRelPath = path.join(relPath, childName);
 		const childNode = await buildFolderTree(childAbsPath, childRelPath, depth + 1, stats);
@@ -802,18 +887,18 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 	// /zip-jobs/* and /download/* must be registered before /:project catch-alls
 	fastify.post("/zip-jobs", async (request) => {
 		try {
-			const body = request.body as {project?: string; path?: string; files?: string[]};
+			const body = request.body as {project?: string; path?: string; items?: string[]};
 			const projectRoute = String(body.project || "");
 			const relPath = normalizeRelPath(String(body.path || ""));
-			const files = body.files;
+			const items = body.items;
 
-			// Validate files parameter
-			if (files !== undefined) {
-				if (!Array.isArray(files)) {
-					return Result.error(400, "files 参数必须是数组");
+			// Validate items parameter
+			if (items !== undefined) {
+				if (!Array.isArray(items)) {
+					return Result.error(400, "items 参数必须是数组");
 				}
-				if (files.length === 0) {
-					return Result.error(400, "请至少选择一个文件");
+				if (items.length === 0) {
+					return Result.error(400, "请至少选择一个文件或目录");
 				}
 			}
 
@@ -829,13 +914,61 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 					projectRoute,
 					relPath,
 					absDir: located.absPath,
-					files
+					items
 				})
 			);
 		} catch (err) {
 			return wrapError(err);
 		}
 	});
+
+	const getTreeChildren = async (
+		request: FastifyRequest<{Params: {project: string; "*": string}}>,
+		reply: FastifyReply
+	) => {
+		try {
+			const projectRoute = request.params.project;
+			const project = getLocalFilesProjectByRoute(projectRoute);
+			if (!project) return reply.code(404).send(Result.error(404, "项目不存在或未配置"));
+			if (!project.folders.length) {
+				return reply.code(403).send(Result.error(403, "项目未配置任何访问文件夹"));
+			}
+
+			const relPath = collectRelPath(request.params);
+			if (!relPath) {
+				return reply.code(400).send(Result.error(400, "路径不能为空"));
+			}
+
+			const located = resolveProjectLocation(project, relPath);
+			if ("kind" in located) {
+				return reply.code(400).send(Result.error(400, "路径不能为空"));
+			}
+
+			if (!fs.existsSync(located.absPath)) {
+				return reply.code(404).send(Result.error(404, "目录不存在"));
+			}
+
+			const st = await fs.promises.stat(located.absPath);
+			if (!st.isDirectory()) {
+				return reply.code(400).send(Result.error(400, "不是目录"));
+			}
+
+			const stats = {nodeCount: 0};
+			const tree = await buildFolderTreeSingleLevel(located.absPath, relPath, stats);
+
+			if (!tree) {
+				return reply.code(500).send(Result.error(500, "无法读取目录结构"));
+			}
+
+			return Result.ok({children: tree.children ?? [], totalNodes: stats.nodeCount});
+		} catch (err) {
+			const e = err as Error & {statusCode?: number};
+			const code = e.statusCode || 500;
+			return reply.code(code).send(Result.error(code, e.message || "failed"));
+		}
+	};
+
+	fastify.get<{Params: {project: string; "*": string}}>("/tree-children/:project/*", getTreeChildren);
 
 	fastify.get<{Params: {jobId: string}}>("/zip-jobs/:jobId", async (request) => {
 		try {
@@ -911,7 +1044,7 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 	fastify.get<{Params: {project: string; "*": string}}>("/download/:project/*", serveDownload);
 
 	const getTreeStructure = async (
-		request: FastifyRequest<{Params: {project: string; "*": string}}>,
+		request: FastifyRequest<{Params: {project: string; "*": string}; Querystring: {deep?: string}}>,
 		reply: FastifyReply
 	) => {
 		try {
@@ -943,14 +1076,19 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 				return reply.code(400).send(Result.error(400, "不是目录"));
 			}
 
+			// Lazy mode by default (deep=1) for fast initial load;
+			// pass ?deep=full for legacy recursive tree.
+			const isDeep = request.query.deep === "full";
 			const stats = {nodeCount: 0};
-			const tree = await buildFolderTree(located.absPath, relPath, 0, stats);
+			const tree = isDeep
+				? await buildFolderTree(located.absPath, relPath, 0, stats)
+				: await buildFolderTreeSingleLevel(located.absPath, relPath, stats);
 
 			if (!tree) {
 				return reply.code(500).send(Result.error(500, "无法读取目录结构"));
 			}
 
-			return Result.ok({tree, totalNodes: stats.nodeCount});
+			return Result.ok({tree, totalNodes: stats.nodeCount, lazy: !isDeep});
 		} catch (err) {
 			const e = err as Error & {statusCode?: number};
 			const code = e.statusCode || 500;
@@ -958,7 +1096,10 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 		}
 	};
 
-	fastify.get<{Params: {project: string; "*": string}}>("/tree/:project/*", getTreeStructure);
+	fastify.get<{Params: {project: string; "*": string}; Querystring: {deep?: string}}>(
+		"/tree/:project/*",
+		getTreeStructure
+	);
 
 	const serveProjectPath = async (
 		request: FastifyRequest<{Params: {project: string; "*": string} | {project: string}}>,

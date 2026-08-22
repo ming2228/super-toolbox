@@ -1,4 +1,5 @@
 import {normalizeScanPattern} from "./redisPattern.js";
+import {getBaseRedisConnectionId} from "./redisConnectionScope.js";
 import {getRedisAccountForConnect} from "./redisAccountStore.js";
 import type Redis from "ioredis";
 
@@ -201,7 +202,7 @@ export async function scanKeyTree(
 	connectionId: string,
 	body: ScanTreeRequest
 ): Promise<ScanTreeResponse> {
-	const cfg = getRedisAccountForConnect(connectionId);
+	const cfg = getRedisAccountForConnect(getBaseRedisConnectionId(connectionId));
 	const delimiter = resolveDelimiter(cfg.keyDelimiter);
 	const prefixPath = body.prefixPath ?? [];
 	const rawPrefix = buildRawPrefix(prefixPath, delimiter);

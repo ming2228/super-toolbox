@@ -200,13 +200,36 @@ export function getDirectoryTree(project: string, path: string) {
 		.filter(Boolean)
 		.map(encodeURIComponent)
 		.join("/");
-	return defaultInstance.get<AppClient.TreeNode>(
+	return defaultInstance.get<{tree: AppClient.TreeNode; totalNodes: number; lazy: boolean}>(
 		`${BASE}/tree/${encodeURIComponent(project)}/${parts}`
 	);
 }
 
-export function createZipJob(project: string, path: string, files?: string[]) {
-	return defaultInstance.post<ZipJobPublic>(BASE + "/zip-jobs", {project, path, files});
+/** Lazy-load direct children of a directory (used for the tree select modal) */
+export function getDirectoryTreeChildren(project: string, path: string) {
+	const parts = path
+		.split("/")
+		.filter(Boolean)
+		.map(encodeURIComponent)
+		.join("/");
+	return defaultInstance.get<{children: AppClient.TreeNode[]; totalNodes: number}>(
+		`${BASE}/tree-children/${encodeURIComponent(project)}/${parts}`
+	);
+}
+
+/** Selected item descriptor: a file path or a directory path (relative to the modal's root) */
+export interface SelectedItem {
+	type: "file" | "dir";
+	path: string;
+}
+
+export function createZipJob(project: string, path: string, items?: SelectedItem[]) {
+	const payload = {
+		project,
+		path,
+		items: items?.map((i) => i.path)
+	};
+	return defaultInstance.post<ZipJobPublic>(BASE + "/zip-jobs", payload);
 }
 
 export function getZipJob(jobId: string) {
@@ -245,6 +268,7 @@ export default {
 	playbackUrl,
 	downloadUrl,
 	getDirectoryTree,
+	getDirectoryTreeChildren,
 	createZipJob,
 	getZipJob,
 	zipJobFileUrl,

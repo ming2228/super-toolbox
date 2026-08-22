@@ -6,4 +6,6 @@ export interface TreeNode {
   children?: TreeNode[];
   isVideo?: boolean;
   isImage?: boolean;
+  /** Lazy-load hint: when true, the frontend should request children on expand */
+  hasChildren?: boolean;
 }

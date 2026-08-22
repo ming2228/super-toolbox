@@ -12,6 +12,38 @@ function wrap(err: unknown) {
 export async function vaultRoutes(fastify: FastifyInstance) {
 	fastify.get("/status", async () => Result.ok(vaultService.getVaultStatus()));
 
+	fastify.get("/redis-key-filter", async () => {
+		return Result.ok(vaultService.getRedisKeyFilterPreference());
+	});
+
+	fastify.put("/redis-key-filter", async (request) => {
+		try {
+			const body = request.body as {locked?: unknown; value?: unknown};
+			if (typeof body?.locked !== "boolean" || typeof body?.value !== "string") {
+				return Result.error(400, "Redis 搜索偏好格式无效");
+			}
+			vaultService.setRedisKeyFilterPreference({locked: body.locked, value: body.value});
+			return Result.ok(null);
+		} catch (e) {
+			return wrap(e);
+		}
+	});
+
+	fastify.get("/redis-selected-dbs", async () => {
+		return Result.ok(vaultService.getRedisSelectedDbPreferences());
+	});
+
+	fastify.put("/redis-selected-dbs", async (request) => {
+		try {
+			const body = request.body;
+			if (!body || typeof body !== "object" || Array.isArray(body)) return Result.error(400, "Redis DB 偏好格式无效");
+			vaultService.setRedisSelectedDbPreferences(body as Record<string, number>);
+			return Result.ok(null);
+		} catch (e) {
+			return wrap(e);
+		}
+	});
+
 	fastify.post("/set-key", async (request) => {
 		try {
 			const {key, confirmKey, idleTimeout, idleUnit, hint} = request.body as {

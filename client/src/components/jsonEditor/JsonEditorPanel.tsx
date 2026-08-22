@@ -21,6 +21,9 @@ import {JSON_PREVIEW_INLINE_LIMIT, parseJsonImportAsync} from "../../utils/jsonF
 
 export type EditorViewMode = "tree" | "text";
 
+type JsonEditorContentErrors = NonNullable<ReturnType<JsonEditor["validate"]>>;
+type JsonEditorChangeStatus = {contentErrors?: JsonEditorContentErrors};
+
 export interface JsonEditorPanelHandle {
 	getContent: () => string;
 	setContent: (content: string) => void;
@@ -108,7 +111,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 				navigationBar: true,
 				statusBar: true,
 				askToFormat: false,
-				onChange: (content, _prev, status) => {
+				onChange: (content: Content, _prev: Content, status: JsonEditorChangeStatus) => {
 					setValidationError("");
 					const errors = status.contentErrors;
 					if (errors) {
@@ -120,10 +123,10 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 					}
 					onChangeRef.current?.(contentToText(content));
 				},
-				onChangeMode: (next) => {
+				onChangeMode: (next: Mode) => {
 					setMode(next === Mode.text ? "text" : "tree");
 				},
-				onError: (err) => {
+				onError: (err: Error) => {
 					message.error(err.message || "编辑器错误");
 				}
 			}

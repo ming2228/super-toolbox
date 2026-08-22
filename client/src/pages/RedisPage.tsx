@@ -25,8 +25,10 @@ import {
 	ArrowLeftOutlined,
 	DeleteOutlined,
 	EditOutlined,
+	LockFilled,
 	PlusOutlined,
-	ReloadOutlined
+	ReloadOutlined,
+	UnlockOutlined
 } from "@ant-design/icons";
 import type {DataNode} from "antd/es/tree";
 import redis from "../http/redis.ts";
@@ -298,7 +300,17 @@ export default function RedisPage() {
 	const [loading, setLoading] = useState(true);
 	const [connections, setConnections] = useState<RedisTool.Connection[]>([]);
 	const [activeId, setActiveId] = useState("");
+	const [selectedDb, setSelectedDb] = useState(0);
+	const [selectedDbPreferences, setSelectedDbPreferences] = useState<Record<string, number>>({});
+	const [dbSaving, setDbSaving] = useState(false);
+	const dbSaveInFlightRef = useRef(false);
+	const [dbScopeConnectionId, setDbScopeConnectionId] = useState("");
+	const activeConnectionScope = activeId ? `${activeId}::db:${selectedDb}` : "";
 	const [filterInput, setFilterInput] = useState("");
+	const [filterLocked, setFilterLocked] = useState(false);
+	const filterInputRef = useRef("");
+	const filterPreferenceWriteRef = useRef(Promise.resolve());
+	filterInputRef.current = filterInput;
 	const [treeData, setTreeData] = useState<DataNode[]>([]);
 	const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
 	const [rootMeta, setRootMeta] = useState<TreeMeta>({cursor: "0", hasMore: false});
@@ -313,6 +325,7 @@ export default function RedisPage() {
 
 	const [vaultUnlockOpen, setVaultUnlockOpen] = useState(false);
 	const pendingActionRef = useRef<(() => void | Promise<void>) | null>(null);
+	const unlockInProgressRef = useRef(false);
 	const promptedConnRef = useRef("");
 	const [connModalOpen, setConnModalOpen] = useState(false);
 	const [editingConn, setEditingConn] = useState<RedisTool.Connection | null>(null);
@@ -339,6 +352,10 @@ export default function RedisPage() {
 	}, []);
 
 	const withVaultUnlock = useCallback(async (action: () => void | Promise<void>) => {
+		if (unlockInProgressRef.current) {
+			await action();
+			return true;
+		}
 		const status = vaultStatus ?? await refreshVaultStatus();
 		if (needsVaultUnlock(status)) {
 			pendingActionRef.current = action;
@@ -348,6 +365,15 @@ export default function RedisPage() {
 		await action();
 		return true;
 	}, [vaultStatus, refreshVaultStatus, needsVaultUnlock]);
+
+	const persistFilterPreference = useCallback((preference: {locked: boolean; value: string}) => {
+		filterPreferenceWriteRef.current = filterPreferenceWriteRef.current
+			.catch(() => undefined)
+			.then(async () => {
+				const res = await vault.setRedisKeyFilterPreference(preference);
+				if (res.code !== 200) message.error(res.message);
+			});
+	}, []);
 
 	const refreshConnections = useCallback(async () => {
 		const res = await redis.getConfigStatus();
@@ -363,19 +389,70 @@ export default function RedisPage() {
 	}, [activeId]);
 
 	const handleVaultUnlocked = useCallback(async () => {
+		unlockInProgressRef.current = true;
 		setVaultUnlockOpen(false);
-		await refreshVaultStatus();
-		await refreshConnections();
-		promptedConnRef.current = "";
-		const action = pendingActionRef.current;
-		pendingActionRef.current = null;
-		if (action) await action();
+		try {
+			await refreshVaultStatus();
+			await refreshConnections();
+			promptedConnRef.current = "";
+			const action = pendingActionRef.current;
+			pendingActionRef.current = null;
+			if (action) await action();
+		} finally {
+			unlockInProgressRef.current = false;
+		}
 	}, [refreshVaultStatus, refreshConnections]);
 
 	useEffect(() => {
-		Promise.all([refreshVaultStatus(), refreshConnections()]).finally(() => setLoading(false));
+		Promise.all([
+			refreshVaultStatus(),
+			refreshConnections(),
+			vault.getRedisKeyFilterPreference(),
+			vault.getRedisSelectedDbPreferences()
+		])
+			.then(([, , preferenceRes, dbPreferencesRes]) => {
+				if (preferenceRes.code === 200 && preferenceRes.result) {
+					setFilterLocked(preferenceRes.result.locked);
+					setFilterInput(preferenceRes.result.value);
+				}
+				if (dbPreferencesRes.code === 200 && dbPreferencesRes.result) {
+					setSelectedDbPreferences(dbPreferencesRes.result);
+				}
+			})
+			.finally(() => setLoading(false));
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
 	}, []);
+
+	const handleSelectedDbChange = useCallback(async (nextDb: number | null) => {
+		if (!activeId || nextDb === null || dbSaveInFlightRef.current) return;
+		const db = Math.max(0, Math.floor(nextDb));
+		if (db === selectedDb) return;
+		const nextPreferences = {...selectedDbPreferences, [activeId]: db};
+		dbSaveInFlightRef.current = true;
+		setDbSaving(true);
+		try {
+			const res = await vault.setRedisSelectedDbPreferences(nextPreferences);
+			if (res.code !== 200) {
+				message.error(res.message);
+				return;
+			}
+			setSelectedDbPreferences(nextPreferences);
+			setSelectedDb(db);
+			setSelectedKey("");
+			setKeyDetail(null);
+			setKeyExpired(false);
+		} finally {
+			dbSaveInFlightRef.current = false;
+			setDbSaving(false);
+		}
+	}, [activeId, selectedDb, selectedDbPreferences]);
+
+	useEffect(() => {
+		if (!activeId || dbScopeConnectionId === activeId) return;
+		const defaultDb = connections.find((connection) => connection.id === activeId)?.db ?? 0;
+		setSelectedDb(selectedDbPreferences[activeId] ?? defaultDb);
+		setDbScopeConnectionId(activeId);
+	}, [activeId, connections, selectedDbPreferences, dbScopeConnectionId]);
 
 	const openConnModal = (conn?: RedisTool.Connection) => {
 		setEditingConn(conn || null);
@@ -383,7 +460,6 @@ export default function RedisPage() {
 			name: conn.name,
 			host: conn.host,
 			port: conn.port,
-			db: conn.db,
 			username: "",
 			tls: conn.tls,
 			password: "",
@@ -392,7 +468,6 @@ export default function RedisPage() {
 			name: "",
 			host: "127.0.0.1",
 			port: 6379,
-			db: 0,
 			username: "",
 			tls: false,
 			keyDelimiter: ":"
@@ -455,7 +530,7 @@ export default function RedisPage() {
 			const isRoot = !opts.parentNodeKey;
 			if (isRoot) setTreeLoading(true);
 
-			const res = await redis.scanKeyTree(activeId, {
+			const res = await redis.scanKeyTree(activeConnectionScope, {
 				filterPattern: opts.filterOverride ?? filterInput,
 				prefixPath: opts.prefixPath,
 				cursor: opts.cursor ?? "0",
@@ -506,7 +581,7 @@ export default function RedisPage() {
 			}
 		};
 		await withVaultUnlock(run);
-	}, [activeId, filterInput, withVaultUnlock]);
+	}, [activeId, activeConnectionScope, filterInput, withVaultUnlock]);
 
 	const reloadRootTree = useCallback((filterOverride?: string) => {
 		treeMetaRef.current.clear();
@@ -586,7 +661,7 @@ export default function RedisPage() {
 
 			setDeletingFolderKey(nodeKey);
 			try {
-				const res = await redis.deleteKeysByFolder(activeId, {
+				const res = await redis.deleteKeysByFolder(activeConnectionScope, {
 					prefixPath: folderPath,
 					filterPattern: filterInput
 				});
@@ -655,8 +730,8 @@ export default function RedisPage() {
 	);
 
 	useEffect(() => {
-		if (loading || !activeId) return;
-		if (needsVaultUnlock(vaultStatus)) {
+		if (loading || !activeId || dbScopeConnectionId !== activeId) return;
+		if (!unlockInProgressRef.current && needsVaultUnlock(vaultStatus)) {
 			if (promptedConnRef.current !== activeId) {
 				promptedConnRef.current = activeId;
 				pendingActionRef.current = () => reloadRootTree("");
@@ -667,15 +742,18 @@ export default function RedisPage() {
 		promptedConnRef.current = "";
 		setSelectedKey("");
 		setKeyDetail(null);
-		setFilterInput("");
+		if (!filterLocked) {
+			setFilterInput("");
+			persistFilterPreference({locked: false, value: ""});
+		}
 		treeDataRef.current = [];
 		treeMetaRef.current.clear();
 		setTreeData([]);
 		setRootMeta({cursor: "0", hasMore: false});
 		setExpandedKeys([]);
-		reloadRootTree("");
+		reloadRootTree(filterLocked ? filterInputRef.current : "");
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- 仅连接切换/解锁后自动加载
-	}, [activeId, loading, vaultStatus?.userKeyEnabled, vaultStatus?.unlocked]);
+	}, [activeId, selectedDb, dbScopeConnectionId, loading, vaultStatus?.userKeyEnabled, vaultStatus?.unlocked]);
 
 	const resolveTtlForSave = useCallback((): number | undefined => {
 		if (ttlEdit === null || ttlEdit < 0) return undefined;
@@ -686,7 +764,7 @@ export default function RedisPage() {
 		if (!activeId || !selectedKey || !keyDetail) return false;
 		let success = false;
 		await withVaultUnlock(async () => {
-			const res = await redis.createKey(activeId, {
+			const res = await redis.createKey(activeConnectionScope, {
 				key: selectedKey,
 				type: keyDetail.type,
 				value,
@@ -699,11 +777,11 @@ export default function RedisPage() {
 			} else message.error(res.message);
 		});
 		return success;
-	}, [activeId, selectedKey, keyDetail, withVaultUnlock]);
+	}, [activeId, activeConnectionScope, selectedKey, keyDetail, withVaultUnlock]);
 
 	const refreshTtlOnly = useCallback(async () => {
 		if (!activeId || !selectedKey || keyExpired) return;
-		const res = await redis.getKeyTtl(activeId, selectedKey);
+		const res = await redis.getKeyTtl(activeConnectionScope, selectedKey);
 		if (res.code !== 200 || !res.result) return;
 		if (!res.result.exists) {
 			setKeyExpired(true);
@@ -711,7 +789,7 @@ export default function RedisPage() {
 		}
 		const ttl = res.result.ttl;
 		setKeyDetail((prev) => (prev && prev.key === selectedKey ? {...prev, ttl} : prev));
-	}, [activeId, selectedKey, keyExpired]);
+	}, [activeId, activeConnectionScope, selectedKey, keyExpired]);
 
 	const loadDetail = useCallback(async (key: string) => {
 		if (!activeId) return;
@@ -720,7 +798,7 @@ export default function RedisPage() {
 			setKeyExpired(false);
 			setDetailLoading(true);
 			try {
-				const res = await redis.getKeyDetail(activeId, key);
+				const res = await redis.getKeyDetail(activeConnectionScope, key);
 				if (res.code === 200 && res.result) {
 					setKeyDetail(res.result);
 					setTtlEdit(null);
@@ -733,7 +811,7 @@ export default function RedisPage() {
 				setDetailLoading(false);
 			}
 		});
-	}, [activeId, withVaultUnlock]);
+	}, [activeId, activeConnectionScope, withVaultUnlock]);
 
 	const refreshValue = useCallback(async () => {
 		const key = keyDetail?.key ?? selectedKey;
@@ -741,7 +819,7 @@ export default function RedisPage() {
 		await withVaultUnlock(async () => {
 			setValueRefreshing(true);
 			try {
-				const res = await redis.getKeyDetail(activeId, key);
+				const res = await redis.getKeyDetail(activeConnectionScope, key);
 				if (res.code === 200 && res.result) {
 					setKeyExpired(false);
 					setKeyDetail(res.result);
@@ -758,7 +836,7 @@ export default function RedisPage() {
 				setValueRefreshing(false);
 			}
 		});
-	}, [activeId, selectedKey, keyDetail?.key, withVaultUnlock]);
+	}, [activeId, activeConnectionScope, selectedKey, keyDetail?.key, withVaultUnlock]);
 
 	useEffect(() => {
 		if (!activeId || !selectedKey || !keyDetail || keyExpired) return;
@@ -780,7 +858,7 @@ export default function RedisPage() {
 				}
 				return;
 			}
-			const res = await redis.updateKeyTtl(activeId, {key: selectedKey, ttl: ttl ?? 0});
+			const res = await redis.updateKeyTtl(activeConnectionScope, {key: selectedKey, ttl: ttl ?? 0});
 			if (res.code === 200) {
 				message.success(ttl !== undefined ? "TTL 已更新" : "已设为永不过期");
 				setTtlEdit(null);
@@ -802,7 +880,7 @@ export default function RedisPage() {
 					return;
 				}
 			}
-			const res = await redis.createKey(activeId, {
+			const res = await redis.createKey(activeConnectionScope, {
 				key: values.key,
 				type: values.type,
 				value: parsed,
@@ -820,7 +898,7 @@ export default function RedisPage() {
 	const deleteCurrentKey = async () => {
 		if (!activeId || !selectedKey) return;
 		await withVaultUnlock(async () => {
-			const res = await redis.deleteKey(activeId, selectedKey);
+			const res = await redis.deleteKey(activeConnectionScope, selectedKey);
 			if (res.code === 200) {
 				message.success("已删除");
 				setSelectedKey("");
@@ -838,7 +916,7 @@ export default function RedisPage() {
 				await recreateKey(value, resolveTtlForSave());
 				return;
 			}
-			const res = await redis.updateKey(activeId, {key: selectedKey, value});
+			const res = await redis.updateKey(activeConnectionScope, {key: selectedKey, value});
 			if (res.code === 200) {
 				message.success("已保存");
 				if (keyDetail.type === "string") {
@@ -899,7 +977,7 @@ export default function RedisPage() {
 										</Space>
 									</div>
 									<Text type="secondary" className="redis-conn-item-addr">
-										{item.host}:{item.port}/{item.db}
+										{item.host}:{item.port}
 									</Text>
 								</div>
 							</List.Item>
@@ -915,20 +993,49 @@ export default function RedisPage() {
 					className="redis-panel-card redis-keys-card"
 					styles={{body: {display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden"}}}
 				>
-					<Space.Compact style={{width: "100%", marginBottom: 8}}>
+					<Flex gap={8} align="center" style={{marginBottom: 8}}>
+						<Text type="secondary">DB</Text>
+						<InputNumber
+							min={0}
+							precision={0}
+							value={selectedDb}
+							disabled={!activeId || dbSaving}
+							onChange={handleSelectedDbChange}
+							style={{width: 88}}
+						/>
 						<Input
 							allowClear
 							placeholder="过滤 key，留空显示全部"
 							value={filterInput}
-							onChange={(e) => setFilterInput(e.target.value)}
+							onChange={(e) => {
+								const value = e.target.value;
+								setFilterInput(value);
+								persistFilterPreference({locked: filterLocked, value});
+							}}
 							onClear={() => {
 								setFilterInput("");
+								persistFilterPreference({locked: filterLocked, value: ""});
 								reloadRootTree("");
 							}}
 							onPressEnter={() => reloadRootTree()}
+							suffix={
+								<Button
+									type="text"
+									size="small"
+									icon={filterLocked ? <LockFilled /> : <UnlockOutlined />}
+									title={filterLocked ? "解锁搜索值" : "锁定搜索值"}
+									aria-label={filterLocked ? "解锁搜索值" : "锁定搜索值"}
+									onClick={() => {
+									const locked = !filterLocked;
+									setFilterLocked(locked);
+									persistFilterPreference({locked, value: filterInputRef.current});
+								}}
+								/>
+							}
+							style={{flex: 1}}
 						/>
 						<Button icon={<ReloadOutlined />} loading={treeLoading} onClick={() => reloadRootTree()} />
-					</Space.Compact>
+					</Flex>
 					<Flex gap={8} style={{marginBottom: 8}}>
 						<Button
 							type="primary"
@@ -1109,7 +1216,7 @@ export default function RedisPage() {
 									{keyDetail.type === "hash" && (
 										<HashEditor
 											key={`${keyDetail.key}-${valueRefreshKey}`}
-											connectionId={activeId}
+											connectionId={activeConnectionScope}
 											redisKey={keyDetail.key}
 											value={keyDetail.value}
 											readOnly={keyExpired}
@@ -1120,7 +1227,7 @@ export default function RedisPage() {
 									{keyDetail.type === "list" && (
 										<ListEditor
 											key={`${keyDetail.key}-${valueRefreshKey}`}
-											connectionId={activeId}
+											connectionId={activeConnectionScope}
 											redisKey={keyDetail.key}
 											value={keyDetail.value}
 											readOnly={keyExpired}
@@ -1131,7 +1238,7 @@ export default function RedisPage() {
 									{keyDetail.type === "set" && (
 										<SetEditor
 											key={`${keyDetail.key}-${valueRefreshKey}`}
-											connectionId={activeId}
+											connectionId={activeConnectionScope}
 											redisKey={keyDetail.key}
 											value={keyDetail.value}
 											readOnly={keyExpired}
@@ -1142,7 +1249,7 @@ export default function RedisPage() {
 									{keyDetail.type === "zset" && (
 										<ZSetEditor
 											key={`${keyDetail.key}-${valueRefreshKey}`}
-											connectionId={activeId}
+											connectionId={activeConnectionScope}
 											redisKey={keyDetail.key}
 											value={keyDetail.value}
 											readOnly={keyExpired}
@@ -1177,7 +1284,6 @@ export default function RedisPage() {
 					<Form.Item name="name" label="名称" rules={[{required: true}]}><Input /></Form.Item>
 					<Form.Item name="host" label="Host" rules={[{required: true}]}><Input /></Form.Item>
 					<Form.Item name="port" label="Port" rules={[{required: true}]}><InputNumber style={{width: "100%"}} /></Form.Item>
-					<Form.Item name="db" label="DB"><InputNumber min={0} style={{width: "100%"}} /></Form.Item>
 					<Form.Item name="username" label="Username" extra={editingConn ? "留空则不修改" : undefined}><Input /></Form.Item>
 					<Form.Item name="password" label="Password" extra={editingConn ? "留空则不修改" : undefined}><Input.Password /></Form.Item>
 					<Form.Item name="tls" label="TLS" valuePropName="checked"><Switch /></Form.Item>

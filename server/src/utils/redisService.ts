@@ -1,5 +1,6 @@
 import Redis from "ioredis";
 import {getRedisAccountForConnect} from "./redisAccountStore.js";
+import {parseRedisConnectionScope} from "./redisConnectionScope.js";
 
 const IDLE_MS = 5 * 60 * 1000;
 const COMMAND_TIMEOUT = 5000;
@@ -10,6 +11,10 @@ interface PooledClient {
 }
 
 const pool = new Map<string, PooledClient>();
+
+function poolKey(connectionId: string) {
+	return connectionId;
+}
 
 export type RedisKeyType = "string" | "hash" | "list" | "set" | "zset";
 
@@ -41,11 +46,13 @@ function scheduleIdleDisconnect(connectionId: string, entry: PooledClient) {
 }
 
 export function evictConnection(connectionId: string) {
-	const entry = pool.get(connectionId);
-	if (!entry) return;
-	clearTimeout(entry.timer);
-	entry.client.disconnect();
-	pool.delete(connectionId);
+	const prefix = `${connectionId}::db:`;
+	for (const [key, entry] of pool) {
+		if (key !== connectionId && !key.startsWith(prefix)) continue;
+		clearTimeout(entry.timer);
+		entry.client.disconnect();
+		pool.delete(key);
+	}
 }
 
 function buildRedisOptions(cfg: {
@@ -71,18 +78,20 @@ function buildRedisOptions(cfg: {
 }
 
 async function getClient(connectionId: string): Promise<Redis> {
-	const existing = pool.get(connectionId);
+	const key = poolKey(connectionId);
+	const existing = pool.get(key);
 	if (existing) {
-		scheduleIdleDisconnect(connectionId, existing);
+		scheduleIdleDisconnect(key, existing);
 		return existing.client;
 	}
-	const cfg = getRedisAccountForConnect(connectionId);
-	const client = new Redis(buildRedisOptions(cfg));
+	const {connectionId: id, db} = parseRedisConnectionScope(connectionId);
+	const cfg = getRedisAccountForConnect(id);
+	const client = new Redis(buildRedisOptions({...cfg, db: db ?? cfg.db}));
 	await client.connect();
 	await client.ping();
 	const entry: PooledClient = {client, timer: setTimeout(() => {}, 0)};
-	pool.set(connectionId, entry);
-	scheduleIdleDisconnect(connectionId, entry);
+	pool.set(key, entry);
+	scheduleIdleDisconnect(key, entry);
 	return client;
 }
 
@@ -330,7 +339,8 @@ export async function deleteKeysByFolderPrefix(
 	connectionId: string,
 	body: DeleteFolderKeysRequest
 ): Promise<DeleteFolderKeysResult> {
-	const cfg = getRedisAccountForConnect(connectionId);
+	const {connectionId: id} = parseRedisConnectionScope(connectionId);
+	const cfg = getRedisAccountForConnect(id);
 	const delimiter = resolveDelimiter(cfg.keyDelimiter);
 	const prefixPath = body.prefixPath ?? [];
 	if (prefixPath.length === 0) {
