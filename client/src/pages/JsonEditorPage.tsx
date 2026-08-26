@@ -257,7 +257,7 @@ export default function JsonEditorPage() {
 
 	if (loading) {
 		return (
-			<Flex align="center" justify="center" style={{height: "100vh"}}>
+			<Flex align="center" justify="center" style={{height: "100%"}}>
 				<Spin size="large" />
 			</Flex>
 		);

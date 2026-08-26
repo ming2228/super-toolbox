@@ -28,7 +28,7 @@ body {
 /* Redis 管理页：三栏固定高度，列表区域内部滚动 */
 .redis-page {
   padding: 16px;
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -240,7 +240,7 @@ body {
 
 /* 首页：顶栏固定，工具网格区内滚动 */
 .home-page {
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -278,7 +278,7 @@ body {
   max-width: 900px;
   margin: 0 auto;
   padding: 24px 20px;
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -378,7 +378,7 @@ body {
 /* JSON 编辑器页 */
 .json-editor-page {
   padding: 16px;
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -457,7 +457,7 @@ body {
 /* 代码转换页 */
 .code-convert-page {
   padding: 16px;
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -616,7 +616,7 @@ body {
 /* 文档阅读：左右布局，右侧预览占满剩余高度 */
 .document-viewer-page {
   padding: 16px;
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -895,7 +895,7 @@ body {
 /* 快速 SQL：三栏固定高度，中栏/编辑器区内部滚动 */
 .quick-sql-page {
   padding: 16px;
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;

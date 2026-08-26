@@ -1325,7 +1325,7 @@ export default function DbMigratePage() {
 				)}
 
 			{current === 2 && (
-				<Flex vertical style={{height: "calc(100vh - 200px)", minHeight: 500}}>
+				<Flex vertical style={{height: "calc(100% - 200px)", minHeight: 500}}>
 					<div style={{flexShrink: 0}}>
 						<Tabs
 							activeKey={activeSourceDb || undefined}
