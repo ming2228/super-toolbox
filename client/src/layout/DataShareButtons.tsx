@@ -21,6 +21,7 @@ import dataShare, {
 	type ShareEnvelope,
 	type SharePreviewItem,
 } from "../http/dataShare.ts";
+import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 
 const CATEGORY_OPTIONS: {label: string; value: ShareCategory}[] = [
 	{label: "JSON 编辑器", value: "json"},
@@ -45,6 +46,11 @@ const CONFLICT_ACTIONS: {label: string; value: Exclude<ShareAction, "create">}[]
 ];
 
 const SHARE_KEY_MIN_LEN = 6;
+
+function showShareError(res: {message?: string; vaultLocked?: boolean}, fallback: string) {
+	if (res.vaultLocked || isVaultLockedMessage(res.message || fallback)) return;
+	message.error(res.message || fallback);
+}
 
 type ExportForm = {
 	categories: ShareCategory[];
@@ -114,7 +120,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 					message.success("已导出");
 					closeExport();
 				} else {
-					message.error(res.message || "导出失败");
+					showShareError(res, "导出失败");
 				}
 			} finally {
 				setExportSubmitting(false);
@@ -145,7 +151,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 					setImportShareKey(shareKey);
 					setImportStep(2);
 				} else {
-					message.error(res.message || "预览失败");
+					showShareError(res, "预览失败");
 				}
 			} finally {
 				setImportSubmitting(false);
@@ -191,7 +197,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 				message.success("导入成功");
 				closeImport();
 			} else {
-				message.error(res.message || "导入失败");
+				showShareError(res, "导入失败");
 			}
 		} finally {
 			setImportSubmitting(false);

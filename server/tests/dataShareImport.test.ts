@@ -403,4 +403,151 @@ describe("previewShareInner + commitShareInner", () => {
 		assert.equal(sqliteAfter.sqlitePath, "/tmp/local.db");
 		assert.equal(sql.getConnectionSecrets(sqliteLocal.id).password, "sqlite-pw");
 	});
+
+	it("sql create imports a connection project with remapped folder and snippet ids", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const sql = await import("../src/utils/sqlProjectStore.js");
+		const tree = await import("../src/utils/sqlTreeStore.js");
+		const {commitShareInner} = await import("../src/utils/dataShareImport.js");
+		ensureVaultDb();
+
+		const schema = {tables: [{name: "users", comment: "", columns: [], primaryKey: [], indexes: [], foreignKeys: []}]};
+		const inner = emptyInner({
+			categories: ["sql"],
+			sqlProjects: [
+				{
+					id: "src-sql-1",
+					name: "imported-sql",
+					dialect: "mysql",
+					source: "connection",
+					schemaJson: JSON.stringify(schema),
+					host: "10.0.0.2",
+					port: 3306,
+					dbName: "imported_db",
+					sqlitePath: null,
+					username: "import-user",
+					password: "import-pass",
+					folders: [{id: "src-folder-1", parentId: null, name: "queries", sortOrder: 0}],
+					snippets: [
+						{
+							id: "src-snippet-1",
+							folderId: "src-folder-1",
+							name: "select-users",
+							content: "SELECT * FROM users",
+							sortOrder: 0,
+						},
+					],
+				},
+			],
+		});
+
+		commitShareInner(inner, [{kind: "sql", sourceId: "src-sql-1", action: "create"}]);
+		const listed = sql.listProjects();
+		assert.equal(listed.length, 1);
+		assert.notEqual(listed[0].id, "src-sql-1");
+		const project = sql.getProject(listed[0].id);
+		assert.equal(project.name, "imported-sql");
+		assert.equal(project.source, "connection");
+		assert.equal(project.host, "10.0.0.2");
+		assert.equal(project.dbName, "imported_db");
+		assert.deepEqual(
+			project.schema.tables.map((t) => t.name),
+			["users"]
+		);
+		const secrets = sql.getConnectionSecrets(listed[0].id);
+		assert.equal(secrets.username, "import-user");
+		assert.equal(secrets.password, "import-pass");
+
+		const imported = tree.listTree(listed[0].id);
+		assert.equal(imported.folders.length, 1);
+		assert.equal(imported.folders[0].name, "queries");
+		assert.notEqual(imported.folders[0].id, "src-folder-1");
+		assert.equal(imported.snippets.length, 1);
+		assert.equal(imported.snippets[0].name, "select-users");
+		assert.notEqual(imported.snippets[0].id, "src-snippet-1");
+		assert.equal(imported.snippets[0].folderId, imported.folders[0].id);
+		assert.equal(tree.getSnippet(imported.snippets[0].id).content, "SELECT * FROM users");
+	});
+
+	it("sql overwrite keeps local id and replaces tree, schema, and secrets", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const sql = await import("../src/utils/sqlProjectStore.js");
+		const tree = await import("../src/utils/sqlTreeStore.js");
+		const {commitShareInner} = await import("../src/utils/dataShareImport.js");
+		ensureVaultDb();
+
+		const local = sql.createConnectionProject(
+			{
+				name: "shared-sql",
+				dialect: "mysql",
+				host: "127.0.0.1",
+				dbName: "old_db",
+				username: "old-user",
+				password: "old-pass",
+			},
+			{tables: []}
+		);
+		const oldFolder = tree.createFolder({projectId: local.id, parentId: null, name: "old-folder"});
+		tree.createSnippet({
+			projectId: local.id,
+			folderId: oldFolder.id,
+			name: "old-snippet",
+			content: "SELECT old",
+		});
+
+		const schema = {tables: [{name: "orders", comment: "", columns: [], primaryKey: [], indexes: [], foreignKeys: []}]};
+		const inner = emptyInner({
+			categories: ["sql"],
+			sqlProjects: [
+				{
+					id: "src-sql-1",
+					name: "shared-sql",
+					dialect: "mysql",
+					source: "connection",
+					schemaJson: JSON.stringify(schema),
+					host: "10.0.0.9",
+					port: 3306,
+					dbName: "new_db",
+					sqlitePath: null,
+					username: "new-user",
+					password: "new-pass",
+					folders: [{id: "src-folder-1", parentId: null, name: "new-folder", sortOrder: 0}],
+					snippets: [
+						{
+							id: "src-snippet-1",
+							folderId: "src-folder-1",
+							name: "new-snippet",
+							content: "SELECT new",
+							sortOrder: 0,
+						},
+					],
+				},
+			],
+		});
+
+		commitShareInner(inner, [{kind: "sql", sourceId: "src-sql-1", action: "overwrite"}]);
+		assert.equal(sql.listProjects().length, 1);
+		const after = sql.getProject(local.id);
+		assert.equal(after.id, local.id);
+		assert.equal(after.host, "10.0.0.9");
+		assert.equal(after.dbName, "new_db");
+		assert.deepEqual(
+			after.schema.tables.map((t) => t.name),
+			["orders"]
+		);
+		const secrets = sql.getConnectionSecrets(local.id);
+		assert.equal(secrets.username, "new-user");
+		assert.equal(secrets.password, "new-pass");
+
+		const imported = tree.listTree(local.id);
+		assert.equal(imported.folders.length, 1);
+		assert.equal(imported.folders[0].name, "new-folder");
+		assert.notEqual(imported.folders[0].id, "src-folder-1");
+		assert.notEqual(imported.folders[0].id, oldFolder.id);
+		assert.equal(imported.snippets.length, 1);
+		assert.equal(imported.snippets[0].name, "new-snippet");
+		assert.notEqual(imported.snippets[0].id, "src-snippet-1");
+		assert.equal(imported.snippets[0].folderId, imported.folders[0].id);
+		assert.equal(tree.getSnippet(imported.snippets[0].id).content, "SELECT new");
+	});
 });
