@@ -1216,3 +1216,57 @@ body {
   min-width: 0;
   flex: 1;
 }
+
+.app-shell {
+	height: 100vh;
+	overflow: hidden;
+}
+
+.app-sider {
+	display: flex;
+	flex-direction: column;
+}
+
+.app-sider .ant-layout-sider-children {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	overflow: hidden;
+}
+
+.app-sider-brand {
+	flex-shrink: 0;
+	padding: 12px 8px;
+}
+
+.app-sider-brand .ant-btn {
+	color: rgba(255, 255, 255, 0.85);
+}
+
+.app-sider-title {
+	color: rgba(255, 255, 255, 0.85);
+	font-weight: 600;
+	padding-left: 8px;
+	white-space: nowrap;
+}
+
+.app-sider-menu {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	border-inline-end: none !important;
+}
+
+.app-sider-vault {
+	flex-shrink: 0;
+	border-inline-end: none !important;
+	border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.app-shell-content {
+	height: 100vh;
+	min-width: 0;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+}
