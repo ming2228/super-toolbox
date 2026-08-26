@@ -11,6 +11,7 @@ import documentViewer from "./documentViewer.ts";
 import vault from "./vault.ts";
 import jsonEditor from "./jsonEditor.ts";
 import quickSql from "./quickSql.ts";
+import dataShare from "./dataShare.ts";
 
 export {
 	http,
@@ -24,5 +25,6 @@ export {
 	documentViewer,
 	vault,
 	jsonEditor,
-	quickSql
+	quickSql,
+	dataShare
 };

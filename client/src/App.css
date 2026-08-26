@@ -1240,10 +1240,39 @@ body {
 	border-inline-end: none !important;
 }
 
-.app-sider-vault {
+.app-sider-footer {
 	flex-shrink: 0;
-	border-inline-end: none !important;
+	padding: 12px 16px;
 	border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.app-sider.ant-layout-sider-collapsed .app-sider-footer {
+	padding: 12px 8px;
+}
+
+.app-sider-vault-trigger {
+	display: block;
+}
+
+.app-sider-share {
+	display: flex;
+	gap: 8px;
+}
+
+.app-sider-share .ant-btn {
+	flex: 1;
+}
+
+.app-sider.ant-layout-sider-collapsed .app-sider-share {
+	flex-direction: column;
+}
+
+.app-sider.ant-layout-sider-collapsed .app-sider-share .ant-btn {
+	padding: 0 8px;
+}
+
+.app-sider-footer .ant-btn-text {
+	color: rgba(255, 255, 255, 0.85);
 }
 
 .app-shell-content {

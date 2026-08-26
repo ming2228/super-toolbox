@@ -9,7 +9,9 @@ import {
 	readSiderCollapsed,
 	writeSiderCollapsed,
 } from "./keepAlivePaths";
-import {TOOL_MENU_ITEMS, VAULT_MENU_ITEM} from "./toolMenu";
+import {TOOL_MENU_ITEMS} from "./toolMenu";
+import {VaultKeyButton} from "./VaultKeyButton";
+import {DataShareButtons} from "./DataShareButtons";
 
 const {Sider, Content} = Layout;
 
@@ -28,7 +30,6 @@ export default function AppLayout() {
 	const selected = matchKeepAlivePath(pathname);
 
 	const toolItems = useMemo(() => toMenuItems(TOOL_MENU_ITEMS), []);
-	const vaultItems = useMemo(() => toMenuItems([VAULT_MENU_ITEM]), []);
 
 	const onCollapse = (next: boolean) => {
 		setCollapsed(next);
@@ -64,14 +65,10 @@ export default function AppLayout() {
 					items={toolItems}
 					onClick={({key}) => navigate(key)}
 				/>
-				<Menu
-					className="app-sider-vault"
-					theme="dark"
-					mode="inline"
-					selectedKeys={selected === "/vault" ? ["/vault"] : []}
-					items={vaultItems}
-					onClick={({key}) => navigate(key)}
-				/>
+				<Flex vertical className="app-sider-footer" gap={8}>
+					<VaultKeyButton collapsed={collapsed} />
+					<DataShareButtons collapsed={collapsed} />
+				</Flex>
 			</Sider>
 			<Content className="app-shell-content">
 				<KeepAliveOutlet />

@@ -1,0 +1,55 @@
+import defaultInstance from "./defaultInstance.ts";
+import {apiUrl} from "./apiBase.ts";
+
+const BASE = apiUrl("/dataShare");
+
+export const SHARE_CATEGORIES = ["json", "sql", "redis", "cos", "mysql"] as const;
+export type ShareCategory = (typeof SHARE_CATEGORIES)[number];
+
+export type ShareEnvelope = {
+	format: "node-tools-share";
+	innerVersion: number;
+	ciphertext: string;
+};
+
+export type ShareAction = "create" | "skip" | "overwrite" | "rename";
+
+export type ShareDecision = {
+	kind: ShareCategory;
+	sourceId: string;
+	action: ShareAction;
+	suffix?: string;
+};
+
+export type SharePreviewItem = {
+	kind: ShareCategory;
+	sourceId: string;
+	name: string;
+	conflict: boolean;
+};
+
+function exportShare(body: {
+	categories: ShareCategory[];
+	shareKey: string;
+	confirmShareKey: string;
+}) {
+	return defaultInstance.post<ShareEnvelope>(BASE + "/export", body);
+}
+
+function previewShare(body: {envelope: ShareEnvelope; shareKey: string}) {
+	return defaultInstance.post<{items: SharePreviewItem[]}>(BASE + "/preview", body);
+}
+
+function commitShare(body: {
+	envelope: ShareEnvelope;
+	shareKey: string;
+	decisions: ShareDecision[];
+}) {
+	return defaultInstance.post<null>(BASE + "/commit", body);
+}
+
+export default {
+	exportShare,
+	previewShare,
+	commitShare
+};
