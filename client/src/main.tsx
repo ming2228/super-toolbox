@@ -5,7 +5,7 @@ import { App, ConfigProvider, theme } from 'antd'
 import 'antd/dist/reset.css'
 import './index.css'
 import './App.css'
-import HomePage from './pages/HomePage'
+import VaultPage from './pages/VaultPage'
 import JsonToolsPage from './pages/JsonToolsPage'
 import JsonEditorPage from './pages/JsonEditorPage'
 import TencentCosPage from './pages/TencentCosPage'
@@ -34,7 +34,7 @@ createRoot(document.getElementById('root')!).render(
         <GlobalVaultHandler />
         <BrowserRouter>
           <Routes>
-            <Route path="/" element={<HomePage />} />
+            <Route path="/" element={<VaultPage />} />
             <Route path="/json-tools" element={<JsonToolsPage />} />
             <Route path="/json-editor" element={<JsonEditorPage />} />
             <Route path="/tencent-cos" element={<TencentCosPage />} />
