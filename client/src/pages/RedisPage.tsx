@@ -1,5 +1,4 @@
 import {useCallback, useEffect, useId, useMemo, useRef, useState, type Key} from "react";
-import {Link} from "react-router-dom";
 import {
 	Alert,
 	Button,
@@ -22,7 +21,6 @@ import {
 	message
 } from "antd";
 import {
-	ArrowLeftOutlined,
 	DeleteOutlined,
 	EditOutlined,
 	LockFilled,
@@ -934,7 +932,6 @@ export default function RedisPage() {
 		<div className="redis-page">
 			<Flex justify="space-between" align="center" className="redis-page-header">
 				<Space>
-					<Link to="/"><Button icon={<ArrowLeftOutlined />}>返回</Button></Link>
 					<Title level={4} style={{margin: 0}}>Redis 管理</Title>
 				</Space>
 			</Flex>

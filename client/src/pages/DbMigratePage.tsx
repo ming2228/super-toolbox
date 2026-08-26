@@ -1,5 +1,4 @@
 import {useEffect, useMemo, useRef, useState} from "react";
-import {Link} from "react-router-dom";
 import {
 	Alert,
 	AutoComplete,
@@ -23,7 +22,6 @@ import {
 } from "antd";
 import type {ColumnsType, TableProps} from "antd/es/table";
 import {
-	ArrowLeftOutlined,
 	CopyOutlined,
 	DownloadOutlined,
 	StopOutlined
@@ -1186,9 +1184,6 @@ export default function DbMigratePage() {
 		<div className="page-container" style={{maxWidth: 1100}}>
 			<Flex vertical gap="large" style={{flex: 1, minHeight: 0}}>
 				<Flex align="center" gap="middle">
-					<Link to="/">
-						<Button icon={<ArrowLeftOutlined />}>返回</Button>
-					</Link>
 					<Title level={4} style={{margin: 0}}>
 						数据库迁移
 					</Title>

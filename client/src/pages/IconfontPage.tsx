@@ -19,13 +19,11 @@ import {
 import type {TextToSvgCanvasMode} from "../http/iconfont.ts";
 import type {UploadFile} from "antd/es/upload/interface";
 import {
-	ArrowLeftOutlined,
 	DownloadOutlined,
 	EyeOutlined,
 	InboxOutlined,
 	FileTextOutlined
 } from "@ant-design/icons";
-import {Link} from "react-router-dom";
 import axios from "axios";
 import {iconfont} from "../http";
 
@@ -552,10 +550,6 @@ export default function IconfontPage() {
 	return (
 		<div className="page-container">
 			<Flex vertical gap="large">
-				<Link to="/" style={{color: "#1677ff", width: "fit-content"}}>
-					<ArrowLeftOutlined/> 返回首页
-				</Link>
-
 				<Title level={3}>SVG / Iconfont 工具</Title>
 				<Paragraph type="secondary">
 					批量 SVG 转 iconfont，或将中文文字转为 path 版 SVG 后再参与打包。

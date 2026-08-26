@@ -1,8 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import type {MouseEvent as ReactMouseEvent} from "react";
-import {Link} from "react-router-dom";
 import {Button, Empty, Flex, List, Spin, Typography, message} from "antd";
-import {ArrowLeftOutlined, CheckCircleOutlined, CopyOutlined, VerticalAlignMiddleOutlined} from "@ant-design/icons";
+import {CheckCircleOutlined, CopyOutlined, VerticalAlignMiddleOutlined} from "@ant-design/icons";
 import quickSql, {
 	type SqlProjectCreateBody,
 	type SqlProjectDetail,
@@ -433,9 +432,6 @@ export default function QuickSqlPage() {
 		<div className="quick-sql-page">
 			<header className="quick-sql-page-header">
 				<Flex align="center" gap="middle">
-					<Link to="/">
-						<Button icon={<ArrowLeftOutlined />}>返回</Button>
-					</Link>
 					<Typography.Title level={4} style={{margin: 0}}>
 						快速 SQL
 					</Typography.Title>

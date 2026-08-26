@@ -1,7 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from "react";
-import {Button, Flex, Spin, Typography, message} from "antd";
-import {ArrowLeftOutlined} from "@ant-design/icons";
-import {Link} from "react-router-dom";
+import {Flex, Spin, Typography, message} from "antd";
 import FileListPanel from "../components/jsonEditor/FileListPanel.tsx";
 import JsonEditorPanel, {type JsonEditorPanelHandle} from "../components/jsonEditor/JsonEditorPanel.tsx";
 import {
@@ -268,9 +266,6 @@ export default function JsonEditorPage() {
 	return (
 		<div className="json-editor-page">
 			<Flex align="center" gap="middle" className="json-editor-page-header shrink-0">
-				<Link to="/">
-					<Button icon={<ArrowLeftOutlined />}>返回</Button>
-				</Link>
 				<Typography.Title level={4} style={{margin: 0}}>
 					JSON 编辑器
 				</Typography.Title>

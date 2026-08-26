@@ -1,6 +1,5 @@
 import {useEffect, useRef, useState, type ReactNode} from "react";
 import {createPortal} from "react-dom";
-import {Link} from "react-router-dom";
 import {
 	Alert,
 	App,
@@ -14,7 +13,6 @@ import {
 } from "antd";
 import type {UploadProps} from "antd";
 import {
-	ArrowLeftOutlined,
 	ArrowsAltOutlined,
 	ExpandOutlined,
 	FileTextOutlined,
@@ -752,9 +750,6 @@ export default function DocumentViewerPage() {
 	return (
 		<div className="document-viewer-page">
 			<Flex align="center" gap="middle" className="document-viewer-page-header shrink-0">
-				<Link to="/">
-					<Button icon={<ArrowLeftOutlined />}>返回</Button>
-				</Link>
 				<Title level={4} style={{margin: 0}}>
 					文档阅读
 				</Title>

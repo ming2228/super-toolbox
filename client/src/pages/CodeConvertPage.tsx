@@ -1,5 +1,4 @@
 import {useCallback, useState} from "react";
-import {Link} from "react-router-dom";
 import {
 	Alert,
 	Button,
@@ -12,7 +11,6 @@ import {
 } from "antd";
 import type {MenuProps} from "antd";
 import {
-	ArrowLeftOutlined,
 	ClearOutlined,
 	CopyOutlined,
 	DownloadOutlined,
@@ -129,9 +127,6 @@ export default function CodeConvertPage() {
 	return (
 		<div className="code-convert-page">
 			<Flex align="center" gap="middle" className="code-convert-page-header shrink-0">
-				<Link to="/">
-					<Button icon={<ArrowLeftOutlined />}>返回</Button>
-				</Link>
 				<Typography.Title level={4} style={{margin: 0}}>
 					代码转换
 				</Typography.Title>

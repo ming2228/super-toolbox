@@ -1,5 +1,4 @@
 import {useState, useRef, useEffect, useCallback, useMemo} from "react";
-import {Link} from "react-router-dom";
 import {
 	notification,
 	Modal,
@@ -29,7 +28,6 @@ import {
 	LockOutlined,
 	UnlockOutlined,
 	PlayCircleOutlined,
-	ArrowLeftOutlined,
 	FolderOutlined,
 	HomeOutlined,
 	PlusOutlined,
@@ -1263,7 +1261,6 @@ export default function TencentCosPage() {
 		<div className="redis-page">
 			<Flex justify="space-between" align="center" className="redis-page-header">
 				<Space>
-					<Link to="/"><Button icon={<ArrowLeftOutlined />}>返回</Button></Link>
 					<Typography.Title level={4} style={{margin: 0}}>腾讯 COS</Typography.Title>
 				</Space>
 			</Flex>

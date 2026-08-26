@@ -1,5 +1,4 @@
 import {useCallback, useEffect, useState} from "react";
-import {Link} from "react-router-dom";
 import {
 	Alert,
 	Button,
@@ -18,7 +17,6 @@ import {
 	message
 } from "antd";
 import {
-	ArrowLeftOutlined,
 	CopyOutlined,
 	DeleteOutlined,
 	EditOutlined,
@@ -255,9 +253,6 @@ export default function LanShareConfigPage() {
 		<div className="page-container">
 			<Flex vertical gap="middle" style={{maxWidth: 960, margin: "0 auto", padding: "24px 16px"}}>
 				<Flex align="center" gap="middle">
-					<Link to="/">
-						<Button icon={<ArrowLeftOutlined />}>首页</Button>
-					</Link>
 					<Title level={3} style={{margin: 0}}>
 						局域网共享
 					</Title>

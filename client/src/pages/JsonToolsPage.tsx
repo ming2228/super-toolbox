@@ -1,7 +1,6 @@
 import {useState} from "react";
 import {Tabs, Input, InputNumber, Button, Alert, Card, Space, Typography, Flex} from "antd";
-import {ArrowLeftOutlined, CopyOutlined, ClearOutlined} from "@ant-design/icons";
-import {Link} from "react-router-dom";
+import {CopyOutlined, ClearOutlined} from "@ant-design/icons";
 import {json} from "../http";
 
 const {TextArea} = Input;
@@ -189,12 +188,7 @@ export default function JsonToolsPage() {
 
   return (
     <div style={{padding: 24, maxWidth: 800, margin: "0 auto"}}>
-      <Space style={{marginBottom: 16}}>
-        <Link to="/">
-          <Button icon={<ArrowLeftOutlined/>}>返回</Button>
-        </Link>
-        <Typography.Title level={4} style={{margin: 0}}>字符串工具</Typography.Title>
-      </Space>
+      <Typography.Title level={4} style={{marginBottom: 16}}>字符串工具</Typography.Title>
 
       <Tabs
         items={tabItems}
