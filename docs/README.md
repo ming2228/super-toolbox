@@ -105,7 +105,7 @@ node-tools/
 | `npm run dev` | 前后端同时开发 |
 | `npm run build` | 前端构建到 `server/src/assets/html/dist` |
 | `npm start` | 生产模式启动后端（含静态站） |
-| `npm test` | `server/tests/**/*.test.ts` |
+| `npm test` | `server/tests/**/*.test.ts` 与 `client/src/layout/keepAlivePaths.test.ts` |
 
 ## 扩展新工具
 

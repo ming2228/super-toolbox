@@ -17,8 +17,6 @@ export function KeepAliveOutlet() {
 		if (matched) writeLastRoute(matched);
 	}, [matched]);
 
-	if (!matched) return null;
-
 	return (
 		<>
 			{[...visitedRef.current].map((path) => {

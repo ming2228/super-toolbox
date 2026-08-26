@@ -35,14 +35,6 @@ export default function AppLayout() {
 		writeSiderCollapsed(next);
 	};
 
-	if (pathname === "/") {
-		return <LastRouteRedirect />;
-	}
-
-	if (!selected) {
-		return <Navigate to="/vault" replace />;
-	}
-
 	return (
 		<Layout className="app-shell">
 			<Sider
@@ -83,6 +75,8 @@ export default function AppLayout() {
 			</Sider>
 			<Content className="app-shell-content">
 				<KeepAliveOutlet />
+				{pathname === "/" ? <LastRouteRedirect /> : null}
+				{pathname !== "/" && !selected ? <Navigate to="/vault" replace /> : null}
 			</Content>
 		</Layout>
 	);
