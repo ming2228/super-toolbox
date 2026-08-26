@@ -32,6 +32,7 @@ export default defineConfig({
 			"/jsonEditor": apiProxy(),
 			"/quickSql": apiProxy(),
 			"/mysqlConn": apiProxy(),
+			"/dataShare": apiProxy(),
 			"/assets/fonts": apiProxy()
 		}
 	}

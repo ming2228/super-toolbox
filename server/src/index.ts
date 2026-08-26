@@ -16,6 +16,7 @@ import {vaultRoutes} from "./routes/vault.js";
 import {jsonEditorRoutes} from "./routes/jsonEditor.js";
 import {quickSqlRoutes} from "./routes/quickSql.js";
 import {mysqlConnRoutes} from "./routes/mysqlConn.js";
+import {dataShareRoutes} from "./routes/dataShare.js";
 import {ensureSqliteDir} from "./utils/sqlitePath.js";
 import {ensureVaultDb} from "./utils/vaultDb.js";
 
@@ -63,6 +64,7 @@ await fastify.register(vaultRoutes, {prefix: "/vault"});
 await fastify.register(jsonEditorRoutes, {prefix: "/jsonEditor"});
 	await fastify.register(quickSqlRoutes, {prefix: "/quickSql"});
 	await fastify.register(mysqlConnRoutes, {prefix: "/mysqlConn"});
+await fastify.register(dataShareRoutes, {prefix: "/dataShare"});
 
 // 服务端公共资源目录：挂载为 /static/（先于 client SPA 静态目录注册）
 const serverAssetsDir = path.join(__dirname, "assets");
@@ -117,6 +119,7 @@ if (fs.existsSync(clientDist)) {
 		"/vault",
 		"/quickSql",
 		"/mysqlConn",
+		"/dataShare",
 		"/assets"
 	];
 
