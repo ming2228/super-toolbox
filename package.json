@@ -10,7 +10,7 @@
     "dev:client:wait": "wait-on http-get://localhost:3000/localFiles/projects && npm run dev:client",
     "build": "npm run build --prefix client",
     "start": "tsx server/src/index.ts",
-    "test": "node --import tsx --test server/tests/**/*.test.ts"
+    "test": "node --import tsx --test server/tests/**/*.test.ts client/src/layout/keepAlivePaths.test.ts"
   },
   "keywords": [
     "tools",
