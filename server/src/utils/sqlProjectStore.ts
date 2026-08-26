@@ -33,14 +33,14 @@ type ProjectRow = {
 	password_enc: string;
 };
 
-function normalizeName(name: string): string {
+export function normalizeName(name: string): string {
 	const n = name.trim();
 	if (!n) throw Object.assign(new Error("名称不能为空"), {statusCode: 400});
 	if (n.length > NAME_MAX) throw Object.assign(new Error("名称过长"), {statusCode: 400});
 	return n;
 }
 
-function assertValidDialect(dialect: string): SqlDialect {
+export function assertValidDialect(dialect: string): SqlDialect {
 	if (!DIALECTS.includes(dialect as SqlDialect)) {
 		throw Object.assign(new Error("不支持的数据库类型"), {statusCode: 400});
 	}
@@ -97,7 +97,7 @@ function decryptOrEmpty(enc: string, keyMaterial: string): string {
 	return vaultDecrypt(enc, keyMaterial);
 }
 
-function normalizeConnectionFields(input: {
+export function normalizeConnectionFields(input: {
 	dialect: SqlDialect;
 	host?: string | null;
 	port?: number | null;

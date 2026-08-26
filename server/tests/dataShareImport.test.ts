@@ -179,4 +179,228 @@ describe("previewShareInner + commitShareInner", () => {
 		assert.notEqual(row.password_enc, password);
 		assert.notEqual(row.password_enc, sourceCipher);
 	});
+
+	it("redis overwrite of same-named account applies empty imported secrets", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const redis = await import("../src/utils/redisAccountStore.js");
+		const {commitShareInner} = await import("../src/utils/dataShareImport.js");
+		ensureVaultDb();
+
+		const local = redis.createRedisAccount({
+			name: "shared-redis",
+			host: "127.0.0.1",
+			port: 6379,
+			username: "local-user",
+			password: "local-pass",
+		});
+		const inner = emptyInner({
+			categories: ["redis"],
+			redis: [
+				{
+					id: "src-redis-1",
+					name: "shared-redis",
+					host: "10.0.0.1",
+					port: 6380,
+					db: 1,
+					tls: false,
+					username: "",
+					password: "",
+				},
+			],
+		});
+
+		commitShareInner(inner, [{kind: "redis", sourceId: "src-redis-1", action: "overwrite"}]);
+		const conn = redis.getRedisAccountForConnect(local.id);
+		assert.equal(conn.id, local.id);
+		assert.equal(conn.username, "");
+		assert.equal(conn.password, "");
+		assert.equal(conn.host, "10.0.0.1");
+		assert.equal(conn.port, 6380);
+	});
+
+	it("cos overwrite of same-named account applies empty imported secrets", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const cos = await import("../src/utils/cosAccountStore.js");
+		const {commitShareInner} = await import("../src/utils/dataShareImport.js");
+		ensureVaultDb();
+
+		const local = cos.createCosAccount({
+			name: "shared-cos",
+			secretId: "AKID-local",
+			secretKey: "local-key",
+		});
+		const inner = emptyInner({
+			categories: ["cos"],
+			cos: [
+				{
+					id: "src-cos-1",
+					name: "shared-cos",
+					secretId: "",
+					secretKey: "",
+					customDomain: "{}",
+				},
+			],
+		});
+
+		commitShareInner(inner, [{kind: "cos", sourceId: "src-cos-1", action: "overwrite"}]);
+		const secrets = cos.getCosAccountSecrets(local.id);
+		assert.equal(secrets.secretId, "");
+		assert.equal(secrets.secretKey, "");
+		assert.equal(cos.listCosAccounts()[0].id, local.id);
+	});
+
+	it("sql overwrite with invalid dialect throws and leaves local connection unchanged", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const sql = await import("../src/utils/sqlProjectStore.js");
+		const {commitShareInner} = await import("../src/utils/dataShareImport.js");
+		ensureVaultDb();
+
+		const local = sql.createConnectionProject(
+			{
+				name: "shared-sql",
+				dialect: "mysql",
+				host: "127.0.0.1",
+				dbName: "app",
+				username: "root",
+				password: "pw",
+			},
+			{tables: []}
+		);
+		const inner = emptyInner({
+			categories: ["sql"],
+			sqlProjects: [
+				{
+					id: "src-sql-1",
+					name: "shared-sql",
+					dialect: "oracle",
+					source: "connection",
+					schemaJson: JSON.stringify({tables: []}),
+					host: "evil.example",
+					port: 1234,
+					dbName: "hacked",
+					sqlitePath: null,
+					username: "x",
+					password: "y",
+					folders: [],
+					snippets: [],
+				},
+			],
+		});
+
+		assert.throws(
+			() => commitShareInner(inner, [{kind: "sql", sourceId: "src-sql-1", action: "overwrite"}]),
+			(err: Error & {statusCode?: number}) => {
+				assert.equal(err.message, "不支持的数据库类型");
+				assert.equal(err.statusCode, 400);
+				return true;
+			}
+		);
+		const after = sql.getProject(local.id);
+		assert.equal(after.id, local.id);
+		assert.equal(after.dialect, "mysql");
+		assert.equal(after.host, "127.0.0.1");
+		assert.equal(after.dbName, "app");
+		assert.equal(sql.getConnectionSecrets(local.id).password, "pw");
+	});
+
+	it("sql overwrite with missing host or sqlite path throws and leaves local connection unchanged", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const sql = await import("../src/utils/sqlProjectStore.js");
+		const {commitShareInner} = await import("../src/utils/dataShareImport.js");
+		ensureVaultDb();
+
+		const mysqlLocal = sql.createConnectionProject(
+			{
+				name: "shared-mysql",
+				dialect: "mysql",
+				host: "127.0.0.1",
+				dbName: "app",
+				username: "root",
+				password: "mysql-pw",
+			},
+			{tables: []}
+		);
+		const sqliteLocal = sql.createConnectionProject(
+			{
+				name: "shared-sqlite",
+				dialect: "sqlite",
+				sqlitePath: "/tmp/local.db",
+				username: "u",
+				password: "sqlite-pw",
+			},
+			{tables: []}
+		);
+
+		const missingHost = emptyInner({
+			categories: ["sql"],
+			sqlProjects: [
+				{
+					id: "src-sql-mysql",
+					name: "shared-mysql",
+					dialect: "mysql",
+					source: "connection",
+					schemaJson: JSON.stringify({tables: []}),
+					host: "",
+					port: 3306,
+					dbName: "imported",
+					sqlitePath: null,
+					username: "x",
+					password: "y",
+					folders: [],
+					snippets: [],
+				},
+			],
+		});
+		assert.throws(
+			() =>
+				commitShareInner(missingHost, [
+					{kind: "sql", sourceId: "src-sql-mysql", action: "overwrite"},
+				]),
+			(err: Error & {statusCode?: number}) => {
+				assert.equal(err.message, "需要提供主机地址");
+				assert.equal(err.statusCode, 400);
+				return true;
+			}
+		);
+
+		const missingSqlite = emptyInner({
+			categories: ["sql"],
+			sqlProjects: [
+				{
+					id: "src-sql-sqlite",
+					name: "shared-sqlite",
+					dialect: "sqlite",
+					source: "connection",
+					schemaJson: JSON.stringify({tables: []}),
+					host: null,
+					port: null,
+					dbName: null,
+					sqlitePath: "",
+					username: "x",
+					password: "y",
+					folders: [],
+					snippets: [],
+				},
+			],
+		});
+		assert.throws(
+			() =>
+				commitShareInner(missingSqlite, [
+					{kind: "sql", sourceId: "src-sql-sqlite", action: "overwrite"},
+				]),
+			(err: Error & {statusCode?: number}) => {
+				assert.equal(err.message, "sqlite 数据库需要提供文件路径");
+				assert.equal(err.statusCode, 400);
+				return true;
+			}
+		);
+
+		const mysqlAfter = sql.getProject(mysqlLocal.id);
+		assert.equal(mysqlAfter.host, "127.0.0.1");
+		assert.equal(mysqlAfter.dbName, "app");
+		assert.equal(sql.getConnectionSecrets(mysqlLocal.id).password, "mysql-pw");
+		const sqliteAfter = sql.getProject(sqliteLocal.id);
+		assert.equal(sqliteAfter.sqlitePath, "/tmp/local.db");
+		assert.equal(sql.getConnectionSecrets(sqliteLocal.id).password, "sqlite-pw");
+	});
 });

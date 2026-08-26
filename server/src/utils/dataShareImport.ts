@@ -12,10 +12,13 @@ import {createJsonEditFile, listJsonEditFiles, updateJsonEditFile} from "./jsonE
 import {createMysqlConn, listMysqlConns, updateMysqlConn} from "./mysqlConnStore.js";
 import {createRedisAccount, listRedisAccounts, updateRedisAccount} from "./redisAccountStore.js";
 import {
+	assertValidDialect,
 	createConnectionProject,
 	createCustomProject,
 	getQuickSqlActive,
 	listProjects,
+	normalizeConnectionFields,
+	normalizeName,
 	putCustomSchema,
 	setQuickSqlActive,
 } from "./sqlProjectStore.js";
@@ -198,11 +201,18 @@ function createSqlProject(project: InnerSql, name: string): void {
 function overwriteSqlProject(localId: string, project: InnerSql): void {
 	const db = getVaultDb();
 	const now = unixNow();
-	const dialect = project.dialect as SqlDialect;
+	const name = normalizeName(project.name);
+	const dialect = assertValidDialect(project.dialect);
 	const schemaJson = JSON.stringify(parseSqlSchema(project.schemaJson));
 	if (project.source === "connection") {
 		const keyMaterial = resolveActiveKeyMaterial();
-		const sqlite = dialect === "sqlite";
+		const fields = normalizeConnectionFields({
+			dialect,
+			host: project.host,
+			port: project.port,
+			dbName: project.dbName,
+			sqlitePath: project.sqlitePath,
+		});
 		db.prepare(
 			`UPDATE sql_project SET
 				update_at = ?, name = ?, dialect = ?, source = 'connection', schema_json = ?,
@@ -210,13 +220,13 @@ function overwriteSqlProject(localId: string, project: InnerSql): void {
 			WHERE id = ?`
 		).run(
 			now,
-			project.name,
+			name,
 			dialect,
 			schemaJson,
-			sqlite ? null : project.host,
-			sqlite ? null : project.port,
-			sqlite ? null : project.dbName,
-			sqlite ? project.sqlitePath : null,
+			fields.host,
+			fields.port,
+			fields.dbName,
+			fields.sqlitePath,
 			vaultEncrypt(project.username?.trim() ?? "", keyMaterial),
 			vaultEncrypt(project.password ?? "", keyMaterial),
 			localId
@@ -228,7 +238,7 @@ function overwriteSqlProject(localId: string, project: InnerSql): void {
 				host = NULL, port = NULL, db_name = NULL, sqlite_path = NULL,
 				username_enc = '', password_enc = ''
 			WHERE id = ?`
-		).run(now, project.name, dialect, schemaJson, localId);
+		).run(now, name, dialect, schemaJson, localId);
 	} else {
 		throw validationError("非法 SQL 项目来源");
 	}
@@ -292,7 +302,16 @@ function applyItem(item: CatalogItem, action: ShareAction, writeName: string): v
 			password: item.record.password,
 		};
 		if (action === "overwrite") {
-			updateRedisAccount(requireLocalId("redis", item.name), input);
+			const localId = requireLocalId("redis", item.name);
+			updateRedisAccount(localId, input);
+			const keyMaterial = resolveActiveKeyMaterial();
+			getVaultDb()
+				.prepare(`UPDATE redis_account SET username_enc = ?, password_enc = ? WHERE id = ?`)
+				.run(
+					vaultEncrypt(item.record.username?.trim() ?? "", keyMaterial),
+					vaultEncrypt(item.record.password ?? "", keyMaterial),
+					localId
+				);
 			return;
 		}
 		createRedisAccount(input);
@@ -307,7 +326,16 @@ function applyItem(item: CatalogItem, action: ShareAction, writeName: string): v
 			customDomain: parseCosCustomDomain(item.record.customDomain),
 		};
 		if (action === "overwrite") {
-			updateCosAccount(requireLocalId("cos", item.name), input);
+			const localId = requireLocalId("cos", item.name);
+			updateCosAccount(localId, input);
+			const keyMaterial = resolveActiveKeyMaterial();
+			getVaultDb()
+				.prepare(`UPDATE cos_account SET secret_id_enc = ?, secret_key_enc = ? WHERE id = ?`)
+				.run(
+					vaultEncrypt(item.record.secretId?.trim() ?? "", keyMaterial),
+					vaultEncrypt(item.record.secretKey ?? "", keyMaterial),
+					localId
+				);
 			return;
 		}
 		createCosAccount(input);
