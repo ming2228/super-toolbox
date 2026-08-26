@@ -101,7 +101,8 @@ if (fs.existsSync(clientDist)) {
 		"/db-migrate",
 		"/lan-share",
 		"/document-viewer",
-		"/quick-sql"
+		"/quick-sql",
+		"/vault"
 	]);
 	const API_PREFIXES = [
 		"/json",

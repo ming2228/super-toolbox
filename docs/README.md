@@ -50,7 +50,7 @@ npm start
 | 局域网共享 | `/lan-share`、`/share/:project/*` | `/localFiles` | 本地目录挂路由，浏览与媒体播放元数据 |
 | 文档阅读 | `/document-viewer` | `/documentViewer` | PDF/DOCX 客户端预览；DOC 服务端转 HTML |
 | 快速 SQL | `/quick-sql` | `/quickSql` | 按项目收纳 SQL 与表结构；CodeMirror 补全；本地静态校验；连库只同步结构 |
-| Vault（首页入口） | `/`（密钥区） | `/vault` | 用户密钥启停、解锁、修改、失败擦除；密文条目 CRUD |
+| Vault | `/vault` | `/vault` | 用户密钥启停、解锁、修改、失败擦除；密文条目 CRUD |
 
 ## 架构
 
@@ -112,7 +112,7 @@ node-tools/
 1. 新增 `server/src/routes/<tool>.ts`，导出 `async function xxxRoutes(fastify)`
 2. 在 `server/src/index.ts` `register`，并视需要把路径加入 SPA/API 区分列表
 3. 新增 `client/src/pages/<Tool>Page.tsx` 与 `http` 模块
-4. 在 `client/src/main.tsx` 注册路由，在 `HomePage` 的 `menuItems` 增加入口
+4. 在 `keepAlivePaths.ts` 白名单、`toolMenu.tsx`、`keepAlivePages.tsx` 各加一项；`server/src/index.ts` 的 `SPA_ROUTES` 同步加路径
 
 ## 本地文档目录约定
 

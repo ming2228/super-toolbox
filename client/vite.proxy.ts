@@ -10,7 +10,8 @@ const SPA_HTML_ROUTES = new Set([
 	"/db-migrate",
 	"/lan-share",
 	"/tencent-cos",
-	"/document-viewer"
+	"/document-viewer",
+	"/vault"
 ]);
 
 function isBrowserPageNavigation(req: IncomingMessage): boolean {
