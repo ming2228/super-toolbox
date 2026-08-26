@@ -256,11 +256,13 @@ body {
   padding-bottom: 12px;
 }
 
-/* 页面容器 */
+/* 页面容器：铺满侧栏旁内容区（分享页则铺满视口） */
 .page-container {
-  max-width: 900px;
-  margin: 0 auto;
-  padding: 24px 20px;
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 24px 28px;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -1274,6 +1276,7 @@ body {
 .app-sider-footer .ant-btn-text {
 	color: rgba(255, 255, 255, 0.85);
 }
+
 
 .app-shell-content {
 	height: 100vh;

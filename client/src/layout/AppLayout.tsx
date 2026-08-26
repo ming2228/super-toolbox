@@ -5,6 +5,7 @@ import {Navigate, useLocation, useNavigate} from "react-router-dom";
 import {KeepAliveOutlet} from "./KeepAliveOutlet";
 import {LastRouteRedirect} from "./LastRouteRedirect";
 import {
+	DEFAULT_ROUTE,
 	matchKeepAlivePath,
 	readSiderCollapsed,
 	writeSiderCollapsed,
@@ -61,7 +62,7 @@ export default function AppLayout() {
 					className="app-sider-menu"
 					theme="dark"
 					mode="inline"
-					selectedKeys={selected && selected !== "/vault" ? [selected] : []}
+					selectedKeys={selected ? [selected] : []}
 					items={toolItems}
 					onClick={({key}) => navigate(key)}
 				/>
@@ -73,7 +74,7 @@ export default function AppLayout() {
 			<Content className="app-shell-content">
 				<KeepAliveOutlet />
 				{pathname === "/" ? <LastRouteRedirect /> : null}
-				{pathname !== "/" && !selected ? <Navigate to="/vault" replace /> : null}
+				{pathname !== "/" && !selected ? <Navigate to={DEFAULT_ROUTE} replace /> : null}
 			</Content>
 		</Layout>
 	);

@@ -251,7 +251,7 @@ export default function LanShareConfigPage() {
 
 	return (
 		<div className="page-container">
-			<Flex vertical gap="middle" style={{maxWidth: 960, margin: "0 auto", padding: "24px 16px"}}>
+			<Flex vertical gap="middle">
 				<Flex align="center" gap="middle">
 					<Title level={3} style={{margin: 0}}>
 						局域网共享

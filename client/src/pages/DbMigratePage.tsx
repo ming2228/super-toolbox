@@ -1181,7 +1181,7 @@ export default function DbMigratePage() {
 	};
 
 	return (
-		<div className="page-container" style={{maxWidth: 1100}}>
+		<div className="page-container">
 			<Flex vertical gap="large" style={{flex: 1, minHeight: 0}}>
 				<Flex align="center" gap="middle">
 					<Title level={4} style={{margin: 0}}>

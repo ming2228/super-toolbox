@@ -9,7 +9,7 @@ import {
 } from "./keepAlivePaths.ts";
 
 describe("keepAlivePaths", () => {
-	it("lists every keep-alive tool path plus vault", () => {
+	it("lists every keep-alive tool path", () => {
 		assert.deepEqual([...KEEP_ALIVE_PATHS], [
 			"/json-tools",
 			"/json-editor",
@@ -21,14 +21,13 @@ describe("keepAlivePaths", () => {
 			"/lan-share",
 			"/document-viewer",
 			"/quick-sql",
-			"/vault",
 		]);
-		assert.equal(DEFAULT_ROUTE, "/vault");
+		assert.equal(DEFAULT_ROUTE, "/json-tools");
 	});
 
 	it("isKeepAlivePath accepts whitelist only", () => {
 		assert.equal(isKeepAlivePath("/redis"), true);
-		assert.equal(isKeepAlivePath("/vault"), true);
+		assert.equal(isKeepAlivePath("/vault"), false);
 		assert.equal(isKeepAlivePath("/share/demo"), false);
 		assert.equal(isKeepAlivePath("/"), false);
 		assert.equal(isKeepAlivePath("/redis/extra"), false);
@@ -41,11 +40,12 @@ describe("keepAlivePaths", () => {
 		assert.equal(matchKeepAlivePath("/"), null);
 	});
 
-	it("normalizeLastRoute falls back to vault", () => {
+	it("normalizeLastRoute falls back to the first tool", () => {
 		assert.equal(normalizeLastRoute("/redis"), "/redis");
-		assert.equal(normalizeLastRoute(null), "/vault");
-		assert.equal(normalizeLastRoute(""), "/vault");
-		assert.equal(normalizeLastRoute("/nope"), "/vault");
-		assert.equal(normalizeLastRoute("/share/x"), "/vault");
+		assert.equal(normalizeLastRoute(null), "/json-tools");
+		assert.equal(normalizeLastRoute(""), "/json-tools");
+		assert.equal(normalizeLastRoute("/nope"), "/json-tools");
+		assert.equal(normalizeLastRoute("/vault"), "/json-tools");
+		assert.equal(normalizeLastRoute("/share/x"), "/json-tools");
 	});
 });

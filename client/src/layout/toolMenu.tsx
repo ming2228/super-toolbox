@@ -7,7 +7,6 @@ import {
 	EditOutlined,
 	FileTextOutlined,
 	FontSizeOutlined,
-	LockOutlined,
 	ShareAltOutlined,
 	SwapOutlined,
 } from "@ant-design/icons";
@@ -32,9 +31,3 @@ export const TOOL_MENU_ITEMS: ToolMenuItem[] = [
 	{path: "/document-viewer", title: "文档阅读", icon: FileTextOutlined},
 	{path: "/quick-sql", title: "快速 SQL", icon: ConsoleSqlOutlined},
 ];
-
-export const VAULT_MENU_ITEM: ToolMenuItem = {
-	path: "/vault",
-	title: "密钥",
-	icon: LockOutlined,
-};

@@ -8,6 +8,9 @@ import './App.css'
 import AppLayout from './layout/AppLayout'
 import LanShareBrowsePage from './pages/LanShareBrowsePage'
 import GlobalVaultHandler from './components/GlobalVaultHandler'
+import {preventBrowserSaveShortcut} from './utils/preventBrowserSave'
+
+preventBrowserSaveShortcut()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

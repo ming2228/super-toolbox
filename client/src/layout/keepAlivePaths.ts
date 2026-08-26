@@ -9,12 +9,11 @@ export const KEEP_ALIVE_PATHS = [
 	"/lan-share",
 	"/document-viewer",
 	"/quick-sql",
-	"/vault",
 ] as const;
 
 export type KeepAlivePath = (typeof KEEP_ALIVE_PATHS)[number];
 
-export const DEFAULT_ROUTE: KeepAlivePath = "/vault";
+export const DEFAULT_ROUTE: KeepAlivePath = "/json-tools";
 
 export const LAST_ROUTE_KEY = "node-tools:last-route";
 export const SIDER_COLLAPSED_KEY = "node-tools:sider-collapsed";

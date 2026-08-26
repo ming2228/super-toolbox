@@ -187,7 +187,7 @@ export default function JsonToolsPage() {
   ];
 
   return (
-    <div style={{padding: 24, maxWidth: 800, margin: "0 auto"}}>
+    <div className="page-container">
       <Typography.Title level={4} style={{marginBottom: 16}}>字符串工具</Typography.Title>
 
       <Tabs
