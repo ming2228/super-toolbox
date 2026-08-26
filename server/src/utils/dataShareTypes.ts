@@ -27,3 +27,37 @@ export type SharePreviewItem = {
 	name: string;
 	conflict: boolean;
 };
+
+export type ShareInner = {
+	exportedAt: string;
+	categories: ShareCategory[];
+	jsonEdit: {id: string; name: string; jsonText: string}[];
+	sqlProjects: {
+		id: string;
+		name: string;
+		dialect: string;
+		source: string;
+		schemaJson: string;
+		host: string | null;
+		port: number | null;
+		dbName: string | null;
+		sqlitePath: string | null;
+		username: string;
+		password: string;
+		folders: {id: string; parentId: string | null; name: string; sortOrder: number}[];
+		snippets: {id: string; folderId: string | null; name: string; content: string; sortOrder: number}[];
+	}[];
+	redis: {
+		id: string;
+		name: string;
+		host: string;
+		port: number;
+		db: number;
+		tls: boolean;
+		keyDelimiter?: string;
+		username: string;
+		password: string;
+	}[];
+	cos: {id: string; name: string; secretId: string; secretKey: string; customDomain: string}[];
+	mysql: {id: string; name: string; host: string; port: number; user: string; password: string}[];
+};
