@@ -84,6 +84,33 @@ describe("httpClientSend", () => {
 		await assert.rejects(() => sendHttp(base({url: "file:///etc/passwd"})), /file/);
 	});
 
+	it("rejects data protocol", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(() => sendHttp(base({url: "data:text/plain,hi"})), /data/);
+	});
+
+	it("rejects javascript protocol", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(() => sendHttp(base({url: "javascript:alert(1)"})), /javascript/);
+	});
+
+	it("rejects multipart file larger than 10MB with 400", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		const bytes = Buffer.alloc(10 * 1024 * 1024 + 1);
+		await assert.rejects(
+			() =>
+				sendHttp(
+					base({
+						url: "http://127.0.0.1:1/",
+						method: "POST",
+						bodyMode: "multipart",
+						files: [{field: "f", filename: "big.bin", bytes, contentType: "application/octet-stream"}]
+					})
+				),
+			(e: Error & {statusCode?: number}) => e.statusCode === 400 && /10MB|请求体/.test(e.message)
+		);
+	});
+
 	it("POST json body arrives as-is", async () => {
 		let received = "";
 		const {port, close} = await listen((req, res) => {

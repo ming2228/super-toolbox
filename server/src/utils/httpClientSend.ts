@@ -95,8 +95,16 @@ function buildRequestBody(
 	if (method === "GET" || method === "HEAD") return undefined;
 	if (input.bodyMode === "none") return undefined;
 	if (input.bodyMode === "multipart") {
+		const files = input.files ?? [];
+		let total = Buffer.byteLength(interpolateTemplates(input.bodyText, vars), "utf8");
+		for (const f of files) {
+			total += f.bytes.length;
+		}
+		if (total > MAX_BODY_BYTES) {
+			throw httpError(400, "请求体超过 10MB 限制");
+		}
 		const form = new FormData();
-		for (const f of input.files ?? []) {
+		for (const f of files) {
 			const blob = new Blob([new Uint8Array(f.bytes)], {type: f.contentType});
 			form.append(f.field, blob, f.filename);
 		}
