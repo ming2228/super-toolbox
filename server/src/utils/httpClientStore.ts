@@ -1,3 +1,4 @@
+import {startHttpMock, stopHttpMock} from "./httpClientMock.js";
 import {nextSnowflakeId} from "./snowflake.js";
 import {vaultEncrypt} from "./vaultCrypto.js";
 import {getVaultDb, unixNow} from "./vaultDb.js";
@@ -378,8 +379,30 @@ export function renameCollection(id: string, name: string): HttpCollection {
 	return collectionRowToPublic(getCollectionRow(id)!);
 }
 
+export function setCollectionMock(collectionId: string, enabled: boolean, port?: number): void {
+	const row = requireCollectionRow(collectionId);
+	if (!enabled) {
+		stopHttpMock(collectionId);
+		getVaultDb()
+			.prepare(`UPDATE http_collection SET mock_enabled = 0, update_at = ? WHERE id = ?`)
+			.run(unixNow(), collectionId);
+		return;
+	}
+	const listenPort = port !== undefined ? port : row.mock_port;
+	if (!Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535) {
+		throw httpError(400, "端口无效");
+	}
+	startHttpMock(collectionId, listenPort);
+	getVaultDb()
+		.prepare(
+			`UPDATE http_collection SET mock_enabled = 1, mock_port = ?, update_at = ? WHERE id = ?`
+		)
+		.run(listenPort, unixNow(), collectionId);
+}
+
 export function deleteCollection(id: string): void {
 	requireCollectionRow(id);
+	stopHttpMock(id);
 	const db = getVaultDb();
 	db.prepare(`DELETE FROM http_collection_var WHERE collection_id = ?`).run(id);
 	db.prepare(`DELETE FROM http_request WHERE collection_id = ?`).run(id);
