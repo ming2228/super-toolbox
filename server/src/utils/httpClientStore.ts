@@ -383,9 +383,20 @@ export function setCollectionMock(collectionId: string, enabled: boolean, port?:
 	const row = requireCollectionRow(collectionId);
 	if (!enabled) {
 		stopHttpMock(collectionId);
-		getVaultDb()
-			.prepare(`UPDATE http_collection SET mock_enabled = 0, update_at = ? WHERE id = ?`)
-			.run(unixNow(), collectionId);
+		if (port !== undefined) {
+			if (!Number.isInteger(port) || port < 1 || port > 65535) {
+				throw httpError(400, "端口无效");
+			}
+			getVaultDb()
+				.prepare(
+					`UPDATE http_collection SET mock_enabled = 0, mock_port = ?, update_at = ? WHERE id = ?`
+				)
+				.run(port, unixNow(), collectionId);
+		} else {
+			getVaultDb()
+				.prepare(`UPDATE http_collection SET mock_enabled = 0, update_at = ? WHERE id = ?`)
+				.run(unixNow(), collectionId);
+		}
 		return;
 	}
 	const listenPort = port !== undefined ? port : row.mock_port;
@@ -668,6 +679,19 @@ function varRowToPublic(row: VarRow): HttpVarPublic {
 export function putEnvVar(input: HttpEnvVarPut): void {
 	requireEnvironmentRow(input.environmentId);
 	const key = normalizeVarKey(input.key);
+	if (input.isSecret && input.value === "") {
+		const existing = getVaultDb()
+			.prepare(`SELECT value_enc FROM http_env_var WHERE environment_id = ? AND key = ?`)
+			.get(input.environmentId, key) as {value_enc: string} | undefined;
+		if (existing) {
+			getVaultDb()
+				.prepare(
+					`UPDATE http_env_var SET is_secret = 1, update_at = ? WHERE environment_id = ? AND key = ?`
+				)
+				.run(unixNow(), input.environmentId, key);
+			return;
+		}
+	}
 	const stored = encodeVarStorage(input.value, input.isSecret);
 	const now = unixNow();
 	getVaultDb()

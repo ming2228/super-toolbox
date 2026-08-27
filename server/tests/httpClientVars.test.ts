@@ -158,4 +158,36 @@ describe("httpClientVars", () => {
 			}
 		);
 	});
+
+	it("putEnvVar with isSecret true and empty value keeps existing value_enc", async () => {
+		const {ensureVaultDb, getVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveMergedVars} = await import("../src/utils/httpClientVars.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		const env = s.createEnvironment("dev");
+		s.putEnvVar({
+			environmentId: env.id,
+			key: "token",
+			value: "secret-token",
+			isSecret: true
+		});
+		const before = getVaultDb()
+			.prepare("SELECT value_enc FROM http_env_var WHERE key=?")
+			.get("token") as {value_enc: string};
+		assert.ok(before.value_enc.length > 0);
+		s.putEnvVar({
+			environmentId: env.id,
+			key: "token",
+			value: "",
+			isSecret: true
+		});
+		const after = getVaultDb()
+			.prepare("SELECT value_enc FROM http_env_var WHERE key=?")
+			.get("token") as {value_enc: string};
+		assert.equal(after.value_enc, before.value_enc);
+		const listed = s.listEnvVars(env.id);
+		assert.equal(listed[0].hasValue, true);
+		assert.equal(resolveMergedVars(col.id, env.id).token, "secret-token");
+	});
 });

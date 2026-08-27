@@ -251,4 +251,18 @@ describe("httpClientMock", () => {
 		await new Promise((r) => setImmediate(r));
 		await assert.rejects(() => fetch(`http://127.0.0.1:${port}/ping`));
 	});
+
+	it("setCollectionMock saves port when disabled", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const {createCollection, setCollectionMock, listCollections} = await import(
+			"../src/utils/httpClientStore.js"
+		);
+		ensureVaultDb();
+		const col = createCollection("shop");
+		assert.equal(listCollections().find((c) => c.id === col.id)?.mockPort, 18080);
+		setCollectionMock(col.id, false, 23456);
+		const saved = listCollections().find((c) => c.id === col.id);
+		assert.equal(saved?.mockEnabled, false);
+		assert.equal(saved?.mockPort, 23456);
+	});
 });

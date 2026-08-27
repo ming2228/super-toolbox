@@ -200,7 +200,9 @@ export default function HttpClientPage() {
 
 	const [envModalOpen, setEnvModalOpen] = useState(false);
 	const [envName, setEnvName] = useState("");
-	const [varRows, setVarRows] = useState<{key: string; value: string; isSecret: boolean}[]>([]);
+	const [varRows, setVarRows] = useState<
+		{key: string; value: string; isSecret: boolean; hasValue?: boolean}[]
+	>([]);
 
 	const selectedCollection = collections.find((c) => c.id === selectedCollectionId) ?? null;
 
@@ -501,7 +503,8 @@ export default function HttpClientPage() {
 				res.result.map((v) => ({
 					key: v.key,
 					value: v.value ?? "",
-					isSecret: v.isSecret
+					isSecret: v.isSecret,
+					hasValue: v.hasValue
 				}))
 			);
 			setEnvModalOpen(true);
@@ -514,7 +517,7 @@ export default function HttpClientPage() {
 		if (!activeEnvId) return;
 		const res = await httpClient.putEnvVars(
 			activeEnvId,
-			varRows.filter((r) => r.key.trim())
+			varRows.filter((r) => r.key.trim()).filter((r) => !(r.isSecret && r.value === ""))
 		);
 		if (res.code === 200) {
 			message.success("变量已保存");
@@ -1188,7 +1191,7 @@ export default function HttpClientPage() {
 							}
 						/>
 						<Input
-							placeholder="value"
+							placeholder={row.isSecret && row.hasValue ? "已保存" : "value"}
 							value={row.value}
 							onChange={(e) =>
 								setVarRows((prev) => prev.map((r, idx) => (idx === i ? {...r, value: e.target.value} : r)))

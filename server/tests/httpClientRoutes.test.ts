@@ -158,4 +158,41 @@ describe("httpClient routes", () => {
 		assert.equal(JSON.parse(res.body).code, 400);
 		await app.close();
 	});
+
+	it("PUT /environments/:id/vars with empty secret keeps existing value_enc", async () => {
+		const app = await buildApp();
+		const env = JSON.parse(
+			(
+				await app.inject({
+					method: "POST",
+					url: "/httpClient/environments",
+					payload: {name: "dev"}
+				})
+			).body
+		).result;
+		const first = await app.inject({
+			method: "PUT",
+			url: `/httpClient/environments/${env.id}/vars`,
+			payload: [{key: "token", value: "secret-token", isSecret: true}]
+		});
+		assert.equal(JSON.parse(first.body).code, 200);
+		const {getVaultDb} = await import("../src/utils/vaultDb.js");
+		const before = getVaultDb()
+			.prepare("SELECT value_enc FROM http_env_var WHERE key=?")
+			.get("token") as {value_enc: string};
+		assert.ok(before.value_enc.length > 0);
+		const second = await app.inject({
+			method: "PUT",
+			url: `/httpClient/environments/${env.id}/vars`,
+			payload: [{key: "token", value: "", isSecret: true}]
+		});
+		const listed = JSON.parse(second.body);
+		assert.equal(listed.code, 200);
+		assert.equal(listed.result[0].hasValue, true);
+		const after = getVaultDb()
+			.prepare("SELECT value_enc FROM http_env_var WHERE key=?")
+			.get("token") as {value_enc: string};
+		assert.equal(after.value_enc, before.value_enc);
+		await app.close();
+	});
 });
