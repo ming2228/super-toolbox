@@ -144,8 +144,7 @@ describe("httpClientPostman", () => {
 		const vars = resolveMergedVars(collections[0].id, environments[0].id);
 		assert.equal(vars.token, "secret-token");
 		const listed = s.listEnvVars(environments[0].id);
-		assert.equal(listed[0].isSecret, true);
-		assert.ok(!("value" in listed[0]) || listed[0].value === undefined || listed[0].value === "");
+		assert.equal(listed[0].value, "secret-token");
 	});
 
 	it("wrong password does not write", async () => {

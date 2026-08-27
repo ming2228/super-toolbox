@@ -201,6 +201,30 @@ function initSchema(database: Database.Database): void {
 			example_headers TEXT,
 			example_body TEXT,
 			timeout_ms INTEGER NOT NULL DEFAULT 30000,
+			pre_ops_json TEXT NOT NULL DEFAULT '[]',
+			post_ops_json TEXT NOT NULL DEFAULT '[]',
+			assertions_json TEXT NOT NULL DEFAULT '[]',
+			update_at INTEGER NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS http_request_case (
+			id TEXT PRIMARY KEY NOT NULL,
+			request_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			sort_order INTEGER NOT NULL,
+			method TEXT NOT NULL,
+			url TEXT NOT NULL,
+			query_json TEXT NOT NULL,
+			headers_json TEXT NOT NULL,
+			body_mode TEXT NOT NULL,
+			body_text TEXT NOT NULL,
+			auth_mode TEXT NOT NULL,
+			auth_json TEXT NOT NULL,
+			timeout_ms INTEGER NOT NULL,
+			pre_ops_json TEXT NOT NULL,
+			post_ops_json TEXT NOT NULL,
+			assertions_json TEXT NOT NULL,
+			pre_script TEXT NOT NULL,
+			post_script TEXT NOT NULL,
 			update_at INTEGER NOT NULL
 		);
 		CREATE TABLE IF NOT EXISTS http_environment (
@@ -252,7 +276,22 @@ function initSchema(database: Database.Database): void {
 		);
 	`);
 	migrateRedisAccountDropHasFlags(database);
+	migrateHttpRequestOpsColumns(database);
 	seedDefaults(database);
+}
+
+function migrateHttpRequestOpsColumns(database: Database.Database): void {
+	const cols = database.prepare(`PRAGMA table_info(http_request)`).all() as {name: string}[];
+	const names = new Set(cols.map((c) => c.name));
+	if (!names.has("pre_ops_json")) {
+		database.exec(`ALTER TABLE http_request ADD COLUMN pre_ops_json TEXT NOT NULL DEFAULT '[]'`);
+	}
+	if (!names.has("post_ops_json")) {
+		database.exec(`ALTER TABLE http_request ADD COLUMN post_ops_json TEXT NOT NULL DEFAULT '[]'`);
+	}
+	if (!names.has("assertions_json")) {
+		database.exec(`ALTER TABLE http_request ADD COLUMN assertions_json TEXT NOT NULL DEFAULT '[]'`);
+	}
 }
 
 /** Drop legacy plaintext credential flags; presence is known only via decrypt. */

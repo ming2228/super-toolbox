@@ -18,8 +18,9 @@ temp/
 dump.rdb
 erl_crash.dump
 .worktrees/
+client/logs/
+client/*.log
 
 # Local design/plan drafts (can grow large; keep off remote)
 docs/superpowers/
 .superpowers/
-.sqlite/

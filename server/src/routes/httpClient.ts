@@ -1,4 +1,4 @@
-import type {FastifyInstance, FastifyRequest} from "fastify";
+import type {FastifyInstance, FastifyReply, FastifyRequest} from "fastify";
 import {Result} from "../entity/Result.js";
 import {
 	exportHttpClientZip,
@@ -12,18 +12,22 @@ import {
 	createEnvironment,
 	createFolder,
 	createRequest,
+	createRequestCase,
 	deleteCollection,
 	deleteCollectionVar,
 	deleteEnvVar,
 	deleteFolder,
 	deleteRequest,
+	deleteRequestCase,
 	getActiveEnvironmentId,
 	getRequest,
+	getRequestCase,
 	listCollections,
 	listCollectionVars,
 	listEnvironments,
 	listEnvVars,
 	listFolders,
+	listRequestSummaries,
 	listSendLogs,
 	putCollectionVar,
 	putEnvVar,
@@ -32,8 +36,11 @@ import {
 	setCollectionMock,
 	setEnvironmentCookieAuto,
 	updateRequest,
+	updateRequestCase,
 	type HttpCollectionVarPut,
 	type HttpEnvVarPut,
+	type HttpRequestCaseCreate,
+	type HttpRequestCasePatch,
 	type HttpRequestCreate,
 	type HttpRequestPatch
 } from "../utils/httpClientStore.js";
@@ -50,33 +57,14 @@ function httpError(statusCode: number, message: string): Error {
 	return Object.assign(new Error(message), {statusCode});
 }
 
-type RequestSummary = {
-	id: string;
-	name: string;
-	method: string;
-	folderId: string | null;
-	url: string;
-};
-
-function listRequestSummaries(collectionId: string): RequestSummary[] {
-	const rows = getVaultDb()
-		.prepare(
-			`SELECT id, name, method, folder_id, url FROM http_request WHERE collection_id = ? ORDER BY name`
-		)
-		.all(collectionId) as {
-		id: string;
-		name: string;
-		method: string;
-		folder_id: string | null;
-		url: string;
-	}[];
-	return rows.map((row) => ({
-		id: row.id,
-		name: row.name,
-		method: row.method,
-		folderId: row.folder_id,
-		url: row.url
-	}));
+function abortSignalFromClient(request: FastifyRequest, reply: FastifyReply): AbortSignal {
+	const ac = new AbortController();
+	const abort = () => ac.abort();
+	request.raw.on("close", abort);
+	reply.raw.once("finish", () => {
+		request.raw.off("close", abort);
+	});
+	return ac.signal;
 }
 
 function decodeZipBase64(base64: unknown): Uint8Array {
@@ -86,8 +74,9 @@ function decodeZipBase64(base64: unknown): Uint8Array {
 	return new Uint8Array(Buffer.from(base64, "base64"));
 }
 
-type SendPayload = HttpRequestPatch & {
+type SendPayload = HttpRequestPatch & HttpRequestCasePatch & {
 	id?: string;
+	caseId?: string | null;
 	environmentId?: string | null;
 	collectionId?: string;
 };
@@ -241,6 +230,42 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 		}
 	});
 
+	fastify.post<{Params: {id: string}}>("/requests/:id/cases", async (request) => {
+		try {
+			const body = (request.body ?? {}) as Omit<HttpRequestCaseCreate, "requestId">;
+			return Result.ok(createRequestCase({...body, requestId: request.params.id, name: body.name ?? ""}));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get<{Params: {id: string}}>("/cases/:id", async (request) => {
+		try {
+			return Result.ok(getRequestCase(request.params.id));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.put<{Params: {id: string}}>("/cases/:id", async (request) => {
+		try {
+			return Result.ok(
+				updateRequestCase(request.params.id, (request.body ?? {}) as HttpRequestCasePatch)
+			);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.delete<{Params: {id: string}}>("/cases/:id", async (request) => {
+		try {
+			deleteRequestCase(request.params.id);
+			return Result.ok(null);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
 	fastify.get("/environments", async () => {
 		try {
 			return Result.ok({
@@ -287,8 +312,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				putEnvVar({
 					environmentId: request.params.id,
 					key: item.key ?? "",
-					value: item.value ?? "",
-					isSecret: Boolean(item.isSecret)
+					value: item.value ?? ""
 				} satisfies HttpEnvVarPut);
 			}
 			return Result.ok(listEnvVars(request.params.id));
@@ -362,8 +386,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				putCollectionVar({
 					collectionId: request.params.id,
 					key: item.key ?? "",
-					value: item.value ?? "",
-					isSecret: Boolean(item.isSecret)
+					value: item.value ?? ""
 				} satisfies HttpCollectionVarPut);
 			}
 			return Result.ok(listCollectionVars(request.params.id));
@@ -381,10 +404,37 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.post("/send", async (request) => {
+	fastify.post("/send", async (request, reply) => {
 		try {
 			const {payload, files} = await readSendInput(request);
-			const {id, environmentId, collectionId: _collectionId, ...patch} = payload;
+			const {id, caseId, environmentId, collectionId: _collectionId, ...patch} = payload;
+			const signal = abortSignalFromClient(request, reply);
+			if (caseId) {
+				const savedCase = updateRequestCase(caseId, patch);
+				const req = getRequest(savedCase.requestId);
+				if (id && id !== req.id) throw httpError(400, "用例不属于该请求");
+				const result = await sendHttp({
+					collectionId: req.collectionId,
+					environmentId: environmentId ?? null,
+					method: savedCase.method,
+					url: savedCase.url,
+					query: savedCase.query,
+					headers: savedCase.headers,
+					bodyMode: savedCase.bodyMode,
+					bodyText: savedCase.bodyText,
+					authMode: savedCase.authMode,
+					auth: savedCase.auth,
+					timeoutMs: savedCase.timeoutMs,
+					preOps: [...req.preOps, ...savedCase.preOps],
+					postOps: [...req.postOps, ...savedCase.postOps],
+					assertions: [...req.assertions, ...savedCase.assertions],
+					requestId: req.id,
+					caseId: savedCase.id,
+					files,
+					signal
+				});
+				return Result.ok(result);
+			}
 			if (!id) throw httpError(400, "缺少请求 id");
 			const saved = updateRequest(id, patch);
 			const result = await sendHttp({
@@ -401,7 +451,12 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				timeoutMs: saved.timeoutMs,
 				preScript: saved.preScript,
 				postScript: saved.postScript,
-				files
+				preOps: saved.preOps,
+				postOps: saved.postOps,
+				assertions: saved.assertions,
+				requestId: saved.id,
+				files,
+				signal
 			});
 			return Result.ok(result);
 		} catch (e) {

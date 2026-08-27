@@ -1,19 +1,11 @@
-import {vaultDecrypt} from "./vaultCrypto.js";
 import {
+	decryptStoredVar,
 	readCollectionVarRecords,
-	readEnvVarRecords,
-	type HttpVarRecord
+	readEnvVarRecords
 } from "./httpClientStore.js";
-import {requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
 
 function httpError(statusCode: number, message: string): Error {
 	return Object.assign(new Error(message), {statusCode});
-}
-
-function plainVarValue(row: HttpVarRecord): string {
-	if (!row.isSecret) return row.value;
-	requireVaultUnlocked();
-	return vaultDecrypt(row.valueEnc, resolveActiveKeyMaterial());
 }
 
 export function resolveMergedVars(
@@ -22,11 +14,11 @@ export function resolveMergedVars(
 ): Record<string, string> {
 	const merged: Record<string, string> = {};
 	for (const row of readCollectionVarRecords(collectionId)) {
-		merged[row.key] = plainVarValue(row);
+		merged[row.key] = decryptStoredVar(row);
 	}
 	if (environmentId != null && environmentId !== "") {
 		for (const row of readEnvVarRecords(environmentId)) {
-			merged[row.key] = plainVarValue(row);
+			merged[row.key] = decryptStoredVar(row);
 		}
 	}
 	return merged;

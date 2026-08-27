@@ -1,9 +1,25 @@
 import {applyStoredCookies, storeSetCookie} from "./httpClientCookie.js";
+import {runAssertions, resolveOps, runOps, type OpsRuntime} from "./httpClientOps.js";
 import {interpolateTemplates, resolveMergedVars} from "./httpClientVars.js";
-import {runHttpScript} from "./httpClientScript.js";
-import {appendSendLog, putEnvVar, readEnvVarRecords} from "./httpClientStore.js";
-import type {HttpAuth, HttpAuthMode, HttpBodyMode, HttpKvItem} from "./httpClientTypes.js";
-import {requireVaultUnlocked} from "./vaultService.js";
+import type {PmResponse, PmSendRequestFn} from "./httpClientScript.js";
+import {
+	appendSendLog,
+	getRequest,
+	getRequestCase,
+	putEnvVar,
+	readEnvVarRecords
+} from "./httpClientStore.js";
+import type {
+	HttpAssertion,
+	HttpAuth,
+	HttpAuthMode,
+	HttpBodyMode,
+	HttpKvItem,
+	HttpOp
+} from "./httpClientTypes.js";
+import http from "node:http";
+import https from "node:https";
+import {Readable} from "node:stream";
 
 export type HttpSendInput = {
 	collectionId: string;
@@ -16,10 +32,24 @@ export type HttpSendInput = {
 	bodyText: string;
 	authMode: HttpAuthMode;
 	auth: {token?: string; username?: string; password?: string};
-	timeoutMs: number;
+	timeoutMs?: number;
+	signal?: AbortSignal;
 	files?: {field: string; filename: string; bytes: Buffer; contentType: string}[];
 	preScript?: string;
 	postScript?: string;
+	preOps?: HttpOp[];
+	postOps?: HttpOp[];
+	assertions?: HttpAssertion[];
+	requestId?: string;
+	caseId?: string | null;
+	skipProcessors?: boolean;
+};
+
+export type HttpActualRequest = {
+	method: string;
+	url: string;
+	headers: Record<string, string>;
+	body: string;
 };
 
 export type HttpSendResult = {
@@ -30,21 +60,35 @@ export type HttpSendResult = {
 	truncated: boolean;
 	tests: {name: string; passed: boolean; error?: string}[];
 	logs: string[];
+	actualRequest: HttpActualRequest;
 };
 
-const MAX_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_BODY_BYTES = 1024 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
-const DEFAULT_TIMEOUT_MS = 30000;
-const MIN_TIMEOUT_MS = 1;
-const MAX_TIMEOUT_MS = 120000;
+const MAX_CHAIN_DEPTH = 5;
+
+type ChainState = {
+	depth: number;
+	path: string[];
+	vars: Record<string, string>;
+	tests: HttpSendResult["tests"];
+	logs: string[];
+	originalVars: Record<string, string>;
+	envKeys: Set<string>;
+};
 
 function httpError(statusCode: number, message: string): Error {
 	return Object.assign(new Error(message), {statusCode});
 }
 
-function clampTimeoutMs(timeoutMs: number): number {
-	if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return DEFAULT_TIMEOUT_MS;
-	return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.floor(timeoutMs)));
+function throwIfAborted(signal?: AbortSignal): void {
+	if (signal?.aborted) throw httpError(499, "请求已终止");
+}
+
+function isAbortError(err: unknown): boolean {
+	if (!err || typeof err !== "object") return false;
+	const name = (err as {name?: string}).name;
+	return name === "AbortError" || name === "TimeoutError";
 }
 
 function isEnabled(item: HttpKvItem): boolean {
@@ -98,7 +142,7 @@ function buildRequestBody(
 	headers: Headers,
 	method: string
 ): BodyInit | undefined {
-	if (method === "GET" || method === "HEAD") return undefined;
+	if (method === "HEAD") return undefined;
 	if (input.bodyMode === "none") return undefined;
 	if (input.bodyMode === "multipart") {
 		const files = input.files ?? [];
@@ -107,7 +151,7 @@ function buildRequestBody(
 			total += f.bytes.length;
 		}
 		if (total > MAX_BODY_BYTES) {
-			throw httpError(400, "请求体超过 10MB 限制");
+			throw httpError(400, "请求体超过 1GB 限制");
 		}
 		const form = new FormData();
 		for (const f of files) {
@@ -123,6 +167,32 @@ function buildRequestBody(
 		headers.set("content-type", "application/x-www-form-urlencoded");
 	}
 	return text;
+}
+
+function actualBodyText(body: BodyInit | undefined, input: HttpSendInput): string {
+	if (body == null) return "";
+	if (typeof body === "string") return body;
+	if (input.bodyMode === "multipart") {
+		const files = input.files ?? [];
+		if (!files.length) return "[multipart]";
+		return files.map((f) => `${f.field}=${f.filename} (${f.bytes.length} bytes)`).join("\n");
+	}
+	return "[binary]";
+}
+
+function snapshotActualRequest(
+	method: string,
+	url: string,
+	headers: Headers,
+	body: BodyInit | undefined,
+	input: HttpSendInput
+): HttpActualRequest {
+	return {
+		method,
+		url,
+		headers: headerRecord(headers),
+		body: actualBodyText(body, input)
+	};
 }
 
 function isRedirectStatus(status: number): boolean {
@@ -166,10 +236,78 @@ function networkMessage(err: unknown): string {
 	return String(err);
 }
 
-function remainingSignal(deadline: number): AbortSignal {
-	const left = deadline - Date.now();
-	if (left <= 0) throw httpError(502, "请求超时");
-	return AbortSignal.timeout(left);
+function headersToNode(headers: Headers): http.OutgoingHttpHeaders {
+	const out: http.OutgoingHttpHeaders = {};
+	headers.forEach((value, key) => {
+		out[key] = value;
+	});
+	return out;
+}
+
+function incomingToResponse(res: http.IncomingMessage): Response {
+	const headers = new Headers();
+	for (const [key, value] of Object.entries(res.headers)) {
+		if (value == null || key === "set-cookie") continue;
+		headers.set(key, Array.isArray(value) ? value.join(", ") : value);
+	}
+	const cookies = res.headers["set-cookie"];
+	if (cookies) {
+		for (const cookie of cookies) headers.append("set-cookie", cookie);
+	}
+	return new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, {
+		status: res.statusCode ?? 0,
+		statusText: res.statusMessage,
+		headers
+	});
+}
+
+function requestGetWithBody(
+	urlStr: string,
+	method: string,
+	headers: Headers,
+	body: string,
+	signal: AbortSignal
+): Promise<Response> {
+	return new Promise((resolve, reject) => {
+		const url = new URL(urlStr);
+		const lib = url.protocol === "https:" ? https : http;
+		const nodeHeaders = headersToNode(headers);
+		const buf = Buffer.from(body, "utf8");
+		nodeHeaders["content-length"] = buf.length;
+		const req = lib.request(url, {method, headers: nodeHeaders}, (res) => {
+			resolve(incomingToResponse(res));
+		});
+		const onAbort = () => {
+			req.destroy(Object.assign(new Error("请求已终止"), {name: "AbortError"}));
+		};
+		if (signal.aborted) {
+			onAbort();
+			return;
+		}
+		signal.addEventListener("abort", onAbort, {once: true});
+		req.on("error", reject);
+		req.write(buf);
+		req.end();
+	});
+}
+
+async function dispatchRequest(
+	urlStr: string,
+	method: string,
+	headers: Headers,
+	body: BodyInit | undefined,
+	signal?: AbortSignal
+): Promise<Response> {
+	if (method === "GET" && typeof body === "string" && body.length > 0) {
+		return requestGetWithBody(urlStr, method, headers, body, signal ?? new AbortController().signal);
+	}
+	return fetch(urlStr, {
+		method,
+		headers,
+		body: method === "GET" || method === "HEAD" ? undefined : body,
+		redirect: "manual",
+		signal
+	});
 }
 
 function persistScriptEnvVars(
@@ -181,27 +319,143 @@ function persistScriptEnvVars(
 	for (const row of readEnvVarRecords(environmentId)) {
 		if (!(row.key in next)) continue;
 		if (next[row.key] === original[row.key]) continue;
-		if (row.isSecret) {
-			try {
-				requireVaultUnlocked();
-			} catch {
-				continue;
-			}
+		try {
+			putEnvVar({
+				environmentId,
+				key: row.key,
+				value: next[row.key],
+				isSecret: true
+			});
+		} catch {
+			continue;
 		}
-		putEnvVar({
-			environmentId,
-			key: row.key,
-			value: next[row.key],
-			isSecret: row.isSecret
-		});
 	}
 }
 
-export async function sendHttp(input: HttpSendInput): Promise<HttpSendResult> {
+function chainKey(requestId?: string, caseId?: string | null): string | null {
+	if (!requestId) return null;
+	return `${requestId}::${caseId ?? ""}`;
+}
+
+function wrapPm(result: HttpSendResult): PmResponse {
+	return {
+		code: result.status,
+		json: () => JSON.parse(result.body),
+		text: () => result.body,
+		headers: result.headers
+	};
+}
+
+function headersFromUnknown(raw: unknown): HttpKvItem[] {
+	if (!raw || typeof raw !== "object") return [];
+	if (Array.isArray(raw)) {
+		return raw
+			.filter((row) => row && typeof row === "object")
+			.map((row) => {
+				const item = row as {key?: unknown; value?: unknown; enabled?: boolean};
+				return {key: String(item.key ?? ""), value: String(item.value ?? ""), enabled: item.enabled};
+			});
+	}
+	return Object.entries(raw as Record<string, unknown>).map(([key, value]) => ({
+		key,
+		value: String(value ?? ""),
+		enabled: true
+	}));
+}
+
+function inputFromSaved(
+	requestId: string,
+	caseId: string | null | undefined,
+	environmentId: string | null
+): HttpSendInput {
+	const req = getRequest(requestId);
+	if (caseId) {
+		const cse = getRequestCase(caseId);
+		if (cse.requestId !== requestId) throw httpError(400, "用例不属于该请求");
+		return {
+			collectionId: req.collectionId,
+			environmentId,
+			method: cse.method,
+			url: cse.url,
+			query: cse.query,
+			headers: cse.headers,
+			bodyMode: cse.bodyMode,
+			bodyText: cse.bodyText,
+			authMode: cse.authMode,
+			auth: cse.auth,
+			timeoutMs: cse.timeoutMs,
+			preOps: [...req.preOps, ...cse.preOps],
+			postOps: [...req.postOps, ...cse.postOps],
+			assertions: [...req.assertions, ...cse.assertions],
+			requestId,
+			caseId
+		};
+	}
+	return {
+		collectionId: req.collectionId,
+		environmentId,
+		method: req.method,
+		url: req.url,
+		query: req.query,
+		headers: req.headers,
+		bodyMode: req.bodyMode,
+		bodyText: req.bodyText,
+		authMode: req.authMode,
+		auth: req.auth,
+		timeoutMs: req.timeoutMs,
+		preOps: req.preOps,
+		postOps: req.postOps,
+		assertions: req.assertions,
+		preScript: req.preScript,
+		postScript: req.postScript,
+		requestId,
+		caseId: null
+	};
+}
+
+function mergeCollectionVars(collectionId: string, environmentId: string | null, vars: Record<string, string>): void {
+	const merged = resolveMergedVars(collectionId, environmentId);
+	for (const [key, value] of Object.entries(merged)) {
+		if (!(key in vars)) vars[key] = value;
+	}
+}
+
+export async function sendHttp(input: HttpSendInput, chain?: ChainState): Promise<HttpSendResult> {
+	const vars = chain?.vars ?? resolveMergedVars(input.collectionId, input.environmentId);
+	const envKeys =
+		chain?.envKeys ??
+		new Set(
+			input.environmentId
+				? readEnvVarRecords(input.environmentId).map((row) => row.key)
+				: []
+		);
+	const state: ChainState = chain ?? {
+		depth: 0,
+		path: [],
+		vars,
+		tests: [],
+		logs: [],
+		originalVars: {...vars},
+		envKeys
+	};
+	if (state.depth >= MAX_CHAIN_DEPTH) {
+		throw httpError(400, "链路深度超过 5");
+	}
+	const key = chainKey(input.requestId, input.caseId);
+	if (key) {
+		if (state.path.includes(key)) throw httpError(400, "请求链路存在循环");
+		state.path.push(key);
+	}
+	try {
+		return await executeSend(input, state);
+	} finally {
+		if (key) state.path.pop();
+	}
+}
+
+async function executeSend(input: HttpSendInput, state: ChainState): Promise<HttpSendResult> {
+	throwIfAborted(input.signal);
 	const started = Date.now();
-	let vars = resolveMergedVars(input.collectionId, input.environmentId);
-	const originalVars = {...vars};
-	const timeoutMs = clampTimeoutMs(input.timeoutMs);
 	let method = (input.method || "GET").toUpperCase();
 	let urlStr = input.url;
 	let headerMap: Record<string, string> = {};
@@ -209,55 +463,108 @@ export async function sendHttp(input: HttpSendInput): Promise<HttpSendResult> {
 		if (!isEnabled(h)) continue;
 		headerMap[h.key] = h.value;
 	}
-	const tests: HttpSendResult["tests"] = [];
-	const logs: string[] = [];
 
-	if (input.preScript) {
-		const pre = runHttpScript("pre", input.preScript, {
-			vars,
-			url: urlStr,
-			headers: headerMap,
-			method
-		});
-		vars = pre.vars;
-		urlStr = pre.url;
-		headerMap = pre.headers;
-		tests.push(...pre.tests);
-		logs.push(...pre.logs);
+	const sendNested = (next: HttpSendInput): Promise<HttpSendResult> =>
+		sendHttp({...next, signal: input.signal}, {...state, depth: state.depth + 1});
+
+	const sendSaved = async (requestId: string, caseId?: string | null) => {
+		mergeCollectionVars(
+			getRequest(requestId).collectionId,
+			input.environmentId,
+			state.vars
+		);
+		const nested = await sendNested(inputFromSaved(requestId, caseId, input.environmentId));
+		return {
+			status: nested.status,
+			headers: nested.headers,
+			body: nested.body,
+			durationMs: nested.durationMs
+		};
+	};
+
+	const sendRequest: PmSendRequestFn = async (arg: unknown) => {
+		if (typeof arg === "string") {
+			return wrapPm(await sendNested(inputFromSaved(arg, null, input.environmentId)));
+		}
+		if (!arg || typeof arg !== "object") {
+			throw httpError(400, "pm.sendRequest 参数无效");
+		}
+		const obj = arg as Record<string, unknown>;
+		if (typeof obj.requestId === "string") {
+			return wrapPm(
+				await sendNested(
+					inputFromSaved(obj.requestId, (obj.caseId as string | null) ?? null, input.environmentId)
+				)
+			);
+		}
+		if (typeof obj.url !== "string") throw httpError(400, "pm.sendRequest 缺少 url");
+		return wrapPm(
+			await sendNested({
+				collectionId: input.collectionId,
+				environmentId: input.environmentId,
+				method: String(obj.method || "GET"),
+				url: obj.url,
+				query: [],
+				headers: headersFromUnknown(obj.headers ?? obj.header),
+				bodyMode: (typeof obj.bodyMode === "string" ? obj.bodyMode : obj.body ? "raw" : "none") as HttpBodyMode,
+				bodyText: obj.body != null ? String(obj.body) : "",
+				authMode: "none",
+				auth: {},
+				timeoutMs: input.timeoutMs,
+				skipProcessors: true
+			})
+		);
+	};
+
+	const runtime: OpsRuntime = {
+		vars: state.vars,
+		url: urlStr,
+		headers: headerMap,
+		method,
+		collectionId: input.collectionId,
+		environmentId: input.environmentId,
+		envKeys: state.envKeys,
+		logs: state.logs,
+		tests: state.tests,
+		sendRequest,
+		sendSaved,
+		signal: input.signal
+	};
+
+	if (!input.skipProcessors) {
+		await runOps(resolveOps(input.preOps, input.preScript), runtime);
+		urlStr = runtime.url;
+		headerMap = runtime.headers;
+		method = runtime.method;
 	}
 
-	urlStr = interpolateTemplates(urlStr, vars);
+	urlStr = interpolateTemplates(urlStr, state.vars);
 	const target = parseHttpUrl(urlStr);
 	for (const q of input.query) {
 		if (!isEnabled(q)) continue;
-		target.searchParams.append(interpolateTemplates(q.key, vars), interpolateTemplates(q.value, vars));
+		target.searchParams.append(interpolateTemplates(q.key, state.vars), interpolateTemplates(q.value, state.vars));
 	}
 	urlStr = target.toString();
 
 	const headers = new Headers();
 	for (const [key, value] of Object.entries(headerMap)) {
 		if (!key) continue;
-		headers.set(interpolateTemplates(key, vars), interpolateTemplates(value, vars));
+		headers.set(interpolateTemplates(key, state.vars), interpolateTemplates(value, state.vars));
 	}
-	applyAuth(headers, input.authMode, input.auth, vars);
+	applyAuth(headers, input.authMode, input.auth, state.vars);
 	if (input.environmentId) {
 		applyStoredCookies(input.environmentId, urlStr, headers);
 	}
 	const logMethod = method;
 	const logUrl = urlStr;
-	let body = buildRequestBody(input, vars, headers, method);
-	const deadline = Date.now() + timeoutMs;
+	let body = buildRequestBody(input, state.vars, headers, method);
+	const actualRequest = snapshotActualRequest(logMethod, logUrl, headers, body, input);
 
 	try {
 		for (let redirects = 0; ; ) {
+			throwIfAborted(input.signal);
 			parseHttpUrl(urlStr);
-			const res = await fetch(urlStr, {
-				method,
-				headers,
-				body: method === "GET" || method === "HEAD" ? undefined : body,
-				redirect: "manual",
-				signal: remainingSignal(deadline)
-			});
+			const res = await dispatchRequest(urlStr, method, headers, body, input.signal);
 			const loc = res.headers.get("location");
 			if (loc && isRedirectStatus(res.status) && redirects < MAX_REDIRECTS) {
 				if (input.environmentId) {
@@ -285,39 +592,42 @@ export async function sendHttp(input: HttpSendInput): Promise<HttpSendResult> {
 				continue;
 			}
 			const limited = await readLimitedBody(res);
-			if (input.postScript) {
+			const durationMs = Date.now() - started;
+			const snap = {
+				status: res.status,
+				headers: headerRecord(res.headers),
+				body: limited.body,
+				durationMs
+			};
+			if (!input.skipProcessors) {
 				try {
-					const post = runHttpScript("post", input.postScript, {
-						vars,
-						url: urlStr,
-						headers: headerMap,
-						method,
-						response: {status: res.status, body: limited.body}
-					});
-					vars = post.vars;
-					tests.push(...post.tests);
-					logs.push(...post.logs);
+					runtime.lastResponse = snap;
+					await runOps(resolveOps(input.postOps, input.postScript), runtime, snap);
+					await runAssertions(input.assertions ?? [], runtime, snap);
 				} catch (postErr) {
-					logs.push(postErr instanceof Error ? postErr.message : String(postErr));
+					const msg = postErr instanceof Error ? postErr.message : String(postErr);
+					if (/循环|深度/.test(msg)) throw postErr;
+					state.logs.push(msg);
 				}
 			}
-			persistScriptEnvVars(input.environmentId, originalVars, vars);
+			persistScriptEnvVars(input.environmentId, state.originalVars, state.vars);
 			if (input.environmentId) {
 				storeSetCookie(input.environmentId, urlStr, res.headers.getSetCookie());
 			}
-			const durationMs = Date.now() - started;
 			appendSendLog({method: logMethod, url: logUrl, status: res.status, durationMs});
 			return {
 				status: res.status,
 				durationMs,
-				headers: headerRecord(res.headers),
+				headers: snap.headers,
 				body: limited.body,
 				truncated: limited.truncated,
-				tests,
-				logs
+				tests: state.tests,
+				logs: state.logs,
+				actualRequest
 			};
 		}
 	} catch (err) {
+		if (input.signal?.aborted || isAbortError(err)) throw httpError(499, "请求已终止");
 		if (err && typeof err === "object" && "statusCode" in err) throw err;
 		throw httpError(502, networkMessage(err));
 	}

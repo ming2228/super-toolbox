@@ -25,6 +25,89 @@ export type HttpFolder = {
 	updateAt: number;
 };
 
+export type HttpRequestSummary = {
+	id: string;
+	name: string;
+	method: string;
+	folderId: string | null;
+	url: string;
+	cases: HttpRequestCaseSummary[];
+};
+
+export type HttpExtract = {
+	source: "body" | "header";
+	expr: "jsonpath" | "regex";
+	path: string;
+	varKey: string;
+	headerName?: string;
+	scope?: "env" | "collection" | "temp";
+};
+
+export type HttpPrint =
+	| {type: "status"}
+	| {type: "time"}
+	| {type: "body"}
+	| {type: "header"; name: string}
+	| {type: "jsonpath"; path: string}
+	| {type: "text"; value: string};
+
+export type HttpCompareOp =
+	| "eq"
+	| "neq"
+	| "contains"
+	| "notContains"
+	| "exists"
+	| "notExists"
+	| "empty"
+	| "notEmpty"
+	| "gt"
+	| "gte"
+	| "lt"
+	| "lte";
+
+export type HttpConditionSource = "url" | "var" | "header" | "jsonpath" | "status" | "body" | "time";
+
+export type HttpIfThen = "skipRest" | "fail";
+
+export type HttpCondition = {
+	source: HttpConditionSource;
+	key?: string;
+	op: HttpCompareOp;
+	value?: string;
+};
+
+export type HttpOp = (
+	| {type: "wait"; ms: number}
+	| {type: "setVar"; scope: "env" | "collection" | "temp"; key: string; value: string}
+	| ({type: "extract"} & HttpExtract)
+	| {
+			type: "sendRequest";
+			requestId: string;
+			caseId?: string | null;
+			extracts?: HttpExtract[];
+			assertions?: HttpAssertion[];
+			prints?: HttpPrint[];
+	  }
+	| {type: "script"; code: string}
+	| {type: "print"; message: string}
+	| ({type: "if"; then: HttpIfThen} & HttpCondition)
+) & {when?: HttpCondition};
+
+export type HttpAssertion =
+	| {type: "status"; op: Extract<HttpCompareOp, "eq" | "neq" | "gt" | "gte" | "lt" | "lte">; value: number}
+	| {type: "time"; op: Extract<HttpCompareOp, "lt" | "gt" | "lte" | "gte">; ms: number}
+	| {type: "jsonpath"; path: string; op: HttpCompareOp; value?: string}
+	| {type: "header"; name: string; op: HttpCompareOp; value?: string}
+	| {
+			type: "bodyContains";
+			op?: Extract<HttpCompareOp, "contains" | "notContains" | "empty" | "eq" | "neq">;
+			value?: string;
+	  }
+	| {type: "var"; key: string; op: HttpCompareOp; value?: string}
+	| {type: "script"; code: string};
+
+export type HttpRequestCaseSummary = {id: string; name: string};
+
 export type HttpRequest = {
 	id: string;
 	collectionId: string;
@@ -46,7 +129,53 @@ export type HttpRequest = {
 	exampleBody: string | null;
 	timeoutMs: number;
 	updateAt: number;
+	preOps: HttpOp[];
+	postOps: HttpOp[];
+	assertions: HttpAssertion[];
 };
+
+export type HttpRequestCase = {
+	id: string;
+	requestId: string;
+	name: string;
+	sortOrder: number;
+	method: HttpMethod;
+	url: string;
+	query: HttpKvItem[];
+	headers: HttpKvItem[];
+	bodyMode: HttpBodyMode;
+	bodyText: string;
+	authMode: HttpAuthMode;
+	auth: HttpAuth;
+	timeoutMs: number;
+	preOps: HttpOp[];
+	postOps: HttpOp[];
+	assertions: HttpAssertion[];
+	preScript: string;
+	postScript: string;
+	updateAt: number;
+};
+
+export type HttpRequestCaseCreate = {
+	requestId: string;
+	name: string;
+	method?: string;
+	url?: string;
+	query?: HttpKvItem[];
+	headers?: HttpKvItem[];
+	bodyMode?: HttpBodyMode;
+	bodyText?: string;
+	authMode?: HttpAuthMode;
+	auth?: HttpAuth;
+	timeoutMs?: number;
+	preOps?: HttpOp[];
+	postOps?: HttpOp[];
+	assertions?: HttpAssertion[];
+	preScript?: string;
+	postScript?: string;
+};
+
+export type HttpRequestCasePatch = Partial<Omit<HttpRequestCaseCreate, "requestId">>;
 
 export type HttpRequestCreate = {
 	collectionId: string;
@@ -67,6 +196,9 @@ export type HttpRequestCreate = {
 	exampleHeaders?: Record<string, string> | null;
 	exampleBody?: string | null;
 	timeoutMs?: number;
+	preOps?: HttpOp[];
+	postOps?: HttpOp[];
+	assertions?: HttpAssertion[];
 };
 
 export type HttpRequestPatch = Partial<Omit<HttpRequestCreate, "collectionId">>;
@@ -82,21 +214,21 @@ export type HttpVarPublic = {
 	key: string;
 	isSecret: boolean;
 	hasValue: boolean;
-	value?: string;
+	value: string;
 };
 
 export type HttpEnvVarPut = {
 	environmentId: string;
 	key: string;
 	value: string;
-	isSecret: boolean;
+	isSecret?: boolean;
 };
 
 export type HttpCollectionVarPut = {
 	collectionId: string;
 	key: string;
 	value: string;
-	isSecret: boolean;
+	isSecret?: boolean;
 };
 
 export type HttpVarRecord = {

@@ -1,0 +1,892 @@
+import {describe, it, beforeEach, afterEach} from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import type {AddressInfo} from "node:net";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import type {HttpSendInput} from "../src/utils/httpClientSend.js";
+
+let tmp: string;
+let colId: string;
+
+beforeEach(async () => {
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "http-ops-"));
+	process.env.SQLITE_DIR = tmp;
+	const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+	const s = await import("../src/utils/httpClientStore.js");
+	ensureVaultDb();
+	colId = s.createCollection("shop").id;
+});
+
+afterEach(async () => {
+	const {closeVaultDb} = await import("../src/utils/vaultDb.js");
+	closeVaultDb();
+	delete process.env.SQLITE_DIR;
+	fs.rmSync(tmp, {recursive: true, force: true});
+});
+
+function base(over: Partial<HttpSendInput> & Pick<HttpSendInput, "url">): HttpSendInput {
+	return {
+		collectionId: colId,
+		environmentId: null,
+		method: "GET",
+		query: [],
+		headers: [],
+		bodyMode: "none",
+		bodyText: "",
+		authMode: "none",
+		auth: {},
+		timeoutMs: 8000,
+		...over
+	};
+}
+
+async function listen(
+	handler: http.RequestListener
+): Promise<{port: number; close: () => Promise<void>}> {
+	const server = http.createServer(handler);
+	await new Promise<void>((resolve) => {
+		server.listen(0, "127.0.0.1", () => resolve());
+	});
+	const port = (server.address() as AddressInfo).port;
+	return {
+		port,
+		close: () =>
+			new Promise<void>((resolve, reject) => {
+				server.close((err) => (err ? reject(err) : resolve()));
+			})
+	};
+}
+
+describe("evalJsonPath", () => {
+	it("reads nested keys and array indexes", async () => {
+		const {evalJsonPath} = await import("../src/utils/httpClientOps.js");
+		const data = {a: {b: [{c: 3}, {c: 4}]}};
+		assert.equal(evalJsonPath(data, "$.a.b[1].c"), 4);
+		assert.equal(evalJsonPath(data, "$"), data);
+	});
+});
+
+describe("httpClientOps send pipeline", () => {
+	it("wait + extract jsonpath into temp var used by next request url", async () => {
+		const {port, close} = await listen((req, res) => {
+			if (req.url === "/token") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify({token: "abc"}));
+				return;
+			}
+			if (req.url === "/abc") {
+				res.writeHead(200);
+				res.end("ok");
+				return;
+			}
+			res.writeHead(404);
+			res.end("no");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/token`,
+					preOps: [{type: "wait", ms: 20}],
+					postOps: [
+						{
+							type: "extract",
+							source: "body",
+							expr: "jsonpath",
+							path: "$.token",
+							varKey: "t"
+						}
+					],
+					assertions: [{type: "status", op: "eq", value: 200}]
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.ok(r.tests.some((t) => t.passed && /status/i.test(t.name)));
+			const r2 = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/{{t}}`,
+					preOps: [
+						{type: "setVar", scope: "temp", key: "t", value: "abc"}
+					]
+				})
+			);
+			assert.equal(r2.status, 200);
+			assert.equal(r2.body, "ok");
+		} finally {
+			await close();
+		}
+	});
+
+	it("failed assertion still returns http 200", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("hello");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					assertions: [{type: "bodyContains", value: "nope"}]
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.equal(r.tests[0].passed, false);
+		} finally {
+			await close();
+		}
+	});
+
+	it("setVar env persists; temp does not", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const env = s.createEnvironment("dev");
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					environmentId: env.id,
+					preOps: [
+						{type: "setVar", scope: "env", key: "persisted", value: "yes"},
+						{type: "setVar", scope: "temp", key: "ephemeral", value: "no"}
+					]
+				})
+			);
+			assert.equal(s.listEnvVars(env.id).find((v) => v.key === "persisted")?.value, "yes");
+			assert.equal(
+				s.listEnvVars(env.id).find((v) => v.key === "ephemeral"),
+				undefined
+			);
+		} finally {
+			await close();
+		}
+	});
+
+	it("await pm.sendRequest raw does not run nested processors", async () => {
+		let hits = 0;
+		const {port, close} = await listen((_req, res) => {
+			hits += 1;
+			res.writeHead(200);
+			res.end(JSON.stringify({n: hits}));
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const nestedUrl = `http://127.0.0.1:${port}/nested`;
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/main`,
+					preScript: `
+						const res = await pm.sendRequest({method: "GET", url: ${JSON.stringify(nestedUrl)}});
+						pm.environment.set("fromRaw", String(res.code));
+					`
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.equal(hits, 2);
+		} finally {
+			await close();
+		}
+	});
+
+	it("chained saved request shares temp vars; cycle is rejected", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((req, res) => {
+			if (req.url === "/a") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify({id: "x"}));
+				return;
+			}
+			res.writeHead(200);
+			res.end("b");
+		});
+		try {
+			const a = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "A",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/a`,
+				postOps: [
+					{
+						type: "extract",
+						source: "body",
+						expr: "jsonpath",
+						path: "$.id",
+						varKey: "id"
+					}
+				]
+			});
+			const b = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "B",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/b`
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/a`,
+					requestId: a.id,
+					postOps: [
+						{
+							type: "extract",
+							source: "body",
+							expr: "jsonpath",
+							path: "$.id",
+							varKey: "id"
+						},
+						{type: "sendRequest", requestId: b.id}
+					]
+				})
+			);
+			assert.equal(r.status, 200);
+
+			const loop = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "loop",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/a`
+			});
+			s.updateRequest(loop.id, {
+				preOps: [{type: "sendRequest", requestId: loop.id}]
+			});
+			await assert.rejects(
+				() =>
+					sendHttp(
+						base({
+							url: `http://127.0.0.1:${port}/a`,
+							requestId: loop.id,
+							preOps: [{type: "sendRequest", requestId: loop.id}]
+						})
+					),
+				/循环|cycle|深度/i
+			);
+		} finally {
+			await close();
+		}
+	});
+
+	it("chain depth cap is 5", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const ids: string[] = [];
+			for (let i = 0; i < 6; i++) {
+				ids.push(
+					s.createRequest({
+						collectionId: colId,
+						folderId: null,
+						name: `d${i}`,
+						method: "GET",
+						url: `http://127.0.0.1:${port}/`
+					}).id
+				);
+			}
+			for (let i = 0; i < 5; i++) {
+				s.updateRequest(ids[i], {
+					postOps: [{type: "sendRequest", requestId: ids[i + 1]}]
+				});
+			}
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			await assert.rejects(
+				() =>
+					sendHttp(
+						base({
+							url: `http://127.0.0.1:${port}/`,
+							requestId: ids[0],
+							postOps: [{type: "sendRequest", requestId: ids[1]}]
+						})
+					),
+				/深度|depth/i
+			);
+		} finally {
+			await close();
+		}
+	});
+});
+
+describe("http request cases", () => {
+	it("createRequest adds a default case; case send uses case url", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((req, res) => {
+			res.writeHead(req.url === "/case" ? 201 : 200);
+			res.end(req.url ?? "");
+		});
+		try {
+			const req = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "login",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/req`
+			});
+			const listed = s.listRequestSummaries(colId);
+			assert.equal(listed[0].cases.length, 1);
+			assert.equal(listed[0].cases[0].name, "默认用例");
+			const cse = s.getRequestCase(listed[0].cases[0].id);
+			assert.equal(cse.url, req.url);
+			const updated = s.updateRequestCase(cse.id, {url: `http://127.0.0.1:${port}/case`});
+			assert.equal(updated.url.endsWith("/case"), true);
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: updated.url,
+					requestId: req.id,
+					caseId: cse.id
+				})
+			);
+			assert.equal(r.status, 201);
+			assert.throws(
+				() => s.deleteRequestCase(cse.id),
+				(e: Error & {statusCode?: number}) => e.statusCode === 400
+			);
+		} finally {
+			await close();
+		}
+	});
+});
+
+describe("sendRequest extras", () => {
+	it("pre sendRequest can extract, assert, and print from nested response", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((req, res) => {
+			if (req.url === "/token") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify({token: "abc"}));
+				return;
+			}
+			if (req.url === "/abc") {
+				res.writeHead(200);
+				res.end("ok");
+				return;
+			}
+			res.writeHead(404);
+			res.end("no");
+		});
+		try {
+			const login = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "login",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/token`
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/{{t}}`,
+					preOps: [
+						{
+							type: "sendRequest",
+							requestId: login.id,
+							extracts: [
+								{
+									source: "body",
+									expr: "jsonpath",
+									path: "$.token",
+									varKey: "t",
+									scope: "temp"
+								}
+							],
+							assertions: [{type: "status", op: "eq", value: 200}],
+							prints: [{type: "status"}, {type: "jsonpath", path: "$.token"}]
+						}
+					]
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.equal(r.body, "ok");
+			assert.ok(r.tests.some((t) => t.passed && /status/i.test(t.name)));
+			assert.ok(r.logs.some((line) => /发送/.test(line) && /200/.test(line)));
+			assert.ok(r.logs.some((line) => /abc/.test(line)));
+		} finally {
+			await close();
+		}
+	});
+});
+
+describe("debug print op", () => {
+	it("prints free text and interpolates vars without failing on missing names", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{type: "setVar", scope: "temp", key: "token", value: "abc"},
+						{type: "print", message: "token={{token}} missing={{nope}} hello"}
+					]
+				})
+			);
+			assert.equal(r.status, 200);
+			const line = r.logs.find((l) => /调试/.test(l));
+			assert.ok(line);
+			assert.match(line!, /token=abc/);
+			assert.match(line!, /\{\{nope\}\}/);
+			assert.match(line!, /hello/);
+		} finally {
+			await close();
+		}
+	});
+});
+
+describe("visual if / richer assertions", () => {
+	it("if var matches then skipRest skips later preOps", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{type: "setVar", scope: "temp", key: "flag", value: "skip"},
+						{
+							type: "if",
+							source: "var",
+							key: "flag",
+							op: "eq",
+							value: "skip",
+							then: "skipRest"
+						},
+						{type: "setVar", scope: "temp", key: "later", value: "nope"}
+					],
+					postOps: [{type: "print", message: "later={{later}}"}]
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.ok(r.logs.some((l) => /later=\{\{later\}\}/.test(l)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("post if jsonpath then skipRest skips later extracts", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200, {"Content-Type": "application/json"});
+			res.end(JSON.stringify({code: 1}));
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					postOps: [
+						{
+							type: "if",
+							source: "jsonpath",
+							key: "$.code",
+							op: "neq",
+							value: "0",
+							then: "skipRest"
+						},
+						{
+							type: "extract",
+							source: "body",
+							expr: "jsonpath",
+							path: "$.code",
+							varKey: "code"
+						},
+						{type: "print", message: "AFTER_SKIP"}
+					]
+				})
+			);
+			assert.ok(r.logs.some((l) => /跳过后续/.test(l)));
+			assert.ok(!r.logs.some((l) => /AFTER_SKIP/.test(l)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("if then fail records a failed test after HTTP", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					postOps: [
+						{
+							type: "if",
+							source: "status",
+							op: "eq",
+							value: "200",
+							then: "fail"
+						}
+					]
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.ok(r.tests.some((t) => !t.passed && /判断/.test(t.name)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("pre if then fail aborts before sending", async () => {
+		let hits = 0;
+		const {port, close} = await listen((_req, res) => {
+			hits += 1;
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			await assert.rejects(
+				() =>
+					sendHttp(
+						base({
+							url: `http://127.0.0.1:${port}/`,
+							preOps: [
+								{type: "setVar", scope: "temp", key: "flag", value: "stop"},
+								{
+									type: "if",
+									source: "var",
+									key: "flag",
+									op: "eq",
+									value: "stop",
+									then: "fail"
+								}
+							]
+						})
+					),
+				(err: unknown) => {
+					assert.ok(err && typeof err === "object" && "statusCode" in err);
+					assert.equal((err as {statusCode: number}).statusCode, 400);
+					assert.match((err as Error).message, /前置判断/);
+					return true;
+				}
+			);
+			assert.equal(hits, 0);
+		} finally {
+			await close();
+		}
+	});
+
+	it("assertions: exists, empty, notContains, numeric gt, var eq", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200, {"Content-Type": "application/json", "X-Tok": "abc"});
+			res.end(JSON.stringify({token: "xyz", items: []}));
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [{type: "setVar", scope: "temp", key: "expectTok", value: "xyz"}],
+					assertions: [
+						{type: "status", op: "lt", value: 400},
+						{type: "jsonpath", path: "$.token", op: "exists"},
+						{type: "jsonpath", path: "$.items", op: "empty"},
+						{type: "jsonpath", path: "$.token", op: "eq", value: "{{expectTok}}"},
+						{type: "header", name: "x-tok", op: "contains", value: "ab"},
+						{type: "bodyContains", op: "notContains", value: "secret"},
+						{type: "var", key: "expectTok", op: "eq", value: "xyz"}
+					]
+				})
+			);
+			assert.equal(r.tests.length, 7);
+			assert.ok(r.tests.every((t) => t.passed), JSON.stringify(r.tests));
+		} finally {
+			await close();
+		}
+	});
+});
+
+describe("step when + last sendRequest snap", () => {
+	it("pre if can skipRest using nested sendRequest status", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		let mainHits = 0;
+		const {port, close} = await listen((req, res) => {
+			if (req.url === "/auth") {
+				res.writeHead(401);
+				res.end("no");
+				return;
+			}
+			mainHits += 1;
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const auth = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "auth",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/auth`
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{type: "sendRequest", requestId: auth.id},
+						{
+							type: "if",
+							source: "status",
+							op: "neq",
+							value: "200",
+							then: "skipRest"
+						},
+						{type: "print", message: "AFTER_SKIP"}
+					]
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.equal(mainHits, 1);
+			assert.ok(r.logs.some((l) => /跳过后续/.test(l)));
+			assert.ok(!r.logs.some((l) => /AFTER_SKIP/.test(l)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("pre if then fail uses nested sendRequest status and does not send main", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		let mainHits = 0;
+		const {port, close} = await listen((req, res) => {
+			if (req.url === "/auth") {
+				res.writeHead(500);
+				res.end("no");
+				return;
+			}
+			mainHits += 1;
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const auth = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "auth",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/auth`
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			await assert.rejects(
+				() =>
+					sendHttp(
+						base({
+							url: `http://127.0.0.1:${port}/`,
+							preOps: [
+								{type: "sendRequest", requestId: auth.id},
+								{
+									type: "if",
+									source: "status",
+									op: "neq",
+									value: "200",
+									then: "fail"
+								}
+							]
+						})
+					),
+				(err: unknown) => {
+					assert.equal((err as {statusCode: number}).statusCode, 400);
+					assert.match((err as Error).message, /前置判断/);
+					return true;
+				}
+			);
+			assert.equal(mainHits, 0);
+		} finally {
+			await close();
+		}
+	});
+
+	it("when false skips only that step", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{type: "setVar", scope: "temp", key: "flag", value: "no"},
+						{
+							type: "setVar",
+							scope: "temp",
+							key: "secret",
+							value: "x",
+							when: {source: "var", key: "flag", op: "eq", value: "yes"}
+						},
+						{type: "print", message: "secret={{secret}}"}
+					]
+				})
+			);
+			assert.ok(r.logs.some((l) => /跳过本步骤/.test(l)));
+			assert.ok(r.logs.some((l) => /secret=\{\{secret\}\}/.test(l)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("when true still runs the step", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{type: "setVar", scope: "temp", key: "flag", value: "yes"},
+						{
+							type: "setVar",
+							scope: "temp",
+							key: "secret",
+							value: "x",
+							when: {source: "var", key: "flag", op: "eq", value: "yes"}
+						},
+						{type: "print", message: "secret={{secret}}"}
+					]
+				})
+			);
+			assert.ok(r.logs.some((l) => /secret=x/.test(l)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("post if uses main response, not leftover pre sendRequest", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((req, res) => {
+			if (req.url === "/auth") {
+				res.writeHead(401);
+				res.end("no");
+				return;
+			}
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const auth = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "auth",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/auth`
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [{type: "sendRequest", requestId: auth.id}],
+					postOps: [
+						{
+							type: "if",
+							source: "status",
+							op: "eq",
+							value: "200",
+							then: "skipRest"
+						},
+						{type: "print", message: "AFTER_SKIP"}
+					]
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.ok(r.logs.some((l) => /跳过后续/.test(l)));
+			assert.ok(!r.logs.some((l) => /AFTER_SKIP/.test(l)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("pre when url contains runs only the matching step", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/shop/items`,
+					preOps: [
+						{
+							type: "setVar",
+							scope: "temp",
+							key: "who",
+							value: "shop",
+							when: {source: "url", op: "contains", value: "/shop/"}
+						},
+						{
+							type: "setVar",
+							scope: "temp",
+							key: "who",
+							value: "admin",
+							when: {source: "url", op: "contains", value: "/admin/"}
+						},
+						{type: "print", message: "who={{who}}"}
+					]
+				})
+			);
+			assert.ok(r.logs.some((l) => /who=shop/.test(l)), JSON.stringify(r.logs));
+			assert.ok(!r.logs.some((l) => /who=admin/.test(l)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("url condition interpolates vars and ignores query string", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/{{area}}/items?x=shop`,
+					preOps: [
+						{type: "setVar", scope: "temp", key: "area", value: "admin"},
+						{
+							type: "setVar",
+							scope: "temp",
+							key: "leaked",
+							value: "yes",
+							when: {source: "url", op: "contains", value: "x=shop"}
+						},
+						{
+							type: "setVar",
+							scope: "temp",
+							key: "who",
+							value: "admin",
+							when: {source: "url", op: "contains", value: "/admin/"}
+						},
+						{type: "print", message: "leaked={{leaked}} who={{who}}"}
+					]
+				})
+			);
+			const line = r.logs.find((l) => /leaked=/.test(l));
+			assert.ok(line);
+			assert.match(line!, /leaked=\{\{leaked\}\}/);
+			assert.match(line!, /who=admin/);
+		} finally {
+			await close();
+		}
+	});
+});

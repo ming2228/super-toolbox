@@ -94,9 +94,8 @@ describe("httpClientSend", () => {
 		await assert.rejects(() => sendHttp(base({url: "javascript:alert(1)"})), /javascript/);
 	});
 
-	it("rejects multipart file larger than 10MB with 400", async () => {
+	it("rejects multipart file larger than 1GB with 400", async () => {
 		const {sendHttp} = await import("../src/utils/httpClientSend.js");
-		const bytes = Buffer.alloc(10 * 1024 * 1024 + 1);
 		await assert.rejects(
 			() =>
 				sendHttp(
@@ -104,16 +103,25 @@ describe("httpClientSend", () => {
 						url: "http://127.0.0.1:1/",
 						method: "POST",
 						bodyMode: "multipart",
-						files: [{field: "f", filename: "big.bin", bytes, contentType: "application/octet-stream"}]
+						files: [
+							{
+								field: "f",
+								filename: "big.bin",
+								bytes: {length: 1024 * 1024 * 1024 + 1} as Buffer,
+								contentType: "application/octet-stream"
+							}
+						]
 					})
 				),
-			(e: Error & {statusCode?: number}) => e.statusCode === 400 && /10MB|请求体/.test(e.message)
+			(e: Error & {statusCode?: number}) => e.statusCode === 400 && /1GB|请求体/.test(e.message)
 		);
 	});
 
 	it("POST json body arrives as-is", async () => {
 		let received = "";
+		let contentType = "";
 		const {port, close} = await listen((req, res) => {
+			contentType = String(req.headers["content-type"] ?? "");
 			const chunks: Buffer[] = [];
 			req.on("data", (c: Buffer) => chunks.push(c));
 			req.on("end", () => {
@@ -132,20 +140,91 @@ describe("httpClientSend", () => {
 				})
 			);
 			assert.equal(received, '{"n":1}');
+			assert.match(contentType, /application\/json/i);
 		} finally {
 			await close();
 		}
 	});
 
-	it("truncates response body over 10MB", async () => {
+	it("returns actual request after interpolation, query, auth and auto content-type", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((_req, res) => res.end("ok"));
+		try {
+			s.putCollectionVar({
+				collectionId: colId,
+				key: "sku",
+				value: "abc",
+				isSecret: false
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/product`,
+					method: "POST",
+					query: [{key: "id", value: "{{sku}}", enabled: true}],
+					headers: [{key: "X-Debug", value: "{{sku}}", enabled: true}],
+					authMode: "bearer",
+					auth: {token: "tok-{{sku}}"},
+					bodyMode: "json",
+					bodyText: '["{{sku}}"]'
+				})
+			);
+			assert.equal(r.actualRequest.method, "POST");
+			assert.equal(r.actualRequest.url, `http://127.0.0.1:${port}/product?id=abc`);
+			assert.match(r.actualRequest.headers["content-type"] ?? "", /application\/json/i);
+			assert.equal(r.actualRequest.headers["x-debug"], "abc");
+			assert.equal(r.actualRequest.headers.authorization, "Bearer tok-abc");
+			assert.equal(r.actualRequest.body, '["abc"]');
+		} finally {
+			await close();
+		}
+	});
+
+	it("GET json body is submitted with content-type", async () => {
+		let received = "";
+		let contentType = "";
+		let method = "";
+		const {port, close} = await listen((req, res) => {
+			method = String(req.method);
+			contentType = String(req.headers["content-type"] ?? "");
+			const chunks: Buffer[] = [];
+			req.on("data", (c: Buffer) => chunks.push(c));
+			req.on("end", () => {
+				received = Buffer.concat(chunks).toString("utf8");
+				res.end("ok");
+			});
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/product`,
+					method: "GET",
+					bodyMode: "json",
+					bodyText: '["id"]'
+				})
+			);
+			assert.equal(method, "GET");
+			assert.equal(received, '["id"]');
+			assert.match(contentType, /application\/json/i);
+			assert.equal(r.actualRequest.method, "GET");
+			assert.equal(r.actualRequest.body, '["id"]');
+			assert.match(r.actualRequest.headers["content-type"] ?? "", /application\/json/i);
+		} finally {
+			await close();
+		}
+	});
+
+	it("does not truncate a 10MB response", async () => {
+		const payload = "a".repeat(10 * 1024 * 1024 + 1);
 		const {port, close} = await listen((_req, res) => {
-			res.end("a".repeat(10 * 1024 * 1024 + 1));
+			res.end(payload);
 		});
 		try {
 			const {sendHttp} = await import("../src/utils/httpClientSend.js");
 			const r = await sendHttp(base({url: `http://127.0.0.1:${port}/big`}));
-			assert.equal(r.truncated, true);
-			assert.equal(r.body.length, 10 * 1024 * 1024);
+			assert.equal(r.truncated, false);
+			assert.equal(r.body.length, payload.length);
 		} finally {
 			await close();
 		}
@@ -168,6 +247,26 @@ describe("httpClientSend", () => {
 			const r = await sendHttp(base({url: "{{baseUrl}}/hi"}));
 			assert.equal(r.status, 201);
 			assert.match(r.body, /ok/);
+		} finally {
+			await close();
+		}
+	});
+
+	it("aborts in-flight request when signal aborts", async () => {
+		const {port, close} = await listen((_req) => {
+			/* hang */
+		});
+		try {
+			const ac = new AbortController();
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const pending = sendHttp(
+				base({url: `http://127.0.0.1:${port}/hang`, signal: ac.signal})
+			);
+			ac.abort();
+			await assert.rejects(
+				pending,
+				(e: Error & {statusCode?: number}) => e.statusCode === 499 && /终止/.test(e.message)
+			);
 		} finally {
 			await close();
 		}

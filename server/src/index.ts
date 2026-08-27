@@ -27,7 +27,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 ensureSqliteDir();
 ensureVaultDb();
 
+const MAX_BODY_BYTES = 1024 * 1024 * 1024; // 1GB，Fastify 没有「不限制」，与 multipart 单文件上限一致
+
 const fastify = Fastify({
+	bodyLimit: MAX_BODY_BYTES,
 	logger: {
 		transport: {
 			target: "pino-pretty",
@@ -47,8 +50,9 @@ await fastify.register(cors, {
 });
 await fastify.register(multipart, {
 	limits: {
-		fileSize: 1024 * 1024 * 1024, // 单文件最大 1GB
-		files: 10000                     // 最多 10000 个文件
+		fileSize: MAX_BODY_BYTES,
+		fieldSize: MAX_BODY_BYTES,
+		files: 10000
 	}
 });
 

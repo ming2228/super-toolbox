@@ -16,8 +16,15 @@ import {
 	type HttpKvItem,
 	type HttpMethod,
 	type HttpRequest,
+	type HttpRequestCase,
+	type HttpRequestCaseCreate,
+	type HttpRequestCasePatch,
+	type HttpRequestCaseSummary,
 	type HttpRequestCreate,
 	type HttpRequestPatch,
+	type HttpRequestSummary,
+	type HttpAssertion,
+	type HttpOp,
 	type HttpVarPublic,
 	type HttpVarRecord
 } from "./httpClientTypes.js";
@@ -35,8 +42,15 @@ export {
 	type HttpKvItem,
 	type HttpMethod,
 	type HttpRequest,
+	type HttpRequestCase,
+	type HttpRequestCaseCreate,
+	type HttpRequestCasePatch,
+	type HttpRequestCaseSummary,
 	type HttpRequestCreate,
 	type HttpRequestPatch,
+	type HttpRequestSummary,
+	type HttpAssertion,
+	type HttpOp,
 	type HttpVarPublic,
 	type HttpVarRecord
 };
@@ -84,6 +98,31 @@ type RequestRow = {
 	example_headers: string | null;
 	example_body: string | null;
 	timeout_ms: number;
+	pre_ops_json: string;
+	post_ops_json: string;
+	assertions_json: string;
+	update_at: number;
+};
+
+type CaseRow = {
+	id: string;
+	request_id: string;
+	name: string;
+	sort_order: number;
+	method: string;
+	url: string;
+	query_json: string;
+	headers_json: string;
+	body_mode: string;
+	body_text: string;
+	auth_mode: string;
+	auth_json: string;
+	timeout_ms: number;
+	pre_ops_json: string;
+	post_ops_json: string;
+	assertions_json: string;
+	pre_script: string;
+	post_script: string;
 	update_at: number;
 };
 
@@ -164,6 +203,24 @@ function folderRowToPublic(row: FolderRow): HttpFolder {
 	};
 }
 
+function scriptsFromOps(ops: HttpOp[]): string {
+	return ops
+		.filter((op): op is Extract<HttpOp, {type: "script"}> => op.type === "script")
+		.map((op) => op.code)
+		.join("\n\n");
+}
+
+function hydrateOps(raw: string | null | undefined, script: string): HttpOp[] {
+	const parsed = parseJson<HttpOp[]>(raw ?? "[]", []);
+	if (parsed.length) return parsed;
+	if (script.trim()) return [{type: "script", code: script}];
+	return [];
+}
+
+function hydrateAssertions(raw: string | null | undefined): HttpAssertion[] {
+	return parseJson<HttpAssertion[]>(raw ?? "[]", []);
+}
+
 function requestRowToPublic(row: RequestRow): HttpRequest {
 	return {
 		id: row.id,
@@ -185,6 +242,33 @@ function requestRowToPublic(row: RequestRow): HttpRequest {
 		exampleHeaders: parseJson<Record<string, string> | null>(row.example_headers, null),
 		exampleBody: row.example_body,
 		timeoutMs: row.timeout_ms,
+		updateAt: row.update_at,
+		preOps: hydrateOps(row.pre_ops_json, row.pre_script),
+		postOps: hydrateOps(row.post_ops_json, row.post_script),
+		assertions: hydrateAssertions(row.assertions_json)
+	};
+}
+
+function caseRowToPublic(row: CaseRow): HttpRequestCase {
+	return {
+		id: row.id,
+		requestId: row.request_id,
+		name: row.name,
+		sortOrder: row.sort_order,
+		method: row.method as HttpMethod,
+		url: row.url,
+		query: parseJson<HttpKvItem[]>(row.query_json, []),
+		headers: parseJson<HttpKvItem[]>(row.headers_json, []),
+		bodyMode: row.body_mode as HttpBodyMode,
+		bodyText: row.body_text,
+		authMode: row.auth_mode as HttpAuthMode,
+		auth: parseJson<HttpAuth>(row.auth_json, {}),
+		timeoutMs: row.timeout_ms,
+		preOps: hydrateOps(row.pre_ops_json, row.pre_script),
+		postOps: hydrateOps(row.post_ops_json, row.post_script),
+		assertions: hydrateAssertions(row.assertions_json),
+		preScript: row.pre_script,
+		postScript: row.post_script,
 		updateAt: row.update_at
 	};
 }
@@ -250,6 +334,42 @@ function requireRequestRow(id: string): RequestRow {
 	const row = getRequestRow(id);
 	if (!row) throw httpError(404, "请求不存在");
 	return row;
+}
+
+function getCaseRow(id: string): CaseRow | null {
+	return (
+		(getVaultDb().prepare(`SELECT * FROM http_request_case WHERE id = ?`).get(id) as
+			| CaseRow
+			| undefined) ?? null
+	);
+}
+
+function requireCaseRow(id: string): CaseRow {
+	const row = getCaseRow(id);
+	if (!row) throw httpError(404, "用例不存在");
+	return row;
+}
+
+function nextCaseSortOrder(requestId: string): number {
+	const row = getVaultDb()
+		.prepare(`SELECT MAX(sort_order) AS m FROM http_request_case WHERE request_id = ?`)
+		.get(requestId) as {m: number | null};
+	return row.m == null ? 0 : row.m + 1;
+}
+
+function countCases(requestId: string): number {
+	const row = getVaultDb()
+		.prepare(`SELECT COUNT(*) AS n FROM http_request_case WHERE request_id = ?`)
+		.get(requestId) as {n: number};
+	return row.n;
+}
+
+function deleteCasesForRequestIds(requestIds: string[]): void {
+	if (requestIds.length === 0) return;
+	const placeholders = requestIds.map(() => "?").join(", ");
+	getVaultDb()
+		.prepare(`DELETE FROM http_request_case WHERE request_id IN (${placeholders})`)
+		.run(...requestIds);
 }
 
 function getEnvironmentRow(id: string): EnvironmentRow | null {
@@ -418,6 +538,9 @@ export async function setCollectionMock(
 function deleteCollectionRows(id: string): void {
 	const db = getVaultDb();
 	db.prepare(`DELETE FROM http_collection_var WHERE collection_id = ?`).run(id);
+	db.prepare(
+		`DELETE FROM http_request_case WHERE request_id IN (SELECT id FROM http_request WHERE collection_id = ?)`
+	).run(id);
 	db.prepare(`DELETE FROM http_request WHERE collection_id = ?`).run(id);
 	db.prepare(`DELETE FROM http_folder WHERE collection_id = ?`).run(id);
 	db.prepare(`DELETE FROM http_collection WHERE id = ?`).run(id);
@@ -465,12 +588,55 @@ export function listFolders(collectionId: string): HttpFolder[] {
 	return rows.map(folderRowToPublic);
 }
 
+export function listRequestSummaries(collectionId: string): HttpRequestSummary[] {
+	requireCollectionRow(collectionId);
+	const rows = getVaultDb()
+		.prepare(
+			`SELECT id, name, method, folder_id, url FROM http_request WHERE collection_id = ? ORDER BY name`
+		)
+		.all(collectionId) as {
+		id: string;
+		name: string;
+		method: string;
+		folder_id: string | null;
+		url: string;
+	}[];
+	const caseRows = getVaultDb()
+		.prepare(
+			`SELECT c.id, c.request_id, c.name FROM http_request_case c
+			 JOIN http_request r ON r.id = c.request_id
+			 WHERE r.collection_id = ?
+			 ORDER BY c.sort_order, c.name`
+		)
+		.all(collectionId) as {id: string; request_id: string; name: string}[];
+	const casesByRequest = new Map<string, HttpRequestCaseSummary[]>();
+	for (const row of caseRows) {
+		const list = casesByRequest.get(row.request_id) ?? [];
+		list.push({id: row.id, name: row.name});
+		casesByRequest.set(row.request_id, list);
+	}
+	return rows.map((row) => ({
+		id: row.id,
+		name: row.name,
+		method: row.method,
+		folderId: row.folder_id,
+		url: row.url,
+		cases: casesByRequest.get(row.id) ?? []
+	}));
+}
+
 export function deleteFolder(id: string): void {
 	requireFolderRow(id);
 	const descendantIds = collectDescendantFolderIds(id);
 	const allFolderIds = [id, ...descendantIds];
 	const db = getVaultDb();
 	const placeholders = allFolderIds.map(() => "?").join(", ");
+	const requestIds = (
+		db
+			.prepare(`SELECT id FROM http_request WHERE folder_id IN (${placeholders})`)
+			.all(...allFolderIds) as {id: string}[]
+	).map((r) => r.id);
+	deleteCasesForRequestIds(requestIds);
 	db.prepare(`DELETE FROM http_request WHERE folder_id IN (${placeholders})`).run(...allFolderIds);
 	db.prepare(`DELETE FROM http_folder WHERE id IN (${placeholders})`).run(...allFolderIds);
 }
@@ -490,8 +656,8 @@ export function createRequest(input: HttpRequestCreate): HttpRequest {
 				id, collection_id, folder_id, name, method, url,
 				query_json, headers_json, body_mode, body_text, auth_mode, auth_json,
 				pre_script, post_script, description, example_status, example_headers, example_body,
-				timeout_ms, update_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				timeout_ms, pre_ops_json, post_ops_json, assertions_json, update_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			id,
@@ -513,9 +679,189 @@ export function createRequest(input: HttpRequestCreate): HttpRequest {
 			stringifyExampleHeaders(input.exampleHeaders ?? null),
 			input.exampleBody ?? null,
 			input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+			JSON.stringify(input.preOps ?? []),
+			JSON.stringify(input.postOps ?? []),
+			JSON.stringify(input.assertions ?? []),
 			now
 		);
+	insertDefaultCase(id);
 	return requestRowToPublic(getRequestRow(id)!);
+}
+
+function insertDefaultCase(requestId: string): void {
+	const req = requireRequestRow(requestId);
+	insertCaseRow({
+		requestId,
+		name: "默认用例",
+		method: req.method,
+		url: req.url,
+		queryJson: req.query_json,
+		headersJson: req.headers_json,
+		bodyMode: req.body_mode,
+		bodyText: req.body_text,
+		authMode: req.auth_mode,
+		authJson: req.auth_json,
+		timeoutMs: req.timeout_ms,
+		preOpsJson: "[]",
+		postOpsJson: "[]",
+		assertionsJson: "[]",
+		preScript: "",
+		postScript: ""
+	});
+}
+
+function insertCaseRow(input: {
+	requestId: string;
+	name: string;
+	method: string;
+	url: string;
+	queryJson: string;
+	headersJson: string;
+	bodyMode: string;
+	bodyText: string;
+	authMode: string;
+	authJson: string;
+	timeoutMs: number;
+	preOpsJson: string;
+	postOpsJson: string;
+	assertionsJson: string;
+	preScript: string;
+	postScript: string;
+}): string {
+	const id = nextSnowflakeId();
+	const now = unixNow();
+	const sortOrder = nextCaseSortOrder(input.requestId);
+	getVaultDb()
+		.prepare(
+			`INSERT INTO http_request_case (
+				id, request_id, name, sort_order, method, url,
+				query_json, headers_json, body_mode, body_text, auth_mode, auth_json,
+				timeout_ms, pre_ops_json, post_ops_json, assertions_json,
+				pre_script, post_script, update_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		)
+		.run(
+			id,
+			input.requestId,
+			input.name,
+			sortOrder,
+			input.method,
+			input.url,
+			input.queryJson,
+			input.headersJson,
+			input.bodyMode,
+			input.bodyText,
+			input.authMode,
+			input.authJson,
+			input.timeoutMs,
+			input.preOpsJson,
+			input.postOpsJson,
+			input.assertionsJson,
+			input.preScript,
+			input.postScript,
+			now
+		);
+	return id;
+}
+
+export function createRequestCase(input: HttpRequestCaseCreate): HttpRequestCase {
+	const req = requireRequestRow(input.requestId);
+	const name = normalizeName(input.name);
+	const id = insertCaseRow({
+		requestId: input.requestId,
+		name,
+		method: input.method ? assertMethod(input.method) : req.method,
+		url: input.url !== undefined ? input.url : req.url,
+		queryJson: JSON.stringify(input.query ?? parseJson(req.query_json, [])),
+		headersJson: JSON.stringify(input.headers ?? parseJson(req.headers_json, [])),
+		bodyMode: input.bodyMode ? assertBodyMode(input.bodyMode) : req.body_mode,
+		bodyText: input.bodyText !== undefined ? input.bodyText : req.body_text,
+		authMode: input.authMode ? assertAuthMode(input.authMode) : req.auth_mode,
+		authJson: JSON.stringify(input.auth ?? parseJson(req.auth_json, {})),
+		timeoutMs: input.timeoutMs ?? req.timeout_ms,
+		preOpsJson: JSON.stringify(input.preOps ?? []),
+		postOpsJson: JSON.stringify(input.postOps ?? []),
+		assertionsJson: JSON.stringify(input.assertions ?? []),
+		preScript: input.preScript ?? "",
+		postScript: input.postScript ?? ""
+	});
+	return caseRowToPublic(getCaseRow(id)!);
+}
+
+export function getRequestCase(id: string): HttpRequestCase {
+	return caseRowToPublic(requireCaseRow(id));
+}
+
+export function updateRequestCase(id: string, patch: HttpRequestCasePatch): HttpRequestCase {
+	const existing = requireCaseRow(id);
+	const nextName = patch.name !== undefined ? normalizeName(patch.name) : existing.name;
+	const nextMethod = patch.method !== undefined ? assertMethod(patch.method) : existing.method;
+	const nextUrl = patch.url !== undefined ? patch.url : existing.url;
+	const nextQuery = patch.query !== undefined ? JSON.stringify(patch.query) : existing.query_json;
+	const nextHeaders =
+		patch.headers !== undefined ? JSON.stringify(patch.headers) : existing.headers_json;
+	const nextBodyMode =
+		patch.bodyMode !== undefined ? assertBodyMode(patch.bodyMode) : existing.body_mode;
+	const nextBodyText = patch.bodyText !== undefined ? patch.bodyText : existing.body_text;
+	const nextAuthMode =
+		patch.authMode !== undefined ? assertAuthMode(patch.authMode) : existing.auth_mode;
+	const nextAuth = patch.auth !== undefined ? JSON.stringify(patch.auth) : existing.auth_json;
+	const nextTimeout = patch.timeoutMs !== undefined ? patch.timeoutMs : existing.timeout_ms;
+	const nextPreOps =
+		patch.preOps !== undefined ? JSON.stringify(patch.preOps) : existing.pre_ops_json;
+	const nextPostOps =
+		patch.postOps !== undefined ? JSON.stringify(patch.postOps) : existing.post_ops_json;
+	const nextAsserts =
+		patch.assertions !== undefined ? JSON.stringify(patch.assertions) : existing.assertions_json;
+	const nextPre =
+		patch.preScript !== undefined
+			? patch.preScript
+			: patch.preOps !== undefined
+				? scriptsFromOps(patch.preOps)
+				: existing.pre_script;
+	const nextPost =
+		patch.postScript !== undefined
+			? patch.postScript
+			: patch.postOps !== undefined
+				? scriptsFromOps(patch.postOps)
+				: existing.post_script;
+	getVaultDb()
+		.prepare(
+			`UPDATE http_request_case SET
+				name = ?, method = ?, url = ?, query_json = ?, headers_json = ?,
+				body_mode = ?, body_text = ?, auth_mode = ?, auth_json = ?, timeout_ms = ?,
+				pre_ops_json = ?, post_ops_json = ?, assertions_json = ?,
+				pre_script = ?, post_script = ?, update_at = ?
+			 WHERE id = ?`
+		)
+		.run(
+			nextName,
+			nextMethod,
+			nextUrl,
+			nextQuery,
+			nextHeaders,
+			nextBodyMode,
+			nextBodyText,
+			nextAuthMode,
+			nextAuth,
+			nextTimeout,
+			nextPreOps,
+			nextPostOps,
+			nextAsserts,
+			nextPre,
+			nextPost,
+			unixNow(),
+			id
+		);
+	return caseRowToPublic(getCaseRow(id)!);
+}
+
+export function deleteRequestCase(id: string): void {
+	const row = requireCaseRow(id);
+	if (countCases(row.request_id) <= 1) {
+		throw httpError(400, "至少保留一个用例");
+	}
+	getVaultDb().prepare(`DELETE FROM http_request_case WHERE id = ?`).run(id);
 }
 
 export function getRequest(id: string): HttpRequest {
@@ -540,8 +886,18 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 	const nextAuthMode =
 		patch.authMode !== undefined ? assertAuthMode(patch.authMode) : existing.auth_mode;
 	const nextAuth = patch.auth !== undefined ? JSON.stringify(patch.auth) : existing.auth_json;
-	const nextPre = patch.preScript !== undefined ? patch.preScript : existing.pre_script;
-	const nextPost = patch.postScript !== undefined ? patch.postScript : existing.post_script;
+	const nextPre =
+		patch.preScript !== undefined
+			? patch.preScript
+			: patch.preOps !== undefined
+				? scriptsFromOps(patch.preOps)
+				: existing.pre_script;
+	const nextPost =
+		patch.postScript !== undefined
+			? patch.postScript
+			: patch.postOps !== undefined
+				? scriptsFromOps(patch.postOps)
+				: existing.post_script;
 	const nextDesc = patch.description !== undefined ? patch.description : existing.description;
 	const nextExampleStatus =
 		patch.exampleStatus !== undefined ? patch.exampleStatus : existing.example_status;
@@ -553,6 +909,12 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 		patch.exampleBody !== undefined ? patch.exampleBody : existing.example_body;
 	const nextTimeout =
 		patch.timeoutMs !== undefined ? patch.timeoutMs : existing.timeout_ms;
+	const nextPreOps =
+		patch.preOps !== undefined ? JSON.stringify(patch.preOps) : existing.pre_ops_json;
+	const nextPostOps =
+		patch.postOps !== undefined ? JSON.stringify(patch.postOps) : existing.post_ops_json;
+	const nextAsserts =
+		patch.assertions !== undefined ? JSON.stringify(patch.assertions) : existing.assertions_json;
 	const now = unixNow();
 	getVaultDb()
 		.prepare(
@@ -561,7 +923,7 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 				query_json = ?, headers_json = ?, body_mode = ?, body_text = ?,
 				auth_mode = ?, auth_json = ?, pre_script = ?, post_script = ?,
 				description = ?, example_status = ?, example_headers = ?, example_body = ?,
-				timeout_ms = ?, update_at = ?
+				timeout_ms = ?, pre_ops_json = ?, post_ops_json = ?, assertions_json = ?, update_at = ?
 			 WHERE id = ?`
 		)
 		.run(
@@ -582,6 +944,9 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 			nextExampleHeaders,
 			nextExampleBody,
 			nextTimeout,
+			nextPreOps,
+			nextPostOps,
+			nextAsserts,
 			now,
 			id
 		);
@@ -590,6 +955,7 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 
 export function deleteRequest(id: string): void {
 	requireRequestRow(id);
+	deleteCasesForRequestIds([id]);
 	getVaultDb().prepare(`DELETE FROM http_request WHERE id = ?`).run(id);
 }
 
@@ -664,12 +1030,17 @@ function normalizeVarKey(key: string): string {
 	return k;
 }
 
-function encodeVarStorage(value: string, isSecret: boolean): {value: string; valueEnc: string} {
-	if (isSecret) {
+function encodeVarStorage(value: string): {value: string; valueEnc: string} {
+	requireVaultUnlocked();
+	return {value: "", valueEnc: vaultEncrypt(value, resolveActiveKeyMaterial())};
+}
+
+export function decryptStoredVar(row: {value: string; valueEnc: string}): string {
+	if (row.valueEnc) {
 		requireVaultUnlocked();
-		return {value: "", valueEnc: vaultEncrypt(value, resolveActiveKeyMaterial())};
+		return vaultDecrypt(row.valueEnc, resolveActiveKeyMaterial());
 	}
-	return {value, valueEnc: ""};
+	return row.value;
 }
 
 function varRowToRecord(row: VarRow): HttpVarRecord {
@@ -677,95 +1048,49 @@ function varRowToRecord(row: VarRow): HttpVarRecord {
 		key: row.key,
 		value: row.value,
 		valueEnc: row.value_enc,
-		isSecret: row.is_secret === 1
+		isSecret: true
 	};
 }
 
 function varRowToPublic(row: VarRow): HttpVarPublic {
-	const isSecret = row.is_secret === 1;
-	const hasValue = isSecret ? row.value_enc.length > 0 : row.value.length > 0;
-	if (isSecret) {
-		return {key: row.key, isSecret: true, hasValue};
-	}
-	return {key: row.key, isSecret: false, hasValue, value: row.value};
+	const value = decryptStoredVar({value: row.value, valueEnc: row.value_enc});
+	return {key: row.key, isSecret: true, hasValue: value.length > 0, value};
 }
 
 export function putEnvVar(input: HttpEnvVarPut): void {
 	requireEnvironmentRow(input.environmentId);
 	const key = normalizeVarKey(input.key);
-	if (input.isSecret && input.value === "") {
-		const existing = getVaultDb()
-			.prepare(`SELECT value_enc FROM http_env_var WHERE environment_id = ? AND key = ?`)
-			.get(input.environmentId, key) as {value_enc: string} | undefined;
-		if (existing) {
-			getVaultDb()
-				.prepare(
-					`UPDATE http_env_var SET is_secret = 1, update_at = ? WHERE environment_id = ? AND key = ?`
-				)
-				.run(unixNow(), input.environmentId, key);
-			return;
-		}
-	}
-	const stored = encodeVarStorage(input.value, input.isSecret);
+	const stored = encodeVarStorage(input.value);
 	const now = unixNow();
 	getVaultDb()
 		.prepare(
 			`INSERT INTO http_env_var (id, environment_id, key, value, value_enc, is_secret, update_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			 VALUES (?, ?, ?, ?, ?, 1, ?)
 			 ON CONFLICT(environment_id, key) DO UPDATE SET
 				value = excluded.value,
 				value_enc = excluded.value_enc,
-				is_secret = excluded.is_secret,
+				is_secret = 1,
 				update_at = excluded.update_at`
 		)
-		.run(
-			nextSnowflakeId(),
-			input.environmentId,
-			key,
-			stored.value,
-			stored.valueEnc,
-			input.isSecret ? 1 : 0,
-			now
-		);
+		.run(nextSnowflakeId(), input.environmentId, key, stored.value, stored.valueEnc, now);
 }
 
 export function putCollectionVar(input: HttpCollectionVarPut): void {
 	requireCollectionRow(input.collectionId);
 	const key = normalizeVarKey(input.key);
-	if (input.isSecret && input.value === "") {
-		const existing = getVaultDb()
-			.prepare(`SELECT value_enc FROM http_collection_var WHERE collection_id = ? AND key = ?`)
-			.get(input.collectionId, key) as {value_enc: string} | undefined;
-		if (existing) {
-			getVaultDb()
-				.prepare(
-					`UPDATE http_collection_var SET is_secret = 1, update_at = ? WHERE collection_id = ? AND key = ?`
-				)
-				.run(unixNow(), input.collectionId, key);
-			return;
-		}
-	}
-	const stored = encodeVarStorage(input.value, input.isSecret);
+	const stored = encodeVarStorage(input.value);
 	const now = unixNow();
 	getVaultDb()
 		.prepare(
 			`INSERT INTO http_collection_var (id, collection_id, key, value, value_enc, is_secret, update_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			 VALUES (?, ?, ?, ?, ?, 1, ?)
 			 ON CONFLICT(collection_id, key) DO UPDATE SET
 				value = excluded.value,
 				value_enc = excluded.value_enc,
-				is_secret = excluded.is_secret,
+				is_secret = 1,
 				update_at = excluded.update_at`
 		)
-		.run(
-			nextSnowflakeId(),
-			input.collectionId,
-			key,
-			stored.value,
-			stored.valueEnc,
-			input.isSecret ? 1 : 0,
-			now
-		);
+		.run(nextSnowflakeId(), input.collectionId, key, stored.value, stored.valueEnc, now);
 }
 
 export function listEnvVars(environmentId: string): HttpVarPublic[] {
@@ -832,7 +1157,7 @@ export function setEnvironmentCookieAuto(id: string, cookieAuto: boolean): HttpE
 	return environmentRowToPublic(getEnvironmentRow(id)!);
 }
 
-type HttpVarEncRow = {id: string; value_enc: string};
+type HttpVarEncRow = {id: string; value: string; value_enc: string};
 
 export function reencryptAllHttpVars(fromKey: string, toKey: string): void {
 	const database = getVaultDb();
@@ -840,15 +1165,17 @@ export function reencryptAllHttpVars(fromKey: string, toKey: string): void {
 		const now = unixNow();
 		for (const table of ["http_env_var", "http_collection_var"] as const) {
 			const rows = database
-				.prepare(`SELECT id, value_enc FROM ${table} ORDER BY id`)
+				.prepare(`SELECT id, value, value_enc FROM ${table} ORDER BY id`)
 				.all() as HttpVarEncRow[];
 			const update = database.prepare(
-				`UPDATE ${table} SET value_enc = ?, update_at = ? WHERE id = ?`
+				`UPDATE ${table} SET value = '', value_enc = ?, update_at = ? WHERE id = ?`
 			);
 			for (const row of rows) {
 				const nextEnc = row.value_enc
 					? vaultEncrypt(vaultDecrypt(row.value_enc, fromKey), toKey)
-					: "";
+					: row.value
+						? vaultEncrypt(row.value, toKey)
+						: "";
 				update.run(nextEnc, now, row.id);
 			}
 		}
@@ -858,8 +1185,8 @@ export function reencryptAllHttpVars(fromKey: string, toKey: string): void {
 
 export function clearHttpVarSecrets(): void {
 	const db = getVaultDb();
-	db.prepare(`UPDATE http_env_var SET value_enc = ''`).run();
-	db.prepare(`UPDATE http_collection_var SET value_enc = ''`).run();
+	db.prepare(`UPDATE http_env_var SET value = '', value_enc = ''`).run();
+	db.prepare(`UPDATE http_collection_var SET value = '', value_enc = ''`).run();
 }
 
 const SEND_LOG_CAP = 100;

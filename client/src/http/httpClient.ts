@@ -33,6 +33,103 @@ export type HttpRequestSummary = {
 	method: string;
 	folderId: string | null;
 	url: string;
+	cases: HttpRequestCaseSummary[];
+};
+
+export type HttpExtract = {
+	source: "body" | "header";
+	expr: "jsonpath" | "regex";
+	path: string;
+	varKey: string;
+	headerName?: string;
+	scope?: "env" | "collection" | "temp";
+};
+
+export type HttpPrint =
+	| {type: "status"}
+	| {type: "time"}
+	| {type: "body"}
+	| {type: "header"; name: string}
+	| {type: "jsonpath"; path: string}
+	| {type: "text"; value: string};
+
+export type HttpCompareOp =
+	| "eq"
+	| "neq"
+	| "contains"
+	| "notContains"
+	| "exists"
+	| "notExists"
+	| "empty"
+	| "notEmpty"
+	| "gt"
+	| "gte"
+	| "lt"
+	| "lte";
+
+export type HttpConditionSource = "url" | "var" | "header" | "jsonpath" | "status" | "body" | "time";
+
+export type HttpIfThen = "skipRest" | "fail";
+
+export type HttpCondition = {
+	source: HttpConditionSource;
+	key?: string;
+	op: HttpCompareOp;
+	value?: string;
+};
+
+export type HttpOp = (
+	| {type: "wait"; ms: number}
+	| {type: "setVar"; scope: "env" | "collection" | "temp"; key: string; value: string}
+	| ({type: "extract"} & HttpExtract)
+	| {
+			type: "sendRequest";
+			requestId: string;
+			caseId?: string | null;
+			extracts?: HttpExtract[];
+			assertions?: HttpAssertion[];
+			prints?: HttpPrint[];
+	  }
+	| {type: "script"; code: string}
+	| {type: "print"; message: string}
+	| ({type: "if"; then: HttpIfThen} & HttpCondition)
+) & {when?: HttpCondition};
+
+export type HttpAssertion =
+	| {type: "status"; op: Extract<HttpCompareOp, "eq" | "neq" | "gt" | "gte" | "lt" | "lte">; value: number}
+	| {type: "time"; op: Extract<HttpCompareOp, "lt" | "gt" | "lte" | "gte">; ms: number}
+	| {type: "jsonpath"; path: string; op: HttpCompareOp; value?: string}
+	| {type: "header"; name: string; op: HttpCompareOp; value?: string}
+	| {
+			type: "bodyContains";
+			op?: Extract<HttpCompareOp, "contains" | "notContains" | "empty" | "eq" | "neq">;
+			value?: string;
+	  }
+	| {type: "var"; key: string; op: HttpCompareOp; value?: string}
+	| {type: "script"; code: string};
+
+export type HttpRequestCaseSummary = {id: string; name: string};
+
+export type HttpRequestCase = {
+	id: string;
+	requestId: string;
+	name: string;
+	sortOrder: number;
+	method: HttpMethod;
+	url: string;
+	query: HttpKvItem[];
+	headers: HttpKvItem[];
+	bodyMode: HttpBodyMode;
+	bodyText: string;
+	authMode: HttpAuthMode;
+	auth: HttpAuth;
+	timeoutMs: number;
+	preOps: HttpOp[];
+	postOps: HttpOp[];
+	assertions: HttpAssertion[];
+	preScript: string;
+	postScript: string;
+	updateAt: number;
 };
 
 export type HttpRequest = {
@@ -56,6 +153,9 @@ export type HttpRequest = {
 	exampleBody: string | null;
 	timeoutMs: number;
 	updateAt: number;
+	preOps: HttpOp[];
+	postOps: HttpOp[];
+	assertions: HttpAssertion[];
 };
 
 export type HttpRequestPatch = Partial<
@@ -76,6 +176,13 @@ export type HttpVarPublic = {
 	value?: string;
 };
 
+export type HttpActualRequest = {
+	method: string;
+	url: string;
+	headers: Record<string, string>;
+	body: string;
+};
+
 export type HttpSendResult = {
 	status: number;
 	durationMs: number;
@@ -84,6 +191,7 @@ export type HttpSendResult = {
 	truncated: boolean;
 	tests: {name: string; passed: boolean; error?: string}[];
 	logs: string[];
+	actualRequest: HttpActualRequest;
 };
 
 export type HttpSendLog = {
@@ -110,7 +218,11 @@ export type HttpZipPreview = {
 
 export type HttpSendPayload = HttpRequestPatch & {
 	id: string;
+	caseId?: string | null;
 	environmentId?: string | null;
+	preOps?: HttpOp[];
+	postOps?: HttpOp[];
+	assertions?: HttpAssertion[];
 };
 
 function listCollections() {
@@ -168,6 +280,25 @@ function deleteRequest(id: string) {
 	return defaultInstance.delete<null>(BASE + `/requests/${encodeURIComponent(id)}`);
 }
 
+function createCase(requestId: string, body: {name: string}) {
+	return defaultInstance.post<HttpRequestCase>(
+		BASE + `/requests/${encodeURIComponent(requestId)}/cases`,
+		body
+	);
+}
+
+function getCase(id: string) {
+	return defaultInstance.get<HttpRequestCase>(BASE + `/cases/${encodeURIComponent(id)}`);
+}
+
+function updateCase(id: string, body: Partial<Omit<HttpRequestCase, "id" | "requestId" | "updateAt" | "sortOrder">>) {
+	return defaultInstance.put<HttpRequestCase>(BASE + `/cases/${encodeURIComponent(id)}`, body);
+}
+
+function deleteCase(id: string) {
+	return defaultInstance.delete<null>(BASE + `/cases/${encodeURIComponent(id)}`);
+}
+
 function listEnvironments() {
 	return defaultInstance.get<{environments: HttpEnvironment[]; activeId: string | null}>(
 		BASE + "/environments"
@@ -186,7 +317,7 @@ function listEnvVars(id: string) {
 	return defaultInstance.get<HttpVarPublic[]>(BASE + `/environments/${encodeURIComponent(id)}/vars`);
 }
 
-function putEnvVars(id: string, vars: {key: string; value: string; isSecret: boolean}[]) {
+function putEnvVars(id: string, vars: {key: string; value: string}[]) {
 	return defaultInstance.put<HttpVarPublic[]>(
 		BASE + `/environments/${encodeURIComponent(id)}/vars`,
 		vars
@@ -225,7 +356,7 @@ function listCollectionVars(id: string) {
 	);
 }
 
-function putCollectionVars(id: string, vars: {key: string; value: string; isSecret: boolean}[]) {
+function putCollectionVars(id: string, vars: {key: string; value: string}[]) {
 	return defaultInstance.put<HttpVarPublic[]>(
 		BASE + `/collections/${encodeURIComponent(id)}/vars`,
 		vars
@@ -238,16 +369,17 @@ function deleteCollectionVar(id: string, key: string) {
 	);
 }
 
-function send(payload: HttpSendPayload, files?: {field: string; file: File}[]) {
+function send(payload: HttpSendPayload, files?: {field: string; file: File}[], signal?: AbortSignal) {
+	const config = {timeout: 0 as const, signal};
 	if (files && files.length > 0) {
 		const fd = new FormData();
 		fd.append("payload", JSON.stringify(payload));
 		for (const item of files) {
 			fd.append(item.field, item.file, item.file.name);
 		}
-		return defaultInstance.post<HttpSendResult>(BASE + "/send", fd);
+		return defaultInstance.post<HttpSendResult>(BASE + "/send", fd, config);
 	}
-	return defaultInstance.post<HttpSendResult>(BASE + "/send", payload);
+	return defaultInstance.post<HttpSendResult>(BASE + "/send", payload, config);
 }
 
 function exportZip(body: {
@@ -283,6 +415,10 @@ export default {
 	getRequest,
 	updateRequest,
 	deleteRequest,
+	createCase,
+	getCase,
+	updateCase,
+	deleteCase,
 	listEnvironments,
 	createEnvironment,
 	setActiveEnvironment,

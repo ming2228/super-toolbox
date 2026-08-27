@@ -1,5 +1,6 @@
-import {useCallback, useEffect, useMemo, useState} from "react";
-import {Button, Dropdown, Empty, Form, Input, Modal, Popconfirm, Select, Space, Spin, Tree, message} from "antd";
+import {useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {createPortal} from "react-dom";
+import {Button, ConfigProvider, Empty, Form, Input, Menu, Modal, Popconfirm, Select, Space, Spin, Tree, message} from "antd";
 import type {DataNode} from "antd/es/tree";
 import type {DirectoryTreeProps} from "antd/es/tree/DirectoryTree";
 import type {MenuProps} from "antd";
@@ -48,6 +49,14 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 	const [nameModal, setNameModal] = useState<NameModalState | null>(null);
 	const [nameModalSubmitting, setNameModalSubmitting] = useState(false);
 	const [nameForm] = Form.useForm<{name: string; parentId: string | null}>();
+	const [treeCtx, setTreeCtx] = useState<{
+		x: number;
+		y: number;
+		kind: NodeKind;
+		id: string;
+		title: string;
+	} | null>(null);
+	const treeMenuRef = useRef<HTMLDivElement>(null);
 
 	const fetchTree = useCallback(
 		async (opts?: {silent?: boolean}) => {
@@ -80,14 +89,33 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 
 	useEffect(() => {
 		setContextFolderId(null);
+		setTreeCtx(null);
 		void fetchTree();
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [projectId]);
+
+	useEffect(() => {
+		if (!treeCtx) return;
+		const onPointerDown = (e: PointerEvent) => {
+			const target = e.target as Node | null;
+			if (treeMenuRef.current?.contains(target)) return;
+			if (target instanceof Element && target.closest(".ant-popover")) return;
+			setTreeCtx(null);
+		};
+		const timer = window.setTimeout(() => {
+			document.addEventListener("pointerdown", onPointerDown, true);
+		}, 0);
+		return () => {
+			window.clearTimeout(timer);
+			document.removeEventListener("pointerdown", onPointerDown, true);
+		};
+	}, [treeCtx]);
 
 	const folderParentMap = useMemo(() => new Map(folders.map((f) => [f.id, f.parentId])), [folders]);
 	const snippetFolderMap = useMemo(() => new Map(snippets.map((s) => [s.id, s.folderId])), [snippets]);
 
 	const openNameModal = (state: NameModalState) => {
+		setTreeCtx(null);
 		setNameModal(state);
 		if (state.mode === "createFolder") {
 			nameForm.setFieldsValue({name: "", parentId: state.parentId ?? "__root__"});
@@ -105,6 +133,7 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 					kind === "folder" ? await quickSql.deleteFolder(id) : await quickSql.deleteSnippet(id);
 				if (res.code === 200) {
 					message.success("已删除");
+					setTreeCtx(null);
 					if (kind === "snippet" && id === selectedSnippetId) onSelectSnippet(null);
 					if (contextFolderId === id) setContextFolderId(null);
 					await fetchTree({silent: true});
@@ -190,47 +219,32 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 		}
 	};
 
-	const renderTitle = (node: DataNode) => {
-		const {kind, id} = parseKey(String(node.key));
-		const title = String(node.title ?? "");
-		const items: MenuProps["items"] = [
-			{key: "rename", label: "重命名"},
-			{
-				key: "delete",
-				label: (
-					<Popconfirm
-						title={kind === "folder" ? "删除该文件夹及其所有内容？" : "删除该 SQL？"}
-						okText="删除"
-						cancelText="取消"
-						okButtonProps={{danger: true}}
-						onConfirm={() => void handleDelete(kind, id)}
-					>
-						<span onClick={(e) => e.stopPropagation()}>删除</span>
-					</Popconfirm>
+	const treeContextItems = (kind: NodeKind, id: string, title: string): MenuProps["items"] => [
+		{
+			key: "rename",
+			label: "重命名",
+			onClick: () =>
+				openNameModal(
+					kind === "folder"
+						? {mode: "renameFolder", id, name: title}
+						: {mode: "renameSnippet", id, name: title}
 				)
-			}
-		];
-		return (
-			<Dropdown
-				trigger={["contextMenu"]}
-				menu={{
-					items,
-					onClick: ({key, domEvent}) => {
-						domEvent.stopPropagation();
-						if (key === "rename") {
-							openNameModal(
-								kind === "folder"
-									? {mode: "renameFolder", id, name: title}
-									: {mode: "renameSnippet", id, name: title}
-							);
-						}
-					}
-				}}
-			>
-				<span className="quick-sql-tree-node-title">{title}</span>
-			</Dropdown>
-		);
-	};
+		},
+		{
+			key: "delete",
+			label: (
+				<Popconfirm
+					title={kind === "folder" ? "删除该文件夹及其所有内容？" : "删除该 SQL？"}
+					okText="删除"
+					cancelText="取消"
+					okButtonProps={{danger: true}}
+					onConfirm={() => void handleDelete(kind, id)}
+				>
+					<span className="tree-ctx-menu-delete" onClick={(e) => e.stopPropagation()}>删除</span>
+				</Popconfirm>
+			)
+		}
+	];
 
 	const folderSelectOptions = useMemo(() => {
 		const ROOT_VALUE = "__root__";
@@ -314,10 +328,41 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 						selectedKeys={selectedKeys}
 						onSelect={handleSelect}
 						onDrop={(info) => void handleDrop(info)}
-						titleRender={renderTitle}
+						onRightClick={({event, node}) => {
+							const {kind, id} = parseKey(String(node.key));
+							setTreeCtx({
+								x: event.clientX,
+								y: event.clientY,
+								kind,
+								id,
+								title: String(node.title ?? "")
+							});
+						}}
 					/>
 				)}
 			</div>
+
+			{treeCtx
+				? createPortal(
+						<ConfigProvider getPopupContainer={() => document.body}>
+							<div
+								ref={treeMenuRef}
+								className="quick-sql-tree-ctx"
+								style={{left: treeCtx.x, top: treeCtx.y}}
+								onContextMenu={(e) => e.preventDefault()}
+							>
+								<Menu
+									selectable={false}
+									items={treeContextItems(treeCtx.kind, treeCtx.id, treeCtx.title)}
+									onClick={({key}) => {
+										if (key !== "delete") setTreeCtx(null);
+									}}
+								/>
+							</div>
+						</ConfigProvider>,
+						document.body
+					)
+				: null}
 
 		<Modal
 			title={nameModal ? modalTitles[nameModal.mode] : ""}

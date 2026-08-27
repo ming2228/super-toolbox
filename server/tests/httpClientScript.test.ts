@@ -227,7 +227,7 @@ describe("httpClientScript", () => {
 
 	it("runHttpScript captures post tests and response json", async () => {
 		const {runHttpScript} = await import("../src/utils/httpClientScript.js");
-		const r = runHttpScript("post", `pm.test("ok", () => { if (pm.response.json().n !== 1) throw new Error("n"); })`, {
+		const r = await runHttpScript("post", `pm.test("ok", () => { if (pm.response.json().n !== 1) throw new Error("n"); })`, {
 			vars: {},
 			url: "http://127.0.0.1/x",
 			headers: {},
@@ -240,7 +240,7 @@ describe("httpClientScript", () => {
 
 	it("runHttpScript times out after 3s", async () => {
 		const {runHttpScript} = await import("../src/utils/httpClientScript.js");
-		assert.throws(
+		await assert.rejects(
 			() =>
 				runHttpScript("pre", "while (true) {}", {
 					vars: {},
@@ -250,5 +250,25 @@ describe("httpClientScript", () => {
 				}),
 			/timed out|timeout|失败/i
 		);
+	});
+
+	it("pre script can await", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preScript: `await new Promise((r) => setTimeout(r, 10)); pm.console.log("after")`
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.ok(r.logs.some((line) => /after/.test(line)));
+		} finally {
+			await close();
+		}
 	});
 });

@@ -1099,8 +1099,28 @@ body {
   overflow: auto;
 }
 
-.quick-sql-tree-node-title {
-  display: inline-block;
+.quick-sql-tree-ctx {
+  position: fixed;
+  z-index: 1080;
+  min-width: 160px;
+  padding: 4px;
+  border-radius: 8px;
+  background: #1f1f1f;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+
+.quick-sql-tree-ctx .ant-menu {
+  background: transparent;
+  border-inline-end: none !important;
+}
+
+.quick-sql-tree-ctx .ant-menu-title-content {
+  display: block;
+  width: 100%;
+}
+
+.quick-sql-tree-ctx .ant-menu-title-content > * {
+  display: block;
 }
 
 .quick-sql-editor-toolbar {
@@ -1310,6 +1330,37 @@ body {
 	padding-right: 8px;
 }
 
+.http-client-tree-ctx {
+	position: fixed;
+	z-index: 1080;
+	min-width: 160px;
+	padding: 4px;
+	border-radius: 8px;
+	background: #1f1f1f;
+	box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+
+.http-client-tree-ctx .ant-menu {
+	background: transparent;
+	border-inline-end: none !important;
+}
+
+.http-client-tree-ctx .ant-menu-title-content {
+	display: block;
+	width: 100%;
+}
+
+.http-client-tree-ctx .ant-menu-title-content > * {
+	display: block;
+}
+
+.tree-ctx-menu-delete {
+	display: block;
+	margin: -12px -16px;
+	padding: 12px 16px;
+	cursor: pointer;
+}
+
 .http-client-main {
 	flex: 1;
 	min-width: 0;
@@ -1335,8 +1386,47 @@ body {
 .http-client-response {
 	flex: 1;
 	min-height: 0;
-	overflow: auto;
+	overflow: hidden;
 	padding-top: 8px;
+	display: flex;
+	flex-direction: column;
+}
+
+.http-client-response-head {
+	flex-shrink: 0;
+	margin-bottom: 4px;
+}
+
+.http-client-response-tabs {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.http-client-response-tabs .ant-tabs-nav {
+	flex-shrink: 0;
+}
+
+.http-client-response-tabs .ant-tabs-content-holder {
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.http-client-response-tabs .ant-tabs-content,
+.http-client-response-tabs .ant-tabs-tabpane {
+	height: 100%;
+}
+
+.http-client-response-tabs .ant-tabs-tabpane {
+	overflow: hidden;
+}
+
+.http-client-response-pane {
+	height: 100%;
+	overflow: auto;
 }
 
 .http-client-pre {
@@ -1349,4 +1439,40 @@ body {
 	max-height: 240px;
 	overflow: auto;
 	font-size: 12px;
+}
+
+.http-client-code-block {
+	margin: 0;
+	padding: 8px;
+	height: 100%;
+	box-sizing: border-box;
+	background: #1f1f1f;
+	border-radius: 4px;
+	white-space: pre-wrap;
+	word-break: break-all;
+	overflow: auto;
+	font-size: 12px;
+}
+
+.http-client-code-block.ant-typography {
+	margin-bottom: 0;
+}
+
+.http-client-json-viewer {
+	height: 100%;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.http-client-json-viewer .json-editor-container {
+	flex: 1;
+	min-height: 0;
+}
+
+.http-client-json-viewer .jse-context-menu-button,
+.http-client-json-viewer .jse-context-menu-pointer,
+.http-client-json-viewer .jse-context-menu-pointer-anchor,
+.http-client-json-viewer button[title*="编辑"] {
+	display: none !important;
 }

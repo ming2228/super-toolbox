@@ -77,8 +77,8 @@ describe("httpClientVars", () => {
 		assert.equal(row.value, "");
 	});
 
-	it("list vars omit secret plaintext and expose hasValue", async () => {
-		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+	it("list vars return decrypted values and keep ciphertext at rest", async () => {
+		const {ensureVaultDb, getVaultDb} = await import("../src/utils/vaultDb.js");
 		const s = await import("../src/utils/httpClientStore.js");
 		ensureVaultDb();
 		const col = s.createCollection("shop");
@@ -86,27 +86,33 @@ describe("httpClientVars", () => {
 		s.putCollectionVar({
 			collectionId: col.id,
 			key: "baseUrl",
-			value: "http://a",
-			isSecret: false
+			value: "http://a"
 		});
 		s.putEnvVar({
 			environmentId: env.id,
 			key: "token",
-			value: "secret-token",
-			isSecret: true
+			value: "secret-token"
 		});
 		const colVars = s.listCollectionVars(col.id);
 		assert.equal(colVars.length, 1);
 		assert.equal(colVars[0].key, "baseUrl");
-		assert.equal(colVars[0].isSecret, false);
-		assert.equal(colVars[0].hasValue, true);
 		assert.equal(colVars[0].value, "http://a");
+		assert.equal(colVars[0].hasValue, true);
 		const envVars = s.listEnvVars(env.id);
 		assert.equal(envVars.length, 1);
 		assert.equal(envVars[0].key, "token");
-		assert.equal(envVars[0].isSecret, true);
+		assert.equal(envVars[0].value, "secret-token");
 		assert.equal(envVars[0].hasValue, true);
-		assert.ok(!("value" in envVars[0]) || envVars[0].value === undefined || envVars[0].value === "");
+		const envRow = getVaultDb()
+			.prepare("SELECT value, value_enc FROM http_env_var WHERE key=?")
+			.get("token") as {value: string; value_enc: string};
+		const colRow = getVaultDb()
+			.prepare("SELECT value, value_enc FROM http_collection_var WHERE key=?")
+			.get("baseUrl") as {value: string; value_enc: string};
+		assert.equal(envRow.value, "");
+		assert.ok(envRow.value_enc.length > 0);
+		assert.equal(colRow.value, "");
+		assert.ok(colRow.value_enc.length > 0);
 	});
 
 	it("resolveMergedVars without unlock when user key enabled throws 403", async () => {
@@ -159,7 +165,7 @@ describe("httpClientVars", () => {
 		);
 	});
 
-	it("putEnvVar with isSecret true and empty value keeps existing value_enc", async () => {
+	it("putEnvVar with empty value overwrites stored ciphertext", async () => {
 		const {ensureVaultDb, getVaultDb} = await import("../src/utils/vaultDb.js");
 		const s = await import("../src/utils/httpClientStore.js");
 		const {resolveMergedVars} = await import("../src/utils/httpClientVars.js");
@@ -169,30 +175,25 @@ describe("httpClientVars", () => {
 		s.putEnvVar({
 			environmentId: env.id,
 			key: "token",
-			value: "secret-token",
-			isSecret: true
+			value: "secret-token"
 		});
-		const before = getVaultDb()
-			.prepare("SELECT value_enc FROM http_env_var WHERE key=?")
-			.get("token") as {value_enc: string};
-		assert.ok(before.value_enc.length > 0);
 		s.putEnvVar({
 			environmentId: env.id,
 			key: "token",
-			value: "",
-			isSecret: true
+			value: ""
 		});
-		const after = getVaultDb()
-			.prepare("SELECT value_enc FROM http_env_var WHERE key=?")
-			.get("token") as {value_enc: string};
-		assert.equal(after.value_enc, before.value_enc);
 		const listed = s.listEnvVars(env.id);
-		assert.equal(listed[0].hasValue, true);
-		assert.equal(resolveMergedVars(col.id, env.id).token, "secret-token");
+		assert.equal(listed[0].value, "");
+		assert.equal(listed[0].hasValue, false);
+		assert.equal(resolveMergedVars(col.id, env.id).token, "");
+		const row = getVaultDb()
+			.prepare("SELECT value FROM http_env_var WHERE key=?")
+			.get("token") as {value: string};
+		assert.equal(row.value, "");
 	});
 
-	it("putCollectionVar with isSecret true and empty value keeps existing value_enc", async () => {
-		const {ensureVaultDb, getVaultDb} = await import("../src/utils/vaultDb.js");
+	it("putCollectionVar with empty value overwrites stored ciphertext", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const s = await import("../src/utils/httpClientStore.js");
 		const {resolveMergedVars} = await import("../src/utils/httpClientVars.js");
 		ensureVaultDb();
@@ -200,24 +201,15 @@ describe("httpClientVars", () => {
 		s.putCollectionVar({
 			collectionId: col.id,
 			key: "apiKey",
-			value: "col-secret",
-			isSecret: true
+			value: "col-secret"
 		});
-		const before = getVaultDb()
-			.prepare("SELECT value_enc FROM http_collection_var WHERE key=?")
-			.get("apiKey") as {value_enc: string};
-		assert.ok(before.value_enc.length > 0);
 		s.putCollectionVar({
 			collectionId: col.id,
 			key: "apiKey",
-			value: "",
-			isSecret: true
+			value: ""
 		});
-		const after = getVaultDb()
-			.prepare("SELECT value_enc FROM http_collection_var WHERE key=?")
-			.get("apiKey") as {value_enc: string};
-		assert.equal(after.value_enc, before.value_enc);
-		assert.equal(resolveMergedVars(col.id, null).apiKey, "col-secret");
+		assert.equal(s.listCollectionVars(col.id)[0].value, "");
+		assert.equal(resolveMergedVars(col.id, null).apiKey, "");
 	});
 
 	it("deleteEnvVar removes the row", async () => {

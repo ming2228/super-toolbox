@@ -14,6 +14,7 @@ import {
 	createEnvironment,
 	createFolder,
 	createRequest,
+	decryptStoredVar,
 	deleteCollectionData,
 	getRequest,
 	listCollections,
@@ -28,12 +29,10 @@ import {
 	type HttpBodyMode,
 	type HttpFolder,
 	type HttpKvItem,
-	type HttpRequest,
-	type HttpVarRecord
+	type HttpRequest
 } from "./httpClientStore.js";
-import {vaultDecrypt} from "./vaultCrypto.js";
 import {getVaultDb} from "./vaultDb.js";
-import {requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
+import {requireVaultUnlocked} from "./vaultService.js";
 
 configure({useWebWorkers: false});
 
@@ -126,12 +125,6 @@ function collectionFileName(name: string): string {
 
 function environmentFileName(name: string): string {
 	return `environment-${safeFilePart(name)}${ENVIRONMENT_SUFFIX}`;
-}
-
-function plainVarValue(row: HttpVarRecord): string {
-	if (!row.isSecret) return row.value;
-	requireVaultUnlocked();
-	return vaultDecrypt(row.valueEnc, resolveActiveKeyMaterial());
 }
 
 function scriptExec(text: string): string[] {
@@ -275,8 +268,8 @@ function collectionToPostman(collectionId: string, name: string): PostmanCollect
 	const requests = listCollectionRequests(collectionId);
 	const variables = readCollectionVarRecords(collectionId).map((row) => ({
 		key: row.key,
-		value: plainVarValue(row),
-		type: row.isSecret ? "secret" : "default"
+		value: decryptStoredVar(row),
+		type: "default"
 	}));
 	return {
 		info: {name, schema: POSTMAN_COLLECTION_SCHEMA},
@@ -290,9 +283,9 @@ function environmentToPostman(environmentId: string, name: string): PostmanEnvir
 		name,
 		values: readEnvVarRecords(environmentId).map((row) => ({
 			key: row.key,
-			value: plainVarValue(row),
+			value: decryptStoredVar(row),
 			enabled: true,
-			type: row.isSecret ? "secret" : "default"
+			type: "default"
 		}))
 	};
 }
@@ -489,7 +482,7 @@ function insertCollection(parsed: ParsedCollection, writeName: string): void {
 			collectionId: col.id,
 			key,
 			value: String(variable.value ?? ""),
-			isSecret: variable.type === "secret"
+			isSecret: true
 		});
 	}
 }
@@ -503,7 +496,7 @@ function insertEnvironmentVars(environmentId: string, values: PostmanKv[]): void
 			environmentId,
 			key,
 			value: String(variable.value ?? ""),
-			isSecret: variable.type === "secret"
+			isSecret: true
 		});
 	}
 }

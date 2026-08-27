@@ -1,14 +1,16 @@
-import {useCallback, useEffect, useMemo, useState, type Key} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState, type Key} from "react";
+import {createPortal} from "react-dom";
 import {
 	Button,
 	Checkbox,
+	ConfigProvider,
 	Descriptions,
-	Dropdown,
 	Empty,
 	Flex,
 	Form,
 	Input,
 	InputNumber,
+	Menu,
 	Modal,
 	Popconfirm,
 	Radio,
@@ -30,6 +32,7 @@ import {
 	ExportOutlined,
 	FolderAddOutlined,
 	ImportOutlined,
+	LoadingOutlined,
 	PlusOutlined,
 	SendOutlined,
 	UploadOutlined
@@ -44,19 +47,80 @@ import httpClient, {
 	type HttpKvItem,
 	type HttpMethod,
 	type HttpRequest,
+	type HttpRequestCase,
 	type HttpRequestSummary,
 	type HttpSendResult,
+	type HttpActualRequest,
 	type HttpZipAction,
 	type HttpZipDecision,
 	type HttpZipPreviewItem
 } from "../http/httpClient.ts";
+import {AssertionEditor, OpsEditor} from "../components/httpClient/OpsPanel.tsx";
+import {generatedContentTypeHeader} from "../components/httpClient/impliedContentType.ts";
+import {formatActualRequest} from "../components/httpClient/formatActualRequest.ts";
+import {asJsonViewerContent} from "../components/httpClient/asJsonViewerContent.ts";
+import {JsonReadonlyViewer} from "../components/httpClient/JsonReadonlyViewer.tsx";
 import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 
 const {DirectoryTree} = Tree;
 const {TextArea, Password} = Input;
 const {Paragraph, Text, Title} = Typography;
 
-type NodeKind = "collection" | "folder" | "request";
+type NodeKind = "collection" | "folder" | "request" | "case";
+
+type EditorDraft = HttpRequest & {caseId?: string | null};
+
+function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
+	if (!cse) {
+		return {
+			...req,
+			preOps: req.preOps ?? [],
+			postOps: req.postOps ?? [],
+			assertions: req.assertions ?? [],
+			caseId: null
+		};
+	}
+	return {
+		...req,
+		name: cse.name,
+		method: cse.method,
+		url: cse.url,
+		query: cse.query,
+		headers: cse.headers,
+		bodyMode: cse.bodyMode,
+		bodyText: cse.bodyText,
+		authMode: cse.authMode,
+		auth: cse.auth,
+		timeoutMs: cse.timeoutMs,
+		preOps: cse.preOps ?? [],
+		postOps: cse.postOps ?? [],
+		assertions: cse.assertions ?? [],
+		preScript: cse.preScript,
+		postScript: cse.postScript,
+		caseId: cse.id
+	};
+}
+
+function persistKey(d: EditorDraft): string {
+	return JSON.stringify({
+		id: d.id,
+		caseId: d.caseId ?? null,
+		name: d.name,
+		method: d.method,
+		url: d.url,
+		query: d.query,
+		headers: d.headers,
+		bodyMode: d.bodyMode,
+		bodyText: d.bodyText,
+		authMode: d.authMode,
+		auth: d.auth,
+		timeoutMs: d.timeoutMs,
+		preOps: d.preOps ?? [],
+		postOps: d.postOps ?? [],
+		assertions: d.assertions ?? [],
+		description: d.description
+	});
+}
 
 function nodeKey(kind: NodeKind, id: string) {
 	return `${kind}:${id}`;
@@ -118,20 +182,57 @@ type NameModal =
 	| {mode: "renameCollection"; id: string; name: string}
 	| {mode: "createFolder"; collectionId: string; parentId: string | null}
 	| {mode: "createRequest"; collectionId: string; folderId: string | null}
-	| {mode: "renameRequest"; id: string; name: string};
+	| {mode: "renameRequest"; id: string; name: string}
+	| {mode: "createCase"; requestId: string}
+	| {mode: "renameCase"; id: string; name: string};
+
+type NameFormValues = {name: string; collectionId?: string; parentId?: string};
+
+const PARENT_ROOT = "__root__";
+
+type ParentOption = {value: string; label: string; name: string; depth: number};
+
+function buildParentFolderOptions(folders: HttpFolder[], collectionName: string): ParentOption[] {
+	const build = (parentId: string | null, depth: number, parentPath: string): ParentOption[] => {
+		const children = folders
+			.filter((f) => f.parentId === parentId)
+			.sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+		return children.flatMap((f) => {
+			const path = parentPath ? `${parentPath} / ${f.name}` : f.name;
+			return [
+				{value: f.id, label: path, name: f.name, depth},
+				...build(f.id, depth + 1, path)
+			];
+		});
+	};
+	const rootLabel = `${collectionName}（根目录）`;
+	return [{value: PARENT_ROOT, label: rootLabel, name: rootLabel, depth: 0}, ...build(null, 1, "")];
+}
 
 function KvEditor({
 	items,
-	onChange
+	onChange,
+	generated = []
 }: {
 	items: HttpKvItem[];
 	onChange: (next: HttpKvItem[]) => void;
+	generated?: {key: string; value: string}[];
 }) {
 	const update = (index: number, patch: Partial<HttpKvItem>) => {
 		onChange(items.map((row, i) => (i === index ? {...row, ...patch} : row)));
 	};
 	return (
 		<div>
+			{generated.map((row) => (
+				<Flex key={`generated-${row.key}`} gap={8} align="center" style={{marginBottom: 8}}>
+					<Checkbox checked disabled />
+					<Input placeholder="Key" value={row.key} disabled />
+					<Input placeholder="Value" value={row.value} disabled />
+					<Text type="secondary" style={{flexShrink: 0}}>
+						自动
+					</Text>
+				</Flex>
+			))}
 			{items.map((row, i) => (
 				<Flex key={i} gap={8} align="center" style={{marginBottom: 8}}>
 					<Checkbox
@@ -162,20 +263,65 @@ function KvEditor({
 	);
 }
 
+function ActualRequestPanel({req}: {req: HttpActualRequest}) {
+	const raw = formatActualRequest(req);
+	const headerLines = Object.entries(req.headers)
+		.map(([key, value]) => `${key}: ${value}`)
+		.join("\n");
+	return (
+		<div>
+			<Flex justify="space-between" align="center" style={{marginBottom: 8}}>
+				<Text strong>{req.method}</Text>
+			</Flex>
+			<Paragraph copyable={{text: req.url}} className="http-client-pre">
+				{req.url}
+			</Paragraph>
+			<Text type="secondary">请求头</Text>
+			<pre className="http-client-pre">{headerLines || "—"}</pre>
+			<Text type="secondary">请求体</Text>
+			<Paragraph copyable={req.body ? {text: req.body} : false} className="http-client-pre">
+				{req.body || "（无请求体）"}
+			</Paragraph>
+			<Text type="secondary">原始报文</Text>
+			<Paragraph copyable={{text: raw}} className="http-client-pre">
+				{raw}
+			</Paragraph>
+		</div>
+	);
+}
+
+function ResponseBodyView({body}: {body: string}) {
+	const parsed = asJsonViewerContent(body);
+	if (parsed.json) return <JsonReadonlyViewer text={parsed.text} />;
+	return <pre className="http-client-code-block">{body || "—"}</pre>;
+}
+
 export default function HttpClientPage() {
 	const [collections, setCollections] = useState<HttpCollection[]>([]);
 	const [trees, setTrees] = useState<Record<string, CollectionTree>>({});
 	const [environments, setEnvironments] = useState<HttpEnvironment[]>([]);
 	const [activeEnvId, setActiveEnvId] = useState<string | null>(null);
 	const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
+	const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
 	const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
-	const [draft, setDraft] = useState<HttpRequest | null>(null);
+	const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
+	const [treeCtx, setTreeCtx] = useState<{
+		x: number;
+		y: number;
+		kind: NodeKind;
+		id: string;
+		title: string;
+	} | null>(null);
+	const treeMenuRef = useRef<HTMLDivElement>(null);
+	const [draft, setDraft] = useState<EditorDraft | null>(null);
 	const [sending, setSending] = useState(false);
+	const sendAbortRef = useRef<AbortController | null>(null);
 	const [response, setResponse] = useState<HttpSendResult | null>(null);
 	const [multipartFiles, setMultipartFiles] = useState<{field: string; file: File}[]>([]);
 	const [nameModal, setNameModal] = useState<NameModal | null>(null);
 	const [nameSubmitting, setNameSubmitting] = useState(false);
-	const [nameForm] = Form.useForm<{name: string}>();
+	const [nameForm] = Form.useForm<NameFormValues>();
+	const modalCollectionId = Form.useWatch("collectionId", nameForm);
 
 	const [exportOpen, setExportOpen] = useState(false);
 	const [exportSubmitting, setExportSubmitting] = useState(false);
@@ -200,15 +346,11 @@ export default function HttpClientPage() {
 
 	const [envModalOpen, setEnvModalOpen] = useState(false);
 	const [envName, setEnvName] = useState("");
-	const [varRows, setVarRows] = useState<
-		{key: string; value: string; isSecret: boolean; hasValue?: boolean}[]
-	>([]);
+	const [varRows, setVarRows] = useState<{key: string; value: string}[]>([]);
 	const [originalEnvKeys, setOriginalEnvKeys] = useState<string[]>([]);
 	const [mockPortDraft, setMockPortDraft] = useState<number | null>(null);
 	const [colVarsOpen, setColVarsOpen] = useState(false);
-	const [colVarRows, setColVarRows] = useState<
-		{key: string; value: string; isSecret: boolean; hasValue?: boolean}[]
-	>([]);
+	const [colVarRows, setColVarRows] = useState<{key: string; value: string}[]>([]);
 	const [originalColKeys, setOriginalColKeys] = useState<string[]>([]);
 
 	const selectedCollection = collections.find((c) => c.id === selectedCollectionId) ?? null;
@@ -247,12 +389,114 @@ export default function HttpClientPage() {
 		setMockPortDraft(null);
 	}, [selectedCollectionId]);
 
+	useEffect(() => {
+		if (!treeCtx) return;
+		const onPointerDown = (e: PointerEvent) => {
+			const target = e.target as Node | null;
+			if (treeMenuRef.current?.contains(target)) return;
+			if (target instanceof Element && target.closest(".ant-popover")) return;
+			setTreeCtx(null);
+		};
+		const timer = window.setTimeout(() => {
+			document.addEventListener("pointerdown", onPointerDown, true);
+		}, 0);
+		return () => {
+			window.clearTimeout(timer);
+			document.removeEventListener("pointerdown", onPointerDown, true);
+		};
+	}, [treeCtx]);
+
+	const applyingRemote = useRef(false);
+	const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const lastSavedRef = useRef("");
+	const draftRef = useRef<EditorDraft | null>(null);
+	draftRef.current = draft;
+
+	const persistDraft = useCallback(async (d: EditorDraft) => {
+		const key = persistKey(d);
+		if (key === lastSavedRef.current) return;
+		const patch = {
+			name: d.name,
+			method: d.method,
+			url: d.url,
+			query: d.query,
+			headers: d.headers,
+			bodyMode: d.bodyMode,
+			bodyText: d.bodyText,
+			authMode: d.authMode,
+			auth: d.auth,
+			timeoutMs: d.timeoutMs,
+			preOps: d.preOps ?? [],
+			postOps: d.postOps ?? [],
+			assertions: d.assertions ?? [],
+			description: d.description
+		};
+		const res = d.caseId
+			? await httpClient.updateCase(d.caseId, patch)
+			: await httpClient.updateRequest(d.id, patch);
+		if (res.code !== 200) {
+			showError(res, "保存失败");
+			return;
+		}
+		lastSavedRef.current = key;
+		setTrees((prev) => {
+			const tree = prev[d.collectionId];
+			if (!tree) return prev;
+			return {
+				...prev,
+				[d.collectionId]: {
+					...tree,
+					requests: tree.requests.map((r) => {
+						if (r.id !== d.id) return r;
+						if (d.caseId) {
+							return {
+								...r,
+								cases: (r.cases ?? []).map((c) => (c.id === d.caseId ? {...c, name: d.name} : c))
+							};
+						}
+						return {...r, url: d.url, method: d.method, name: d.name};
+					})
+				}
+			};
+		});
+	}, []);
+
+	const flushDraft = useCallback(async () => {
+		if (saveTimer.current) {
+			clearTimeout(saveTimer.current);
+			saveTimer.current = null;
+		}
+		const d = draftRef.current;
+		if (!d) return;
+		await persistDraft(d);
+	}, [persistDraft]);
+
+	useEffect(() => {
+		if (applyingRemote.current) {
+			applyingRemote.current = false;
+			return;
+		}
+		if (!draft) return;
+		if (persistKey(draft) === lastSavedRef.current) return;
+		saveTimer.current = setTimeout(() => {
+			void persistDraft(draft);
+		}, 400);
+		return () => {
+			if (saveTimer.current) clearTimeout(saveTimer.current);
+		};
+	}, [draft, persistDraft]);
+
 	const openRequest = async (id: string) => {
 		const res = await httpClient.getRequest(id);
 		if (res.code === 200 && res.result) {
+			const next = toDraft(res.result);
+			applyingRemote.current = true;
+			lastSavedRef.current = persistKey(next);
 			setSelectedRequestId(id);
-			setDraft(res.result);
+			setSelectedCaseId(null);
+			setDraft(next);
 			setSelectedCollectionId(res.result.collectionId);
+			setSelectedFolderId(res.result.folderId);
 			setResponse(null);
 			setMultipartFiles([]);
 		} else {
@@ -260,27 +504,103 @@ export default function HttpClientPage() {
 		}
 	};
 
-	const patchDraft = (patch: Partial<HttpRequest>) => {
+	const openCase = async (id: string) => {
+		const cseRes = await httpClient.getCase(id);
+		if (cseRes.code !== 200 || !cseRes.result) {
+			showError(cseRes, "加载用例失败");
+			return;
+		}
+		const reqRes = await httpClient.getRequest(cseRes.result.requestId);
+		if (reqRes.code !== 200 || !reqRes.result) {
+			showError(reqRes, "加载请求失败");
+			return;
+		}
+		const next = toDraft(reqRes.result, cseRes.result);
+		applyingRemote.current = true;
+		lastSavedRef.current = persistKey(next);
+		setSelectedRequestId(reqRes.result.id);
+		setSelectedCaseId(cseRes.result.id);
+		setDraft(next);
+		setSelectedCollectionId(reqRes.result.collectionId);
+		setSelectedFolderId(reqRes.result.folderId);
+		setResponse(null);
+		setMultipartFiles([]);
+	};
+
+	const patchDraft = (patch: Partial<EditorDraft>) => {
 		setDraft((prev) => (prev ? {...prev, ...patch} : prev));
 	};
 
 	const handleSelect = (_keys: Key[], info: {node: DataNode}) => {
 		const {kind, id} = parseKey(String(info.node.key));
 		if (kind === "collection") {
+			void flushDraft();
 			setSelectedCollectionId(id);
+			setSelectedFolderId(null);
+			setSelectedRequestId(null);
+			setSelectedCaseId(null);
 		} else if (kind === "folder") {
+			void flushDraft();
 			const folder = Object.values(trees)
 				.flatMap((t) => t.folders)
 				.find((f) => f.id === id);
-			if (folder) setSelectedCollectionId(folder.collectionId);
+			if (folder) {
+				setSelectedCollectionId(folder.collectionId);
+				setSelectedFolderId(folder.id);
+				setSelectedRequestId(null);
+				setSelectedCaseId(null);
+			}
+		} else if (kind === "case") {
+			if (id === selectedCaseId) return;
+			void (async () => {
+				await flushDraft();
+				await openCase(id);
+			})();
 		} else {
-			void openRequest(id);
+			if (id === selectedRequestId && !selectedCaseId) return;
+			void (async () => {
+				await flushDraft();
+				await openRequest(id);
+			})();
 		}
+	};
+
+	const contextParentId = useMemo(() => {
+		if (!selectedCollectionId || !selectedFolderId) return null;
+		const folders = trees[selectedCollectionId]?.folders ?? [];
+		return folders.some((f) => f.id === selectedFolderId) ? selectedFolderId : null;
+	}, [selectedCollectionId, selectedFolderId, trees]);
+
+	const parentFolderOptions = useMemo(() => {
+		const col = collections.find((c) => c.id === modalCollectionId);
+		if (!col) return [{value: PARENT_ROOT, label: "集合根目录", name: "集合根目录", depth: 0}];
+		return buildParentFolderOptions(trees[col.id]?.folders ?? [], col.name);
+	}, [collections, modalCollectionId, trees]);
+
+	const openCreateFolderModal = (collectionId: string, parentId: string | null) => {
+		setTreeCtx(null);
+		setNameModal({mode: "createFolder", collectionId, parentId});
+		nameForm.setFieldsValue({
+			name: "",
+			collectionId,
+			parentId: parentId ?? PARENT_ROOT
+		});
+	};
+
+	const openCreateRequestModal = (collectionId: string, folderId: string | null) => {
+		setTreeCtx(null);
+		setNameModal({mode: "createRequest", collectionId, folderId});
+		nameForm.setFieldsValue({
+			name: "",
+			collectionId,
+			parentId: folderId ?? PARENT_ROOT
+		});
 	};
 
 	const handleNameOk = async () => {
 		if (!nameModal) return;
-		const {name} = await nameForm.validateFields();
+		const {name, collectionId, parentId} = await nameForm.validateFields();
+		const parent = parentId === PARENT_ROOT || parentId == null ? null : parentId;
 		setNameSubmitting(true);
 		try {
 			let res;
@@ -293,15 +613,15 @@ export default function HttpClientPage() {
 					break;
 				case "createFolder":
 					res = await httpClient.createFolder({
-						collectionId: nameModal.collectionId,
-						parentId: nameModal.parentId,
+						collectionId: collectionId ?? nameModal.collectionId,
+						parentId: parent,
 						name
 					});
 					break;
 				case "createRequest":
 					res = await httpClient.createRequest({
-						collectionId: nameModal.collectionId,
-						folderId: nameModal.folderId,
+						collectionId: collectionId ?? nameModal.collectionId,
+						folderId: parent,
 						name,
 						method: "GET",
 						url: ""
@@ -310,13 +630,26 @@ export default function HttpClientPage() {
 				case "renameRequest":
 					res = await httpClient.updateRequest(nameModal.id, {name});
 					break;
+				case "createCase":
+					res = await httpClient.createCase(nameModal.requestId, {name});
+					break;
+				case "renameCase":
+					res = await httpClient.updateCase(nameModal.id, {name});
+					break;
 			}
 			if (res.code === 200) {
 				message.success("已保存");
 				setNameModal(null);
 				await loadAll();
-				if (nameModal.mode === "createRequest" && res.result) {
-					await openRequest(res.result.id);
+				if (nameModal.mode === "createRequest" && res.result && "collectionId" in res.result && "method" in res.result) {
+					const created = res.result;
+					const treeRes = await httpClient.getTree(created.collectionId);
+					const defaultCase = treeRes.result?.requests.find((r) => r.id === created.id)?.cases?.[0];
+					if (defaultCase) await openCase(defaultCase.id);
+					else await openRequest(created.id);
+				}
+				if (nameModal.mode === "createCase" && res.result && "requestId" in res.result) {
+					await openCase(res.result.id);
 				}
 			} else {
 				showError(res, "操作失败");
@@ -332,14 +665,26 @@ export default function HttpClientPage() {
 				? await httpClient.deleteCollection(id)
 				: kind === "folder"
 					? await httpClient.deleteFolder(id)
-					: await httpClient.deleteRequest(id);
+					: kind === "case"
+						? await httpClient.deleteCase(id)
+						: await httpClient.deleteRequest(id);
 		if (res.code === 200) {
 			message.success("已删除");
+			setTreeCtx(null);
 			if (kind === "request" && id === selectedRequestId) {
 				setSelectedRequestId(null);
+				setSelectedCaseId(null);
 				setDraft(null);
 			}
-			if (kind === "collection" && id === selectedCollectionId) setSelectedCollectionId(null);
+			if (kind === "case" && id === selectedCaseId) {
+				setSelectedCaseId(null);
+				setDraft(null);
+			}
+			if (kind === "collection" && id === selectedCollectionId) {
+				setSelectedCollectionId(null);
+				setSelectedFolderId(null);
+			}
+			if (kind === "folder" && id === selectedFolderId) setSelectedFolderId(null);
 			await loadAll();
 		} else {
 			showError(res, "删除失败");
@@ -381,28 +726,42 @@ export default function HttpClientPage() {
 			bodyText: draft.bodyText,
 			authMode: draft.authMode,
 			auth: draft.auth,
-			preScript: draft.preScript,
-			postScript: draft.postScript,
+			preOps: draft.preOps ?? [],
+			postOps: draft.postOps ?? [],
+			assertions: draft.assertions ?? [],
 			description: draft.description,
-			timeoutMs: draft.timeoutMs
+			timeoutMs: draft.timeoutMs,
+			caseId: draft.caseId ?? null
 		};
 	};
 
 	const handleSend = async () => {
 		const payload = sendDraftPayload();
 		if (!payload) return;
+		const ac = new AbortController();
+		sendAbortRef.current = ac;
 		setSending(true);
 		try {
 			const files = draft?.bodyMode === "multipart" ? multipartFiles : undefined;
-			const res = await httpClient.send(payload, files);
+			const res = await httpClient.send(payload, files, ac.signal);
+			if (ac.signal.aborted) {
+				message.info("已终止请求");
+				return;
+			}
 			if (res.code === 200 && res.result) {
 				setResponse(res.result);
+				if (draft) lastSavedRef.current = persistKey(draft);
 			} else {
 				showError(res, "发送失败");
 			}
 		} finally {
+			sendAbortRef.current = null;
 			setSending(false);
 		}
+	};
+
+	const handleAbortSend = () => {
+		sendAbortRef.current?.abort();
 	};
 
 	const handleSaveExample = async () => {
@@ -530,9 +889,7 @@ export default function HttpClientPage() {
 			setVarRows(
 				res.result.map((v) => ({
 					key: v.key,
-					value: v.value ?? "",
-					isSecret: v.isSecret,
-					hasValue: v.hasValue
+					value: v.value ?? ""
 				}))
 			);
 			setOriginalEnvKeys(res.result.map((v) => v.key));
@@ -556,7 +913,7 @@ export default function HttpClientPage() {
 		}
 		const res = await httpClient.putEnvVars(
 			activeEnvId,
-			varRows.filter((r) => r.key.trim()).filter((r) => !(r.isSecret && r.value === ""))
+			varRows.filter((r) => r.key.trim())
 		);
 		if (res.code === 200) {
 			message.success("变量已保存");
@@ -573,9 +930,7 @@ export default function HttpClientPage() {
 			setColVarRows(
 				res.result.map((v) => ({
 					key: v.key,
-					value: v.value ?? "",
-					isSecret: v.isSecret,
-					hasValue: v.hasValue
+					value: v.value ?? ""
 				}))
 			);
 			setOriginalColKeys(res.result.map((v) => v.key));
@@ -599,7 +954,7 @@ export default function HttpClientPage() {
 		}
 		const res = await httpClient.putCollectionVars(
 			selectedCollectionId,
-			colVarRows.filter((r) => r.key.trim()).filter((r) => !(r.isSecret && r.value === ""))
+			colVarRows.filter((r) => r.key.trim())
 		);
 		if (res.code === 200) {
 			message.success("集合变量已保存");
@@ -657,7 +1012,12 @@ export default function HttpClientPage() {
 				...childReqs.map((r) => ({
 					key: nodeKey("request", r.id),
 					title: `${r.method} ${r.name}`,
-					isLeaf: true
+					isLeaf: false,
+					children: (r.cases ?? []).map((c) => ({
+						key: nodeKey("case", c.id),
+						title: c.name,
+						isLeaf: true
+					}))
 				}))
 			];
 		};
@@ -669,27 +1029,27 @@ export default function HttpClientPage() {
 		}));
 	}, [collections, trees]);
 
+	const allRequests = useMemo(
+		() => Object.values(trees).flatMap((t) => t.requests),
+		[trees]
+	);
+
 	const collectionMenu = (col: HttpCollection): MenuProps["items"] => [
 		{
 			key: "folder",
 			label: "新建文件夹",
-			onClick: () => {
-				setNameModal({mode: "createFolder", collectionId: col.id, parentId: null});
-				nameForm.setFieldsValue({name: ""});
-			}
+			onClick: () => openCreateFolderModal(col.id, null)
 		},
 		{
 			key: "request",
 			label: "新建请求",
-			onClick: () => {
-				setNameModal({mode: "createRequest", collectionId: col.id, folderId: null});
-				nameForm.setFieldsValue({name: ""});
-			}
+			onClick: () => openCreateRequestModal(col.id, null)
 		},
 		{
 			key: "rename",
 			label: "重命名",
 			onClick: () => {
+				setTreeCtx(null);
 				setNameModal({mode: "renameCollection", id: col.id, name: col.name});
 				nameForm.setFieldsValue({name: col.name});
 			}
@@ -704,90 +1064,102 @@ export default function HttpClientPage() {
 			key: "delete",
 			label: (
 				<Popconfirm title="删除该集合？" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("collection", col.id)}>
-					<span onClick={(e) => e.stopPropagation()}>删除</span>
+					<span className="tree-ctx-menu-delete" onClick={(e) => e.stopPropagation()}>删除</span>
 				</Popconfirm>
 			)
 		}
 	];
 
-	const renderTitle = (node: DataNode) => {
-		const {kind, id} = parseKey(String(node.key));
-		const title = String(node.title ?? "");
+	const treeContextItems = (kind: NodeKind, id: string, title: string): MenuProps["items"] => {
 		if (kind === "collection") {
 			const col = collections.find((c) => c.id === id);
-			return (
-				<Dropdown trigger={["contextMenu"]} menu={{items: col ? collectionMenu(col) : []}}>
-					<span>{title}</span>
-				</Dropdown>
-			);
+			return col ? collectionMenu(col) : [];
 		}
-		const items: MenuProps["items"] =
-			kind === "folder"
-				? [
-						{
-							key: "folder",
-							label: "新建子文件夹",
-							onClick: () => {
-								const folder = Object.values(trees)
-									.flatMap((t) => t.folders)
-									.find((f) => f.id === id);
-								if (!folder) return;
-								setNameModal({
-									mode: "createFolder",
-									collectionId: folder.collectionId,
-									parentId: folder.id
-								});
-								nameForm.setFieldsValue({name: ""});
-							}
-						},
-						{
-							key: "request",
-							label: "新建请求",
-							onClick: () => {
-								const folder = Object.values(trees)
-									.flatMap((t) => t.folders)
-									.find((f) => f.id === id);
-								if (!folder) return;
-								setNameModal({
-									mode: "createRequest",
-									collectionId: folder.collectionId,
-									folderId: folder.id
-								});
-								nameForm.setFieldsValue({name: ""});
-							}
-						},
-						{
-							key: "delete",
-							label: (
-								<Popconfirm title="删除该文件夹？" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("folder", id)}>
-									<span onClick={(e) => e.stopPropagation()}>删除</span>
-								</Popconfirm>
-							)
-						}
-					]
-				: [
-						{
-							key: "rename",
-							label: "重命名",
-							onClick: () => {
-								setNameModal({mode: "renameRequest", id, name: title});
-								nameForm.setFieldsValue({name: draft?.id === id ? draft.name : title.replace(/^[A-Z]+\s/, "")});
-							}
-						},
-						{
-							key: "delete",
-							label: (
-								<Popconfirm title="删除该请求？" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("request", id)}>
-									<span onClick={(e) => e.stopPropagation()}>删除</span>
-								</Popconfirm>
-							)
-						}
-					];
-		return (
-			<Dropdown trigger={["contextMenu"]} menu={{items}}>
-				<span>{title}</span>
-			</Dropdown>
-		);
+		if (kind === "folder") {
+			return [
+				{
+					key: "folder",
+					label: "新建子文件夹",
+					onClick: () => {
+						const folder = Object.values(trees)
+							.flatMap((t) => t.folders)
+							.find((f) => f.id === id);
+						if (!folder) return;
+						openCreateFolderModal(folder.collectionId, folder.id);
+					}
+				},
+				{
+					key: "request",
+					label: "新建请求",
+					onClick: () => {
+						const folder = Object.values(trees)
+							.flatMap((t) => t.folders)
+							.find((f) => f.id === id);
+						if (!folder) return;
+						openCreateRequestModal(folder.collectionId, folder.id);
+					}
+				},
+				{
+					key: "delete",
+					label: (
+						<Popconfirm title="删除该文件夹？" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("folder", id)}>
+							<span className="tree-ctx-menu-delete" onClick={(e) => e.stopPropagation()}>删除</span>
+						</Popconfirm>
+					)
+				}
+			];
+		}
+		if (kind === "case") {
+			return [
+				{
+					key: "rename",
+					label: "重命名",
+					onClick: () => {
+						setTreeCtx(null);
+						setNameModal({mode: "renameCase", id, name: title});
+						nameForm.setFieldsValue({name: title});
+					}
+				},
+				{
+					key: "delete",
+					label: (
+						<Popconfirm title="删除该用例？" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("case", id)}>
+							<span className="tree-ctx-menu-delete" onClick={(e) => e.stopPropagation()}>删除</span>
+						</Popconfirm>
+					)
+				}
+			];
+		}
+		return [
+			{
+				key: "case",
+				label: "新建用例",
+				onClick: () => {
+					setTreeCtx(null);
+					setNameModal({mode: "createCase", requestId: id});
+					nameForm.setFieldsValue({name: ""});
+				}
+			},
+			{
+				key: "rename",
+				label: "重命名",
+				onClick: () => {
+					setTreeCtx(null);
+					setNameModal({mode: "renameRequest", id, name: title});
+					nameForm.setFieldsValue({
+						name: draft?.id === id && !draft.caseId ? draft.name : title.replace(/^[A-Z]+\s/, "")
+					});
+				}
+			},
+			{
+				key: "delete",
+				label: (
+					<Popconfirm title="删除该请求？" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("request", id)}>
+						<span className="tree-ctx-menu-delete" onClick={(e) => e.stopPropagation()}>删除</span>
+					</Popconfirm>
+				)
+			}
+		];
 	};
 
 	const docsTab = draft ? (
@@ -841,22 +1213,22 @@ export default function HttpClientPage() {
 						<Button
 							size="small"
 							icon={<FolderAddOutlined />}
-							disabled={!selectedCollectionId}
+							disabled={collections.length === 0}
 							onClick={() => {
-								if (!selectedCollectionId) return;
-								setNameModal({mode: "createFolder", collectionId: selectedCollectionId, parentId: null});
-								nameForm.setFieldsValue({name: ""});
+								const colId = selectedCollectionId ?? collections[0]?.id;
+								if (!colId) return;
+								openCreateFolderModal(colId, contextParentId);
 							}}
 						>
 							文件夹
 						</Button>
 						<Button
 							size="small"
-							disabled={!selectedCollectionId}
+							disabled={collections.length === 0}
 							onClick={() => {
-								if (!selectedCollectionId) return;
-								setNameModal({mode: "createRequest", collectionId: selectedCollectionId, folderId: null});
-								nameForm.setFieldsValue({name: ""});
+								const colId = selectedCollectionId ?? collections[0]?.id;
+								if (!colId) return;
+								openCreateRequestModal(colId, contextParentId);
 							}}
 						>
 							请求
@@ -900,15 +1272,29 @@ export default function HttpClientPage() {
 					) : (
 						<DirectoryTree
 							treeData={treeData}
-							titleRender={renderTitle}
 							onSelect={handleSelect}
+							onRightClick={({event, node}) => {
+								const {kind, id} = parseKey(String(node.key));
+								setTreeCtx({
+									x: event.clientX,
+									y: event.clientY,
+									kind,
+									id,
+									title: String(node.title ?? "")
+								});
+							}}
 							selectedKeys={
-								selectedRequestId
-									? [nodeKey("request", selectedRequestId)]
-									: selectedCollectionId
-										? [nodeKey("collection", selectedCollectionId)]
-										: []
+								selectedCaseId
+									? [nodeKey("case", selectedCaseId)]
+									: selectedRequestId
+										? [nodeKey("request", selectedRequestId)]
+										: selectedFolderId
+											? [nodeKey("folder", selectedFolderId)]
+											: selectedCollectionId
+												? [nodeKey("collection", selectedCollectionId)]
+												: []
 							}
+							expandAction="doubleClick"
 							defaultExpandAll
 						/>
 					)}
@@ -952,20 +1338,28 @@ export default function HttpClientPage() {
 										placeholder="URL"
 										onChange={(e) => patchDraft({url: e.target.value})}
 									/>
-									<InputNumber
-										min={1}
-										max={120000}
-										value={draft.timeoutMs}
-										onChange={(v) => {
-											if (typeof v === "number") patchDraft({timeoutMs: v});
-										}}
-										addonAfter="ms"
-										style={{width: 140}}
-									/>
-									<Button type="primary" icon={<SendOutlined />} loading={sending} onClick={() => void handleSend()}>
-										Send
-									</Button>
+									{sending ? (
+										<Popconfirm
+											title="确定终止这次请求？"
+											okText="终止"
+											cancelText="取消"
+											onConfirm={handleAbortSend}
+										>
+											<Button danger icon={<LoadingOutlined spin />}>
+												终止
+											</Button>
+										</Popconfirm>
+									) : (
+										<Button type="primary" icon={<SendOutlined />} onClick={() => void handleSend()}>
+											Send
+										</Button>
+									)}
 								</Flex>
+								<Text type="secondary" style={{display: "block", marginBottom: 8}}>
+									{draft.caseId
+										? `正在编辑用例「${draft.name}」。发送时先执行请求共享步骤，再执行本用例步骤。`
+										: "正在编辑请求定义（共享）。发送时使用此处的 URL 与步骤；用例可单独覆盖。"}
+								</Text>
 								<Tabs
 									size="small"
 									items={[
@@ -978,7 +1372,11 @@ export default function HttpClientPage() {
 											key: "headers",
 											label: "Headers",
 											children: (
-												<KvEditor items={draft.headers} onChange={(headers) => patchDraft({headers})} />
+												<KvEditor
+													items={draft.headers}
+													onChange={(headers) => patchDraft({headers})}
+													generated={generatedContentTypeHeader(draft.bodyMode, draft.headers)}
+												/>
 											)
 										},
 										{
@@ -1066,24 +1464,37 @@ export default function HttpClientPage() {
 											)
 										},
 										{
-											key: "scripts",
-											label: "脚本",
+											key: "preOps",
+											label: "前置",
 											children: (
-												<>
-													<Text type="secondary">Pre-request</Text>
-													<TextArea
-														rows={5}
-														value={draft.preScript}
-														onChange={(e) => patchDraft({preScript: e.target.value})}
-														style={{marginBottom: 8}}
-													/>
-													<Text type="secondary">Tests</Text>
-													<TextArea
-														rows={5}
-														value={draft.postScript}
-														onChange={(e) => patchDraft({postScript: e.target.value})}
-													/>
-												</>
+												<OpsEditor
+													phase="pre"
+													ops={draft.preOps ?? []}
+													onChange={(preOps) => patchDraft({preOps})}
+													requests={allRequests}
+												/>
+											)
+										},
+										{
+											key: "postOps",
+											label: "后置",
+											children: (
+												<OpsEditor
+													phase="post"
+													ops={draft.postOps ?? []}
+													onChange={(postOps) => patchDraft({postOps})}
+													requests={allRequests}
+												/>
+											)
+										},
+										{
+											key: "assert",
+											label: "断言",
+											children: (
+												<AssertionEditor
+													assertions={draft.assertions ?? []}
+													onChange={(assertions) => patchDraft({assertions})}
+												/>
 											)
 										},
 										{key: "docs", label: "文档", children: docsTab}
@@ -1097,7 +1508,7 @@ export default function HttpClientPage() {
 					<div className="http-client-response">
 						{response ? (
 							<>
-								<Flex justify="space-between" align="center">
+								<Flex className="http-client-response-head" justify="space-between" align="center">
 									<Descriptions size="small" column={3} style={{flex: 1}}>
 										<Descriptions.Item label="Status">{response.status}</Descriptions.Item>
 										<Descriptions.Item label="Time">{response.durationMs} ms</Descriptions.Item>
@@ -1107,32 +1518,71 @@ export default function HttpClientPage() {
 										保存为示例
 									</Button>
 								</Flex>
-								<Paragraph>
-									<Text strong>Headers</Text>
-								</Paragraph>
-								<pre className="http-client-pre">{JSON.stringify(response.headers, null, 2)}</pre>
-								<Paragraph copyable={{text: response.body}}>
-									<Text strong>Body</Text>
-								</Paragraph>
-								<Paragraph className="http-client-pre">{response.body}</Paragraph>
-								{response.tests.length > 0 ? (
-									<ul>
-										{response.tests.map((t, i) => (
-											<li key={i}>
-												{t.passed ? "✓" : "✗"} {t.name}
-												{t.error ? ` — ${t.error}` : ""}
-											</li>
-										))}
-									</ul>
-								) : null}
-								{response.logs.length > 0 ? (
-									<>
-										<Paragraph>
-											<Text strong>Console</Text>
-										</Paragraph>
-										<pre className="http-client-pre">{response.logs.join("\n")}</pre>
-									</>
-								) : null}
+								<Tabs
+									size="small"
+									className="http-client-response-tabs"
+									defaultActiveKey="body"
+									items={[
+										{
+											key: "body",
+											label: "Body",
+											children: <ResponseBodyView body={response.body} />
+										},
+										{
+											key: "headers",
+											label: "Headers",
+											children: (
+												<pre className="http-client-code-block">
+													{JSON.stringify(response.headers, null, 2)}
+												</pre>
+											)
+										},
+										{
+											key: "assert",
+											label: `断言${response.tests.length ? ` (${response.tests.length})` : ""}`,
+											children: (
+												<div className="http-client-response-pane">
+													{response.tests.length > 0 ? (
+														<ul>
+															{response.tests.map((t, i) => (
+																<li key={i}>
+																	{t.passed ? "✓" : "✗"} {t.name}
+																	{t.error ? ` — ${t.error}` : ""}
+																</li>
+															))}
+														</ul>
+													) : (
+														<Empty description="暂无断言结果" />
+													)}
+												</div>
+											)
+										},
+										{
+											key: "print",
+											label: `打印${response.logs.length ? ` (${response.logs.length})` : ""}`,
+											children: (
+												<pre className="http-client-code-block">
+													{response.logs.length
+														? response.logs.join("\n")
+														: "暂无打印。可用前置/后置的「添加打印」输出调试文本，或在「发送请求」步骤里打印接口结果，也可在脚本中使用 pm.console.log。"}
+												</pre>
+											)
+										},
+										{
+											key: "actual",
+											label: "实际请求",
+											children: (
+												<div className="http-client-response-pane">
+													{response.actualRequest ? (
+														<ActualRequestPanel req={response.actualRequest} />
+													) : (
+														<Empty description="无实际请求数据" />
+													)}
+												</div>
+											)
+										}
+									]}
+								/>
 							</>
 						) : (
 							<Empty description="响应" />
@@ -1140,6 +1590,28 @@ export default function HttpClientPage() {
 					</div>
 				</div>
 			</Flex>
+
+			{treeCtx
+				? createPortal(
+						<ConfigProvider getPopupContainer={() => document.body}>
+							<div
+								ref={treeMenuRef}
+								className="http-client-tree-ctx"
+								style={{left: treeCtx.x, top: treeCtx.y}}
+								onContextMenu={(e) => e.preventDefault()}
+							>
+								<Menu
+									selectable={false}
+									items={treeContextItems(treeCtx.kind, treeCtx.id, treeCtx.title)}
+									onClick={({key}) => {
+										if (key !== "delete") setTreeCtx(null);
+									}}
+								/>
+							</div>
+						</ConfigProvider>,
+						document.body
+					)
+				: null}
 
 			<Modal
 				title={
@@ -1151,7 +1623,11 @@ export default function HttpClientPage() {
 								? "新建文件夹"
 								: nameModal?.mode === "createRequest"
 									? "新建请求"
-									: "重命名请求"
+									: nameModal?.mode === "createCase"
+										? "新建用例"
+										: nameModal?.mode === "renameCase"
+											? "重命名用例"
+											: "重命名请求"
 				}
 				open={!!nameModal}
 				onCancel={() => setNameModal(null)}
@@ -1160,6 +1636,31 @@ export default function HttpClientPage() {
 				destroyOnClose
 			>
 				<Form form={nameForm} layout="vertical">
+					{nameModal &&
+						(nameModal.mode === "createFolder" || nameModal.mode === "createRequest") && (
+							<>
+								<Form.Item
+									name="collectionId"
+									label="集合"
+									rules={[{required: true, message: "请选择集合"}]}
+								>
+									<Select
+										options={collections.map((c) => ({value: c.id, label: c.name}))}
+										onChange={() => nameForm.setFieldValue("parentId", PARENT_ROOT)}
+									/>
+								</Form.Item>
+								<Form.Item name="parentId" label="父文件夹">
+									<Select
+										options={parentFolderOptions}
+										optionRender={(option) => (
+											<span style={{paddingLeft: (option.data.depth ?? 0) * 16}}>
+												{option.data.name}
+											</span>
+										)}
+									/>
+								</Form.Item>
+							</>
+						)}
 					<Form.Item name="name" label="名称" rules={[{required: true, message: "请输入名称"}]}>
 						<Input />
 					</Form.Item>
@@ -1349,22 +1850,12 @@ export default function HttpClientPage() {
 							}
 						/>
 						<Input
-							placeholder={row.isSecret && row.hasValue ? "已保存" : "value"}
+							placeholder="value"
 							value={row.value}
 							onChange={(e) =>
 								setVarRows((prev) => prev.map((r, idx) => (idx === i ? {...r, value: e.target.value} : r)))
 							}
 						/>
-						<Checkbox
-							checked={row.isSecret}
-							onChange={(e) =>
-								setVarRows((prev) =>
-									prev.map((r, idx) => (idx === i ? {...r, isSecret: e.target.checked} : r))
-								)
-							}
-						>
-							密钥
-						</Checkbox>
 						<Button
 							type="text"
 							icon={<DeleteOutlined />}
@@ -1372,7 +1863,7 @@ export default function HttpClientPage() {
 						/>
 					</Flex>
 				))}
-				<Button type="dashed" block onClick={() => setVarRows((prev) => [...prev, {key: "", value: "", isSecret: false}])}>
+				<Button type="dashed" block onClick={() => setVarRows((prev) => [...prev, {key: "", value: ""}])}>
 					添加变量
 				</Button>
 			</Modal>
@@ -1393,22 +1884,12 @@ export default function HttpClientPage() {
 							}
 						/>
 						<Input
-							placeholder={row.isSecret && row.hasValue ? "已保存" : "value"}
+							placeholder="value"
 							value={row.value}
 							onChange={(e) =>
 								setColVarRows((prev) => prev.map((r, idx) => (idx === i ? {...r, value: e.target.value} : r)))
 							}
 						/>
-						<Checkbox
-							checked={row.isSecret}
-							onChange={(e) =>
-								setColVarRows((prev) =>
-									prev.map((r, idx) => (idx === i ? {...r, isSecret: e.target.checked} : r))
-								)
-							}
-						>
-							密钥
-						</Checkbox>
 						<Button
 							type="text"
 							icon={<DeleteOutlined />}
@@ -1419,7 +1900,7 @@ export default function HttpClientPage() {
 				<Button
 					type="dashed"
 					block
-					onClick={() => setColVarRows((prev) => [...prev, {key: "", value: "", isSecret: false}])}
+					onClick={() => setColVarRows((prev) => [...prev, {key: "", value: ""}])}
 				>
 					添加变量
 				</Button>

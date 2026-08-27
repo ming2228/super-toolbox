@@ -123,6 +123,8 @@ describe("httpClient routes", () => {
 			assert.equal(body.code, 200);
 			assert.equal(body.result.status, 201);
 			assert.match(body.result.body, /ok/);
+			assert.equal(body.result.actualRequest.method, "GET");
+			assert.match(body.result.actualRequest.url, /\/hi$/);
 
 			const saved = JSON.parse(
 				(await app.inject({method: "GET", url: `/httpClient/requests/${req.id}`})).body
@@ -159,7 +161,7 @@ describe("httpClient routes", () => {
 		await app.close();
 	});
 
-	it("PUT /environments/:id/vars with empty secret keeps existing value_enc", async () => {
+	it("PUT /environments/:id/vars returns decrypted values and encrypts at rest", async () => {
 		const app = await buildApp();
 		const env = JSON.parse(
 			(
@@ -173,26 +175,24 @@ describe("httpClient routes", () => {
 		const first = await app.inject({
 			method: "PUT",
 			url: `/httpClient/environments/${env.id}/vars`,
-			payload: [{key: "token", value: "secret-token", isSecret: true}]
+			payload: [{key: "token", value: "secret-token"}]
 		});
-		assert.equal(JSON.parse(first.body).code, 200);
+		const listed = JSON.parse(first.body);
+		assert.equal(listed.code, 200);
+		assert.equal(listed.result[0].value, "secret-token");
 		const {getVaultDb} = await import("../src/utils/vaultDb.js");
-		const before = getVaultDb()
-			.prepare("SELECT value_enc FROM http_env_var WHERE key=?")
-			.get("token") as {value_enc: string};
-		assert.ok(before.value_enc.length > 0);
+		const stored = getVaultDb()
+			.prepare("SELECT value, value_enc FROM http_env_var WHERE key=?")
+			.get("token") as {value: string; value_enc: string};
+		assert.equal(stored.value, "");
+		assert.ok(stored.value_enc.length > 0);
 		const second = await app.inject({
 			method: "PUT",
 			url: `/httpClient/environments/${env.id}/vars`,
-			payload: [{key: "token", value: "", isSecret: true}]
+			payload: [{key: "token", value: ""}]
 		});
-		const listed = JSON.parse(second.body);
 		assert.equal(JSON.parse(second.body).code, 200);
-		assert.equal(JSON.parse(second.body).result[0].hasValue, true);
-		const after = getVaultDb()
-			.prepare("SELECT value_enc FROM http_env_var WHERE key=?")
-			.get("token") as {value_enc: string};
-		assert.equal(after.value_enc, before.value_enc);
+		assert.equal(JSON.parse(second.body).result[0].value, "");
 		await app.close();
 	});
 
@@ -221,7 +221,7 @@ describe("httpClient routes", () => {
 		await app.close();
 	});
 
-	it("PUT /collections/:id/vars empty secret keeps value_enc", async () => {
+	it("PUT /collections/:id/vars returns decrypted values and encrypts at rest", async () => {
 		const app = await buildApp();
 		const col = JSON.parse(
 			(
@@ -232,26 +232,70 @@ describe("httpClient routes", () => {
 				})
 			).body
 		).result;
-		await app.inject({
+		const first = await app.inject({
 			method: "PUT",
 			url: `/httpClient/collections/${col.id}/vars`,
-			payload: [{key: "apiKey", value: "col-secret", isSecret: true}]
+			payload: [{key: "apiKey", value: "col-secret"}]
 		});
+		assert.equal(JSON.parse(first.body).code, 200);
+		assert.equal(JSON.parse(first.body).result[0].value, "col-secret");
 		const {getVaultDb} = await import("../src/utils/vaultDb.js");
-		const before = getVaultDb()
-			.prepare("SELECT value_enc FROM http_collection_var WHERE key=?")
-			.get("apiKey") as {value_enc: string};
-		const second = await app.inject({
-			method: "PUT",
-			url: `/httpClient/collections/${col.id}/vars`,
-			payload: [{key: "apiKey", value: "", isSecret: true}]
+		const stored = getVaultDb()
+			.prepare("SELECT value, value_enc FROM http_collection_var WHERE key=?")
+			.get("apiKey") as {value: string; value_enc: string};
+		assert.equal(stored.value, "");
+		assert.ok(stored.value_enc.length > 0);
+		await app.close();
+	});
+
+	it("GET /collections/:id/tree returns folders and request summaries", async () => {
+		const app = await buildApp();
+		const col = JSON.parse(
+			(
+				await app.inject({
+					method: "POST",
+					url: "/httpClient/collections",
+					payload: {name: "shop"}
+				})
+			).body
+		).result;
+		const folder = JSON.parse(
+			(
+				await app.inject({
+					method: "POST",
+					url: "/httpClient/folders",
+					payload: {collectionId: col.id, parentId: null, name: "orders"}
+				})
+			).body
+		).result;
+		assert.equal(folder.name, "orders");
+		const req = JSON.parse(
+			(
+				await app.inject({
+					method: "POST",
+					url: "/httpClient/requests",
+					payload: {
+						collectionId: col.id,
+						folderId: folder.id,
+						name: "list",
+						method: "GET",
+						url: "http://x/orders"
+					}
+				})
+			).body
+		).result;
+		const tree = await app.inject({
+			method: "GET",
+			url: `/httpClient/collections/${col.id}/tree`
 		});
-		assert.equal(JSON.parse(second.body).code, 200);
-		assert.equal(JSON.parse(second.body).result[0].hasValue, true);
-		const after = getVaultDb()
-			.prepare("SELECT value_enc FROM http_collection_var WHERE key=?")
-			.get("apiKey") as {value_enc: string};
-		assert.equal(after.value_enc, before.value_enc);
+		const body = JSON.parse(tree.body);
+		assert.equal(body.code, 200);
+		assert.equal(body.result.folders.length, 1);
+		assert.equal(body.result.folders[0].name, "orders");
+		assert.equal(body.result.requests.length, 1);
+		assert.equal(body.result.requests[0].id, req.id);
+		assert.equal(body.result.requests[0].folderId, folder.id);
+		assert.equal(body.result.requests[0].method, "GET");
 		await app.close();
 	});
 });
