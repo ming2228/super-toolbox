@@ -1,0 +1,178 @@
+import {describe, it, beforeEach, afterEach} from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import type {AddressInfo} from "node:net";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import type {HttpSendInput} from "../src/utils/httpClientSend.js";
+
+let tmp: string;
+let colId: string;
+
+beforeEach(async () => {
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "http-send-"));
+	process.env.SQLITE_DIR = tmp;
+	const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+	const s = await import("../src/utils/httpClientStore.js");
+	ensureVaultDb();
+	colId = s.createCollection("shop").id;
+});
+
+afterEach(async () => {
+	const {closeVaultDb} = await import("../src/utils/vaultDb.js");
+	closeVaultDb();
+	delete process.env.SQLITE_DIR;
+	fs.rmSync(tmp, {recursive: true, force: true});
+});
+
+function base(over: Partial<HttpSendInput> & Pick<HttpSendInput, "url">): HttpSendInput {
+	return {
+		collectionId: colId,
+		environmentId: null,
+		method: "GET",
+		query: [],
+		headers: [],
+		bodyMode: "none",
+		bodyText: "",
+		authMode: "none",
+		auth: {},
+		timeoutMs: 5000,
+		...over
+	};
+}
+
+async function listen(
+	handler: http.RequestListener
+): Promise<{port: number; close: () => Promise<void>}> {
+	const server = http.createServer(handler);
+	await new Promise<void>((resolve) => {
+		server.listen(0, "127.0.0.1", () => resolve());
+	});
+	const port = (server.address() as AddressInfo).port;
+	return {
+		port,
+		close: () =>
+			new Promise<void>((resolve, reject) => {
+				server.close((err) => (err ? reject(err) : resolve()));
+			})
+	};
+}
+
+describe("httpClientSend", () => {
+	it("GET json from local server", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(201, {"content-type": "application/json"});
+			res.end(JSON.stringify({ok: true}));
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(base({url: `http://127.0.0.1:${port}/hi`, method: "GET"}));
+			assert.equal(r.status, 201);
+			assert.match(r.body, /ok/);
+			assert.equal(r.truncated, false);
+			assert.deepEqual(r.tests, []);
+			assert.deepEqual(r.logs, []);
+			assert.ok(r.durationMs >= 0);
+		} finally {
+			await close();
+		}
+	});
+
+	it("rejects file protocol", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(() => sendHttp(base({url: "file:///etc/passwd"})), /file/);
+	});
+
+	it("POST json body arrives as-is", async () => {
+		let received = "";
+		const {port, close} = await listen((req, res) => {
+			const chunks: Buffer[] = [];
+			req.on("data", (c: Buffer) => chunks.push(c));
+			req.on("end", () => {
+				received = Buffer.concat(chunks).toString("utf8");
+				res.end("ok");
+			});
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					method: "POST",
+					bodyMode: "json",
+					bodyText: '{"n":1}'
+				})
+			);
+			assert.equal(received, '{"n":1}');
+		} finally {
+			await close();
+		}
+	});
+
+	it("truncates response body over 10MB", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.end("a".repeat(10 * 1024 * 1024 + 1));
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(base({url: `http://127.0.0.1:${port}/big`}));
+			assert.equal(r.truncated, true);
+			assert.equal(r.body.length, 10 * 1024 * 1024);
+		} finally {
+			await close();
+		}
+	});
+
+	it("interpolates url from collection vars", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(201);
+			res.end(JSON.stringify({ok: true}));
+		});
+		try {
+			s.putCollectionVar({
+				collectionId: colId,
+				key: "baseUrl",
+				value: `http://127.0.0.1:${port}`,
+				isSecret: false
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(base({url: "{{baseUrl}}/hi"}));
+			assert.equal(r.status, 201);
+			assert.match(r.body, /ok/);
+		} finally {
+			await close();
+		}
+	});
+
+	it("network failure throws 502", async () => {
+		const {port, close} = await listen((_req, res) => res.end("x"));
+		await close();
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(
+			() => sendHttp(base({url: `http://127.0.0.1:${port}/`, timeoutMs: 1000})),
+			(e: Error & {statusCode?: number}) => e.statusCode === 502 && e.message.length > 0
+		);
+	});
+
+	it("follows 302 Location", async () => {
+		const {port, close} = await listen((req, res) => {
+			if (req.url === "/go") {
+				res.writeHead(302, {Location: "/hi"});
+				res.end();
+				return;
+			}
+			res.writeHead(201, {"content-type": "application/json"});
+			res.end(JSON.stringify({ok: true}));
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(base({url: `http://127.0.0.1:${port}/go`}));
+			assert.equal(r.status, 201);
+			assert.match(r.body, /ok/);
+		} finally {
+			await close();
+		}
+	});
+});
