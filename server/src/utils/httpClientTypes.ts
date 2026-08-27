@@ -77,3 +77,31 @@ export type HttpEnvironment = {
 	cookieAuto: boolean;
 	updateAt: number;
 };
+
+export type HttpVarPublic = {
+	key: string;
+	isSecret: boolean;
+	hasValue: boolean;
+	value?: string;
+};
+
+export type HttpEnvVarPut = {
+	environmentId: string;
+	key: string;
+	value: string;
+	isSecret: boolean;
+};
+
+export type HttpCollectionVarPut = {
+	collectionId: string;
+	key: string;
+	value: string;
+	isSecret: boolean;
+};
+
+export type HttpVarRecord = {
+	key: string;
+	value: string;
+	valueEnc: string;
+	isSecret: boolean;
+};

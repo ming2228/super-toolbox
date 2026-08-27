@@ -1,18 +1,24 @@
 import {nextSnowflakeId} from "./snowflake.js";
+import {vaultEncrypt} from "./vaultCrypto.js";
 import {getVaultDb, unixNow} from "./vaultDb.js";
+import {requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
 import {
 	HTTP_METHODS,
 	type HttpAuth,
 	type HttpAuthMode,
 	type HttpBodyMode,
 	type HttpCollection,
+	type HttpCollectionVarPut,
 	type HttpEnvironment,
+	type HttpEnvVarPut,
 	type HttpFolder,
 	type HttpKvItem,
 	type HttpMethod,
 	type HttpRequest,
 	type HttpRequestCreate,
-	type HttpRequestPatch
+	type HttpRequestPatch,
+	type HttpVarPublic,
+	type HttpVarRecord
 } from "./httpClientTypes.js";
 
 export {
@@ -21,13 +27,17 @@ export {
 	type HttpAuthMode,
 	type HttpBodyMode,
 	type HttpCollection,
+	type HttpCollectionVarPut,
 	type HttpEnvironment,
+	type HttpEnvVarPut,
 	type HttpFolder,
 	type HttpKvItem,
 	type HttpMethod,
 	type HttpRequest,
 	type HttpRequestCreate,
-	type HttpRequestPatch
+	type HttpRequestPatch,
+	type HttpVarPublic,
+	type HttpVarRecord
 };
 
 const NAME_MAX = 255;
@@ -81,6 +91,13 @@ type EnvironmentRow = {
 	name: string;
 	cookie_auto: number;
 	update_at: number;
+};
+
+type VarRow = {
+	key: string;
+	value: string;
+	value_enc: string;
+	is_secret: number;
 };
 
 function httpError(statusCode: number, message: string): Error {
@@ -590,4 +607,129 @@ export function deleteEnvironment(id: string): void {
 		db.prepare(`UPDATE http_app_state SET environment_id = NULL WHERE id = ?`).run(APP_STATE_ID);
 	}
 	db.prepare(`DELETE FROM http_environment WHERE id = ?`).run(id);
+}
+
+function normalizeVarKey(key: string): string {
+	const k = key.trim();
+	if (!k) throw httpError(400, "变量名不能为空");
+	if (k.length > NAME_MAX) throw httpError(400, "变量名过长");
+	return k;
+}
+
+function encodeVarStorage(value: string, isSecret: boolean): {value: string; valueEnc: string} {
+	if (isSecret) {
+		requireVaultUnlocked();
+		return {value: "", valueEnc: vaultEncrypt(value, resolveActiveKeyMaterial())};
+	}
+	return {value, valueEnc: ""};
+}
+
+function varRowToRecord(row: VarRow): HttpVarRecord {
+	return {
+		key: row.key,
+		value: row.value,
+		valueEnc: row.value_enc,
+		isSecret: row.is_secret === 1
+	};
+}
+
+function varRowToPublic(row: VarRow): HttpVarPublic {
+	const isSecret = row.is_secret === 1;
+	const hasValue = isSecret ? row.value_enc.length > 0 : row.value.length > 0;
+	if (isSecret) {
+		return {key: row.key, isSecret: true, hasValue};
+	}
+	return {key: row.key, isSecret: false, hasValue, value: row.value};
+}
+
+export function putEnvVar(input: HttpEnvVarPut): void {
+	requireEnvironmentRow(input.environmentId);
+	const key = normalizeVarKey(input.key);
+	const stored = encodeVarStorage(input.value, input.isSecret);
+	const now = unixNow();
+	getVaultDb()
+		.prepare(
+			`INSERT INTO http_env_var (id, environment_id, key, value, value_enc, is_secret, update_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(environment_id, key) DO UPDATE SET
+				value = excluded.value,
+				value_enc = excluded.value_enc,
+				is_secret = excluded.is_secret,
+				update_at = excluded.update_at`
+		)
+		.run(
+			nextSnowflakeId(),
+			input.environmentId,
+			key,
+			stored.value,
+			stored.valueEnc,
+			input.isSecret ? 1 : 0,
+			now
+		);
+}
+
+export function putCollectionVar(input: HttpCollectionVarPut): void {
+	requireCollectionRow(input.collectionId);
+	const key = normalizeVarKey(input.key);
+	const stored = encodeVarStorage(input.value, input.isSecret);
+	const now = unixNow();
+	getVaultDb()
+		.prepare(
+			`INSERT INTO http_collection_var (id, collection_id, key, value, value_enc, is_secret, update_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(collection_id, key) DO UPDATE SET
+				value = excluded.value,
+				value_enc = excluded.value_enc,
+				is_secret = excluded.is_secret,
+				update_at = excluded.update_at`
+		)
+		.run(
+			nextSnowflakeId(),
+			input.collectionId,
+			key,
+			stored.value,
+			stored.valueEnc,
+			input.isSecret ? 1 : 0,
+			now
+		);
+}
+
+export function listEnvVars(environmentId: string): HttpVarPublic[] {
+	requireEnvironmentRow(environmentId);
+	const rows = getVaultDb()
+		.prepare(
+			`SELECT key, value, value_enc, is_secret FROM http_env_var WHERE environment_id = ? ORDER BY key`
+		)
+		.all(environmentId) as VarRow[];
+	return rows.map(varRowToPublic);
+}
+
+export function listCollectionVars(collectionId: string): HttpVarPublic[] {
+	requireCollectionRow(collectionId);
+	const rows = getVaultDb()
+		.prepare(
+			`SELECT key, value, value_enc, is_secret FROM http_collection_var WHERE collection_id = ? ORDER BY key`
+		)
+		.all(collectionId) as VarRow[];
+	return rows.map(varRowToPublic);
+}
+
+export function readEnvVarRecords(environmentId: string): HttpVarRecord[] {
+	requireEnvironmentRow(environmentId);
+	const rows = getVaultDb()
+		.prepare(
+			`SELECT key, value, value_enc, is_secret FROM http_env_var WHERE environment_id = ?`
+		)
+		.all(environmentId) as VarRow[];
+	return rows.map(varRowToRecord);
+}
+
+export function readCollectionVarRecords(collectionId: string): HttpVarRecord[] {
+	requireCollectionRow(collectionId);
+	const rows = getVaultDb()
+		.prepare(
+			`SELECT key, value, value_enc, is_secret FROM http_collection_var WHERE collection_id = ?`
+		)
+		.all(collectionId) as VarRow[];
+	return rows.map(varRowToRecord);
 }
