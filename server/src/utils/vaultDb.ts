@@ -171,7 +171,9 @@ function initSchema(database: Database.Database): void {
 			update_at INTEGER NOT NULL,
 			name TEXT NOT NULL UNIQUE,
 			mock_enabled INTEGER NOT NULL DEFAULT 0,
-			mock_port INTEGER NOT NULL DEFAULT 18080
+			mock_port INTEGER NOT NULL DEFAULT 18080,
+			pre_ops_json TEXT NOT NULL DEFAULT '[]',
+			post_ops_json TEXT NOT NULL DEFAULT '[]'
 		);
 		CREATE TABLE IF NOT EXISTS http_folder (
 			id TEXT PRIMARY KEY NOT NULL,
@@ -179,7 +181,11 @@ function initSchema(database: Database.Database): void {
 			parent_id TEXT,
 			name TEXT NOT NULL,
 			sort_order INTEGER NOT NULL,
-			update_at INTEGER NOT NULL
+			update_at INTEGER NOT NULL,
+			pre_ops_json TEXT NOT NULL DEFAULT '[]',
+			post_ops_json TEXT NOT NULL DEFAULT '[]',
+			inherit_pre INTEGER NOT NULL DEFAULT 1,
+			inherit_post INTEGER NOT NULL DEFAULT 1
 		);
 		CREATE TABLE IF NOT EXISTS http_request (
 			id TEXT PRIMARY KEY NOT NULL,
@@ -204,6 +210,8 @@ function initSchema(database: Database.Database): void {
 			pre_ops_json TEXT NOT NULL DEFAULT '[]',
 			post_ops_json TEXT NOT NULL DEFAULT '[]',
 			assertions_json TEXT NOT NULL DEFAULT '[]',
+			inherit_pre INTEGER NOT NULL DEFAULT 1,
+			inherit_post INTEGER NOT NULL DEFAULT 1,
 			update_at INTEGER NOT NULL
 		);
 		CREATE TABLE IF NOT EXISTS http_request_case (
@@ -281,17 +289,28 @@ function initSchema(database: Database.Database): void {
 }
 
 function migrateHttpRequestOpsColumns(database: Database.Database): void {
-	const cols = database.prepare(`PRAGMA table_info(http_request)`).all() as {name: string}[];
-	const names = new Set(cols.map((c) => c.name));
-	if (!names.has("pre_ops_json")) {
-		database.exec(`ALTER TABLE http_request ADD COLUMN pre_ops_json TEXT NOT NULL DEFAULT '[]'`);
-	}
-	if (!names.has("post_ops_json")) {
-		database.exec(`ALTER TABLE http_request ADD COLUMN post_ops_json TEXT NOT NULL DEFAULT '[]'`);
-	}
-	if (!names.has("assertions_json")) {
-		database.exec(`ALTER TABLE http_request ADD COLUMN assertions_json TEXT NOT NULL DEFAULT '[]'`);
-	}
+	addColumnIfMissing(database, "http_request", "pre_ops_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_request", "post_ops_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_request", "assertions_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_request", "inherit_pre", `INTEGER NOT NULL DEFAULT 1`);
+	addColumnIfMissing(database, "http_request", "inherit_post", `INTEGER NOT NULL DEFAULT 1`);
+	addColumnIfMissing(database, "http_collection", "pre_ops_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_collection", "post_ops_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_folder", "pre_ops_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_folder", "post_ops_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_folder", "inherit_pre", `INTEGER NOT NULL DEFAULT 1`);
+	addColumnIfMissing(database, "http_folder", "inherit_post", `INTEGER NOT NULL DEFAULT 1`);
+}
+
+function addColumnIfMissing(
+	database: Database.Database,
+	table: string,
+	column: string,
+	ddl: string
+): void {
+	const cols = database.prepare(`PRAGMA table_info(${table})`).all() as {name: string}[];
+	if (cols.some((c) => c.name === column)) return;
+	database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
 }
 
 /** Drop legacy plaintext credential flags; presence is known only via decrypt. */

@@ -9,10 +9,12 @@ import {
 	type HttpAuthMode,
 	type HttpBodyMode,
 	type HttpCollection,
+	type HttpCollectionPatch,
 	type HttpCollectionVarPut,
 	type HttpEnvironment,
 	type HttpEnvVarPut,
 	type HttpFolder,
+	type HttpFolderPatch,
 	type HttpKvItem,
 	type HttpMethod,
 	type HttpRequest,
@@ -67,6 +69,8 @@ type CollectionRow = {
 	name: string;
 	mock_enabled: number;
 	mock_port: number;
+	pre_ops_json: string;
+	post_ops_json: string;
 };
 
 type FolderRow = {
@@ -76,6 +80,10 @@ type FolderRow = {
 	name: string;
 	sort_order: number;
 	update_at: number;
+	pre_ops_json: string;
+	post_ops_json: string;
+	inherit_pre: number;
+	inherit_post: number;
 };
 
 type RequestRow = {
@@ -101,6 +109,8 @@ type RequestRow = {
 	pre_ops_json: string;
 	post_ops_json: string;
 	assertions_json: string;
+	inherit_pre: number;
+	inherit_post: number;
 	update_at: number;
 };
 
@@ -182,13 +192,19 @@ function assertAuthMode(mode: string): HttpAuthMode {
 	return mode as HttpAuthMode;
 }
 
+function flagOn(value: number | null | undefined): boolean {
+	return Number(value ?? 1) !== 0;
+}
+
 function collectionRowToPublic(row: CollectionRow): HttpCollection {
 	return {
 		id: row.id,
 		name: row.name,
 		mockEnabled: row.mock_enabled === 1,
 		mockPort: row.mock_port,
-		updateAt: row.update_at
+		updateAt: row.update_at,
+		preOps: parseJson<HttpOp[]>(row.pre_ops_json ?? "[]", []),
+		postOps: parseJson<HttpOp[]>(row.post_ops_json ?? "[]", [])
 	};
 }
 
@@ -199,7 +215,11 @@ function folderRowToPublic(row: FolderRow): HttpFolder {
 		parentId: row.parent_id,
 		name: row.name,
 		sortOrder: row.sort_order,
-		updateAt: row.update_at
+		updateAt: row.update_at,
+		preOps: parseJson<HttpOp[]>(row.pre_ops_json ?? "[]", []),
+		postOps: parseJson<HttpOp[]>(row.post_ops_json ?? "[]", []),
+		inheritPre: flagOn(row.inherit_pre),
+		inheritPost: flagOn(row.inherit_post)
 	};
 }
 
@@ -245,7 +265,9 @@ function requestRowToPublic(row: RequestRow): HttpRequest {
 		updateAt: row.update_at,
 		preOps: hydrateOps(row.pre_ops_json, row.pre_script),
 		postOps: hydrateOps(row.post_ops_json, row.post_script),
-		assertions: hydrateAssertions(row.assertions_json)
+		assertions: hydrateAssertions(row.assertions_json),
+		inheritPre: flagOn(row.inherit_pre),
+		inheritPost: flagOn(row.inherit_post)
 	};
 }
 
@@ -286,7 +308,7 @@ function getCollectionRow(id: string): CollectionRow | null {
 	return (
 		(getVaultDb()
 			.prepare(
-				`SELECT id, update_at, name, mock_enabled, mock_port FROM http_collection WHERE id = ?`
+				`SELECT id, update_at, name, mock_enabled, mock_port, pre_ops_json, post_ops_json FROM http_collection WHERE id = ?`
 			)
 			.get(id) as CollectionRow | undefined) ?? null
 	);
@@ -302,7 +324,7 @@ function getFolderRow(id: string): FolderRow | null {
 	return (
 		(getVaultDb()
 			.prepare(
-				`SELECT id, collection_id, parent_id, name, sort_order, update_at FROM http_folder WHERE id = ?`
+				`SELECT id, collection_id, parent_id, name, sort_order, update_at, pre_ops_json, post_ops_json, inherit_pre, inherit_post FROM http_folder WHERE id = ?`
 			)
 			.get(id) as FolderRow | undefined) ?? null
 	);
@@ -482,7 +504,7 @@ export function createCollection(name: string): HttpCollection {
 export function listCollections(): HttpCollection[] {
 	const rows = getVaultDb()
 		.prepare(
-			`SELECT id, update_at, name, mock_enabled, mock_port FROM http_collection ORDER BY update_at DESC`
+			`SELECT id, update_at, name, mock_enabled, mock_port, pre_ops_json, post_ops_json FROM http_collection ORDER BY update_at DESC`
 		)
 		.all() as CollectionRow[];
 	return rows.map(collectionRowToPublic);
@@ -572,7 +594,7 @@ export function createFolder(input: {
 	const sortOrder = nextFolderSortOrder(input.collectionId, input.parentId);
 	getVaultDb()
 		.prepare(
-			`INSERT INTO http_folder (id, collection_id, parent_id, name, sort_order, update_at) VALUES (?, ?, ?, ?, ?, ?)`
+			`INSERT INTO http_folder (id, collection_id, parent_id, name, sort_order, update_at, pre_ops_json, post_ops_json, inherit_pre, inherit_post) VALUES (?, ?, ?, ?, ?, ?, '[]', '[]', 1, 1)`
 		)
 		.run(id, input.collectionId, input.parentId, name, sortOrder, now);
 	return folderRowToPublic(getFolderRow(id)!);
@@ -582,10 +604,108 @@ export function listFolders(collectionId: string): HttpFolder[] {
 	requireCollectionRow(collectionId);
 	const rows = getVaultDb()
 		.prepare(
-			`SELECT id, collection_id, parent_id, name, sort_order, update_at FROM http_folder WHERE collection_id = ? ORDER BY sort_order, name`
+			`SELECT id, collection_id, parent_id, name, sort_order, update_at, pre_ops_json, post_ops_json, inherit_pre, inherit_post FROM http_folder WHERE collection_id = ? ORDER BY sort_order, name`
 		)
 		.all(collectionId) as FolderRow[];
 	return rows.map(folderRowToPublic);
+}
+
+export function getFolder(id: string): HttpFolder {
+	return folderRowToPublic(requireFolderRow(id));
+}
+
+export function updateCollection(id: string, patch: HttpCollectionPatch): HttpCollection {
+	const existing = requireCollectionRow(id);
+	if (patch.name !== undefined) renameCollection(id, patch.name);
+	const nextPre =
+		patch.preOps !== undefined ? JSON.stringify(patch.preOps) : (existing.pre_ops_json ?? "[]");
+	const nextPost =
+		patch.postOps !== undefined ? JSON.stringify(patch.postOps) : (existing.post_ops_json ?? "[]");
+	if (patch.preOps !== undefined || patch.postOps !== undefined) {
+		getVaultDb()
+			.prepare(`UPDATE http_collection SET pre_ops_json = ?, post_ops_json = ?, update_at = ? WHERE id = ?`)
+			.run(nextPre, nextPost, unixNow(), id);
+	}
+	return collectionRowToPublic(getCollectionRow(id)!);
+}
+
+export function updateFolder(id: string, patch: HttpFolderPatch): HttpFolder {
+	const existing = requireFolderRow(id);
+	const nextPre = patch.preOps !== undefined ? JSON.stringify(patch.preOps) : existing.pre_ops_json;
+	const nextPost =
+		patch.postOps !== undefined ? JSON.stringify(patch.postOps) : existing.post_ops_json;
+	const nextInheritPre =
+		patch.inheritPre !== undefined ? (patch.inheritPre ? 1 : 0) : existing.inherit_pre;
+	const nextInheritPost =
+		patch.inheritPost !== undefined ? (patch.inheritPost ? 1 : 0) : existing.inherit_post;
+	getVaultDb()
+		.prepare(
+			`UPDATE http_folder SET pre_ops_json = ?, post_ops_json = ?, inherit_pre = ?, inherit_post = ?, update_at = ? WHERE id = ?`
+		)
+		.run(nextPre, nextPost, nextInheritPre, nextInheritPost, unixNow(), id);
+	return folderRowToPublic(getFolderRow(id)!);
+}
+
+type InheritLayer = {
+	pre: HttpOp[];
+	post: HttpOp[];
+	inheritPre: boolean;
+	inheritPost: boolean;
+};
+
+export function resolveRequestOps(
+	requestId: string,
+	caseId?: string | null
+): {preOps: HttpOp[]; postOps: HttpOp[]} {
+	const req = getRequest(requestId);
+	const layers: InheritLayer[] = [
+		{
+			pre: req.preOps,
+			post: req.postOps,
+			inheritPre: req.inheritPre,
+			inheritPost: req.inheritPost
+		}
+	];
+	const seen = new Set<string>();
+	let folderId = req.folderId;
+	while (folderId) {
+		if (seen.has(folderId)) break;
+		seen.add(folderId);
+		const folder = getFolder(folderId);
+		layers.push({
+			pre: folder.preOps,
+			post: folder.postOps,
+			inheritPre: folder.inheritPre,
+			inheritPost: folder.inheritPost
+		});
+		folderId = folder.parentId;
+	}
+	const col = collectionRowToPublic(requireCollectionRow(req.collectionId));
+	layers.push({
+		pre: col.preOps,
+		post: col.postOps,
+		inheritPre: false,
+		inheritPost: false
+	});
+	const preAcc: HttpOp[][] = [];
+	for (const layer of layers) {
+		preAcc.push(layer.pre);
+		if (!layer.inheritPre) break;
+	}
+	const postAcc: HttpOp[][] = [];
+	for (const layer of layers) {
+		postAcc.push(layer.post);
+		if (!layer.inheritPost) break;
+	}
+	const preOps = preAcc.slice().reverse().flat();
+	const postOps = postAcc.flat();
+	if (!caseId) return {preOps, postOps};
+	const cse = getRequestCase(caseId);
+	if (cse.requestId !== requestId) throw httpError(400, "用例不属于该请求");
+	return {
+		preOps: [...preOps, ...cse.preOps],
+		postOps: [...cse.postOps, ...postOps]
+	};
 }
 
 export function listRequestSummaries(collectionId: string): HttpRequestSummary[] {
@@ -656,8 +776,8 @@ export function createRequest(input: HttpRequestCreate): HttpRequest {
 				id, collection_id, folder_id, name, method, url,
 				query_json, headers_json, body_mode, body_text, auth_mode, auth_json,
 				pre_script, post_script, description, example_status, example_headers, example_body,
-				timeout_ms, pre_ops_json, post_ops_json, assertions_json, update_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				timeout_ms, pre_ops_json, post_ops_json, assertions_json, inherit_pre, inherit_post, update_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			id,
@@ -682,6 +802,8 @@ export function createRequest(input: HttpRequestCreate): HttpRequest {
 			JSON.stringify(input.preOps ?? []),
 			JSON.stringify(input.postOps ?? []),
 			JSON.stringify(input.assertions ?? []),
+			input.inheritPre === false ? 0 : 1,
+			input.inheritPost === false ? 0 : 1,
 			now
 		);
 	insertDefaultCase(id);
@@ -915,6 +1037,10 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 		patch.postOps !== undefined ? JSON.stringify(patch.postOps) : existing.post_ops_json;
 	const nextAsserts =
 		patch.assertions !== undefined ? JSON.stringify(patch.assertions) : existing.assertions_json;
+	const nextInheritPre =
+		patch.inheritPre !== undefined ? (patch.inheritPre ? 1 : 0) : existing.inherit_pre;
+	const nextInheritPost =
+		patch.inheritPost !== undefined ? (patch.inheritPost ? 1 : 0) : existing.inherit_post;
 	const now = unixNow();
 	getVaultDb()
 		.prepare(
@@ -923,7 +1049,8 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 				query_json = ?, headers_json = ?, body_mode = ?, body_text = ?,
 				auth_mode = ?, auth_json = ?, pre_script = ?, post_script = ?,
 				description = ?, example_status = ?, example_headers = ?, example_body = ?,
-				timeout_ms = ?, pre_ops_json = ?, post_ops_json = ?, assertions_json = ?, update_at = ?
+				timeout_ms = ?, pre_ops_json = ?, post_ops_json = ?, assertions_json = ?,
+				inherit_pre = ?, inherit_post = ?, update_at = ?
 			 WHERE id = ?`
 		)
 		.run(
@@ -947,6 +1074,8 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 			nextPreOps,
 			nextPostOps,
 			nextAsserts,
+			nextInheritPre,
+			nextInheritPost,
 			now,
 			id
 		);

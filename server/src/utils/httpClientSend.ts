@@ -7,7 +7,8 @@ import {
 	getRequest,
 	getRequestCase,
 	putEnvVar,
-	readEnvVarRecords
+	readEnvVarRecords,
+	resolveRequestOps
 } from "./httpClientStore.js";
 import type {
 	HttpAssertion,
@@ -369,6 +370,7 @@ function inputFromSaved(
 	environmentId: string | null
 ): HttpSendInput {
 	const req = getRequest(requestId);
+	const inherited = resolveRequestOps(requestId, caseId ?? null);
 	if (caseId) {
 		const cse = getRequestCase(caseId);
 		if (cse.requestId !== requestId) throw httpError(400, "用例不属于该请求");
@@ -384,8 +386,8 @@ function inputFromSaved(
 			authMode: cse.authMode,
 			auth: cse.auth,
 			timeoutMs: cse.timeoutMs,
-			preOps: [...req.preOps, ...cse.preOps],
-			postOps: [...req.postOps, ...cse.postOps],
+			preOps: inherited.preOps,
+			postOps: inherited.postOps,
 			assertions: [...req.assertions, ...cse.assertions],
 			requestId,
 			caseId
@@ -403,8 +405,8 @@ function inputFromSaved(
 		authMode: req.authMode,
 		auth: req.auth,
 		timeoutMs: req.timeoutMs,
-		preOps: req.preOps,
-		postOps: req.postOps,
+		preOps: inherited.preOps,
+		postOps: inherited.postOps,
 		assertions: req.assertions,
 		preScript: req.preScript,
 		postScript: req.postScript,

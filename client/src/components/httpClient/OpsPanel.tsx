@@ -1,4 +1,4 @@
-import {Button, Dropdown, Flex, Input, InputNumber, Select, Typography} from "antd";
+import {Button, Dropdown, Flex, Input, InputNumber, Select, Switch, Typography} from "antd";
 import {
 	ArrowDownOutlined,
 	ArrowUpOutlined,
@@ -502,6 +502,23 @@ function OpRow({
 					style={{fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace"}}
 				/>
 			) : null}
+		</Flex>
+	);
+}
+
+export function InheritSwitch({
+	checked,
+	phase,
+	onChange
+}: {
+	checked: boolean;
+	phase: "pre" | "post";
+	onChange: (checked: boolean) => void;
+}) {
+	return (
+		<Flex gap={8} align="center" style={{marginBottom: 12}}>
+			<Switch checked={checked} onChange={onChange} />
+			<Typography.Text>{phase === "pre" ? "继承上级前置" : "继承上级后置"}</Typography.Text>
 		</Flex>
 	);
 }

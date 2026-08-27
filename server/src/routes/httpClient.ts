@@ -32,13 +32,17 @@ import {
 	putCollectionVar,
 	putEnvVar,
 	renameCollection,
+	resolveRequestOps,
 	setActiveEnvironment,
 	setCollectionMock,
 	setEnvironmentCookieAuto,
+	updateCollection,
+	updateFolder,
 	updateRequest,
 	updateRequestCase,
 	type HttpCollectionVarPut,
 	type HttpEnvVarPut,
+	type HttpOp,
 	type HttpRequestCaseCreate,
 	type HttpRequestCasePatch,
 	type HttpRequestCreate,
@@ -136,10 +140,18 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				name?: string;
 				mockEnabled?: boolean;
 				mockPort?: number;
+				preOps?: unknown;
+				postOps?: unknown;
 			};
 			if (body.name !== undefined) renameCollection(id, body.name);
 			if (body.mockEnabled !== undefined) {
 				await setCollectionMock(id, body.mockEnabled, body.mockPort);
+			}
+			if (body.preOps !== undefined || body.postOps !== undefined) {
+				updateCollection(id, {
+					preOps: body.preOps as HttpOp[] | undefined,
+					postOps: body.postOps as HttpOp[] | undefined
+				});
 			}
 			const col = listCollections().find((c) => c.id === id);
 			if (!col) throw httpError(404, "集合不存在");
@@ -182,6 +194,20 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 					name: body.name ?? ""
 				})
 			);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.patch<{Params: {id: string}}>("/folders/:id", async (request) => {
+		try {
+			const body = (request.body ?? {}) as {
+				preOps?: HttpOp[];
+				postOps?: HttpOp[];
+				inheritPre?: boolean;
+				inheritPost?: boolean;
+			};
+			return Result.ok(updateFolder(request.params.id, body));
 		} catch (e) {
 			return handleError(e);
 		}
@@ -413,6 +439,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				const savedCase = updateRequestCase(caseId, patch);
 				const req = getRequest(savedCase.requestId);
 				if (id && id !== req.id) throw httpError(400, "用例不属于该请求");
+				const inherited = resolveRequestOps(req.id, savedCase.id);
 				const result = await sendHttp({
 					collectionId: req.collectionId,
 					environmentId: environmentId ?? null,
@@ -425,8 +452,8 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 					authMode: savedCase.authMode,
 					auth: savedCase.auth,
 					timeoutMs: savedCase.timeoutMs,
-					preOps: [...req.preOps, ...savedCase.preOps],
-					postOps: [...req.postOps, ...savedCase.postOps],
+					preOps: inherited.preOps,
+					postOps: inherited.postOps,
 					assertions: [...req.assertions, ...savedCase.assertions],
 					requestId: req.id,
 					caseId: savedCase.id,
@@ -437,6 +464,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 			}
 			if (!id) throw httpError(400, "缺少请求 id");
 			const saved = updateRequest(id, patch);
+			const inherited = resolveRequestOps(saved.id, null);
 			const result = await sendHttp({
 				collectionId: saved.collectionId,
 				environmentId: environmentId ?? null,
@@ -451,8 +479,8 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				timeoutMs: saved.timeoutMs,
 				preScript: saved.preScript,
 				postScript: saved.postScript,
-				preOps: saved.preOps,
-				postOps: saved.postOps,
+				preOps: inherited.preOps,
+				postOps: inherited.postOps,
 				assertions: saved.assertions,
 				requestId: saved.id,
 				files,

@@ -46,6 +46,7 @@ import httpClient, {
 	type HttpFolder,
 	type HttpKvItem,
 	type HttpMethod,
+	type HttpOp,
 	type HttpRequest,
 	type HttpRequestCase,
 	type HttpRequestSummary,
@@ -55,7 +56,7 @@ import httpClient, {
 	type HttpZipDecision,
 	type HttpZipPreviewItem
 } from "../http/httpClient.ts";
-import {AssertionEditor, OpsEditor} from "../components/httpClient/OpsPanel.tsx";
+import {AssertionEditor, InheritSwitch, OpsEditor} from "../components/httpClient/OpsPanel.tsx";
 import {generatedContentTypeHeader} from "../components/httpClient/impliedContentType.ts";
 import {formatActualRequest} from "../components/httpClient/formatActualRequest.ts";
 import {asJsonViewerContent} from "../components/httpClient/asJsonViewerContent.ts";
@@ -70,6 +71,17 @@ type NodeKind = "collection" | "folder" | "request" | "case";
 
 type EditorDraft = HttpRequest & {caseId?: string | null};
 
+type ScopeDraft = {
+	kind: "collection" | "folder";
+	id: string;
+	collectionId: string;
+	name: string;
+	preOps: HttpOp[];
+	postOps: HttpOp[];
+	inheritPre?: boolean;
+	inheritPost?: boolean;
+};
+
 function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
 	if (!cse) {
 		return {
@@ -77,6 +89,8 @@ function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
 			preOps: req.preOps ?? [],
 			postOps: req.postOps ?? [],
 			assertions: req.assertions ?? [],
+			inheritPre: req.inheritPre !== false,
+			inheritPost: req.inheritPost !== false,
 			caseId: null
 		};
 	}
@@ -118,7 +132,9 @@ function persistKey(d: EditorDraft): string {
 		preOps: d.preOps ?? [],
 		postOps: d.postOps ?? [],
 		assertions: d.assertions ?? [],
-		description: d.description
+		description: d.description,
+		inheritPre: d.inheritPre !== false,
+		inheritPost: d.inheritPost !== false
 	});
 }
 
@@ -314,6 +330,7 @@ export default function HttpClientPage() {
 	} | null>(null);
 	const treeMenuRef = useRef<HTMLDivElement>(null);
 	const [draft, setDraft] = useState<EditorDraft | null>(null);
+	const [scopeDraft, setScopeDraft] = useState<ScopeDraft | null>(null);
 	const [sending, setSending] = useState(false);
 	const sendAbortRef = useRef<AbortController | null>(null);
 	const [response, setResponse] = useState<HttpSendResult | null>(null);
@@ -429,7 +446,8 @@ export default function HttpClientPage() {
 			preOps: d.preOps ?? [],
 			postOps: d.postOps ?? [],
 			assertions: d.assertions ?? [],
-			description: d.description
+			description: d.description,
+			...(d.caseId ? {} : {inheritPre: d.inheritPre !== false, inheritPost: d.inheritPost !== false})
 		};
 		const res = d.caseId
 			? await httpClient.updateCase(d.caseId, patch)
@@ -461,6 +479,59 @@ export default function HttpClientPage() {
 		});
 	}, []);
 
+	const scopeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const lastScopeKey = useRef("");
+	const scopeRef = useRef<ScopeDraft | null>(null);
+	scopeRef.current = scopeDraft;
+	const applyingScope = useRef(false);
+
+	const persistScope = useCallback(async (d: ScopeDraft) => {
+		const key = JSON.stringify(d);
+		if (key === lastScopeKey.current) return;
+		if (d.kind === "collection") {
+			const res = await httpClient.patchCollection(d.id, {preOps: d.preOps, postOps: d.postOps});
+			if (res.code !== 200 || !res.result) {
+				showError(res, "保存失败");
+				return;
+			}
+			lastScopeKey.current = key;
+			setCollections((prev) => prev.map((c) => (c.id === d.id ? res.result! : c)));
+			return;
+		}
+		const res = await httpClient.patchFolder(d.id, {
+			preOps: d.preOps,
+			postOps: d.postOps,
+			inheritPre: d.inheritPre !== false,
+			inheritPost: d.inheritPost !== false
+		});
+		if (res.code !== 200 || !res.result) {
+			showError(res, "保存失败");
+			return;
+		}
+		lastScopeKey.current = key;
+		setTrees((prev) => {
+			const tree = prev[d.collectionId];
+			if (!tree) return prev;
+			return {
+				...prev,
+				[d.collectionId]: {
+					...tree,
+					folders: tree.folders.map((f) => (f.id === d.id ? res.result! : f))
+				}
+			};
+		});
+	}, []);
+
+	const flushScope = useCallback(async () => {
+		if (scopeTimer.current) {
+			clearTimeout(scopeTimer.current);
+			scopeTimer.current = null;
+		}
+		const d = scopeRef.current;
+		if (!d) return;
+		await persistScope(d);
+	}, [persistScope]);
+
 	const flushDraft = useCallback(async () => {
 		if (saveTimer.current) {
 			clearTimeout(saveTimer.current);
@@ -486,6 +557,21 @@ export default function HttpClientPage() {
 		};
 	}, [draft, persistDraft]);
 
+	useEffect(() => {
+		if (applyingScope.current) {
+			applyingScope.current = false;
+			return;
+		}
+		if (!scopeDraft) return;
+		if (JSON.stringify(scopeDraft) === lastScopeKey.current) return;
+		scopeTimer.current = setTimeout(() => {
+			void persistScope(scopeDraft);
+		}, 400);
+		return () => {
+			if (scopeTimer.current) clearTimeout(scopeTimer.current);
+		};
+	}, [scopeDraft, persistScope]);
+
 	const openRequest = async (id: string) => {
 		const res = await httpClient.getRequest(id);
 		if (res.code === 200 && res.result) {
@@ -495,6 +581,7 @@ export default function HttpClientPage() {
 			setSelectedRequestId(id);
 			setSelectedCaseId(null);
 			setDraft(next);
+			setScopeDraft(null);
 			setSelectedCollectionId(res.result.collectionId);
 			setSelectedFolderId(res.result.folderId);
 			setResponse(null);
@@ -521,6 +608,7 @@ export default function HttpClientPage() {
 		setSelectedRequestId(reqRes.result.id);
 		setSelectedCaseId(cseRes.result.id);
 		setDraft(next);
+		setScopeDraft(null);
 		setSelectedCollectionId(reqRes.result.collectionId);
 		setSelectedFolderId(reqRes.result.folderId);
 		setResponse(null);
@@ -535,16 +623,45 @@ export default function HttpClientPage() {
 		const {kind, id} = parseKey(String(info.node.key));
 		if (kind === "collection") {
 			void flushDraft();
+			void flushScope();
+			const col = collections.find((c) => c.id === id);
+			applyingScope.current = true;
+			const next: ScopeDraft = {
+				kind: "collection",
+				id,
+				collectionId: id,
+				name: col?.name ?? "",
+				preOps: col?.preOps ?? [],
+				postOps: col?.postOps ?? []
+			};
+			lastScopeKey.current = JSON.stringify(next);
+			setScopeDraft(next);
+			setDraft(null);
 			setSelectedCollectionId(id);
 			setSelectedFolderId(null);
 			setSelectedRequestId(null);
 			setSelectedCaseId(null);
 		} else if (kind === "folder") {
 			void flushDraft();
+			void flushScope();
 			const folder = Object.values(trees)
 				.flatMap((t) => t.folders)
 				.find((f) => f.id === id);
 			if (folder) {
+				applyingScope.current = true;
+				const next: ScopeDraft = {
+					kind: "folder",
+					id: folder.id,
+					collectionId: folder.collectionId,
+					name: folder.name,
+					preOps: folder.preOps ?? [],
+					postOps: folder.postOps ?? [],
+					inheritPre: folder.inheritPre !== false,
+					inheritPost: folder.inheritPost !== false
+				};
+				lastScopeKey.current = JSON.stringify(next);
+				setScopeDraft(next);
+				setDraft(null);
 				setSelectedCollectionId(folder.collectionId);
 				setSelectedFolderId(folder.id);
 				setSelectedRequestId(null);
@@ -554,12 +671,14 @@ export default function HttpClientPage() {
 			if (id === selectedCaseId) return;
 			void (async () => {
 				await flushDraft();
+				await flushScope();
 				await openCase(id);
 			})();
 		} else {
 			if (id === selectedRequestId && !selectedCaseId) return;
 			void (async () => {
 				await flushDraft();
+				await flushScope();
 				await openRequest(id);
 			})();
 		}
@@ -1357,7 +1476,7 @@ export default function HttpClientPage() {
 								</Flex>
 								<Text type="secondary" style={{display: "block", marginBottom: 8}}>
 									{draft.caseId
-										? `正在编辑用例「${draft.name}」。发送时先执行请求共享步骤，再执行本用例步骤。`
+										? `正在编辑用例「${draft.name}」。发送时先执行合集/文件夹/请求共享步骤，再执行本用例步骤。`
 										: "正在编辑请求定义（共享）。发送时使用此处的 URL 与步骤；用例可单独覆盖。"}
 								</Text>
 								<Tabs
@@ -1467,24 +1586,42 @@ export default function HttpClientPage() {
 											key: "preOps",
 											label: "前置",
 											children: (
-												<OpsEditor
-													phase="pre"
-													ops={draft.preOps ?? []}
-													onChange={(preOps) => patchDraft({preOps})}
-													requests={allRequests}
-												/>
+												<>
+													{!draft.caseId ? (
+														<InheritSwitch
+															phase="pre"
+															checked={draft.inheritPre !== false}
+															onChange={(inheritPre) => patchDraft({inheritPre})}
+														/>
+													) : null}
+													<OpsEditor
+														phase="pre"
+														ops={draft.preOps ?? []}
+														onChange={(preOps) => patchDraft({preOps})}
+														requests={allRequests}
+													/>
+												</>
 											)
 										},
 										{
 											key: "postOps",
 											label: "后置",
 											children: (
-												<OpsEditor
-													phase="post"
-													ops={draft.postOps ?? []}
-													onChange={(postOps) => patchDraft({postOps})}
-													requests={allRequests}
-												/>
+												<>
+													{!draft.caseId ? (
+														<InheritSwitch
+															phase="post"
+															checked={draft.inheritPost !== false}
+															onChange={(inheritPost) => patchDraft({inheritPost})}
+														/>
+													) : null}
+													<OpsEditor
+														phase="post"
+														ops={draft.postOps ?? []}
+														onChange={(postOps) => patchDraft({postOps})}
+														requests={allRequests}
+													/>
+												</>
 											)
 										},
 										{
@@ -1501,8 +1638,63 @@ export default function HttpClientPage() {
 									]}
 								/>
 							</>
+						) : scopeDraft ? (
+							<>
+								<Text style={{display: "block", marginBottom: 8}}>
+									{scopeDraft.kind === "collection"
+										? `合集「${scopeDraft.name}」的前置/后置，子文件夹和请求默认可继承。`
+										: `文件夹「${scopeDraft.name}」的前置/后置。`}
+								</Text>
+								<Tabs
+									size="small"
+									items={[
+										{
+											key: "preOps",
+											label: "前置",
+											children: (
+												<>
+													{scopeDraft.kind === "folder" ? (
+														<InheritSwitch
+															phase="pre"
+															checked={scopeDraft.inheritPre !== false}
+															onChange={(inheritPre) => setScopeDraft({...scopeDraft, inheritPre})}
+														/>
+													) : null}
+													<OpsEditor
+														phase="pre"
+														ops={scopeDraft.preOps}
+														onChange={(preOps) => setScopeDraft({...scopeDraft, preOps})}
+														requests={allRequests}
+													/>
+												</>
+											)
+										},
+										{
+											key: "postOps",
+											label: "后置",
+											children: (
+												<>
+													{scopeDraft.kind === "folder" ? (
+														<InheritSwitch
+															phase="post"
+															checked={scopeDraft.inheritPost !== false}
+															onChange={(inheritPost) => setScopeDraft({...scopeDraft, inheritPost})}
+														/>
+													) : null}
+													<OpsEditor
+														phase="post"
+														ops={scopeDraft.postOps}
+														onChange={(postOps) => setScopeDraft({...scopeDraft, postOps})}
+														requests={allRequests}
+													/>
+												</>
+											)
+										}
+									]}
+								/>
+							</>
 						) : (
-							<Empty description="选择或新建一个请求" />
+							<Empty description="选择集合、文件夹或请求" />
 						)}
 					</div>
 					<div className="http-client-response">

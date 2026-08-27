@@ -16,6 +16,8 @@ export type HttpCollection = {
 	mockEnabled: boolean;
 	mockPort: number;
 	updateAt: number;
+	preOps: HttpOp[];
+	postOps: HttpOp[];
 };
 
 export type HttpFolder = {
@@ -25,6 +27,10 @@ export type HttpFolder = {
 	name: string;
 	sortOrder: number;
 	updateAt: number;
+	preOps: HttpOp[];
+	postOps: HttpOp[];
+	inheritPre: boolean;
+	inheritPost: boolean;
 };
 
 export type HttpRequestSummary = {
@@ -156,6 +162,8 @@ export type HttpRequest = {
 	preOps: HttpOp[];
 	postOps: HttpOp[];
 	assertions: HttpAssertion[];
+	inheritPre: boolean;
+	inheritPost: boolean;
 };
 
 export type HttpRequestPatch = Partial<
@@ -235,7 +243,13 @@ function createCollection(name: string) {
 
 function patchCollection(
 	id: string,
-	body: {name?: string; mockEnabled?: boolean; mockPort?: number}
+	body: {
+		name?: string;
+		mockEnabled?: boolean;
+		mockPort?: number;
+		preOps?: HttpOp[];
+		postOps?: HttpOp[];
+	}
 ) {
 	return defaultInstance.patch<HttpCollection>(BASE + `/collections/${encodeURIComponent(id)}`, body);
 }
@@ -252,6 +266,13 @@ function getTree(collectionId: string) {
 
 function createFolder(body: {collectionId: string; parentId: string | null; name: string}) {
 	return defaultInstance.post<HttpFolder>(BASE + "/folders", body);
+}
+
+function patchFolder(
+	id: string,
+	body: {preOps?: HttpOp[]; postOps?: HttpOp[]; inheritPre?: boolean; inheritPost?: boolean}
+) {
+	return defaultInstance.patch<HttpFolder>(BASE + `/folders/${encodeURIComponent(id)}`, body);
 }
 
 function deleteFolder(id: string) {
@@ -410,6 +431,7 @@ export default {
 	deleteCollection,
 	getTree,
 	createFolder,
+	patchFolder,
 	deleteFolder,
 	createRequest,
 	getRequest,

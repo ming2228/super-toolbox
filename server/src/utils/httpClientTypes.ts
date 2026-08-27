@@ -14,6 +14,8 @@ export type HttpCollection = {
 	mockEnabled: boolean;
 	mockPort: number;
 	updateAt: number;
+	preOps: HttpOp[];
+	postOps: HttpOp[];
 };
 
 export type HttpFolder = {
@@ -23,6 +25,10 @@ export type HttpFolder = {
 	name: string;
 	sortOrder: number;
 	updateAt: number;
+	preOps: HttpOp[];
+	postOps: HttpOp[];
+	inheritPre: boolean;
+	inheritPost: boolean;
 };
 
 export type HttpRequestSummary = {
@@ -132,6 +138,8 @@ export type HttpRequest = {
 	preOps: HttpOp[];
 	postOps: HttpOp[];
 	assertions: HttpAssertion[];
+	inheritPre: boolean;
+	inheritPost: boolean;
 };
 
 export type HttpRequestCase = {
@@ -199,9 +207,26 @@ export type HttpRequestCreate = {
 	preOps?: HttpOp[];
 	postOps?: HttpOp[];
 	assertions?: HttpAssertion[];
+	inheritPre?: boolean;
+	inheritPost?: boolean;
 };
 
 export type HttpRequestPatch = Partial<Omit<HttpRequestCreate, "collectionId">>;
+
+export type HttpCollectionPatch = {
+	name?: string;
+	mockEnabled?: boolean;
+	mockPort?: number;
+	preOps?: HttpOp[];
+	postOps?: HttpOp[];
+};
+
+export type HttpFolderPatch = {
+	preOps?: HttpOp[];
+	postOps?: HttpOp[];
+	inheritPre?: boolean;
+	inheritPost?: boolean;
+};
 
 export type HttpEnvironment = {
 	id: string;
