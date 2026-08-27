@@ -1,6 +1,7 @@
+import {applyStoredCookies, storeSetCookie} from "./httpClientCookie.js";
 import {interpolateTemplates, resolveMergedVars} from "./httpClientVars.js";
 import {runHttpScript} from "./httpClientScript.js";
-import {putEnvVar, readEnvVarRecords} from "./httpClientStore.js";
+import {appendSendLog, putEnvVar, readEnvVarRecords} from "./httpClientStore.js";
 import type {HttpAuth, HttpAuthMode, HttpBodyMode, HttpKvItem} from "./httpClientTypes.js";
 import {requireVaultUnlocked} from "./vaultService.js";
 
@@ -239,6 +240,11 @@ export async function sendHttp(input: HttpSendInput): Promise<HttpSendResult> {
 		headers.set(interpolateTemplates(key, vars), interpolateTemplates(value, vars));
 	}
 	applyAuth(headers, input.authMode, input.auth, vars);
+	if (input.environmentId) {
+		applyStoredCookies(input.environmentId, urlStr, headers);
+	}
+	const logMethod = method;
+	const logUrl = urlStr;
 	let body = buildRequestBody(input, vars, headers, method);
 	const deadline = Date.now() + timeoutMs;
 
@@ -283,9 +289,14 @@ export async function sendHttp(input: HttpSendInput): Promise<HttpSendResult> {
 				}
 			}
 			persistScriptEnvVars(input.environmentId, originalVars, vars);
+			if (input.environmentId) {
+				storeSetCookie(input.environmentId, urlStr, res.headers.getSetCookie());
+			}
+			const durationMs = Date.now() - started;
+			appendSendLog({method: logMethod, url: logUrl, status: res.status, durationMs});
 			return {
 				status: res.status,
-				durationMs: Date.now() - started,
+				durationMs,
 				headers: headerRecord(res.headers),
 				body: limited.body,
 				truncated: limited.truncated,

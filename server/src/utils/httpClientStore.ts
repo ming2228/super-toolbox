@@ -733,3 +733,56 @@ export function readCollectionVarRecords(collectionId: string): HttpVarRecord[] 
 		.all(collectionId) as VarRow[];
 	return rows.map(varRowToRecord);
 }
+
+const SEND_LOG_CAP = 100;
+
+type SendLogRow = {
+	id: string;
+	method: string;
+	url: string;
+	status: number | null;
+	duration_ms: number | null;
+	created_at: number;
+};
+
+export type HttpSendLog = {
+	id: string;
+	method: string;
+	url: string;
+	status: number | null;
+	durationMs: number | null;
+	createdAt: number;
+};
+
+export function appendSendLog(input: {
+	method: string;
+	url: string;
+	status: number;
+	durationMs: number;
+}): void {
+	const db = getVaultDb();
+	db.prepare(
+		`INSERT INTO http_send_log (id, method, url, status, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?)`
+	).run(nextSnowflakeId(), input.method, input.url, input.status, input.durationMs, unixNow());
+	db.prepare(
+		`DELETE FROM http_send_log WHERE id IN (
+			SELECT id FROM http_send_log ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?
+		)`
+	).run(SEND_LOG_CAP);
+}
+
+export function listSendLogs(): HttpSendLog[] {
+	const rows = getVaultDb()
+		.prepare(
+			`SELECT id, method, url, status, duration_ms, created_at FROM http_send_log ORDER BY created_at DESC, id DESC`
+		)
+		.all() as SendLogRow[];
+	return rows.map((row) => ({
+		id: row.id,
+		method: row.method,
+		url: row.url,
+		status: row.status,
+		durationMs: row.duration_ms,
+		createdAt: row.created_at
+	}));
+}
