@@ -16,7 +16,7 @@ beforeEach(() => {
 
 afterEach(async () => {
 	const {stopAllHttpMocks} = await import("../src/utils/httpClientMock.js");
-	stopAllHttpMocks();
+	await stopAllHttpMocks();
 	const {closeVaultDb} = await import("../src/utils/vaultDb.js");
 	closeVaultDb();
 	delete process.env.SQLITE_DIR;
@@ -187,11 +187,70 @@ describe("httpClient routes", () => {
 			payload: [{key: "token", value: "", isSecret: true}]
 		});
 		const listed = JSON.parse(second.body);
-		assert.equal(listed.code, 200);
-		assert.equal(listed.result[0].hasValue, true);
+		assert.equal(JSON.parse(second.body).code, 200);
+		assert.equal(JSON.parse(second.body).result[0].hasValue, true);
 		const after = getVaultDb()
 			.prepare("SELECT value_enc FROM http_env_var WHERE key=?")
 			.get("token") as {value_enc: string};
+		assert.equal(after.value_enc, before.value_enc);
+		await app.close();
+	});
+
+	it("DELETE /environments/:id/vars/:key removes the var", async () => {
+		const app = await buildApp();
+		const env = JSON.parse(
+			(
+				await app.inject({
+					method: "POST",
+					url: "/httpClient/environments",
+					payload: {name: "dev"}
+				})
+			).body
+		).result;
+		await app.inject({
+			method: "PUT",
+			url: `/httpClient/environments/${env.id}/vars`,
+			payload: [{key: "token", value: "secret-token", isSecret: true}]
+		});
+		const deleted = await app.inject({
+			method: "DELETE",
+			url: `/httpClient/environments/${env.id}/vars/token`
+		});
+		assert.equal(JSON.parse(deleted.body).code, 200);
+		assert.deepEqual(JSON.parse(deleted.body).result, []);
+		await app.close();
+	});
+
+	it("PUT /collections/:id/vars empty secret keeps value_enc", async () => {
+		const app = await buildApp();
+		const col = JSON.parse(
+			(
+				await app.inject({
+					method: "POST",
+					url: "/httpClient/collections",
+					payload: {name: "shop"}
+				})
+			).body
+		).result;
+		await app.inject({
+			method: "PUT",
+			url: `/httpClient/collections/${col.id}/vars`,
+			payload: [{key: "apiKey", value: "col-secret", isSecret: true}]
+		});
+		const {getVaultDb} = await import("../src/utils/vaultDb.js");
+		const before = getVaultDb()
+			.prepare("SELECT value_enc FROM http_collection_var WHERE key=?")
+			.get("apiKey") as {value_enc: string};
+		const second = await app.inject({
+			method: "PUT",
+			url: `/httpClient/collections/${col.id}/vars`,
+			payload: [{key: "apiKey", value: "", isSecret: true}]
+		});
+		assert.equal(JSON.parse(second.body).code, 200);
+		assert.equal(JSON.parse(second.body).result[0].hasValue, true);
+		const after = getVaultDb()
+			.prepare("SELECT value_enc FROM http_collection_var WHERE key=?")
+			.get("apiKey") as {value_enc: string};
 		assert.equal(after.value_enc, before.value_enc);
 		await app.close();
 	});

@@ -183,7 +183,7 @@ describe("httpClientStore", () => {
 				 VALUES ('var1', ?, 'k', 'v', '', 0, 1)`
 			)
 			.run(col.id);
-		s.deleteCollection(col.id);
+		await s.deleteCollection(col.id);
 		assert.equal(s.listCollections().length, 0);
 		assert.throws(
 			() => s.listFolders(col.id),

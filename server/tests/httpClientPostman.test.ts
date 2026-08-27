@@ -97,7 +97,7 @@ describe("httpClientPostman", () => {
 		assert.ok(bytes instanceof Uint8Array);
 		assert.ok(bytes.length > 0);
 
-		s.deleteCollection(col.id);
+		await s.deleteCollection(col.id);
 		s.deleteEnvironment(env.id);
 		const preview = await previewHttpClientZip(bytes, "123456");
 		assert.equal(preview.collections.length, 1);
@@ -158,7 +158,7 @@ describe("httpClientPostman", () => {
 			environmentIds: [env.id],
 			password: "123456"
 		});
-		s.deleteCollection(col.id);
+		await s.deleteCollection(col.id);
 		s.deleteEnvironment(env.id);
 		const n = s.listCollections().length;
 		await assert.rejects(
@@ -235,7 +235,7 @@ describe("httpClientPostman", () => {
 			environmentIds: [env.id],
 			password: "123456"
 		});
-		s.deleteCollection(col.id);
+		await s.deleteCollection(col.id);
 		s.deleteEnvironment(env.id);
 
 		await assert.rejects(

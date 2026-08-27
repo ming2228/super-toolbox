@@ -120,6 +120,93 @@ describe("httpClientCookie", () => {
 		}
 	});
 
+	it("drops Cookie and Authorization when redirect host changes and stores Set-Cookie per hop", async () => {
+		const hopA: {cookie?: string; authorization?: string} = {};
+		const hopB: {cookie?: string; authorization?: string} = {};
+		const {port: portB, close: closeB} = await listen((req, res) => {
+			if (req.url === "/next") {
+				hopB.cookie = req.headers.cookie;
+				hopB.authorization = req.headers.authorization;
+				res.setHeader("Set-Cookie", "b=2; Path=/");
+				res.end("ok");
+				return;
+			}
+			res.end(req.headers.cookie || "");
+		});
+		const {port: portA, close: closeA} = await listen((req, res) => {
+			if (req.url === "/go") {
+				hopA.cookie = req.headers.cookie;
+				hopA.authorization = req.headers.authorization;
+				res.setHeader("Set-Cookie", "a=1; Path=/");
+				res.writeHead(302, {Location: `http://localhost:${portB}/next`});
+				res.end();
+				return;
+			}
+			res.end(req.headers.cookie || "");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${portA}/go`,
+					headers: [{key: "Cookie", value: "user=orig", enabled: true}],
+					authMode: "bearer",
+					auth: {token: "secret-token"}
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.match(hopA.cookie ?? "", /user=orig/);
+			assert.equal(hopA.authorization, "Bearer secret-token");
+			assert.ok(!hopB.cookie, "cross-host hop must not forward Cookie");
+			assert.equal(hopB.authorization, undefined);
+
+			const storedA = await sendHttp(base({url: `http://127.0.0.1:${portA}/again`}));
+			assert.match(storedA.body, /a=1/);
+			const storedB = await sendHttp(base({url: `http://localhost:${portB}/check`}));
+			assert.match(storedB.body, /b=2/);
+		} finally {
+			await closeA();
+			await closeB();
+		}
+	});
+
+	it("keeps Cookie and Authorization on same-host redirect", async () => {
+		const hops: {url?: string; cookie?: string; authorization?: string}[] = [];
+		const {port, close} = await listen((req, res) => {
+			hops.push({
+				url: req.url,
+				cookie: req.headers.cookie,
+				authorization: req.headers.authorization
+			});
+			if (req.url === "/go") {
+				res.setHeader("Set-Cookie", "sid=abc; Path=/");
+				res.writeHead(302, {Location: "/hi"});
+				res.end();
+				return;
+			}
+			res.end(req.headers.cookie || "");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/go`,
+					headers: [{key: "Cookie", value: "user=orig", enabled: true}],
+					authMode: "bearer",
+					auth: {token: "keep-me"}
+				})
+			);
+			assert.equal(hops.length, 2);
+			assert.equal(hops[0].authorization, "Bearer keep-me");
+			assert.equal(hops[1].authorization, "Bearer keep-me");
+			assert.match(hops[0].cookie ?? "", /user=orig/);
+			assert.match(hops[1].cookie ?? "", /user=orig/);
+			assert.match(r.body, /user=orig/);
+		} finally {
+			await close();
+		}
+	});
+
 	it("caps send logs at 100 after 101 sends", async () => {
 		const {port, close} = await listen((_req, res) => {
 			res.end("ok");

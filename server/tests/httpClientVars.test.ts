@@ -190,4 +190,49 @@ describe("httpClientVars", () => {
 		assert.equal(listed[0].hasValue, true);
 		assert.equal(resolveMergedVars(col.id, env.id).token, "secret-token");
 	});
+
+	it("putCollectionVar with isSecret true and empty value keeps existing value_enc", async () => {
+		const {ensureVaultDb, getVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveMergedVars} = await import("../src/utils/httpClientVars.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		s.putCollectionVar({
+			collectionId: col.id,
+			key: "apiKey",
+			value: "col-secret",
+			isSecret: true
+		});
+		const before = getVaultDb()
+			.prepare("SELECT value_enc FROM http_collection_var WHERE key=?")
+			.get("apiKey") as {value_enc: string};
+		assert.ok(before.value_enc.length > 0);
+		s.putCollectionVar({
+			collectionId: col.id,
+			key: "apiKey",
+			value: "",
+			isSecret: true
+		});
+		const after = getVaultDb()
+			.prepare("SELECT value_enc FROM http_collection_var WHERE key=?")
+			.get("apiKey") as {value_enc: string};
+		assert.equal(after.value_enc, before.value_enc);
+		assert.equal(resolveMergedVars(col.id, null).apiKey, "col-secret");
+	});
+
+	it("deleteEnvVar removes the row", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const env = s.createEnvironment("dev");
+		s.putEnvVar({
+			environmentId: env.id,
+			key: "token",
+			value: "secret-token",
+			isSecret: true
+		});
+		assert.equal(s.listEnvVars(env.id).length, 1);
+		s.deleteEnvVar(env.id, "token");
+		assert.equal(s.listEnvVars(env.id).length, 0);
+	});
 });

@@ -1,6 +1,6 @@
 import {startHttpMock, stopHttpMock} from "./httpClientMock.js";
 import {nextSnowflakeId} from "./snowflake.js";
-import {vaultEncrypt} from "./vaultCrypto.js";
+import {vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {getVaultDb, unixNow} from "./vaultDb.js";
 import {requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
 import {
@@ -379,10 +379,14 @@ export function renameCollection(id: string, name: string): HttpCollection {
 	return collectionRowToPublic(getCollectionRow(id)!);
 }
 
-export function setCollectionMock(collectionId: string, enabled: boolean, port?: number): void {
+export async function setCollectionMock(
+	collectionId: string,
+	enabled: boolean,
+	port?: number
+): Promise<void> {
 	const row = requireCollectionRow(collectionId);
 	if (!enabled) {
-		stopHttpMock(collectionId);
+		await stopHttpMock(collectionId);
 		if (port !== undefined) {
 			if (!Number.isInteger(port) || port < 1 || port > 65535) {
 				throw httpError(400, "端口无效");
@@ -403,7 +407,7 @@ export function setCollectionMock(collectionId: string, enabled: boolean, port?:
 	if (!Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535) {
 		throw httpError(400, "端口无效");
 	}
-	startHttpMock(collectionId, listenPort);
+	await startHttpMock(collectionId, listenPort);
 	getVaultDb()
 		.prepare(
 			`UPDATE http_collection SET mock_enabled = 1, mock_port = ?, update_at = ? WHERE id = ?`
@@ -411,14 +415,24 @@ export function setCollectionMock(collectionId: string, enabled: boolean, port?:
 		.run(listenPort, unixNow(), collectionId);
 }
 
-export function deleteCollection(id: string): void {
-	requireCollectionRow(id);
-	stopHttpMock(id);
+function deleteCollectionRows(id: string): void {
 	const db = getVaultDb();
 	db.prepare(`DELETE FROM http_collection_var WHERE collection_id = ?`).run(id);
 	db.prepare(`DELETE FROM http_request WHERE collection_id = ?`).run(id);
 	db.prepare(`DELETE FROM http_folder WHERE collection_id = ?`).run(id);
 	db.prepare(`DELETE FROM http_collection WHERE id = ?`).run(id);
+}
+
+export async function deleteCollection(id: string): Promise<void> {
+	requireCollectionRow(id);
+	await stopHttpMock(id);
+	deleteCollectionRows(id);
+}
+
+/** Sync row wipe for import transactions. Caller must stop mock first if needed. */
+export function deleteCollectionData(id: string): void {
+	requireCollectionRow(id);
+	deleteCollectionRows(id);
 }
 
 export function createFolder(input: {
@@ -718,6 +732,19 @@ export function putEnvVar(input: HttpEnvVarPut): void {
 export function putCollectionVar(input: HttpCollectionVarPut): void {
 	requireCollectionRow(input.collectionId);
 	const key = normalizeVarKey(input.key);
+	if (input.isSecret && input.value === "") {
+		const existing = getVaultDb()
+			.prepare(`SELECT value_enc FROM http_collection_var WHERE collection_id = ? AND key = ?`)
+			.get(input.collectionId, key) as {value_enc: string} | undefined;
+		if (existing) {
+			getVaultDb()
+				.prepare(
+					`UPDATE http_collection_var SET is_secret = 1, update_at = ? WHERE collection_id = ? AND key = ?`
+				)
+				.run(unixNow(), input.collectionId, key);
+			return;
+		}
+	}
 	const stored = encodeVarStorage(input.value, input.isSecret);
 	const now = unixNow();
 	getVaultDb()
@@ -779,6 +806,60 @@ export function readCollectionVarRecords(collectionId: string): HttpVarRecord[] 
 		)
 		.all(collectionId) as VarRow[];
 	return rows.map(varRowToRecord);
+}
+
+export function deleteEnvVar(environmentId: string, key: string): void {
+	requireEnvironmentRow(environmentId);
+	const k = normalizeVarKey(key);
+	getVaultDb()
+		.prepare(`DELETE FROM http_env_var WHERE environment_id = ? AND key = ?`)
+		.run(environmentId, k);
+}
+
+export function deleteCollectionVar(collectionId: string, key: string): void {
+	requireCollectionRow(collectionId);
+	const k = normalizeVarKey(key);
+	getVaultDb()
+		.prepare(`DELETE FROM http_collection_var WHERE collection_id = ? AND key = ?`)
+		.run(collectionId, k);
+}
+
+export function setEnvironmentCookieAuto(id: string, cookieAuto: boolean): HttpEnvironment {
+	requireEnvironmentRow(id);
+	getVaultDb()
+		.prepare(`UPDATE http_environment SET cookie_auto = ?, update_at = ? WHERE id = ?`)
+		.run(cookieAuto ? 1 : 0, unixNow(), id);
+	return environmentRowToPublic(getEnvironmentRow(id)!);
+}
+
+type HttpVarEncRow = {id: string; value_enc: string};
+
+export function reencryptAllHttpVars(fromKey: string, toKey: string): void {
+	const database = getVaultDb();
+	const reencrypt = database.transaction(() => {
+		const now = unixNow();
+		for (const table of ["http_env_var", "http_collection_var"] as const) {
+			const rows = database
+				.prepare(`SELECT id, value_enc FROM ${table} ORDER BY id`)
+				.all() as HttpVarEncRow[];
+			const update = database.prepare(
+				`UPDATE ${table} SET value_enc = ?, update_at = ? WHERE id = ?`
+			);
+			for (const row of rows) {
+				const nextEnc = row.value_enc
+					? vaultEncrypt(vaultDecrypt(row.value_enc, fromKey), toKey)
+					: "";
+				update.run(nextEnc, now, row.id);
+			}
+		}
+	});
+	reencrypt();
+}
+
+export function clearHttpVarSecrets(): void {
+	const db = getVaultDb();
+	db.prepare(`UPDATE http_env_var SET value_enc = ''`).run();
+	db.prepare(`UPDATE http_collection_var SET value_enc = ''`).run();
 }
 
 const SEND_LOG_CAP = 100;

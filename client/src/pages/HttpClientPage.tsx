@@ -203,6 +203,13 @@ export default function HttpClientPage() {
 	const [varRows, setVarRows] = useState<
 		{key: string; value: string; isSecret: boolean; hasValue?: boolean}[]
 	>([]);
+	const [originalEnvKeys, setOriginalEnvKeys] = useState<string[]>([]);
+	const [mockPortDraft, setMockPortDraft] = useState<number | null>(null);
+	const [colVarsOpen, setColVarsOpen] = useState(false);
+	const [colVarRows, setColVarRows] = useState<
+		{key: string; value: string; isSecret: boolean; hasValue?: boolean}[]
+	>([]);
+	const [originalColKeys, setOriginalColKeys] = useState<string[]>([]);
 
 	const selectedCollection = collections.find((c) => c.id === selectedCollectionId) ?? null;
 
@@ -235,6 +242,10 @@ export default function HttpClientPage() {
 	useEffect(() => {
 		void loadAll();
 	}, [loadAll]);
+
+	useEffect(() => {
+		setMockPortDraft(null);
+	}, [selectedCollectionId]);
 
 	const openRequest = async (id: string) => {
 		const res = await httpClient.getRequest(id);
@@ -344,6 +355,7 @@ export default function HttpClientPage() {
 		if (res.code === 200 && res.result) {
 			setCollections((prev) => prev.map((c) => (c.id === res.result!.id ? res.result! : c)));
 			setSelectedCollectionId(collectionId);
+			setMockPortDraft(null);
 		} else {
 			showError(res, "Mock 设置失败");
 		}
@@ -390,6 +402,21 @@ export default function HttpClientPage() {
 			}
 		} finally {
 			setSending(false);
+		}
+	};
+
+	const handleSaveExample = async () => {
+		if (!draft || !response) return;
+		const res = await httpClient.updateRequest(draft.id, {
+			exampleStatus: response.status,
+			exampleHeaders: response.headers,
+			exampleBody: response.body
+		});
+		if (res.code === 200 && res.result) {
+			setDraft(res.result);
+			message.success("已保存为示例");
+		} else {
+			showError(res, "保存示例失败");
 		}
 	};
 
@@ -495,6 +522,7 @@ export default function HttpClientPage() {
 		if (!activeEnvId) {
 			setEnvModalOpen(true);
 			setVarRows([]);
+			setOriginalEnvKeys([]);
 			return;
 		}
 		const res = await httpClient.listEnvVars(activeEnvId);
@@ -507,6 +535,7 @@ export default function HttpClientPage() {
 					hasValue: v.hasValue
 				}))
 			);
+			setOriginalEnvKeys(res.result.map((v) => v.key));
 			setEnvModalOpen(true);
 		} else {
 			showError(res, "加载变量失败");
@@ -515,6 +544,16 @@ export default function HttpClientPage() {
 
 	const saveEnvVars = async () => {
 		if (!activeEnvId) return;
+		const kept = new Set(varRows.filter((r) => r.key.trim()).map((r) => r.key.trim()));
+		for (const key of originalEnvKeys) {
+			if (!kept.has(key)) {
+				const del = await httpClient.deleteEnvVar(activeEnvId, key);
+				if (del.code !== 200) {
+					showError(del, "删除变量失败");
+					return;
+				}
+			}
+		}
 		const res = await httpClient.putEnvVars(
 			activeEnvId,
 			varRows.filter((r) => r.key.trim()).filter((r) => !(r.isSecret && r.value === ""))
@@ -524,6 +563,69 @@ export default function HttpClientPage() {
 			setEnvModalOpen(false);
 		} else {
 			showError(res, "保存变量失败");
+		}
+	};
+
+	const openColVarsModal = async () => {
+		if (!selectedCollectionId) return;
+		const res = await httpClient.listCollectionVars(selectedCollectionId);
+		if (res.code === 200 && res.result) {
+			setColVarRows(
+				res.result.map((v) => ({
+					key: v.key,
+					value: v.value ?? "",
+					isSecret: v.isSecret,
+					hasValue: v.hasValue
+				}))
+			);
+			setOriginalColKeys(res.result.map((v) => v.key));
+			setColVarsOpen(true);
+		} else {
+			showError(res, "加载集合变量失败");
+		}
+	};
+
+	const saveColVars = async () => {
+		if (!selectedCollectionId) return;
+		const kept = new Set(colVarRows.filter((r) => r.key.trim()).map((r) => r.key.trim()));
+		for (const key of originalColKeys) {
+			if (!kept.has(key)) {
+				const del = await httpClient.deleteCollectionVar(selectedCollectionId, key);
+				if (del.code !== 200) {
+					showError(del, "删除变量失败");
+					return;
+				}
+			}
+		}
+		const res = await httpClient.putCollectionVars(
+			selectedCollectionId,
+			colVarRows.filter((r) => r.key.trim()).filter((r) => !(r.isSecret && r.value === ""))
+		);
+		if (res.code === 200) {
+			message.success("集合变量已保存");
+			setColVarsOpen(false);
+		} else {
+			showError(res, "保存集合变量失败");
+		}
+	};
+
+	const handleCookieAuto = async (cookieAuto: boolean) => {
+		if (!activeEnvId) return;
+		const res = await httpClient.patchEnvironment(activeEnvId, {cookieAuto});
+		if (res.code === 200 && res.result) {
+			setEnvironments((prev) => prev.map((e) => (e.id === res.result!.id ? res.result! : e)));
+		} else {
+			showError(res, "更新 Cookie 设置失败");
+		}
+	};
+
+	const handleClearCookies = async () => {
+		if (!activeEnvId) return;
+		const res = await httpClient.patchCookies(activeEnvId, {clear: true});
+		if (res.code === 200) {
+			message.success("已清空 Cookie");
+		} else {
+			showError(res, "清空 Cookie 失败");
 		}
 	};
 
@@ -761,24 +863,36 @@ export default function HttpClientPage() {
 						</Button>
 					</Space>
 					{selectedCollection ? (
-						<Flex gap={8} align="center" style={{marginBottom: 8}}>
+						<Flex gap={8} align="center" style={{marginBottom: 8}} wrap>
 							<Switch
 								size="small"
 								checked={selectedCollection.mockEnabled}
-								onChange={(v) => void handleMock(selectedCollection.id, v)}
+								onChange={(v) =>
+									void handleMock(
+										selectedCollection.id,
+										v,
+										mockPortDraft ?? selectedCollection.mockPort
+									)
+								}
 							/>
 							<Text type="secondary">Mock</Text>
 							<InputNumber
 								size="small"
 								min={1}
 								max={65535}
-								value={selectedCollection.mockPort}
+								value={mockPortDraft ?? selectedCollection.mockPort}
 								onChange={(v) => {
-									if (typeof v === "number") {
-										void handleMock(selectedCollection.id, selectedCollection.mockEnabled, v);
-									}
+									if (typeof v === "number") setMockPortDraft(v);
+								}}
+								onBlur={() => {
+									const port = mockPortDraft ?? selectedCollection.mockPort;
+									if (port === selectedCollection.mockPort) return;
+									void handleMock(selectedCollection.id, selectedCollection.mockEnabled, port);
 								}}
 							/>
+							<Button size="small" onClick={() => void openColVarsModal()}>
+								集合变量
+							</Button>
 						</Flex>
 					) : null}
 					{treeData.length === 0 ? (
@@ -837,6 +951,16 @@ export default function HttpClientPage() {
 										value={draft.url}
 										placeholder="URL"
 										onChange={(e) => patchDraft({url: e.target.value})}
+									/>
+									<InputNumber
+										min={1}
+										max={120000}
+										value={draft.timeoutMs}
+										onChange={(v) => {
+											if (typeof v === "number") patchDraft({timeoutMs: v});
+										}}
+										addonAfter="ms"
+										style={{width: 140}}
 									/>
 									<Button type="primary" icon={<SendOutlined />} loading={sending} onClick={() => void handleSend()}>
 										Send
@@ -973,11 +1097,16 @@ export default function HttpClientPage() {
 					<div className="http-client-response">
 						{response ? (
 							<>
-								<Descriptions size="small" column={3}>
-									<Descriptions.Item label="Status">{response.status}</Descriptions.Item>
-									<Descriptions.Item label="Time">{response.durationMs} ms</Descriptions.Item>
-									<Descriptions.Item label="Truncated">{response.truncated ? "yes" : "no"}</Descriptions.Item>
-								</Descriptions>
+								<Flex justify="space-between" align="center">
+									<Descriptions size="small" column={3} style={{flex: 1}}>
+										<Descriptions.Item label="Status">{response.status}</Descriptions.Item>
+										<Descriptions.Item label="Time">{response.durationMs} ms</Descriptions.Item>
+										<Descriptions.Item label="Truncated">{response.truncated ? "yes" : "no"}</Descriptions.Item>
+									</Descriptions>
+									<Button size="small" onClick={() => void handleSaveExample()}>
+										保存为示例
+									</Button>
+								</Flex>
 								<Paragraph>
 									<Text strong>Headers</Text>
 								</Paragraph>
@@ -995,6 +1124,14 @@ export default function HttpClientPage() {
 											</li>
 										))}
 									</ul>
+								) : null}
+								{response.logs.length > 0 ? (
+									<>
+										<Paragraph>
+											<Text strong>Console</Text>
+										</Paragraph>
+										<pre className="http-client-pre">{response.logs.join("\n")}</pre>
+									</>
 								) : null}
 							</>
 						) : (
@@ -1036,6 +1173,14 @@ export default function HttpClientPage() {
 				onOk={() => void handleExport()}
 				confirmLoading={exportSubmitting}
 				destroyOnClose
+				afterOpenChange={(open) => {
+					if (open) {
+						exportForm.setFieldsValue({
+							collectionIds: selectedCollectionId ? [selectedCollectionId] : [],
+							environmentIds: activeEnvId ? [activeEnvId] : []
+						});
+					}
+				}}
 			>
 				<Form form={exportForm} layout="vertical" initialValues={{collectionIds: [], environmentIds: []}}>
 					<Form.Item name="collectionIds" label="集合">
@@ -1181,6 +1326,19 @@ export default function HttpClientPage() {
 					/>
 					<Button onClick={() => void createEnv()}>创建环境</Button>
 				</Space>
+				{activeEnvId ? (
+					<Flex gap={8} align="center" style={{marginBottom: 12}}>
+						<Text>自动 Cookie</Text>
+						<Switch
+							size="small"
+							checked={environments.find((e) => e.id === activeEnvId)?.cookieAuto ?? true}
+							onChange={(v) => void handleCookieAuto(v)}
+						/>
+						<Button size="small" onClick={() => void handleClearCookies()}>
+							清空 Cookie
+						</Button>
+					</Flex>
+				) : null}
 				{varRows.map((row, i) => (
 					<Flex key={i} gap={8} style={{marginBottom: 8}}>
 						<Input
@@ -1207,9 +1365,62 @@ export default function HttpClientPage() {
 						>
 							密钥
 						</Checkbox>
+						<Button
+							type="text"
+							icon={<DeleteOutlined />}
+							onClick={() => setVarRows((prev) => prev.filter((_, idx) => idx !== i))}
+						/>
 					</Flex>
 				))}
 				<Button type="dashed" block onClick={() => setVarRows((prev) => [...prev, {key: "", value: "", isSecret: false}])}>
+					添加变量
+				</Button>
+			</Modal>
+
+			<Modal
+				title="集合变量"
+				open={colVarsOpen}
+				onCancel={() => setColVarsOpen(false)}
+				onOk={() => void saveColVars()}
+			>
+				{colVarRows.map((row, i) => (
+					<Flex key={i} gap={8} style={{marginBottom: 8}}>
+						<Input
+							placeholder="key"
+							value={row.key}
+							onChange={(e) =>
+								setColVarRows((prev) => prev.map((r, idx) => (idx === i ? {...r, key: e.target.value} : r)))
+							}
+						/>
+						<Input
+							placeholder={row.isSecret && row.hasValue ? "已保存" : "value"}
+							value={row.value}
+							onChange={(e) =>
+								setColVarRows((prev) => prev.map((r, idx) => (idx === i ? {...r, value: e.target.value} : r)))
+							}
+						/>
+						<Checkbox
+							checked={row.isSecret}
+							onChange={(e) =>
+								setColVarRows((prev) =>
+									prev.map((r, idx) => (idx === i ? {...r, isSecret: e.target.checked} : r))
+								)
+							}
+						>
+							密钥
+						</Checkbox>
+						<Button
+							type="text"
+							icon={<DeleteOutlined />}
+							onClick={() => setColVarRows((prev) => prev.filter((_, idx) => idx !== i))}
+						/>
+					</Flex>
+				))}
+				<Button
+					type="dashed"
+					block
+					onClick={() => setColVarRows((prev) => [...prev, {key: "", value: "", isSecret: false}])}
+				>
 					添加变量
 				</Button>
 			</Modal>

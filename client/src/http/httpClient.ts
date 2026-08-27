@@ -193,6 +193,51 @@ function putEnvVars(id: string, vars: {key: string; value: string; isSecret: boo
 	);
 }
 
+function deleteEnvVar(id: string, key: string) {
+	return defaultInstance.delete<HttpVarPublic[]>(
+		BASE + `/environments/${encodeURIComponent(id)}/vars/${encodeURIComponent(key)}`
+	);
+}
+
+function patchEnvironment(id: string, body: {cookieAuto?: boolean}) {
+	return defaultInstance.patch<HttpEnvironment>(
+		BASE + `/environments/${encodeURIComponent(id)}`,
+		body
+	);
+}
+
+function getCookies(id: string) {
+	return defaultInstance.get<{cookieAuto: boolean}>(
+		BASE + `/environments/${encodeURIComponent(id)}/cookies`
+	);
+}
+
+function patchCookies(id: string, body: {clear?: boolean; cookieAuto?: boolean}) {
+	return defaultInstance.patch<{cookieAuto: boolean}>(
+		BASE + `/environments/${encodeURIComponent(id)}/cookies`,
+		body
+	);
+}
+
+function listCollectionVars(id: string) {
+	return defaultInstance.get<HttpVarPublic[]>(
+		BASE + `/collections/${encodeURIComponent(id)}/vars`
+	);
+}
+
+function putCollectionVars(id: string, vars: {key: string; value: string; isSecret: boolean}[]) {
+	return defaultInstance.put<HttpVarPublic[]>(
+		BASE + `/collections/${encodeURIComponent(id)}/vars`,
+		vars
+	);
+}
+
+function deleteCollectionVar(id: string, key: string) {
+	return defaultInstance.delete<HttpVarPublic[]>(
+		BASE + `/collections/${encodeURIComponent(id)}/vars/${encodeURIComponent(key)}`
+	);
+}
+
 function send(payload: HttpSendPayload, files?: {field: string; file: File}[]) {
 	if (files && files.length > 0) {
 		const fd = new FormData();
@@ -243,6 +288,13 @@ export default {
 	setActiveEnvironment,
 	listEnvVars,
 	putEnvVars,
+	deleteEnvVar,
+	patchEnvironment,
+	getCookies,
+	patchCookies,
+	listCollectionVars,
+	putCollectionVars,
+	deleteCollectionVar,
 	send,
 	exportZip,
 	previewImport,

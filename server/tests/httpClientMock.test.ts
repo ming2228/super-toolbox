@@ -16,7 +16,7 @@ beforeEach(() => {
 
 afterEach(async () => {
 	const {stopAllHttpMocks} = await import("../src/utils/httpClientMock.js");
-	stopAllHttpMocks();
+	await stopAllHttpMocks();
 	const {closeVaultDb} = await import("../src/utils/vaultDb.js");
 	closeVaultDb();
 	delete process.env.SQLITE_DIR;
@@ -70,7 +70,7 @@ describe("httpClientMock", () => {
 			exampleStatus: 201,
 			exampleBody: '{"n":1}'
 		});
-		setCollectionMock(col.id, true, port);
+		await setCollectionMock(col.id, true, port);
 		const res = await fetch(`http://127.0.0.1:${port}/api/orders`);
 		assert.equal(res.status, 201);
 		assert.equal(await res.text(), '{"n":1}');
@@ -92,7 +92,7 @@ describe("httpClientMock", () => {
 		});
 		updateRequest(req.id, {exampleStatus: 200, exampleBody: "ok"});
 		const port = await freePort();
-		setCollectionMock(col.id, true, port);
+		await setCollectionMock(col.id, true, port);
 		const res = await fetch(`http://127.0.0.1:${port}/nope`);
 		assert.equal(res.status, 404);
 		assert.equal(await res.text(), "Not Found");
@@ -106,10 +106,12 @@ describe("httpClientMock", () => {
 		const port = await freePort();
 		const release = await occupyPort(port);
 		try {
-			assert.throws(
+			await assert.rejects(
 				() => setCollectionMock(col.id, true, port),
 				(e: Error & {statusCode?: number}) => e.statusCode === 400 && /端口被占用/.test(e.message)
 			);
+			const {listCollections} = await import("../src/utils/httpClientStore.js");
+			assert.equal(listCollections().find((c) => c.id === col.id)?.mockEnabled, false);
 		} finally {
 			await release();
 		}
@@ -120,7 +122,7 @@ describe("httpClientMock", () => {
 		const {createCollection, setCollectionMock} = await import("../src/utils/httpClientStore.js");
 		ensureVaultDb();
 		const col = createCollection("shop");
-		assert.throws(
+		await assert.rejects(
 			() => setCollectionMock(col.id, true, 0),
 			(e: Error & {statusCode?: number}) => e.statusCode === 400 && /端口/.test(e.message)
 		);
@@ -145,7 +147,7 @@ describe("httpClientMock", () => {
 			exampleBody: "pong"
 		});
 		const port = await freePort();
-		setCollectionMock(col.id, true, port);
+		await setCollectionMock(col.id, true, port);
 		const res = await fetch(`http://127.0.0.1:${port}/ping`);
 		assert.equal(res.status, 200);
 		assert.equal(res.headers.get("x-mock"), "yes");
@@ -177,7 +179,7 @@ describe("httpClientMock", () => {
 		});
 		updateRequest(req.id, {exampleStatus: 200, exampleBody: "hi"});
 		const port = await freePort();
-		setCollectionMock(col.id, true, port);
+		await setCollectionMock(col.id, true, port);
 		const res = await fetch(`http://127.0.0.1:${port}/api/orders`);
 		assert.equal(res.status, 200);
 		assert.equal(await res.text(), "hi");
@@ -199,7 +201,7 @@ describe("httpClientMock", () => {
 		});
 		updateRequest(req.id, {exampleStatus: 200, exampleBody: "legacy-ok"});
 		const port = await freePort();
-		setCollectionMock(col.id, true, port);
+		await setCollectionMock(col.id, true, port);
 		const res = await fetch(`http://127.0.0.1:${port}/legacy`, {method: "POST"});
 		assert.equal(res.status, 200);
 		assert.equal(await res.text(), "legacy-ok");
@@ -221,8 +223,8 @@ describe("httpClientMock", () => {
 		});
 		updateRequest(req.id, {exampleStatus: 201, exampleBody: '{"n":1}'});
 		const port = await freePort();
-		setCollectionMock(col.id, true, port);
-		setCollectionMock(col.id, true, port);
+		await setCollectionMock(col.id, true, port);
+		await setCollectionMock(col.id, true, port);
 		const res = await fetch(`http://127.0.0.1:${port}/api/orders`);
 		assert.equal(res.status, 201);
 		assert.equal(await res.text(), '{"n":1}');
@@ -243,10 +245,10 @@ describe("httpClientMock", () => {
 			url: "http://x/ping"
 		});
 		const port = await freePort();
-		setCollectionMock(col.id, true, port);
+		await setCollectionMock(col.id, true, port);
 		assert.equal(listCollections().find((c) => c.id === col.id)?.mockEnabled, true);
 		assert.equal(listCollections().find((c) => c.id === col.id)?.mockPort, port);
-		setCollectionMock(col.id, false);
+		await setCollectionMock(col.id, false);
 		assert.equal(listCollections().find((c) => c.id === col.id)?.mockEnabled, false);
 		await new Promise((r) => setImmediate(r));
 		await assert.rejects(() => fetch(`http://127.0.0.1:${port}/ping`));
@@ -260,7 +262,7 @@ describe("httpClientMock", () => {
 		ensureVaultDb();
 		const col = createCollection("shop");
 		assert.equal(listCollections().find((c) => c.id === col.id)?.mockPort, 18080);
-		setCollectionMock(col.id, false, 23456);
+		await setCollectionMock(col.id, false, 23456);
 		const saved = listCollections().find((c) => c.id === col.id);
 		assert.equal(saved?.mockEnabled, false);
 		assert.equal(saved?.mockPort, 23456);

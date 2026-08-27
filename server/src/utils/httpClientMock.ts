@@ -107,31 +107,49 @@ function assertPortFree(port: number): void {
 	}
 }
 
-export function stopHttpMock(collectionId: string): void {
+export async function stopHttpMock(collectionId: string): Promise<void> {
 	const server = servers.get(collectionId);
 	if (!server) return;
 	servers.delete(collectionId);
 	server.closeAllConnections();
-	server.close();
+	await new Promise<void>((resolve, reject) => {
+		server.close((err) => (err ? reject(err) : resolve()));
+	});
 }
 
-export function stopAllHttpMocks(): void {
+export async function stopAllHttpMocks(): Promise<void> {
 	for (const id of [...servers.keys()]) {
-		stopHttpMock(id);
+		await stopHttpMock(id);
 	}
 }
 
-export function startHttpMock(collectionId: string, port: number): void {
-	stopHttpMock(collectionId);
+export async function startHttpMock(collectionId: string, port: number): Promise<void> {
+	await stopHttpMock(collectionId);
 	assertPortFree(port);
 	const server = http.createServer((req, res) => {
 		handleMockRequest(collectionId, req, res);
 	});
-	server.on("error", (err: NodeJS.ErrnoException) => {
-		if (err.code === "EADDRINUSE") {
-			servers.delete(collectionId);
-		}
-	});
-	server.listen(port, "127.0.0.1");
+	try {
+		await new Promise<void>((resolve, reject) => {
+			const onError = (err: NodeJS.ErrnoException) => {
+				server.off("listening", onListening);
+				if (err.code === "EADDRINUSE") {
+					reject(httpError(400, "端口被占用"));
+					return;
+				}
+				reject(httpError(400, err.message || "Mock 启动失败"));
+			};
+			const onListening = () => {
+				server.off("error", onError);
+				resolve();
+			};
+			server.once("error", onError);
+			server.once("listening", onListening);
+			server.listen(port, "127.0.0.1");
+		});
+	} catch (err) {
+		server.close();
+		throw err;
+	}
 	servers.set(collectionId, server);
 }

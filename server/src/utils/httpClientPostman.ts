@@ -7,13 +7,14 @@ import {
 	ZipWriter,
 	configure
 } from "@zip.js/zip.js";
+import {stopHttpMock} from "./httpClientMock.js";
 import {applyRenameSuffix} from "./dataShareRename.js";
 import {
 	createCollection,
 	createEnvironment,
 	createFolder,
 	createRequest,
-	deleteCollection,
+	deleteCollectionData,
 	getRequest,
 	listCollections,
 	listEnvironments,
@@ -514,7 +515,7 @@ function insertEnvironment(parsed: ParsedEnvironment, writeName: string): void {
 
 function overwriteCollection(parsed: ParsedCollection): void {
 	const existing = listCollections().find((c) => c.name === parsed.name);
-	if (existing) deleteCollection(existing.id);
+	if (existing) deleteCollectionData(existing.id);
 	insertCollection(parsed, parsed.name);
 }
 
@@ -662,6 +663,14 @@ export async function importHttpClientZip(
 ): Promise<void> {
 	requireVaultUnlocked();
 	const parsed = await openZip(bytes, password);
+	const overwriteNames = new Set(
+		decisions
+			.filter((d) => d.kind === "collection" && d.action === "overwrite")
+			.map((d) => d.name)
+	);
+	for (const col of listCollections()) {
+		if (overwriteNames.has(col.name)) await stopHttpMock(col.id);
+	}
 	getVaultDb().transaction(() => {
 		importParsed(parsed, decisions);
 	})();

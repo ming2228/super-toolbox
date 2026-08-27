@@ -3,6 +3,7 @@ import {deleteAllCosAccounts, reencryptAllCosAccounts} from "./cosAccountStore.j
 import {deleteAllMysqlConns, reencryptAllMysqlConns} from "./mysqlConnStore.js";
 import {deleteAllRedisAccounts, reencryptAllRedisAccounts} from "./redisAccountStore.js";
 import {clearSqlProjectSecrets, reencryptAllSqlProjectSecrets} from "./sqlProjectStore.js";
+import {clearHttpVarSecrets, reencryptAllHttpVars} from "./httpClientStore.js";
 import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {
 	CIPHER_ID_CANARY,
@@ -191,6 +192,7 @@ export function setUserKey(input: {
 	reencryptAllCosAccounts(fromKey, input.key);
 	reencryptAllSqlProjectSecrets(fromKey, input.key);
 	reencryptAllMysqlConns(fromKey, input.key);
+	reencryptAllHttpVars(fromKey, input.key);
 	writeCanary(input.key);
 	setUserKeyEnabled(true);
 	setUserKeyHint(normalizedHint);
@@ -228,6 +230,7 @@ export function modifyUserKey(input: {
 	reencryptAllCosAccounts(input.oldKey, input.newKey);
 	reencryptAllSqlProjectSecrets(input.oldKey, input.newKey);
 	reencryptAllMysqlConns(input.oldKey, input.newKey);
+	reencryptAllHttpVars(input.oldKey, input.newKey);
 	writeCanary(input.newKey);
 	if (normalizedHint !== undefined) {
 		setUserKeyHint(normalizedHint);
@@ -244,6 +247,7 @@ export function resetToDefaultKey(input: {oldKey: string}): void {
 	deleteAllCosAccounts();
 	deleteAllMysqlConns();
 	clearSqlProjectSecrets();
+	clearHttpVarSecrets();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();
 	clearVaultSession();
@@ -259,6 +263,7 @@ export function wipeResetAfterFailures(): void {
 	deleteAllCosAccounts();
 	deleteAllMysqlConns();
 	clearSqlProjectSecrets();
+	clearHttpVarSecrets();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();
 	clearVaultSession();

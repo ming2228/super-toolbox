@@ -260,12 +260,25 @@ export async function sendHttp(input: HttpSendInput): Promise<HttpSendResult> {
 			});
 			const loc = res.headers.get("location");
 			if (loc && isRedirectStatus(res.status) && redirects < MAX_REDIRECTS) {
-				urlStr = new URL(loc, urlStr).href;
+				if (input.environmentId) {
+					storeSetCookie(input.environmentId, urlStr, res.headers.getSetCookie());
+				}
+				const nextUrl = new URL(loc, urlStr).href;
+				const prevHost = new URL(urlStr).hostname;
+				const nextHost = new URL(nextUrl).hostname;
+				urlStr = nextUrl;
 				method = methodAfterRedirect(res.status, method);
 				if (method === "GET" || method === "HEAD") {
 					body = undefined;
 					headers.delete("content-type");
 					headers.delete("content-length");
+				}
+				if (prevHost.toLowerCase() !== nextHost.toLowerCase()) {
+					headers.delete("cookie");
+					headers.delete("authorization");
+					if (input.environmentId) {
+						applyStoredCookies(input.environmentId, urlStr, headers);
+					}
 				}
 				redirects += 1;
 				if (res.body) await res.body.cancel();

@@ -297,6 +297,106 @@ describe("vaultService", () => {
 		assert.equal(store.getConnectionSecrets(created2.id).password, "");
 	});
 
+	it("setUserKey and modifyUserKey reencrypt http env and collection secret vars; secrets still decrypt", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const store = await import("../src/utils/httpClientStore.js");
+		const {resolveMergedVars} = await import("../src/utils/httpClientVars.js");
+		ensureVaultDb();
+
+		const col = store.createCollection("vault-http");
+		const env = store.createEnvironment("dev");
+		store.putEnvVar({
+			environmentId: env.id,
+			key: "token",
+			value: "env-secret",
+			isSecret: true
+		});
+		store.putCollectionVar({
+			collectionId: col.id,
+			key: "apiKey",
+			value: "col-secret",
+			isSecret: true
+		});
+
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		let vars = resolveMergedVars(col.id, env.id);
+		assert.equal(vars.token, "env-secret");
+		assert.equal(vars.apiKey, "col-secret");
+
+		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
+		vars = resolveMergedVars(col.id, env.id);
+		assert.equal(vars.token, "env-secret");
+		assert.equal(vars.apiKey, "col-secret");
+	});
+
+	it("resetToDefaultKey and wipeResetAfterFailures clear http var ciphertexts but keep rows", async () => {
+		const {ensureVaultDb, getVaultDb} = await import("../src/utils/vaultDb.js");
+		const svc = await import("../src/utils/vaultService.js");
+		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
+		const store = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+
+		const col = store.createCollection("wipe-http-a");
+		const env = store.createEnvironment("dev-a");
+		store.putEnvVar({
+			environmentId: env.id,
+			key: "token",
+			value: "p1",
+			isSecret: true
+		});
+		store.putCollectionVar({
+			collectionId: col.id,
+			key: "apiKey",
+			value: "c1",
+			isSecret: true
+		});
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+
+		svc.resetToDefaultKey({oldKey: "secret1"});
+		const envAfterReset = getVaultDb()
+			.prepare("SELECT key, value_enc FROM http_env_var WHERE key=?")
+			.get("token") as {key: string; value_enc: string};
+		const colAfterReset = getVaultDb()
+			.prepare("SELECT key, value_enc FROM http_collection_var WHERE key=?")
+			.get("apiKey") as {key: string; value_enc: string};
+		assert.equal(envAfterReset.key, "token");
+		assert.equal(envAfterReset.value_enc, "");
+		assert.equal(colAfterReset.key, "apiKey");
+		assert.equal(colAfterReset.value_enc, "");
+
+		const col2 = store.createCollection("wipe-http-b");
+		const env2 = store.createEnvironment("dev-b");
+		store.putEnvVar({
+			environmentId: env2.id,
+			key: "token2",
+			value: "p2",
+			isSecret: true
+		});
+		store.putCollectionVar({
+			collectionId: col2.id,
+			key: "apiKey2",
+			value: "c2",
+			isSecret: true
+		});
+		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
+		clearVaultSession();
+		for (let i = 0; i < 3; i++) {
+			assert.throws(() => svc.unlockUserKey({key: "bad", idleTimeout: 30, idleUnit: "minutes"}));
+		}
+		svc.wipeResetAfterFailures();
+		const envAfterWipe = getVaultDb()
+			.prepare("SELECT key, value_enc FROM http_env_var WHERE key=?")
+			.get("token2") as {key: string; value_enc: string};
+		const colAfterWipe = getVaultDb()
+			.prepare("SELECT key, value_enc FROM http_collection_var WHERE key=?")
+			.get("apiKey2") as {key: string; value_enc: string};
+		assert.equal(envAfterWipe.key, "token2");
+		assert.equal(envAfterWipe.value_enc, "");
+		assert.equal(colAfterWipe.key, "apiKey2");
+		assert.equal(colAfterWipe.value_enc, "");
+	});
+
 	it("modifyUserKey omit keeps hint; empty string clears; overlong rejects", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const svc = await import("../src/utils/vaultService.js");

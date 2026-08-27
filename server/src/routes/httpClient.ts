@@ -13,25 +13,31 @@ import {
 	createFolder,
 	createRequest,
 	deleteCollection,
+	deleteCollectionVar,
+	deleteEnvVar,
 	deleteFolder,
 	deleteRequest,
 	getActiveEnvironmentId,
 	getRequest,
 	listCollections,
+	listCollectionVars,
 	listEnvironments,
 	listEnvVars,
 	listFolders,
 	listSendLogs,
+	putCollectionVar,
 	putEnvVar,
 	renameCollection,
 	setActiveEnvironment,
 	setCollectionMock,
+	setEnvironmentCookieAuto,
 	updateRequest,
+	type HttpCollectionVarPut,
 	type HttpEnvVarPut,
 	type HttpRequestCreate,
 	type HttpRequestPatch
 } from "../utils/httpClientStore.js";
-import {getVaultDb} from "../utils/vaultDb.js";
+import {clearCookies} from "../utils/httpClientCookie.js";
 
 function handleError(err: unknown) {
 	const e = err as Error & {statusCode?: number; vaultLocked?: boolean};
@@ -144,7 +150,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 			};
 			if (body.name !== undefined) renameCollection(id, body.name);
 			if (body.mockEnabled !== undefined) {
-				setCollectionMock(id, body.mockEnabled, body.mockPort);
+				await setCollectionMock(id, body.mockEnabled, body.mockPort);
 			}
 			const col = listCollections().find((c) => c.id === id);
 			if (!col) throw httpError(404, "集合不存在");
@@ -156,7 +162,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 
 	fastify.delete<{Params: {id: string}}>("/collections/:id", async (request) => {
 		try {
-			deleteCollection(request.params.id);
+			await deleteCollection(request.params.id);
 			return Result.ok(null);
 		} catch (e) {
 			return handleError(e);
@@ -286,6 +292,90 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				} satisfies HttpEnvVarPut);
 			}
 			return Result.ok(listEnvVars(request.params.id));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.delete<{Params: {id: string; key: string}}>("/environments/:id/vars/:key", async (request) => {
+		try {
+			deleteEnvVar(request.params.id, request.params.key);
+			return Result.ok(listEnvVars(request.params.id));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.patch<{Params: {id: string}}>("/environments/:id", async (request) => {
+		try {
+			const {cookieAuto} = (request.body ?? {}) as {cookieAuto?: boolean};
+			if (cookieAuto !== undefined) {
+				return Result.ok(setEnvironmentCookieAuto(request.params.id, cookieAuto));
+			}
+			throw httpError(400, "缺少 cookieAuto");
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get<{Params: {id: string}}>("/environments/:id/cookies", async (request) => {
+		try {
+			const env = listEnvironments().find((e) => e.id === request.params.id);
+			if (!env) throw httpError(404, "环境不存在");
+			return Result.ok({cookieAuto: env.cookieAuto});
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.patch<{Params: {id: string}}>("/environments/:id/cookies", async (request) => {
+		try {
+			const env = listEnvironments().find((e) => e.id === request.params.id);
+			if (!env) throw httpError(404, "环境不存在");
+			const body = (request.body ?? {}) as {clear?: boolean; cookieAuto?: boolean};
+			if (body.cookieAuto !== undefined) {
+				setEnvironmentCookieAuto(request.params.id, body.cookieAuto);
+			}
+			if (body.clear) {
+				clearCookies(request.params.id);
+			}
+			const updated = listEnvironments().find((e) => e.id === request.params.id)!;
+			return Result.ok({cookieAuto: updated.cookieAuto});
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get<{Params: {id: string}}>("/collections/:id/vars", async (request) => {
+		try {
+			return Result.ok(listCollectionVars(request.params.id));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.put<{Params: {id: string}}>("/collections/:id/vars", async (request) => {
+		try {
+			const items = request.body as {key?: string; value?: string; isSecret?: boolean}[] | null;
+			if (!Array.isArray(items)) throw httpError(400, "变量必须是数组");
+			for (const item of items) {
+				putCollectionVar({
+					collectionId: request.params.id,
+					key: item.key ?? "",
+					value: item.value ?? "",
+					isSecret: Boolean(item.isSecret)
+				} satisfies HttpCollectionVarPut);
+			}
+			return Result.ok(listCollectionVars(request.params.id));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.delete<{Params: {id: string; key: string}}>("/collections/:id/vars/:key", async (request) => {
+		try {
+			deleteCollectionVar(request.params.id, request.params.key);
+			return Result.ok(listCollectionVars(request.params.id));
 		} catch (e) {
 			return handleError(e);
 		}
