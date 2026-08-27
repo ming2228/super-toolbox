@@ -1,5 +1,8 @@
 import {interpolateTemplates, resolveMergedVars} from "./httpClientVars.js";
+import {runHttpScript} from "./httpClientScript.js";
+import {putEnvVar, readEnvVarRecords} from "./httpClientStore.js";
 import type {HttpAuth, HttpAuthMode, HttpBodyMode, HttpKvItem} from "./httpClientTypes.js";
+import {requireVaultUnlocked} from "./vaultService.js";
 
 export type HttpSendInput = {
 	collectionId: string;
@@ -14,6 +17,8 @@ export type HttpSendInput = {
 	auth: {token?: string; username?: string; password?: string};
 	timeoutMs: number;
 	files?: {field: string; filename: string; bytes: Buffer; contentType: string}[];
+	preScript?: string;
+	postScript?: string;
 };
 
 export type HttpSendResult = {
@@ -166,12 +171,61 @@ function remainingSignal(deadline: number): AbortSignal {
 	return AbortSignal.timeout(left);
 }
 
+function persistScriptEnvVars(
+	environmentId: string | null,
+	original: Record<string, string>,
+	next: Record<string, string>
+): void {
+	if (!environmentId) return;
+	for (const row of readEnvVarRecords(environmentId)) {
+		if (!(row.key in next)) continue;
+		if (next[row.key] === original[row.key]) continue;
+		if (row.isSecret) {
+			try {
+				requireVaultUnlocked();
+			} catch {
+				continue;
+			}
+		}
+		putEnvVar({
+			environmentId,
+			key: row.key,
+			value: next[row.key],
+			isSecret: row.isSecret
+		});
+	}
+}
+
 export async function sendHttp(input: HttpSendInput): Promise<HttpSendResult> {
 	const started = Date.now();
-	const vars = resolveMergedVars(input.collectionId, input.environmentId);
+	let vars = resolveMergedVars(input.collectionId, input.environmentId);
+	const originalVars = {...vars};
 	const timeoutMs = clampTimeoutMs(input.timeoutMs);
 	let method = (input.method || "GET").toUpperCase();
-	let urlStr = interpolateTemplates(input.url, vars);
+	let urlStr = input.url;
+	let headerMap: Record<string, string> = {};
+	for (const h of input.headers) {
+		if (!isEnabled(h)) continue;
+		headerMap[h.key] = h.value;
+	}
+	const tests: HttpSendResult["tests"] = [];
+	const logs: string[] = [];
+
+	if (input.preScript) {
+		const pre = runHttpScript("pre", input.preScript, {
+			vars,
+			url: urlStr,
+			headers: headerMap,
+			method
+		});
+		vars = pre.vars;
+		urlStr = pre.url;
+		headerMap = pre.headers;
+		tests.push(...pre.tests);
+		logs.push(...pre.logs);
+	}
+
+	urlStr = interpolateTemplates(urlStr, vars);
 	const target = parseHttpUrl(urlStr);
 	for (const q of input.query) {
 		if (!isEnabled(q)) continue;
@@ -180,9 +234,9 @@ export async function sendHttp(input: HttpSendInput): Promise<HttpSendResult> {
 	urlStr = target.toString();
 
 	const headers = new Headers();
-	for (const h of input.headers) {
-		if (!isEnabled(h)) continue;
-		headers.set(interpolateTemplates(h.key, vars), interpolateTemplates(h.value, vars));
+	for (const [key, value] of Object.entries(headerMap)) {
+		if (!key) continue;
+		headers.set(interpolateTemplates(key, vars), interpolateTemplates(value, vars));
 	}
 	applyAuth(headers, input.authMode, input.auth, vars);
 	let body = buildRequestBody(input, vars, headers, method);
@@ -212,14 +266,31 @@ export async function sendHttp(input: HttpSendInput): Promise<HttpSendResult> {
 				continue;
 			}
 			const limited = await readLimitedBody(res);
+			if (input.postScript) {
+				try {
+					const post = runHttpScript("post", input.postScript, {
+						vars,
+						url: urlStr,
+						headers: headerMap,
+						method,
+						response: {status: res.status, body: limited.body}
+					});
+					vars = post.vars;
+					tests.push(...post.tests);
+					logs.push(...post.logs);
+				} catch (postErr) {
+					logs.push(postErr instanceof Error ? postErr.message : String(postErr));
+				}
+			}
+			persistScriptEnvVars(input.environmentId, originalVars, vars);
 			return {
 				status: res.status,
 				durationMs: Date.now() - started,
 				headers: headerRecord(res.headers),
 				body: limited.body,
 				truncated: limited.truncated,
-				tests: [],
-				logs: []
+				tests,
+				logs
 			};
 		}
 	} catch (err) {
