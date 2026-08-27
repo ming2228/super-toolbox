@@ -12,6 +12,7 @@ import vault from "./vault.ts";
 import jsonEditor from "./jsonEditor.ts";
 import quickSql from "./quickSql.ts";
 import dataShare from "./dataShare.ts";
+import httpClient from "./httpClient.ts";
 
 export {
 	http,
@@ -26,5 +27,6 @@ export {
 	vault,
 	jsonEditor,
 	quickSql,
-	dataShare
+	dataShare,
+	httpClient
 };

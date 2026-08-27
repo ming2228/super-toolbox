@@ -50,6 +50,7 @@ npm start
 | 局域网共享 | `/lan-share`、`/share/:project/*` | `/localFiles` | 本地目录挂路由，浏览与媒体播放元数据 |
 | 文档阅读 | `/document-viewer` | `/documentViewer` | PDF/DOCX 客户端预览；DOC 服务端转 HTML |
 | 快速 SQL | `/quick-sql` | `/quickSql` | 按项目收纳 SQL 与表结构；CodeMirror 补全；本地静态校验；连库只同步结构 |
+| HTTP 客户端 | `/http-client` | `/httpClient` | 集合/环境/请求工作台；发送与 Mock；Postman zip 导入导出 |
 | Vault | 侧栏底部按钮 | `/vault` | 「设置密钥 / 输入密钥」弹窗：启停、解锁、修改、失败擦除 |
 | 数据分享 | 侧栏底部导出/导入 | `/dataShare` | 按类别导出加密 `.ntshare`；导入预览冲突并跳过/覆盖/改名后提交 |
 

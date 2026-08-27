@@ -9,6 +9,7 @@ export const KEEP_ALIVE_PATHS = [
 	"/lan-share",
 	"/document-viewer",
 	"/quick-sql",
+	"/http-client",
 ] as const;
 
 export type KeepAlivePath = (typeof KEEP_ALIVE_PATHS)[number];

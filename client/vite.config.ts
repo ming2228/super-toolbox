@@ -33,6 +33,7 @@ export default defineConfig({
 			"/quickSql": apiProxy(),
 			"/mysqlConn": apiProxy(),
 			"/dataShare": apiProxy(),
+			"/httpClient": apiProxy(),
 			"/assets/fonts": apiProxy()
 		}
 	}

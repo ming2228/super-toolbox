@@ -1,4 +1,5 @@
 import {
+	ApiOutlined,
 	CodeOutlined,
 	CloudOutlined,
 	CloudSyncOutlined,
@@ -30,4 +31,5 @@ export const TOOL_MENU_ITEMS: ToolMenuItem[] = [
 	{path: "/lan-share", title: "局域网共享", icon: ShareAltOutlined},
 	{path: "/document-viewer", title: "文档阅读", icon: FileTextOutlined},
 	{path: "/quick-sql", title: "快速 SQL", icon: ConsoleSqlOutlined},
+	{path: "/http-client", title: "HTTP 客户端", icon: ApiOutlined},
 ];

@@ -1,0 +1,251 @@
+import defaultInstance from "./defaultInstance.ts";
+import {apiUrl} from "./apiBase.ts";
+
+const BASE = apiUrl("/httpClient");
+
+export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
+export type HttpMethod = (typeof HTTP_METHODS)[number];
+export type HttpBodyMode = "none" | "json" | "raw" | "urlencoded" | "multipart";
+export type HttpAuthMode = "none" | "bearer" | "basic";
+export type HttpKvItem = {key: string; value: string; enabled?: boolean};
+export type HttpAuth = {token?: string; username?: string; password?: string};
+
+export type HttpCollection = {
+	id: string;
+	name: string;
+	mockEnabled: boolean;
+	mockPort: number;
+	updateAt: number;
+};
+
+export type HttpFolder = {
+	id: string;
+	collectionId: string;
+	parentId: string | null;
+	name: string;
+	sortOrder: number;
+	updateAt: number;
+};
+
+export type HttpRequestSummary = {
+	id: string;
+	name: string;
+	method: string;
+	folderId: string | null;
+	url: string;
+};
+
+export type HttpRequest = {
+	id: string;
+	collectionId: string;
+	folderId: string | null;
+	name: string;
+	method: HttpMethod;
+	url: string;
+	query: HttpKvItem[];
+	headers: HttpKvItem[];
+	bodyMode: HttpBodyMode;
+	bodyText: string;
+	authMode: HttpAuthMode;
+	auth: HttpAuth;
+	preScript: string;
+	postScript: string;
+	description: string;
+	exampleStatus: number | null;
+	exampleHeaders: Record<string, string> | null;
+	exampleBody: string | null;
+	timeoutMs: number;
+	updateAt: number;
+};
+
+export type HttpRequestPatch = Partial<
+	Omit<HttpRequest, "id" | "collectionId" | "updateAt">
+> & {folderId?: string | null};
+
+export type HttpEnvironment = {
+	id: string;
+	name: string;
+	cookieAuto: boolean;
+	updateAt: number;
+};
+
+export type HttpVarPublic = {
+	key: string;
+	isSecret: boolean;
+	hasValue: boolean;
+	value?: string;
+};
+
+export type HttpSendResult = {
+	status: number;
+	durationMs: number;
+	headers: Record<string, string>;
+	body: string;
+	truncated: boolean;
+	tests: {name: string; passed: boolean; error?: string}[];
+	logs: string[];
+};
+
+export type HttpSendLog = {
+	id: string;
+	method: string;
+	url: string;
+	status: number | null;
+	durationMs: number | null;
+	createdAt: number;
+};
+
+export type HttpZipAction = "create" | "skip" | "overwrite" | "rename";
+export type HttpZipDecision = {
+	kind: "collection" | "environment";
+	name: string;
+	action: HttpZipAction;
+	suffix?: string;
+};
+export type HttpZipPreviewItem = {name: string; conflict: boolean};
+export type HttpZipPreview = {
+	collections: HttpZipPreviewItem[];
+	environments: HttpZipPreviewItem[];
+};
+
+export type HttpSendPayload = HttpRequestPatch & {
+	id: string;
+	environmentId?: string | null;
+};
+
+function listCollections() {
+	return defaultInstance.get<HttpCollection[]>(BASE + "/collections");
+}
+
+function createCollection(name: string) {
+	return defaultInstance.post<HttpCollection>(BASE + "/collections", {name});
+}
+
+function patchCollection(
+	id: string,
+	body: {name?: string; mockEnabled?: boolean; mockPort?: number}
+) {
+	return defaultInstance.patch<HttpCollection>(BASE + `/collections/${encodeURIComponent(id)}`, body);
+}
+
+function deleteCollection(id: string) {
+	return defaultInstance.delete<null>(BASE + `/collections/${encodeURIComponent(id)}`);
+}
+
+function getTree(collectionId: string) {
+	return defaultInstance.get<{folders: HttpFolder[]; requests: HttpRequestSummary[]}>(
+		BASE + `/collections/${encodeURIComponent(collectionId)}/tree`
+	);
+}
+
+function createFolder(body: {collectionId: string; parentId: string | null; name: string}) {
+	return defaultInstance.post<HttpFolder>(BASE + "/folders", body);
+}
+
+function deleteFolder(id: string) {
+	return defaultInstance.delete<null>(BASE + `/folders/${encodeURIComponent(id)}`);
+}
+
+function createRequest(body: {
+	collectionId: string;
+	folderId: string | null;
+	name: string;
+	method: string;
+	url?: string;
+}) {
+	return defaultInstance.post<HttpRequest>(BASE + "/requests", body);
+}
+
+function getRequest(id: string) {
+	return defaultInstance.get<HttpRequest>(BASE + `/requests/${encodeURIComponent(id)}`);
+}
+
+function updateRequest(id: string, body: HttpRequestPatch) {
+	return defaultInstance.put<HttpRequest>(BASE + `/requests/${encodeURIComponent(id)}`, body);
+}
+
+function deleteRequest(id: string) {
+	return defaultInstance.delete<null>(BASE + `/requests/${encodeURIComponent(id)}`);
+}
+
+function listEnvironments() {
+	return defaultInstance.get<{environments: HttpEnvironment[]; activeId: string | null}>(
+		BASE + "/environments"
+	);
+}
+
+function createEnvironment(name: string) {
+	return defaultInstance.post<HttpEnvironment>(BASE + "/environments", {name});
+}
+
+function setActiveEnvironment(id: string | null) {
+	return defaultInstance.put<{activeId: string | null}>(BASE + "/environments/active", {id});
+}
+
+function listEnvVars(id: string) {
+	return defaultInstance.get<HttpVarPublic[]>(BASE + `/environments/${encodeURIComponent(id)}/vars`);
+}
+
+function putEnvVars(id: string, vars: {key: string; value: string; isSecret: boolean}[]) {
+	return defaultInstance.put<HttpVarPublic[]>(
+		BASE + `/environments/${encodeURIComponent(id)}/vars`,
+		vars
+	);
+}
+
+function send(payload: HttpSendPayload, files?: {field: string; file: File}[]) {
+	if (files && files.length > 0) {
+		const fd = new FormData();
+		fd.append("payload", JSON.stringify(payload));
+		for (const item of files) {
+			fd.append(item.field, item.file, item.file.name);
+		}
+		return defaultInstance.post<HttpSendResult>(BASE + "/send", fd);
+	}
+	return defaultInstance.post<HttpSendResult>(BASE + "/send", payload);
+}
+
+function exportZip(body: {
+	collectionIds: string[];
+	environmentIds: string[];
+	password: string;
+	confirmPassword: string;
+}) {
+	return defaultInstance.post<{base64: string}>(BASE + "/export", body);
+}
+
+function previewImport(body: {base64: string; password: string}) {
+	return defaultInstance.post<HttpZipPreview>(BASE + "/import/preview", body);
+}
+
+function commitImport(body: {base64: string; password: string; decisions: HttpZipDecision[]}) {
+	return defaultInstance.post<null>(BASE + "/import/commit", body);
+}
+
+function listLogs() {
+	return defaultInstance.get<HttpSendLog[]>(BASE + "/logs");
+}
+
+export default {
+	listCollections,
+	createCollection,
+	patchCollection,
+	deleteCollection,
+	getTree,
+	createFolder,
+	deleteFolder,
+	createRequest,
+	getRequest,
+	updateRequest,
+	deleteRequest,
+	listEnvironments,
+	createEnvironment,
+	setActiveEnvironment,
+	listEnvVars,
+	putEnvVars,
+	send,
+	exportZip,
+	previewImport,
+	commitImport,
+	listLogs
+};

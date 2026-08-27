@@ -21,12 +21,14 @@ describe("keepAlivePaths", () => {
 			"/lan-share",
 			"/document-viewer",
 			"/quick-sql",
+			"/http-client",
 		]);
 		assert.equal(DEFAULT_ROUTE, "/json-tools");
 	});
 
 	it("isKeepAlivePath accepts whitelist only", () => {
 		assert.equal(isKeepAlivePath("/redis"), true);
+		assert.equal(isKeepAlivePath("/http-client"), true);
 		assert.equal(isKeepAlivePath("/vault"), false);
 		assert.equal(isKeepAlivePath("/share/demo"), false);
 		assert.equal(isKeepAlivePath("/"), false);

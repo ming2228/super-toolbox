@@ -1,0 +1,161 @@
+import {describe, it, beforeEach, afterEach} from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import type {AddressInfo} from "node:net";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import Fastify from "fastify";
+
+let tmp: string;
+
+beforeEach(() => {
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "http-client-routes-"));
+	process.env.SQLITE_DIR = tmp;
+});
+
+afterEach(async () => {
+	const {stopAllHttpMocks} = await import("../src/utils/httpClientMock.js");
+	stopAllHttpMocks();
+	const {closeVaultDb} = await import("../src/utils/vaultDb.js");
+	closeVaultDb();
+	delete process.env.SQLITE_DIR;
+	fs.rmSync(tmp, {recursive: true, force: true});
+});
+
+async function buildApp() {
+	const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+	ensureVaultDb();
+	const {httpClientRoutes} = await import("../src/routes/httpClient.js");
+	const app = Fastify();
+	await app.register(httpClientRoutes, {prefix: "/httpClient"});
+	return app;
+}
+
+async function listen(
+	handler: http.RequestListener
+): Promise<{port: number; close: () => Promise<void>}> {
+	const server = http.createServer(handler);
+	await new Promise<void>((resolve) => {
+		server.listen(0, "127.0.0.1", () => resolve());
+	});
+	const port = (server.address() as AddressInfo).port;
+	return {
+		port,
+		close: () =>
+			new Promise<void>((resolve, reject) => {
+				server.close((err) => (err ? reject(err) : resolve()));
+			})
+	};
+}
+
+describe("httpClient routes", () => {
+	it("POST /collections creates an empty collection with 200", async () => {
+		const app = await buildApp();
+		const listed = await app.inject({method: "GET", url: "/httpClient/collections"});
+		assert.equal(JSON.parse(listed.body).code, 200);
+		assert.deepEqual(JSON.parse(listed.body).result, []);
+
+		const created = await app.inject({
+			method: "POST",
+			url: "/httpClient/collections",
+			payload: {name: "shop"}
+		});
+		const body = JSON.parse(created.body);
+		assert.equal(body.code, 200);
+		assert.equal(body.result.name, "shop");
+		assert.ok(body.result.id);
+		assert.equal(body.result.mockEnabled, false);
+
+		await app.close();
+	});
+
+	it("POST /send hits a local test server after saving the request", async () => {
+		const app = await buildApp();
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(201, {"content-type": "application/json"});
+			res.end(JSON.stringify({ok: true}));
+		});
+		try {
+			const col = JSON.parse(
+				(
+					await app.inject({
+						method: "POST",
+						url: "/httpClient/collections",
+						payload: {name: "shop"}
+					})
+				).body
+			).result;
+			const req = JSON.parse(
+				(
+					await app.inject({
+						method: "POST",
+						url: "/httpClient/requests",
+						payload: {
+							collectionId: col.id,
+							folderId: null,
+							name: "ping",
+							method: "GET",
+							url: "http://example.invalid/"
+						}
+					})
+				).body
+			).result;
+
+			const sent = await app.inject({
+				method: "POST",
+				url: "/httpClient/send",
+				payload: {
+					id: req.id,
+					method: "GET",
+					url: `http://127.0.0.1:${port}/hi`,
+					query: [],
+					headers: [],
+					bodyMode: "none",
+					bodyText: "",
+					authMode: "none",
+					auth: {},
+					timeoutMs: 5000,
+					environmentId: null
+				}
+			});
+			const body = JSON.parse(sent.body);
+			assert.equal(body.code, 200);
+			assert.equal(body.result.status, 201);
+			assert.match(body.result.body, /ok/);
+
+			const saved = JSON.parse(
+				(await app.inject({method: "GET", url: `/httpClient/requests/${req.id}`})).body
+			).result;
+			assert.equal(saved.url, `http://127.0.0.1:${port}/hi`);
+		} finally {
+			await close();
+			await app.close();
+		}
+	});
+
+	it("POST /export rejects a short password with 400", async () => {
+		const app = await buildApp();
+		const col = JSON.parse(
+			(
+				await app.inject({
+					method: "POST",
+					url: "/httpClient/collections",
+					payload: {name: "shop"}
+				})
+			).body
+		).result;
+		const res = await app.inject({
+			method: "POST",
+			url: "/httpClient/export",
+			payload: {
+				collectionIds: [col.id],
+				environmentIds: [],
+				password: "12345",
+				confirmPassword: "12345"
+			}
+		});
+		assert.equal(JSON.parse(res.body).code, 400);
+		await app.close();
+	});
+});

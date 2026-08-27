@@ -17,6 +17,7 @@ import {jsonEditorRoutes} from "./routes/jsonEditor.js";
 import {quickSqlRoutes} from "./routes/quickSql.js";
 import {mysqlConnRoutes} from "./routes/mysqlConn.js";
 import {dataShareRoutes} from "./routes/dataShare.js";
+import {httpClientRoutes} from "./routes/httpClient.js";
 import {ensureSqliteDir} from "./utils/sqlitePath.js";
 import {ensureVaultDb} from "./utils/vaultDb.js";
 
@@ -40,7 +41,7 @@ const fastify = Fastify({
 // 注册插件
 await fastify.register(cors, {
 	origin: true,
-	methods: ["GET", "HEAD", "POST", "PUT", "DELETE"],
+	methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
 	allowedHeaders: ["Content-Type", "Authorization", "X-Config-Unlock-Token", "Range"],
 	exposedHeaders: ["Content-Type", "Accept-Ranges", "Content-Range", "Content-Length"]
 });
@@ -65,6 +66,7 @@ await fastify.register(jsonEditorRoutes, {prefix: "/jsonEditor"});
 	await fastify.register(quickSqlRoutes, {prefix: "/quickSql"});
 	await fastify.register(mysqlConnRoutes, {prefix: "/mysqlConn"});
 await fastify.register(dataShareRoutes, {prefix: "/dataShare"});
+await fastify.register(httpClientRoutes, {prefix: "/httpClient"});
 
 // 服务端公共资源目录：挂载为 /static/（先于 client SPA 静态目录注册）
 const serverAssetsDir = path.join(__dirname, "assets");
@@ -104,6 +106,7 @@ if (fs.existsSync(clientDist)) {
 		"/lan-share",
 		"/document-viewer",
 		"/quick-sql",
+		"/http-client",
 		"/vault"
 	]);
 	const API_PREFIXES = [
@@ -120,6 +123,7 @@ if (fs.existsSync(clientDist)) {
 		"/quickSql",
 		"/mysqlConn",
 		"/dataShare",
+		"/httpClient",
 		"/assets"
 	];
 

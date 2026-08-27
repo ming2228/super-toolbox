@@ -11,7 +11,9 @@ const SPA_HTML_ROUTES = new Set([
 	"/lan-share",
 	"/tencent-cos",
 	"/document-viewer",
-	"/vault"
+	"/vault",
+	"/quick-sql",
+	"/http-client"
 ]);
 
 function isBrowserPageNavigation(req: IncomingMessage): boolean {

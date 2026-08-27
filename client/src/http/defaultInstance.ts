@@ -86,10 +86,15 @@ function del<T = any>(uri: string, config?: AxiosRequestConfig) {
 	return request(instance.delete<T>(uri, config));
 }
 
+function patch<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
+	return request(instance.patch<T>(uri, data, config));
+}
+
 export default {
 	formatUri,
 	get,
 	post,
 	put,
+	patch,
 	delete: del
 };

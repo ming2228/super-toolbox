@@ -1,0 +1,375 @@
+import type {FastifyInstance, FastifyRequest} from "fastify";
+import {Result} from "../entity/Result.js";
+import {
+	exportHttpClientZip,
+	importHttpClientZip,
+	previewHttpClientZip,
+	type HttpZipDecision
+} from "../utils/httpClientPostman.js";
+import {sendHttp, type HttpSendInput} from "../utils/httpClientSend.js";
+import {
+	createCollection,
+	createEnvironment,
+	createFolder,
+	createRequest,
+	deleteCollection,
+	deleteFolder,
+	deleteRequest,
+	getActiveEnvironmentId,
+	getRequest,
+	listCollections,
+	listEnvironments,
+	listEnvVars,
+	listFolders,
+	listSendLogs,
+	putEnvVar,
+	renameCollection,
+	setActiveEnvironment,
+	setCollectionMock,
+	updateRequest,
+	type HttpEnvVarPut,
+	type HttpRequestCreate,
+	type HttpRequestPatch
+} from "../utils/httpClientStore.js";
+import {getVaultDb} from "../utils/vaultDb.js";
+
+function handleError(err: unknown) {
+	const e = err as Error & {statusCode?: number; vaultLocked?: boolean};
+	if (e.statusCode === 403 && e.vaultLocked) return Result.vaultLockedError(e.message);
+	if (e.statusCode) return Result.error(e.statusCode, e.message);
+	return Result.errorMsg(e.message || "操作失败");
+}
+
+function httpError(statusCode: number, message: string): Error {
+	return Object.assign(new Error(message), {statusCode});
+}
+
+type RequestSummary = {
+	id: string;
+	name: string;
+	method: string;
+	folderId: string | null;
+	url: string;
+};
+
+function listRequestSummaries(collectionId: string): RequestSummary[] {
+	const rows = getVaultDb()
+		.prepare(
+			`SELECT id, name, method, folder_id, url FROM http_request WHERE collection_id = ? ORDER BY name`
+		)
+		.all(collectionId) as {
+		id: string;
+		name: string;
+		method: string;
+		folder_id: string | null;
+		url: string;
+	}[];
+	return rows.map((row) => ({
+		id: row.id,
+		name: row.name,
+		method: row.method,
+		folderId: row.folder_id,
+		url: row.url
+	}));
+}
+
+function decodeZipBase64(base64: unknown): Uint8Array {
+	if (typeof base64 !== "string" || !base64) {
+		throw httpError(400, "缺少 zip 数据");
+	}
+	return new Uint8Array(Buffer.from(base64, "base64"));
+}
+
+type SendPayload = HttpRequestPatch & {
+	id?: string;
+	environmentId?: string | null;
+	collectionId?: string;
+};
+
+async function readSendInput(request: FastifyRequest): Promise<{
+	payload: SendPayload;
+	files?: HttpSendInput["files"];
+}> {
+	const contentType = String(request.headers["content-type"] ?? "");
+	if (contentType.includes("multipart/form-data")) {
+		let payloadRaw = "";
+		const files: NonNullable<HttpSendInput["files"]> = [];
+		for await (const part of request.parts()) {
+			if (part.type === "file") {
+				files.push({
+					field: part.fieldname,
+					filename: part.filename || "file",
+					bytes: await part.toBuffer(),
+					contentType: part.mimetype || "application/octet-stream"
+				});
+			} else if (part.fieldname === "payload") {
+				payloadRaw = String(part.value ?? "");
+			}
+		}
+		if (!payloadRaw) throw httpError(400, "缺少 payload");
+		try {
+			return {payload: JSON.parse(payloadRaw) as SendPayload, files};
+		} catch {
+			throw httpError(400, "payload 不是合法 JSON");
+		}
+	}
+	return {payload: (request.body ?? {}) as SendPayload};
+}
+
+export async function httpClientRoutes(fastify: FastifyInstance) {
+	fastify.get("/collections", async () => {
+		try {
+			return Result.ok(listCollections());
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/collections", async (request) => {
+		try {
+			const {name} = (request.body ?? {}) as {name?: string};
+			return Result.ok(createCollection(name ?? ""));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.patch<{Params: {id: string}}>("/collections/:id", async (request) => {
+		try {
+			const {id} = request.params;
+			const body = (request.body ?? {}) as {
+				name?: string;
+				mockEnabled?: boolean;
+				mockPort?: number;
+			};
+			if (body.name !== undefined) renameCollection(id, body.name);
+			if (body.mockEnabled !== undefined) {
+				setCollectionMock(id, body.mockEnabled, body.mockPort);
+			}
+			const col = listCollections().find((c) => c.id === id);
+			if (!col) throw httpError(404, "集合不存在");
+			return Result.ok(col);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.delete<{Params: {id: string}}>("/collections/:id", async (request) => {
+		try {
+			deleteCollection(request.params.id);
+			return Result.ok(null);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get<{Params: {id: string}}>("/collections/:id/tree", async (request) => {
+		try {
+			const folders = listFolders(request.params.id);
+			const requests = listRequestSummaries(request.params.id);
+			return Result.ok({folders, requests});
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/folders", async (request) => {
+		try {
+			const body = (request.body ?? {}) as {
+				collectionId?: string;
+				parentId?: string | null;
+				name?: string;
+			};
+			return Result.ok(
+				createFolder({
+					collectionId: body.collectionId ?? "",
+					parentId: body.parentId ?? null,
+					name: body.name ?? ""
+				})
+			);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.delete<{Params: {id: string}}>("/folders/:id", async (request) => {
+		try {
+			deleteFolder(request.params.id);
+			return Result.ok(null);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/requests", async (request) => {
+		try {
+			const body = (request.body ?? {}) as HttpRequestCreate;
+			return Result.ok(createRequest(body));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get<{Params: {id: string}}>("/requests/:id", async (request) => {
+		try {
+			return Result.ok(getRequest(request.params.id));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.put<{Params: {id: string}}>("/requests/:id", async (request) => {
+		try {
+			return Result.ok(updateRequest(request.params.id, (request.body ?? {}) as HttpRequestPatch));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.delete<{Params: {id: string}}>("/requests/:id", async (request) => {
+		try {
+			deleteRequest(request.params.id);
+			return Result.ok(null);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get("/environments", async () => {
+		try {
+			return Result.ok({
+				environments: listEnvironments(),
+				activeId: getActiveEnvironmentId()
+			});
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/environments", async (request) => {
+		try {
+			const {name} = (request.body ?? {}) as {name?: string};
+			return Result.ok(createEnvironment(name ?? ""));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.put("/environments/active", async (request) => {
+		try {
+			const {id} = (request.body ?? {}) as {id?: string | null};
+			setActiveEnvironment(id ?? null);
+			return Result.ok({activeId: getActiveEnvironmentId()});
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get<{Params: {id: string}}>("/environments/:id/vars", async (request) => {
+		try {
+			return Result.ok(listEnvVars(request.params.id));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.put<{Params: {id: string}}>("/environments/:id/vars", async (request) => {
+		try {
+			const items = request.body as {key?: string; value?: string; isSecret?: boolean}[] | null;
+			if (!Array.isArray(items)) throw httpError(400, "变量必须是数组");
+			for (const item of items) {
+				putEnvVar({
+					environmentId: request.params.id,
+					key: item.key ?? "",
+					value: item.value ?? "",
+					isSecret: Boolean(item.isSecret)
+				} satisfies HttpEnvVarPut);
+			}
+			return Result.ok(listEnvVars(request.params.id));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/send", async (request) => {
+		try {
+			const {payload, files} = await readSendInput(request);
+			const {id, environmentId, collectionId: _collectionId, ...patch} = payload;
+			if (!id) throw httpError(400, "缺少请求 id");
+			const saved = updateRequest(id, patch);
+			const result = await sendHttp({
+				collectionId: saved.collectionId,
+				environmentId: environmentId ?? null,
+				method: saved.method,
+				url: saved.url,
+				query: saved.query,
+				headers: saved.headers,
+				bodyMode: saved.bodyMode,
+				bodyText: saved.bodyText,
+				authMode: saved.authMode,
+				auth: saved.auth,
+				timeoutMs: saved.timeoutMs,
+				preScript: saved.preScript,
+				postScript: saved.postScript,
+				files
+			});
+			return Result.ok(result);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/export", async (request) => {
+		try {
+			const body = (request.body ?? {}) as {
+				collectionIds?: string[];
+				environmentIds?: string[];
+				password?: string;
+				confirmPassword?: string;
+			};
+			const password = body.password ?? "";
+			if (body.confirmPassword !== undefined && password !== body.confirmPassword) {
+				throw httpError(400, "两次密码不一致");
+			}
+			const bytes = await exportHttpClientZip({
+				collectionIds: body.collectionIds ?? [],
+				environmentIds: body.environmentIds ?? [],
+				password
+			});
+			return Result.ok({base64: Buffer.from(bytes).toString("base64")});
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/import/preview", async (request) => {
+		try {
+			const {base64, password} = (request.body ?? {}) as {base64?: string; password?: string};
+			return Result.ok(await previewHttpClientZip(decodeZipBase64(base64), password ?? ""));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/import/commit", async (request) => {
+		try {
+			const {base64, password, decisions} = (request.body ?? {}) as {
+				base64?: string;
+				password?: string;
+				decisions?: HttpZipDecision[];
+			};
+			await importHttpClientZip(decodeZipBase64(base64), password ?? "", decisions ?? []);
+			return Result.ok(null);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get("/logs", async () => {
+		try {
+			return Result.ok(listSendLogs());
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+}
