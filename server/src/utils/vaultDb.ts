@@ -166,6 +166,90 @@ function initSchema(database: Database.Database): void {
 			password_enc TEXT NOT NULL
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_mysql_conn_name ON mysql_conn(name);
+		CREATE TABLE IF NOT EXISTS http_collection (
+			id TEXT PRIMARY KEY NOT NULL,
+			update_at INTEGER NOT NULL,
+			name TEXT NOT NULL UNIQUE,
+			mock_enabled INTEGER NOT NULL DEFAULT 0,
+			mock_port INTEGER NOT NULL DEFAULT 18080
+		);
+		CREATE TABLE IF NOT EXISTS http_folder (
+			id TEXT PRIMARY KEY NOT NULL,
+			collection_id TEXT NOT NULL,
+			parent_id TEXT,
+			name TEXT NOT NULL,
+			sort_order INTEGER NOT NULL,
+			update_at INTEGER NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS http_request (
+			id TEXT PRIMARY KEY NOT NULL,
+			collection_id TEXT NOT NULL,
+			folder_id TEXT,
+			name TEXT NOT NULL,
+			method TEXT NOT NULL,
+			url TEXT NOT NULL,
+			query_json TEXT NOT NULL,
+			headers_json TEXT NOT NULL,
+			body_mode TEXT NOT NULL,
+			body_text TEXT NOT NULL,
+			auth_mode TEXT NOT NULL,
+			auth_json TEXT NOT NULL,
+			pre_script TEXT NOT NULL,
+			post_script TEXT NOT NULL,
+			description TEXT NOT NULL,
+			example_status INTEGER,
+			example_headers TEXT,
+			example_body TEXT,
+			timeout_ms INTEGER NOT NULL DEFAULT 30000,
+			update_at INTEGER NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS http_environment (
+			id TEXT PRIMARY KEY NOT NULL,
+			name TEXT NOT NULL UNIQUE,
+			cookie_auto INTEGER NOT NULL DEFAULT 1,
+			update_at INTEGER NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS http_env_var (
+			id TEXT PRIMARY KEY NOT NULL,
+			environment_id TEXT NOT NULL,
+			key TEXT NOT NULL,
+			value TEXT NOT NULL,
+			value_enc TEXT NOT NULL,
+			is_secret INTEGER NOT NULL,
+			update_at INTEGER NOT NULL,
+			UNIQUE(environment_id, key)
+		);
+		CREATE TABLE IF NOT EXISTS http_collection_var (
+			id TEXT PRIMARY KEY NOT NULL,
+			collection_id TEXT NOT NULL,
+			key TEXT NOT NULL,
+			value TEXT NOT NULL,
+			value_enc TEXT NOT NULL,
+			is_secret INTEGER NOT NULL,
+			update_at INTEGER NOT NULL,
+			UNIQUE(collection_id, key)
+		);
+		CREATE TABLE IF NOT EXISTS http_app_state (
+			id TEXT PRIMARY KEY NOT NULL CHECK (id = 'default'),
+			environment_id TEXT
+		);
+		CREATE TABLE IF NOT EXISTS http_cookie (
+			id TEXT PRIMARY KEY NOT NULL,
+			environment_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			value TEXT NOT NULL,
+			domain TEXT NOT NULL,
+			path TEXT NOT NULL,
+			expires_at INTEGER
+		);
+		CREATE TABLE IF NOT EXISTS http_send_log (
+			id TEXT PRIMARY KEY NOT NULL,
+			method TEXT NOT NULL,
+			url TEXT NOT NULL,
+			status INTEGER,
+			duration_ms INTEGER,
+			created_at INTEGER NOT NULL
+		);
 	`);
 	migrateRedisAccountDropHasFlags(database);
 	seedDefaults(database);

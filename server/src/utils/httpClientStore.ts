@@ -1,0 +1,593 @@
+import {nextSnowflakeId} from "./snowflake.js";
+import {getVaultDb, unixNow} from "./vaultDb.js";
+import {
+	HTTP_METHODS,
+	type HttpAuth,
+	type HttpAuthMode,
+	type HttpBodyMode,
+	type HttpCollection,
+	type HttpEnvironment,
+	type HttpFolder,
+	type HttpKvItem,
+	type HttpMethod,
+	type HttpRequest,
+	type HttpRequestCreate,
+	type HttpRequestPatch
+} from "./httpClientTypes.js";
+
+export {
+	HTTP_METHODS,
+	type HttpAuth,
+	type HttpAuthMode,
+	type HttpBodyMode,
+	type HttpCollection,
+	type HttpEnvironment,
+	type HttpFolder,
+	type HttpKvItem,
+	type HttpMethod,
+	type HttpRequest,
+	type HttpRequestCreate,
+	type HttpRequestPatch
+};
+
+const NAME_MAX = 255;
+const APP_STATE_ID = "default";
+const BODY_MODES: HttpBodyMode[] = ["none", "json", "raw", "urlencoded", "multipart"];
+const AUTH_MODES: HttpAuthMode[] = ["none", "bearer", "basic"];
+const DEFAULT_TIMEOUT_MS = 30000;
+
+type CollectionRow = {
+	id: string;
+	update_at: number;
+	name: string;
+	mock_enabled: number;
+	mock_port: number;
+};
+
+type FolderRow = {
+	id: string;
+	collection_id: string;
+	parent_id: string | null;
+	name: string;
+	sort_order: number;
+	update_at: number;
+};
+
+type RequestRow = {
+	id: string;
+	collection_id: string;
+	folder_id: string | null;
+	name: string;
+	method: string;
+	url: string;
+	query_json: string;
+	headers_json: string;
+	body_mode: string;
+	body_text: string;
+	auth_mode: string;
+	auth_json: string;
+	pre_script: string;
+	post_script: string;
+	description: string;
+	example_status: number | null;
+	example_headers: string | null;
+	example_body: string | null;
+	timeout_ms: number;
+	update_at: number;
+};
+
+type EnvironmentRow = {
+	id: string;
+	name: string;
+	cookie_auto: number;
+	update_at: number;
+};
+
+function httpError(statusCode: number, message: string): Error {
+	return Object.assign(new Error(message), {statusCode});
+}
+
+function normalizeName(name: string): string {
+	const n = name.trim();
+	if (!n) throw httpError(400, "名称不能为空");
+	if (n.length > NAME_MAX) throw httpError(400, "名称过长");
+	return n;
+}
+
+function parseJson<T>(raw: string | null, fallback: T): T {
+	if (raw == null || raw === "") return fallback;
+	try {
+		return JSON.parse(raw) as T;
+	} catch {
+		return fallback;
+	}
+}
+
+function assertMethod(method: string): HttpMethod {
+	const upper = method.trim().toUpperCase();
+	if (!(HTTP_METHODS as readonly string[]).includes(upper)) {
+		throw httpError(400, "不支持的 HTTP 方法");
+	}
+	return upper as HttpMethod;
+}
+
+function assertBodyMode(mode: string): HttpBodyMode {
+	if (!BODY_MODES.includes(mode as HttpBodyMode)) {
+		throw httpError(400, "不支持的 body 类型");
+	}
+	return mode as HttpBodyMode;
+}
+
+function assertAuthMode(mode: string): HttpAuthMode {
+	if (!AUTH_MODES.includes(mode as HttpAuthMode)) {
+		throw httpError(400, "不支持的 auth 类型");
+	}
+	return mode as HttpAuthMode;
+}
+
+function collectionRowToPublic(row: CollectionRow): HttpCollection {
+	return {
+		id: row.id,
+		name: row.name,
+		mockEnabled: row.mock_enabled === 1,
+		mockPort: row.mock_port,
+		updateAt: row.update_at
+	};
+}
+
+function folderRowToPublic(row: FolderRow): HttpFolder {
+	return {
+		id: row.id,
+		collectionId: row.collection_id,
+		parentId: row.parent_id,
+		name: row.name,
+		sortOrder: row.sort_order,
+		updateAt: row.update_at
+	};
+}
+
+function requestRowToPublic(row: RequestRow): HttpRequest {
+	return {
+		id: row.id,
+		collectionId: row.collection_id,
+		folderId: row.folder_id,
+		name: row.name,
+		method: row.method as HttpMethod,
+		url: row.url,
+		query: parseJson<HttpKvItem[]>(row.query_json, []),
+		headers: parseJson<HttpKvItem[]>(row.headers_json, []),
+		bodyMode: row.body_mode as HttpBodyMode,
+		bodyText: row.body_text,
+		authMode: row.auth_mode as HttpAuthMode,
+		auth: parseJson<HttpAuth>(row.auth_json, {}),
+		preScript: row.pre_script,
+		postScript: row.post_script,
+		description: row.description,
+		exampleStatus: row.example_status,
+		exampleHeaders: parseJson<Record<string, string> | null>(row.example_headers, null),
+		exampleBody: row.example_body,
+		timeoutMs: row.timeout_ms,
+		updateAt: row.update_at
+	};
+}
+
+function environmentRowToPublic(row: EnvironmentRow): HttpEnvironment {
+	return {
+		id: row.id,
+		name: row.name,
+		cookieAuto: row.cookie_auto === 1,
+		updateAt: row.update_at
+	};
+}
+
+function getCollectionRow(id: string): CollectionRow | null {
+	return (
+		(getVaultDb()
+			.prepare(
+				`SELECT id, update_at, name, mock_enabled, mock_port FROM http_collection WHERE id = ?`
+			)
+			.get(id) as CollectionRow | undefined) ?? null
+	);
+}
+
+function requireCollectionRow(id: string): CollectionRow {
+	const row = getCollectionRow(id);
+	if (!row) throw httpError(404, "集合不存在");
+	return row;
+}
+
+function getFolderRow(id: string): FolderRow | null {
+	return (
+		(getVaultDb()
+			.prepare(
+				`SELECT id, collection_id, parent_id, name, sort_order, update_at FROM http_folder WHERE id = ?`
+			)
+			.get(id) as FolderRow | undefined) ?? null
+	);
+}
+
+function requireFolderRow(id: string): FolderRow {
+	const row = getFolderRow(id);
+	if (!row) throw httpError(404, "文件夹不存在");
+	return row;
+}
+
+function requireFolderInCollection(id: string, collectionId: string): FolderRow {
+	const row = requireFolderRow(id);
+	if (row.collection_id !== collectionId) {
+		throw httpError(400, "文件夹不属于该集合");
+	}
+	return row;
+}
+
+function getRequestRow(id: string): RequestRow | null {
+	return (
+		(getVaultDb().prepare(`SELECT * FROM http_request WHERE id = ?`).get(id) as
+			| RequestRow
+			| undefined) ?? null
+	);
+}
+
+function requireRequestRow(id: string): RequestRow {
+	const row = getRequestRow(id);
+	if (!row) throw httpError(404, "请求不存在");
+	return row;
+}
+
+function getEnvironmentRow(id: string): EnvironmentRow | null {
+	return (
+		(getVaultDb()
+			.prepare(`SELECT id, name, cookie_auto, update_at FROM http_environment WHERE id = ?`)
+			.get(id) as EnvironmentRow | undefined) ?? null
+	);
+}
+
+function requireEnvironmentRow(id: string): EnvironmentRow {
+	const row = getEnvironmentRow(id);
+	if (!row) throw httpError(404, "环境不存在");
+	return row;
+}
+
+function assertUniqueCollectionName(name: string, excludeId?: string): void {
+	const row = excludeId
+		? (getVaultDb()
+				.prepare(`SELECT id FROM http_collection WHERE name = ? AND id != ?`)
+				.get(name, excludeId) as {id: string} | undefined)
+		: (getVaultDb()
+				.prepare(`SELECT id FROM http_collection WHERE name = ?`)
+				.get(name) as {id: string} | undefined);
+	if (row) throw httpError(400, "集合名称已存在");
+}
+
+function assertUniqueEnvironmentName(name: string, excludeId?: string): void {
+	const row = excludeId
+		? (getVaultDb()
+				.prepare(`SELECT id FROM http_environment WHERE name = ? AND id != ?`)
+				.get(name, excludeId) as {id: string} | undefined)
+		: (getVaultDb()
+				.prepare(`SELECT id FROM http_environment WHERE name = ?`)
+				.get(name) as {id: string} | undefined);
+	if (row) throw httpError(400, "环境名称已存在");
+}
+
+function assertUniqueFolderName(
+	collectionId: string,
+	parentId: string | null,
+	name: string,
+	excludeId?: string
+): void {
+	const row =
+		parentId == null
+			? (getVaultDb()
+					.prepare(
+						`SELECT id FROM http_folder WHERE collection_id = ? AND parent_id IS NULL AND name = ? AND id != ?`
+					)
+					.get(collectionId, name, excludeId ?? "") as {id: string} | undefined)
+			: (getVaultDb()
+					.prepare(
+						`SELECT id FROM http_folder WHERE collection_id = ? AND parent_id = ? AND name = ? AND id != ?`
+					)
+					.get(collectionId, parentId, name, excludeId ?? "") as {id: string} | undefined);
+	if (row) throw httpError(400, "同级文件夹名称已存在");
+}
+
+function nextFolderSortOrder(collectionId: string, parentId: string | null): number {
+	const row =
+		parentId == null
+			? (getVaultDb()
+					.prepare(
+						`SELECT MAX(sort_order) AS m FROM http_folder WHERE collection_id = ? AND parent_id IS NULL`
+					)
+					.get(collectionId) as {m: number | null})
+			: (getVaultDb()
+					.prepare(
+						`SELECT MAX(sort_order) AS m FROM http_folder WHERE collection_id = ? AND parent_id = ?`
+					)
+					.get(collectionId, parentId) as {m: number | null});
+	return row.m == null ? 0 : row.m + 1;
+}
+
+function collectDescendantFolderIds(folderId: string): string[] {
+	const result: string[] = [];
+	const queue = [folderId];
+	while (queue.length > 0) {
+		const current = queue.shift()!;
+		const children = getVaultDb()
+			.prepare(`SELECT id FROM http_folder WHERE parent_id = ?`)
+			.all(current) as {id: string}[];
+		for (const child of children) {
+			result.push(child.id);
+			queue.push(child.id);
+		}
+	}
+	return result;
+}
+
+function stringifyExampleHeaders(headers: Record<string, string> | null | undefined): string | null {
+	if (headers == null) return null;
+	return JSON.stringify(headers);
+}
+
+export function createCollection(name: string): HttpCollection {
+	const n = normalizeName(name);
+	assertUniqueCollectionName(n);
+	const id = nextSnowflakeId();
+	const now = unixNow();
+	getVaultDb()
+		.prepare(
+			`INSERT INTO http_collection (id, update_at, name, mock_enabled, mock_port) VALUES (?, ?, ?, 0, 18080)`
+		)
+		.run(id, now, n);
+	return collectionRowToPublic(getCollectionRow(id)!);
+}
+
+export function listCollections(): HttpCollection[] {
+	const rows = getVaultDb()
+		.prepare(
+			`SELECT id, update_at, name, mock_enabled, mock_port FROM http_collection ORDER BY update_at DESC`
+		)
+		.all() as CollectionRow[];
+	return rows.map(collectionRowToPublic);
+}
+
+export function renameCollection(id: string, name: string): HttpCollection {
+	requireCollectionRow(id);
+	const n = normalizeName(name);
+	assertUniqueCollectionName(n, id);
+	const now = unixNow();
+	getVaultDb()
+		.prepare(`UPDATE http_collection SET name = ?, update_at = ? WHERE id = ?`)
+		.run(n, now, id);
+	return collectionRowToPublic(getCollectionRow(id)!);
+}
+
+export function deleteCollection(id: string): void {
+	requireCollectionRow(id);
+	const db = getVaultDb();
+	db.prepare(`DELETE FROM http_collection_var WHERE collection_id = ?`).run(id);
+	db.prepare(`DELETE FROM http_request WHERE collection_id = ?`).run(id);
+	db.prepare(`DELETE FROM http_folder WHERE collection_id = ?`).run(id);
+	db.prepare(`DELETE FROM http_collection WHERE id = ?`).run(id);
+}
+
+export function createFolder(input: {
+	collectionId: string;
+	parentId: string | null;
+	name: string;
+}): HttpFolder {
+	requireCollectionRow(input.collectionId);
+	const name = normalizeName(input.name);
+	if (input.parentId != null) requireFolderInCollection(input.parentId, input.collectionId);
+	assertUniqueFolderName(input.collectionId, input.parentId, name);
+	const id = nextSnowflakeId();
+	const now = unixNow();
+	const sortOrder = nextFolderSortOrder(input.collectionId, input.parentId);
+	getVaultDb()
+		.prepare(
+			`INSERT INTO http_folder (id, collection_id, parent_id, name, sort_order, update_at) VALUES (?, ?, ?, ?, ?, ?)`
+		)
+		.run(id, input.collectionId, input.parentId, name, sortOrder, now);
+	return folderRowToPublic(getFolderRow(id)!);
+}
+
+export function listFolders(collectionId: string): HttpFolder[] {
+	requireCollectionRow(collectionId);
+	const rows = getVaultDb()
+		.prepare(
+			`SELECT id, collection_id, parent_id, name, sort_order, update_at FROM http_folder WHERE collection_id = ? ORDER BY sort_order, name`
+		)
+		.all(collectionId) as FolderRow[];
+	return rows.map(folderRowToPublic);
+}
+
+export function deleteFolder(id: string): void {
+	requireFolderRow(id);
+	const descendantIds = collectDescendantFolderIds(id);
+	const allFolderIds = [id, ...descendantIds];
+	const db = getVaultDb();
+	const placeholders = allFolderIds.map(() => "?").join(", ");
+	db.prepare(`DELETE FROM http_request WHERE folder_id IN (${placeholders})`).run(...allFolderIds);
+	db.prepare(`DELETE FROM http_folder WHERE id IN (${placeholders})`).run(...allFolderIds);
+}
+
+export function createRequest(input: HttpRequestCreate): HttpRequest {
+	requireCollectionRow(input.collectionId);
+	const name = normalizeName(input.name);
+	if (input.folderId != null) requireFolderInCollection(input.folderId, input.collectionId);
+	const method = assertMethod(input.method);
+	const bodyMode = assertBodyMode(input.bodyMode ?? "none");
+	const authMode = assertAuthMode(input.authMode ?? "none");
+	const id = nextSnowflakeId();
+	const now = unixNow();
+	getVaultDb()
+		.prepare(
+			`INSERT INTO http_request (
+				id, collection_id, folder_id, name, method, url,
+				query_json, headers_json, body_mode, body_text, auth_mode, auth_json,
+				pre_script, post_script, description, example_status, example_headers, example_body,
+				timeout_ms, update_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		)
+		.run(
+			id,
+			input.collectionId,
+			input.folderId,
+			name,
+			method,
+			input.url ?? "",
+			JSON.stringify(input.query ?? []),
+			JSON.stringify(input.headers ?? []),
+			bodyMode,
+			input.bodyText ?? "",
+			authMode,
+			JSON.stringify(input.auth ?? {}),
+			input.preScript ?? "",
+			input.postScript ?? "",
+			input.description ?? "",
+			input.exampleStatus ?? null,
+			stringifyExampleHeaders(input.exampleHeaders ?? null),
+			input.exampleBody ?? null,
+			input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+			now
+		);
+	return requestRowToPublic(getRequestRow(id)!);
+}
+
+export function getRequest(id: string): HttpRequest {
+	return requestRowToPublic(requireRequestRow(id));
+}
+
+export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest {
+	const existing = requireRequestRow(id);
+	const nextName = patch.name !== undefined ? normalizeName(patch.name) : existing.name;
+	const nextFolderId = patch.folderId !== undefined ? patch.folderId : existing.folder_id;
+	if (patch.folderId !== undefined && patch.folderId != null) {
+		requireFolderInCollection(patch.folderId, existing.collection_id);
+	}
+	const nextMethod = patch.method !== undefined ? assertMethod(patch.method) : existing.method;
+	const nextUrl = patch.url !== undefined ? patch.url : existing.url;
+	const nextQuery = patch.query !== undefined ? JSON.stringify(patch.query) : existing.query_json;
+	const nextHeaders =
+		patch.headers !== undefined ? JSON.stringify(patch.headers) : existing.headers_json;
+	const nextBodyMode =
+		patch.bodyMode !== undefined ? assertBodyMode(patch.bodyMode) : existing.body_mode;
+	const nextBodyText = patch.bodyText !== undefined ? patch.bodyText : existing.body_text;
+	const nextAuthMode =
+		patch.authMode !== undefined ? assertAuthMode(patch.authMode) : existing.auth_mode;
+	const nextAuth = patch.auth !== undefined ? JSON.stringify(patch.auth) : existing.auth_json;
+	const nextPre = patch.preScript !== undefined ? patch.preScript : existing.pre_script;
+	const nextPost = patch.postScript !== undefined ? patch.postScript : existing.post_script;
+	const nextDesc = patch.description !== undefined ? patch.description : existing.description;
+	const nextExampleStatus =
+		patch.exampleStatus !== undefined ? patch.exampleStatus : existing.example_status;
+	const nextExampleHeaders =
+		patch.exampleHeaders !== undefined
+			? stringifyExampleHeaders(patch.exampleHeaders)
+			: existing.example_headers;
+	const nextExampleBody =
+		patch.exampleBody !== undefined ? patch.exampleBody : existing.example_body;
+	const nextTimeout =
+		patch.timeoutMs !== undefined ? patch.timeoutMs : existing.timeout_ms;
+	const now = unixNow();
+	getVaultDb()
+		.prepare(
+			`UPDATE http_request SET
+				name = ?, folder_id = ?, method = ?, url = ?,
+				query_json = ?, headers_json = ?, body_mode = ?, body_text = ?,
+				auth_mode = ?, auth_json = ?, pre_script = ?, post_script = ?,
+				description = ?, example_status = ?, example_headers = ?, example_body = ?,
+				timeout_ms = ?, update_at = ?
+			 WHERE id = ?`
+		)
+		.run(
+			nextName,
+			nextFolderId,
+			nextMethod,
+			nextUrl,
+			nextQuery,
+			nextHeaders,
+			nextBodyMode,
+			nextBodyText,
+			nextAuthMode,
+			nextAuth,
+			nextPre,
+			nextPost,
+			nextDesc,
+			nextExampleStatus,
+			nextExampleHeaders,
+			nextExampleBody,
+			nextTimeout,
+			now,
+			id
+		);
+	return requestRowToPublic(getRequestRow(id)!);
+}
+
+export function deleteRequest(id: string): void {
+	requireRequestRow(id);
+	getVaultDb().prepare(`DELETE FROM http_request WHERE id = ?`).run(id);
+}
+
+export function createEnvironment(name: string): HttpEnvironment {
+	const n = normalizeName(name);
+	assertUniqueEnvironmentName(n);
+	const id = nextSnowflakeId();
+	const now = unixNow();
+	getVaultDb()
+		.prepare(
+			`INSERT INTO http_environment (id, name, cookie_auto, update_at) VALUES (?, ?, 1, ?)`
+		)
+		.run(id, n, now);
+	return environmentRowToPublic(getEnvironmentRow(id)!);
+}
+
+export function listEnvironments(): HttpEnvironment[] {
+	const rows = getVaultDb()
+		.prepare(
+			`SELECT id, name, cookie_auto, update_at FROM http_environment ORDER BY update_at DESC`
+		)
+		.all() as EnvironmentRow[];
+	return rows.map(environmentRowToPublic);
+}
+
+export function setActiveEnvironment(id: string | null): void {
+	if (id != null && id !== "") {
+		requireEnvironmentRow(id);
+	}
+	const environmentId = id || null;
+	getVaultDb()
+		.prepare(
+			`INSERT INTO http_app_state (id, environment_id) VALUES (?, ?)
+			 ON CONFLICT(id) DO UPDATE SET environment_id = excluded.environment_id`
+		)
+		.run(APP_STATE_ID, environmentId);
+}
+
+export function getActiveEnvironmentId(): string | null {
+	const row = getVaultDb()
+		.prepare(`SELECT environment_id FROM http_app_state WHERE id = ?`)
+		.get(APP_STATE_ID) as {environment_id: string | null} | undefined;
+	const id = row?.environment_id ?? null;
+	if (!id) return null;
+	if (!getEnvironmentRow(id)) {
+		getVaultDb()
+			.prepare(`UPDATE http_app_state SET environment_id = NULL WHERE id = ?`)
+			.run(APP_STATE_ID);
+		return null;
+	}
+	return id;
+}
+
+export function deleteEnvironment(id: string): void {
+	requireEnvironmentRow(id);
+	const db = getVaultDb();
+	db.prepare(`DELETE FROM http_env_var WHERE environment_id = ?`).run(id);
+	db.prepare(`DELETE FROM http_cookie WHERE environment_id = ?`).run(id);
+	const active = getVaultDb()
+		.prepare(`SELECT environment_id FROM http_app_state WHERE id = ?`)
+		.get(APP_STATE_ID) as {environment_id: string | null} | undefined;
+	if (active?.environment_id === id) {
+		db.prepare(`UPDATE http_app_state SET environment_id = NULL WHERE id = ?`).run(APP_STATE_ID);
+	}
+	db.prepare(`DELETE FROM http_environment WHERE id = ?`).run(id);
+}

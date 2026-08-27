@@ -1,0 +1,222 @@
+import {describe, it, beforeEach, afterEach} from "node:test";
+import assert from "node:assert/strict";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+let tmp: string;
+
+beforeEach(() => {
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "http-client-"));
+	process.env.SQLITE_DIR = tmp;
+});
+
+afterEach(async () => {
+	const {closeVaultDb} = await import("../src/utils/vaultDb.js");
+	closeVaultDb();
+	delete process.env.SQLITE_DIR;
+	fs.rmSync(tmp, {recursive: true, force: true});
+});
+
+describe("httpClientStore", () => {
+	it("creates a collection and a root request, get returns body fields", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		assert.equal(col.mockPort, 18080);
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "list orders",
+			method: "GET",
+			url: "{{baseUrl}}/orders"
+		});
+		const got = s.getRequest(req.id);
+		assert.equal(got.method, "GET");
+		assert.equal(got.bodyMode, "none");
+		assert.equal(got.authMode, "none");
+	});
+
+	it("rejects duplicate collection names", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		s.createCollection("a");
+		assert.throws(
+			() => s.createCollection("a"),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && /已存在|重名|400/.test(e.message)
+		);
+	});
+
+	it("lists and renames collections; rename conflict is 400", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const a = s.createCollection("alpha");
+		s.createCollection("beta");
+		assert.equal(a.mockEnabled, false);
+		const listed = s.listCollections();
+		assert.equal(listed.length, 2);
+		assert.ok(listed.some((c) => c.name === "alpha" && c.id === a.id));
+		const renamed = s.renameCollection(a.id, "gamma");
+		assert.equal(renamed.name, "gamma");
+		assert.throws(
+			() => s.renameCollection(a.id, "beta"),
+			(e: Error & {statusCode?: number}) => e.statusCode === 400 && /已存在|重名/.test(e.message)
+		);
+	});
+
+	it("createRequest defaults empty json, empty scripts, null example status", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const col = s.createCollection("defaults");
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "ping",
+			method: "GET",
+			url: "http://x/ping"
+		});
+		assert.deepEqual(req.query, []);
+		assert.deepEqual(req.headers, []);
+		assert.equal(req.bodyText, "");
+		assert.deepEqual(req.auth, {});
+		assert.equal(req.preScript, "");
+		assert.equal(req.postScript, "");
+		assert.equal(req.exampleStatus, null);
+		assert.equal(req.timeoutMs, 30000);
+		assert.equal(req.folderId, null);
+	});
+
+	it("updates and deletes a request", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const col = s.createCollection("upd");
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "old",
+			method: "GET",
+			url: "http://x/a"
+		});
+		const updated = s.updateRequest(req.id, {
+			name: "new",
+			method: "POST",
+			url: "http://x/b",
+			bodyMode: "json",
+			bodyText: '{"ok":true}',
+			authMode: "bearer",
+			auth: {token: "t"},
+			timeoutMs: 5000,
+			exampleStatus: 201,
+			exampleBody: '{"n":1}'
+		});
+		assert.equal(updated.name, "new");
+		assert.equal(updated.method, "POST");
+		assert.equal(updated.bodyMode, "json");
+		assert.equal(updated.bodyText, '{"ok":true}');
+		assert.equal(updated.authMode, "bearer");
+		assert.deepEqual(updated.auth, {token: "t"});
+		assert.equal(updated.timeoutMs, 5000);
+		assert.equal(updated.exampleStatus, 201);
+		assert.equal(updated.exampleBody, '{"n":1}');
+		s.deleteRequest(req.id);
+		assert.throws(
+			() => s.getRequest(req.id),
+			(e: Error & {statusCode?: number}) => e.statusCode === 404
+		);
+	});
+
+	it("creates nested folders, lists them, cascade-deletes subtree and requests", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const col = s.createCollection("tree");
+		const root = s.createFolder({collectionId: col.id, parentId: null, name: "orders"});
+		const nested = s.createFolder({collectionId: col.id, parentId: root.id, name: "paid"});
+		const nestedReq = s.createRequest({
+			collectionId: col.id,
+			folderId: nested.id,
+			name: "get paid",
+			method: "GET",
+			url: "/paid"
+		});
+		const rootReq = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "root req",
+			method: "GET",
+			url: "/"
+		});
+		const folders = s.listFolders(col.id);
+		assert.equal(folders.length, 2);
+		assert.equal(folders.find((f) => f.id === nested.id)?.parentId, root.id);
+		s.deleteFolder(root.id);
+		assert.equal(s.listFolders(col.id).length, 0);
+		assert.throws(
+			() => s.getRequest(nestedReq.id),
+			(e: Error & {statusCode?: number}) => e.statusCode === 404
+		);
+		assert.equal(s.getRequest(rootReq.id).name, "root req");
+	});
+
+	it("deleteCollection cascades folders, requests, and collection vars table rows", async () => {
+		const {ensureVaultDb, getVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const col = s.createCollection("gone");
+		const folder = s.createFolder({collectionId: col.id, parentId: null, name: "f"});
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: folder.id,
+			name: "r",
+			method: "GET",
+			url: "/"
+		});
+		getVaultDb()
+			.prepare(
+				`INSERT INTO http_collection_var (id, collection_id, key, value, value_enc, is_secret, update_at)
+				 VALUES ('var1', ?, 'k', 'v', '', 0, 1)`
+			)
+			.run(col.id);
+		s.deleteCollection(col.id);
+		assert.equal(s.listCollections().length, 0);
+		assert.throws(
+			() => s.listFolders(col.id),
+			(e: Error & {statusCode?: number}) => e.statusCode === 404
+		);
+		assert.throws(
+			() => s.getRequest(req.id),
+			(e: Error & {statusCode?: number}) => e.statusCode === 404
+		);
+		const vars = getVaultDb()
+			.prepare(`SELECT id FROM http_collection_var WHERE collection_id = ?`)
+			.all(col.id);
+		assert.equal(vars.length, 0);
+	});
+
+	it("creates environments, unique names, active pointer, and delete", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		assert.equal(s.getActiveEnvironmentId(), null);
+		const env = s.createEnvironment("dev");
+		assert.equal(env.cookieAuto, true);
+		s.createEnvironment("prod");
+		assert.throws(
+			() => s.createEnvironment("dev"),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && /已存在|重名|400/.test(e.message)
+		);
+		assert.equal(s.listEnvironments().length, 2);
+		s.setActiveEnvironment(env.id);
+		assert.equal(s.getActiveEnvironmentId(), env.id);
+		s.deleteEnvironment(env.id);
+		assert.equal(s.getActiveEnvironmentId(), null);
+		assert.equal(s.listEnvironments().length, 1);
+	});
+});
