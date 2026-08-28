@@ -352,6 +352,7 @@ export default function HttpClientPage() {
 	const [sending, setSending] = useState(false);
 	const sendAbortRef = useRef<AbortController | null>(null);
 	const [response, setResponse] = useState<HttpSendResult | null>(null);
+	const [responseTabsKey, setResponseTabsKey] = useState(0);
 	const [multipartFiles, setMultipartFiles] = useState<{field: string; file: File}[]>([]);
 	const [nameModal, setNameModal] = useState<NameModal | null>(null);
 	const [nameSubmitting, setNameSubmitting] = useState(false);
@@ -912,6 +913,7 @@ export default function HttpClientPage() {
 					preRequests: res.result.preRequests ?? [],
 					postRequests: res.result.postRequests ?? []
 				});
+				setResponseTabsKey((k) => k + 1);
 				if (draft) lastSavedRef.current = persistKey(draft);
 			} else {
 				showError(res, "发送失败");
@@ -1872,6 +1874,7 @@ export default function HttpClientPage() {
 									</Button>
 								</Flex>
 								<Tabs
+									key={responseTabsKey}
 									size="small"
 									className="http-client-response-tabs"
 									defaultActiveKey="body"

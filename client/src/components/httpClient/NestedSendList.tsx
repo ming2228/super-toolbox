@@ -6,11 +6,6 @@ import {ResponseBodyView} from "./ResponseBodyView.tsx";
 
 export function NestedSendList({items}: {items: HttpNestedSend[]}): JSX.Element {
 	const [open, setOpen] = useState<Record<number, boolean>>({});
-	const [trackedItems, setTrackedItems] = useState(items);
-	if (trackedItems !== items) {
-		setTrackedItems(items);
-		setOpen({});
-	}
 	return (
 		<div>
 			{items.map((item, i) => {
