@@ -59,6 +59,7 @@ import {AssertionEditor, OpsEditor} from "../components/httpClient/OpsPanel.tsx"
 import {InheritPreview} from "../components/httpClient/InheritPreview.tsx";
 import {
 	buildInheritPreviewGroups,
+	inheritGroupHasContent,
 	listAncestorLayers,
 	mergeHeaderLayers,
 	requestLayerGroup,
@@ -107,6 +108,21 @@ function localLayerLabel(kind: InheritKind) {
 	if (kind === "pre") return "本层前置";
 	if (kind === "post") return "本层后置";
 	return "本层 Headers";
+}
+
+function LocalLayerHeading({
+	kind,
+	groups
+}: {
+	kind: InheritKind;
+	groups: {ops?: HttpOp[]; headers?: HttpKvItem[]}[];
+}) {
+	if (!groups.some((g) => inheritGroupHasContent(g, kind))) return null;
+	return (
+		<Text strong style={{display: "block", margin: "12px 0 8px"}}>
+			{localLayerLabel(kind)}
+		</Text>
+	);
 }
 
 function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
@@ -1594,9 +1610,7 @@ export default function HttpClientPage() {
 														disableToggle={Boolean(draft.caseId)}
 														requests={allRequests}
 													/>
-													<Text strong style={{display: "block", margin: "12px 0 8px"}}>
-														{localLayerLabel("headers")}
-													</Text>
+													<LocalLayerHeading kind="headers" groups={previewGroupsFor("headers")} />
 													<KvEditor
 														items={draft.headers}
 														onChange={(headers) => patchDraft({headers})}
@@ -1704,9 +1718,7 @@ export default function HttpClientPage() {
 														disableToggle={Boolean(draft.caseId)}
 														requests={allRequests}
 													/>
-													<Text strong style={{display: "block", margin: "12px 0 8px"}}>
-														{localLayerLabel("pre")}
-													</Text>
+													<LocalLayerHeading kind="pre" groups={previewGroupsFor("pre")} />
 													<OpsEditor
 														phase="pre"
 														ops={draft.preOps ?? []}
@@ -1728,9 +1740,7 @@ export default function HttpClientPage() {
 														disableToggle={Boolean(draft.caseId)}
 														requests={allRequests}
 													/>
-													<Text strong style={{display: "block", margin: "12px 0 8px"}}>
-														{localLayerLabel("post")}
-													</Text>
+													<LocalLayerHeading kind="post" groups={previewGroupsFor("post")} />
 													<OpsEditor
 														phase="post"
 														ops={draft.postOps ?? []}
@@ -1783,9 +1793,7 @@ export default function HttpClientPage() {
 															onToggle={(id, inherited) => onToggleInherit("pre", id, inherited)}
 															requests={allRequests}
 														/>
-														<Text strong style={{display: "block", margin: "12px 0 8px"}}>
-															{localLayerLabel("pre")}
-														</Text>
+														<LocalLayerHeading kind="pre" groups={previewGroupsFor("pre")} />
 														<OpsEditor
 															phase="pre"
 															ops={scopeDraft.preOps}
@@ -1814,9 +1822,7 @@ export default function HttpClientPage() {
 															onToggle={(id, inherited) => onToggleInherit("post", id, inherited)}
 															requests={allRequests}
 														/>
-														<Text strong style={{display: "block", margin: "12px 0 8px"}}>
-															{localLayerLabel("post")}
-														</Text>
+														<LocalLayerHeading kind="post" groups={previewGroupsFor("post")} />
 														<OpsEditor
 															phase="post"
 															ops={scopeDraft.postOps}
@@ -1845,9 +1851,7 @@ export default function HttpClientPage() {
 															}
 															requests={allRequests}
 														/>
-														<Text strong style={{display: "block", margin: "12px 0 8px"}}>
-															{localLayerLabel("headers")}
-														</Text>
+														<LocalLayerHeading kind="headers" groups={previewGroupsFor("headers")} />
 														<KvEditor
 															items={scopeDraft.headers}
 															onChange={(headers) => setScopeDraft({...scopeDraft, headers})}

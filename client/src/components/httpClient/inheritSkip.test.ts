@@ -4,6 +4,7 @@ import {
 	ancestorEffective,
 	buildInheritPreviewGroups,
 	emptySkip,
+	inheritGroupHasContent,
 	listAncestorLayers,
 	mergeHeaderLayers,
 	toggleSkipList,
@@ -90,6 +91,24 @@ describe("buildInheritPreviewGroups", () => {
 		const groups = buildInheritPreviewGroups([layer("c", "collection")], "pre", selfSkipC);
 		assert.equal(groups[0].inherited, false);
 		assert.equal(groups[0].blockedByAncestor, false);
+	});
+
+	it("inheritGroupHasContent is false for empty ops and headers", () => {
+		const groups = buildInheritPreviewGroups(
+			[layer("c", "collection"), layer("f", "folder")],
+			"pre",
+			selfOn
+		);
+		assert.equal(inheritGroupHasContent(groups[0], "pre"), false);
+		assert.equal(
+			inheritGroupHasContent({...groups[0], ops: [{type: "print", message: "x"}]}, "pre"),
+			true
+		);
+		assert.equal(inheritGroupHasContent({headers: []}, "headers"), false);
+		assert.equal(
+			inheritGroupHasContent({headers: [{key: "A", value: "1", enabled: true}]}, "headers"),
+			true
+		);
 	});
 });
 

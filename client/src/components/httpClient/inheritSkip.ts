@@ -115,6 +115,14 @@ export function listAncestorLayers(
 	];
 }
 
+export function inheritGroupHasContent(
+	group: Pick<InheritPreviewGroupData, "ops" | "headers">,
+	kind: InheritKind
+): boolean {
+	if (kind === "headers") return (group.headers?.length ?? 0) > 0;
+	return (group.ops?.length ?? 0) > 0;
+}
+
 export function buildInheritPreviewGroups(
 	ancestors: AncestorLayer[],
 	kind: InheritKind,

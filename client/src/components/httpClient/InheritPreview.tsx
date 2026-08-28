@@ -2,6 +2,7 @@ import {useState, type JSX} from "react";
 import {Button, Checkbox, Flex, Input, Switch, Typography} from "antd";
 import type {HttpKvItem, HttpOp, HttpRequestSummary} from "../../http/httpClient.ts";
 import {OpsEditor} from "./OpsPanel.tsx";
+import {inheritGroupHasContent} from "./inheritSkip.ts";
 
 export type InheritPreviewGroup = {
 	id: string;
@@ -19,14 +20,18 @@ export function InheritPreview(props: {
 	onToggle: (ancestorId: string, inherited: boolean) => void;
 	disableToggle?: boolean;
 	requests?: HttpRequestSummary[];
-}): JSX.Element {
+}): JSX.Element | null {
 	const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 	const requests = props.requests ?? [];
+	const groups = props.groups.filter((group) =>
+		inheritGroupHasContent(group, props.mode === "headers" ? "headers" : (group.phase ?? "pre"))
+	);
+	if (groups.length === 0) return null;
 
 	return (
 		<div>
-			{props.groups.map((group) => {
-				const open = expanded[group.id] !== false;
+			{groups.map((group) => {
+				const open = expanded[group.id] === true;
 				return (
 					<div
 						key={group.id}
@@ -46,7 +51,7 @@ export function InheritPreview(props: {
 									onClick={() =>
 										setExpanded((prev) => ({
 											...prev,
-											[group.id]: !(prev[group.id] !== false)
+											[group.id]: !prev[group.id]
 										}))
 									}
 								>
