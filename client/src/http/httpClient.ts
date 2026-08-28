@@ -195,6 +195,15 @@ export type HttpActualRequest = {
 	body: string;
 };
 
+export type HttpNestedSend = {
+	actualRequest: HttpActualRequest;
+	status: number;
+	headers: Record<string, string>;
+	body: string;
+	durationMs: number;
+	truncated: boolean;
+};
+
 export type HttpSendResult = {
 	status: number;
 	durationMs: number;
@@ -204,6 +213,8 @@ export type HttpSendResult = {
 	tests: {name: string; passed: boolean; error?: string}[];
 	logs: string[];
 	actualRequest: HttpActualRequest;
+	preRequests: HttpNestedSend[];
+	postRequests: HttpNestedSend[];
 };
 
 export type HttpSendLog = {

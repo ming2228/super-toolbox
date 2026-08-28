@@ -51,7 +51,6 @@ import httpClient, {
 	type HttpRequestCase,
 	type HttpRequestSummary,
 	type HttpSendResult,
-	type HttpActualRequest,
 	type HttpZipAction,
 	type HttpZipDecision,
 	type HttpZipPreviewItem
@@ -69,9 +68,9 @@ import {
 	type InheritKind
 } from "../components/httpClient/inheritSkip.ts";
 import {generatedContentTypeHeader} from "../components/httpClient/impliedContentType.ts";
-import {formatActualRequest} from "../components/httpClient/formatActualRequest.ts";
-import {asJsonViewerContent} from "../components/httpClient/asJsonViewerContent.ts";
-import {JsonReadonlyViewer} from "../components/httpClient/JsonReadonlyViewer.tsx";
+import {ActualRequestPanel} from "../components/httpClient/ActualRequestPanel.tsx";
+import {NestedSendList} from "../components/httpClient/NestedSendList.tsx";
+import {ResponseBodyView} from "../components/httpClient/ResponseBodyView.tsx";
 import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 
 const {DirectoryTree} = Tree;
@@ -329,39 +328,6 @@ function KvEditor({
 			</Button>
 		</div>
 	);
-}
-
-function ActualRequestPanel({req}: {req: HttpActualRequest}) {
-	const raw = formatActualRequest(req);
-	const headerLines = Object.entries(req.headers)
-		.map(([key, value]) => `${key}: ${value}`)
-		.join("\n");
-	return (
-		<div>
-			<Flex justify="space-between" align="center" style={{marginBottom: 8}}>
-				<Text strong>{req.method}</Text>
-			</Flex>
-			<Paragraph copyable={{text: req.url}} className="http-client-pre">
-				{req.url}
-			</Paragraph>
-			<Text type="secondary">请求头</Text>
-			<pre className="http-client-pre">{headerLines || "—"}</pre>
-			<Text type="secondary">请求体</Text>
-			<Paragraph copyable={req.body ? {text: req.body} : false} className="http-client-pre">
-				{req.body || "（无请求体）"}
-			</Paragraph>
-			<Text type="secondary">原始报文</Text>
-			<Paragraph copyable={{text: raw}} className="http-client-pre">
-				{raw}
-			</Paragraph>
-		</div>
-	);
-}
-
-function ResponseBodyView({body}: {body: string}) {
-	const parsed = asJsonViewerContent(body);
-	if (parsed.json) return <JsonReadonlyViewer text={parsed.text} />;
-	return <pre className="http-client-code-block">{body || "—"}</pre>;
 }
 
 export default function HttpClientPage() {
@@ -941,7 +907,11 @@ export default function HttpClientPage() {
 				return;
 			}
 			if (res.code === 200 && res.result) {
-				setResponse(res.result);
+				setResponse({
+					...res.result,
+					preRequests: res.result.preRequests ?? [],
+					postRequests: res.result.postRequests ?? []
+				});
 				if (draft) lastSavedRef.current = persistKey(draft);
 			} else {
 				showError(res, "发送失败");
@@ -1963,7 +1933,33 @@ export default function HttpClientPage() {
 													)}
 												</div>
 											)
-										}
+										},
+										...(response.preRequests?.length
+											? [
+													{
+														key: "preRequests",
+														label: `前置请求 (${response.preRequests.length})`,
+														children: (
+															<div className="http-client-response-pane">
+																<NestedSendList items={response.preRequests} />
+															</div>
+														)
+													}
+												]
+											: []),
+										...(response.postRequests?.length
+											? [
+													{
+														key: "postRequests",
+														label: `后置请求 (${response.postRequests.length})`,
+														children: (
+															<div className="http-client-response-pane">
+																<NestedSendList items={response.postRequests} />
+															</div>
+														)
+													}
+												]
+											: [])
 									]}
 								/>
 							</>
