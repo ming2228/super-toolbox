@@ -620,6 +620,18 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 				body: limited.body,
 				durationMs
 			};
+			if (state.depth > 0) {
+				const nested: HttpNestedSend = {
+					actualRequest,
+					status: res.status,
+					headers: snap.headers,
+					body: limited.body,
+					durationMs,
+					truncated: limited.truncated
+				};
+				if (state.nestedPhase === "pre") state.preRequests.push(nested);
+				else state.postRequests.push(nested);
+			}
 			if (!input.skipProcessors) {
 				try {
 					runtime.lastResponse = snap;
@@ -636,18 +648,6 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 				storeSetCookie(input.environmentId, urlStr, res.headers.getSetCookie());
 			}
 			appendSendLog({method: logMethod, url: logUrl, status: res.status, durationMs});
-			if (state.depth > 0) {
-				const nested: HttpNestedSend = {
-					actualRequest,
-					status: res.status,
-					headers: snap.headers,
-					body: limited.body,
-					durationMs,
-					truncated: limited.truncated
-				};
-				if (state.nestedPhase === "pre") state.preRequests.push(nested);
-				else state.postRequests.push(nested);
-			}
 			return {
 				status: res.status,
 				durationMs,

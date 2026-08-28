@@ -890,6 +890,50 @@ describe("step when + last sendRequest snap", () => {
 		}
 	});
 
+	it("records nested HTTP before that request's own post sendRequest", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((req, res) => {
+			if (req.url === "/login") {
+				res.writeHead(201);
+				res.end(JSON.stringify({ok: true}));
+				return;
+			}
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const hook = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "hook",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/hook`
+			});
+			const login = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "login",
+				method: "POST",
+				url: `http://127.0.0.1:${port}/login`,
+				postOps: [{type: "sendRequest", requestId: hook.id}]
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/me`,
+					preOps: [{type: "sendRequest", requestId: login.id}]
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.equal(r.postRequests.length, 0);
+			assert.equal(r.preRequests.length, 2);
+			assert.match(r.preRequests[0].actualRequest.url, /\/login$/);
+			assert.match(r.preRequests[1].actualRequest.url, /\/hook$/);
+		} finally {
+			await close();
+		}
+	});
+
 	it("records pre sendRequest on preRequests not postRequests", async () => {
 		const s = await import("../src/utils/httpClientStore.js");
 		const {port, close} = await listen((req, res) => {
