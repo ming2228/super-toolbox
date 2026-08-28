@@ -240,6 +240,7 @@ function requestToPostman(req: HttpRequest): PostmanItem {
 	}
 	return {
 		name: req.name,
+		id: req.id,
 		request: {
 			method: req.method,
 			url,
@@ -248,6 +249,9 @@ function requestToPostman(req: HttpRequest): PostmanItem {
 			...(auth ? {auth} : {}),
 			...(req.description ? {description: req.description} : {})
 		},
+		skipInheritPre: req.skipInheritPre,
+		skipInheritPost: req.skipInheritPost,
+		skipInheritHeaders: req.skipInheritHeaders,
 		...(event.length ? {event} : {})
 	};
 }

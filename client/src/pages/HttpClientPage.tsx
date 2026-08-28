@@ -931,6 +931,9 @@ export default function HttpClientPage() {
 		sendAbortRef.current = ac;
 		setSending(true);
 		try {
+			// Persist skip lists (and other draft/scope fields) before send; /send does not write skips.
+			await flushDraft();
+			await flushScope();
 			const files = draft?.bodyMode === "multipart" ? multipartFiles : undefined;
 			const res = await httpClient.send(payload, files, ac.signal);
 			if (ac.signal.aborted) {

@@ -224,7 +224,7 @@ describe("httpClientPostman", () => {
 		assert.deepEqual(s.listEnvironments().map((e) => e.name).sort(), ["dev", "dev-bak"]);
 	});
 
-	it("round-trips collection headers and folder skip lists", async () => {
+	it("round-trips collection headers and folder/request skip lists", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const s = await import("../src/utils/httpClientStore.js");
 		const {exportHttpClientZip, importHttpClientZip} = await import(
@@ -241,12 +241,16 @@ describe("httpClientPostman", () => {
 			skipInheritPre: [col.id],
 			skipInheritHeaders: [col.id]
 		});
-		s.createRequest({
+		const req = s.createRequest({
 			collectionId: col.id,
 			folderId: folder.id,
 			name: "list",
 			method: "GET",
 			url: "/orders"
+		});
+		s.updateRequest(req.id, {
+			skipInheritPre: [col.id, folder.id],
+			skipInheritHeaders: [col.id]
 		});
 
 		const bytes = await exportHttpClientZip({
@@ -270,6 +274,12 @@ describe("httpClientPostman", () => {
 		assert.deepEqual(folders[0].skipInheritPre, [imported.id]);
 		assert.deepEqual(folders[0].skipInheritPost, []);
 		assert.deepEqual(folders[0].skipInheritHeaders, [imported.id]);
+		const requests = s.listRequestSummaries(imported.id);
+		assert.equal(requests.length, 1);
+		const importedReq = s.getRequest(requests[0].id);
+		assert.deepEqual(importedReq.skipInheritPre, [imported.id, folders[0].id]);
+		assert.deepEqual(importedReq.skipInheritPost, []);
+		assert.deepEqual(importedReq.skipInheritHeaders, [imported.id]);
 	});
 
 	it("no-conflict item rejects skip; rename suffix required; transaction rolls back", async () => {
