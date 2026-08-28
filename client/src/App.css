@@ -1093,6 +1093,14 @@ body {
   min-height: 0;
 }
 
+.quick-sql-file-tree .ant-tree .ant-tree-node-content-wrapper {
+  padding-inline-start: 0;
+}
+
+.quick-sql-file-tree .ant-tree .ant-tree-treenode > .ant-tree-switcher {
+  margin-inline-end: 0;
+}
+
 .quick-sql-file-tree-scroll {
   flex: 1;
   min-height: 0;
@@ -1328,6 +1336,14 @@ body {
 	overflow: auto;
 	border-right: 1px solid #303030;
 	padding-right: 8px;
+}
+
+.http-client-tree .ant-tree .ant-tree-node-content-wrapper {
+	padding-inline-start: 0;
+}
+
+.http-client-tree .ant-tree .ant-tree-treenode > .ant-tree-switcher {
+	margin-inline-end: 0;
 }
 
 .http-client-tree-ctx {
