@@ -314,6 +314,7 @@ function migrateHttpRequestOpsColumns(database: Database.Database): void {
 	addColumnIfMissing(database, "http_request", "skip_inherit_post_json", `TEXT NOT NULL DEFAULT '[]'`);
 	addColumnIfMissing(database, "http_request", "skip_inherit_headers_json", `TEXT NOT NULL DEFAULT '[]'`);
 	migrateHttpInheritSkipLists(database);
+	migrateHttpCaseMethodUrl(database);
 }
 
 function walkFolderAncestors(
@@ -397,6 +398,15 @@ export function migrateHttpInheritSkipLists(database: Database.Database): void {
 	migrateInheritSkipList(database, "http_request", "inherit_pre", "skip_inherit_pre_json", true);
 	migrateInheritSkipList(database, "http_folder", "inherit_post", "skip_inherit_post_json", false);
 	migrateInheritSkipList(database, "http_request", "inherit_post", "skip_inherit_post_json", true);
+}
+
+export function migrateHttpCaseMethodUrl(database: Database.Database): void {
+	database.exec(`
+		UPDATE http_request_case
+		SET method = (SELECT method FROM http_request WHERE id = http_request_case.request_id),
+		    url = (SELECT url FROM http_request WHERE id = http_request_case.request_id)
+		WHERE EXISTS (SELECT 1 FROM http_request WHERE id = http_request_case.request_id)
+	`);
 }
 
 function addColumnIfMissing(

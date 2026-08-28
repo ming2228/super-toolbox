@@ -219,4 +219,72 @@ describe("httpClientStore", () => {
 		assert.equal(s.getActiveEnvironmentId(), null);
 		assert.equal(s.listEnvironments().length, 1);
 	});
+
+	it("updateRequestCase ignores method and url", async () => {
+		const {ensureVaultDb, getVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "login",
+			method: "GET",
+			url: "http://127.0.0.1/req"
+		});
+		const cse = s.getRequestCase(s.listRequestSummaries(col.id)[0].cases[0].id);
+		const updated = s.updateRequestCase(cse.id, {method: "POST", url: "http://127.0.0.1/case"});
+		assert.equal(updated.method, "GET");
+		assert.equal(updated.url, "http://127.0.0.1/req");
+		const row = getVaultDb()
+			.prepare(`SELECT method, url FROM http_request_case WHERE id = ?`)
+			.get(cse.id) as {method: string; url: string};
+		assert.equal(row.method, "GET");
+		assert.equal(row.url, "http://127.0.0.1/req");
+	});
+
+	it("updateRequest method and url write through to all cases", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "login",
+			method: "GET",
+			url: "http://127.0.0.1/req"
+		});
+		s.createRequestCase({requestId: req.id, name: "alt"});
+		s.updateRequest(req.id, {method: "POST", url: "http://127.0.0.1/v2"});
+		for (const summary of s.listRequestSummaries(col.id)[0].cases) {
+			const cse = s.getRequestCase(summary.id);
+			assert.equal(cse.method, "POST");
+			assert.equal(cse.url, "http://127.0.0.1/v2");
+		}
+	});
+
+	it("migrateHttpCaseMethodUrl copies request method and url onto cases", async () => {
+		const {ensureVaultDb, getVaultDb, migrateHttpCaseMethodUrl} = await import(
+			"../src/utils/vaultDb.js"
+		);
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "login",
+			method: "GET",
+			url: "http://127.0.0.1/req"
+		});
+		const cse = s.getRequestCase(s.listRequestSummaries(col.id)[0].cases[0].id);
+		getVaultDb()
+			.prepare(`UPDATE http_request_case SET method = ?, url = ? WHERE id = ?`)
+			.run("POST", "http://127.0.0.1/stale", cse.id);
+		migrateHttpCaseMethodUrl(getVaultDb());
+		const aligned = s.getRequestCase(cse.id);
+		assert.equal(aligned.method, "GET");
+		assert.equal(aligned.url, "http://127.0.0.1/req");
+	});
 });

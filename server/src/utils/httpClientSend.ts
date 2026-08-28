@@ -391,8 +391,8 @@ export function inputFromSaved(
 		return {
 			collectionId: req.collectionId,
 			environmentId,
-			method: cse.method,
-			url: cse.url,
+			method: req.method,
+			url: req.url,
 			query: cse.query,
 			headers: inherited.headers,
 			bodyMode: cse.bodyMode,

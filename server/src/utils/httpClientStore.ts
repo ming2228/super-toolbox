@@ -909,8 +909,8 @@ export function getRequestCase(id: string): HttpRequestCase {
 export function updateRequestCase(id: string, patch: HttpRequestCasePatch): HttpRequestCase {
 	const existing = requireCaseRow(id);
 	const nextName = patch.name !== undefined ? normalizeName(patch.name) : existing.name;
-	const nextMethod = patch.method !== undefined ? assertMethod(patch.method) : existing.method;
-	const nextUrl = patch.url !== undefined ? patch.url : existing.url;
+	const nextMethod = existing.method;
+	const nextUrl = existing.url;
 	const nextQuery = patch.query !== undefined ? JSON.stringify(patch.query) : existing.query_json;
 	const nextHeaders =
 		patch.headers !== undefined ? JSON.stringify(patch.headers) : existing.headers_json;
@@ -1081,6 +1081,9 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 			now,
 			id
 		);
+	getVaultDb()
+		.prepare(`UPDATE http_request_case SET method = ?, url = ?, update_at = ? WHERE request_id = ?`)
+		.run(nextMethod, nextUrl, now, id);
 	return requestRowToPublic(getRequestRow(id)!);
 }
 

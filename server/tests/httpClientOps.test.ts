@@ -317,10 +317,11 @@ describe("httpClientOps send pipeline", () => {
 });
 
 describe("http request cases", () => {
-	it("createRequest adds a default case; case send uses case url", async () => {
+	it("createRequest adds a default case; case send uses request url", async () => {
 		const s = await import("../src/utils/httpClientStore.js");
+		const {getVaultDb} = await import("../src/utils/vaultDb.js");
 		const {port, close} = await listen((req, res) => {
-			res.writeHead(req.url === "/case" ? 201 : 200);
+			res.writeHead(req.url === "/req" ? 200 : 201);
 			res.end(req.url ?? "");
 		});
 		try {
@@ -336,17 +337,16 @@ describe("http request cases", () => {
 			assert.equal(listed[0].cases[0].name, "默认用例");
 			const cse = s.getRequestCase(listed[0].cases[0].id);
 			assert.equal(cse.url, req.url);
-			const updated = s.updateRequestCase(cse.id, {url: `http://127.0.0.1:${port}/case`});
-			assert.equal(updated.url.endsWith("/case"), true);
-			const {sendHttp} = await import("../src/utils/httpClientSend.js");
-			const r = await sendHttp(
-				base({
-					url: updated.url,
-					requestId: req.id,
-					caseId: cse.id
-				})
-			);
-			assert.equal(r.status, 201);
+			getVaultDb()
+				.prepare(`UPDATE http_request_case SET url = ? WHERE id = ?`)
+				.run(`http://127.0.0.1:${port}/case`, cse.id);
+			const {inputFromSaved, sendHttp} = await import("../src/utils/httpClientSend.js");
+			const input = inputFromSaved(req.id, cse.id, null);
+			assert.equal(input.method, "GET");
+			assert.match(input.url, /\/req$/);
+			const r = await sendHttp(input);
+			assert.equal(r.status, 200);
+			assert.match(r.actualRequest.url, /\/req$/);
 			assert.throws(
 				() => s.deleteRequestCase(cse.id),
 				(e: Error & {statusCode?: number}) => e.statusCode === 400
