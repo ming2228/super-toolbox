@@ -49,7 +49,13 @@ import {
 	type HttpRequestPatch,
 	type HttpSendSnapshot
 } from "../utils/httpClientStore.js";
-import {clearCookies} from "../utils/httpClientCookie.js";
+import {
+	clearCookies,
+	createCookie,
+	deleteCookie,
+	listCookies,
+	updateCookie
+} from "../utils/httpClientCookie.js";
 
 function handleError(err: unknown) {
 	const e = err as Error & {statusCode?: number; vaultLocked?: boolean};
@@ -377,11 +383,74 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 		try {
 			const env = listEnvironments().find((e) => e.id === request.params.id);
 			if (!env) throw httpError(404, "环境不存在");
-			return Result.ok({cookieAuto: env.cookieAuto});
+			return Result.ok({cookieAuto: env.cookieAuto, cookies: listCookies(request.params.id)});
 		} catch (e) {
 			return handleError(e);
 		}
 	});
+
+	fastify.post<{Params: {id: string}}>("/environments/:id/cookies", async (request) => {
+		try {
+			const body = (request.body ?? {}) as {
+				name?: string;
+				value?: string;
+				domain?: string;
+				path?: string;
+			};
+			return Result.ok(
+				createCookie(request.params.id, {
+					name: body.name ?? "",
+					value: body.value ?? "",
+					domain: body.domain ?? "",
+					path: body.path ?? ""
+				})
+			);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.put<{Params: {id: string; cookieId: string}}>(
+		"/environments/:id/cookies/:cookieId",
+		async (request) => {
+			try {
+				const env = listEnvironments().find((e) => e.id === request.params.id);
+				if (!env) throw httpError(404, "环境不存在");
+				const owned = listCookies(request.params.id).some((c) => c.id === request.params.cookieId);
+				if (!owned) throw httpError(404, "Cookie 不存在");
+				const body = (request.body ?? {}) as {
+					name?: string;
+					value?: string;
+					domain?: string;
+					path?: string;
+				};
+				return Result.ok(
+					updateCookie(request.params.cookieId, {
+						name: body.name ?? "",
+						value: body.value ?? "",
+						domain: body.domain ?? "",
+						path: body.path ?? ""
+					})
+				);
+			} catch (e) {
+				return handleError(e);
+			}
+		}
+	);
+
+	fastify.delete<{Params: {id: string; cookieId: string}}>(
+		"/environments/:id/cookies/:cookieId",
+		async (request) => {
+			try {
+				const env = listEnvironments().find((e) => e.id === request.params.id);
+				if (!env) throw httpError(404, "环境不存在");
+				deleteCookie(request.params.id, request.params.cookieId);
+				return Result.ok(null);
+			} catch (e) {
+				return handleError(e);
+			}
+		}
+	);
 
 	fastify.patch<{Params: {id: string}}>("/environments/:id/cookies", async (request) => {
 		try {

@@ -1,12 +1,40 @@
 import {nextSnowflakeId} from "./snowflake.js";
 import {getVaultDb} from "./vaultDb.js";
 
+export type HttpCookie = {
+	id: string;
+	name: string;
+	value: string;
+	domain: string;
+	path: string;
+};
+
 type CookieRow = {
 	name: string;
 	value: string;
 	domain: string;
 	path: string;
 };
+
+function httpError(statusCode: number, message: string): Error {
+	return Object.assign(new Error(message), {statusCode});
+}
+
+function requireEnvironment(environmentId: string): void {
+	const row = getVaultDb()
+		.prepare(`SELECT id FROM http_environment WHERE id = ?`)
+		.get(environmentId) as {id: string} | undefined;
+	if (!row) throw httpError(404, "环境不存在");
+}
+
+function normalizeCookieInput(input: Omit<HttpCookie, "id">): Omit<HttpCookie, "id"> {
+	const name = input.name.trim();
+	const domain = input.domain.trim();
+	if (!name) throw httpError(400, "name 不能为空");
+	if (!domain) throw httpError(400, "domain 不能为空");
+	const path = input.path.trim() || "/";
+	return {name, value: input.value, domain, path};
+}
 
 function parseSetCookiePair(header: string): {name: string; value: string} | null {
 	const first = header.split(";")[0] ?? "";
@@ -66,4 +94,43 @@ export function storeSetCookie(environmentId: string, url: string, setCookieHead
 
 export function clearCookies(environmentId: string): void {
 	getVaultDb().prepare(`DELETE FROM http_cookie WHERE environment_id = ?`).run(environmentId);
+}
+
+export function listCookies(environmentId: string): HttpCookie[] {
+	return getVaultDb()
+		.prepare(
+			`SELECT id, name, value, domain, path FROM http_cookie WHERE environment_id = ? ORDER BY name, domain`
+		)
+		.all(environmentId) as HttpCookie[];
+}
+
+export function createCookie(environmentId: string, input: Omit<HttpCookie, "id">): HttpCookie {
+	requireEnvironment(environmentId);
+	const normalized = normalizeCookieInput(input);
+	const id = nextSnowflakeId();
+	getVaultDb()
+		.prepare(
+			`INSERT INTO http_cookie (id, environment_id, name, value, domain, path, expires_at) VALUES (?, ?, ?, ?, ?, ?, NULL)`
+		)
+		.run(id, environmentId, normalized.name, normalized.value, normalized.domain, normalized.path);
+	return {id, ...normalized};
+}
+
+export function updateCookie(id: string, patch: Omit<HttpCookie, "id">): HttpCookie {
+	const existing = getVaultDb()
+		.prepare(`SELECT id FROM http_cookie WHERE id = ?`)
+		.get(id) as {id: string} | undefined;
+	if (!existing) throw httpError(404, "Cookie 不存在");
+	const normalized = normalizeCookieInput(patch);
+	getVaultDb()
+		.prepare(`UPDATE http_cookie SET name = ?, value = ?, domain = ?, path = ? WHERE id = ?`)
+		.run(normalized.name, normalized.value, normalized.domain, normalized.path, id);
+	return {id, ...normalized};
+}
+
+export function deleteCookie(environmentId: string, id: string): void {
+	const result = getVaultDb()
+		.prepare(`DELETE FROM http_cookie WHERE id = ? AND environment_id = ?`)
+		.run(id, environmentId);
+	if (result.changes === 0) throw httpError(404, "Cookie 不存在");
 }

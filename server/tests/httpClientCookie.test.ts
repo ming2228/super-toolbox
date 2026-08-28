@@ -223,4 +223,28 @@ describe("httpClientCookie", () => {
 			await close();
 		}
 	});
+
+	it("lists creates updates and deletes a cookie", async () => {
+		const {listCookies, createCookie, updateCookie, deleteCookie} = await import(
+			"../src/utils/httpClientCookie.js"
+		);
+		assert.deepEqual(listCookies(envId), []);
+		const row = createCookie(envId, {
+			name: "sid",
+			value: "a",
+			domain: "127.0.0.1",
+			path: "/"
+		});
+		assert.equal(listCookies(envId).length, 1);
+		const updated = updateCookie(row.id, {
+			name: "sid",
+			value: "b",
+			domain: "127.0.0.1",
+			path: "/api"
+		});
+		assert.equal(updated.value, "b");
+		assert.equal(updated.path, "/api");
+		deleteCookie(envId, row.id);
+		assert.equal(listCookies(envId).length, 0);
+	});
 });
