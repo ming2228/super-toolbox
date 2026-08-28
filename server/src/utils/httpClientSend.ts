@@ -53,6 +53,15 @@ export type HttpActualRequest = {
 	body: string;
 };
 
+export type HttpNestedSend = {
+	actualRequest: HttpActualRequest;
+	status: number;
+	headers: Record<string, string>;
+	body: string;
+	durationMs: number;
+	truncated: boolean;
+};
+
 export type HttpSendResult = {
 	status: number;
 	durationMs: number;
@@ -62,6 +71,8 @@ export type HttpSendResult = {
 	tests: {name: string; passed: boolean; error?: string}[];
 	logs: string[];
 	actualRequest: HttpActualRequest;
+	preRequests: HttpNestedSend[];
+	postRequests: HttpNestedSend[];
 };
 
 const MAX_BODY_BYTES = 1024 * 1024 * 1024;
@@ -76,6 +87,9 @@ type ChainState = {
 	logs: string[];
 	originalVars: Record<string, string>;
 	envKeys: Set<string>;
+	preRequests: HttpNestedSend[];
+	postRequests: HttpNestedSend[];
+	nestedPhase: "pre" | "post";
 };
 
 function httpError(statusCode: number, message: string): Error {
@@ -438,7 +452,10 @@ export async function sendHttp(input: HttpSendInput, chain?: ChainState): Promis
 		tests: [],
 		logs: [],
 		originalVars: {...vars},
-		envKeys
+		envKeys,
+		preRequests: [],
+		postRequests: [],
+		nestedPhase: "pre"
 	};
 	if (state.depth >= MAX_CHAIN_DEPTH) {
 		throw httpError(400, "链路深度超过 5");
@@ -533,12 +550,14 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 		signal: input.signal
 	};
 
+	if (state.depth === 0) state.nestedPhase = "pre";
 	if (!input.skipProcessors) {
 		await runOps(resolveOps(input.preOps, input.preScript), runtime);
 		urlStr = runtime.url;
 		headerMap = runtime.headers;
 		method = runtime.method;
 	}
+	if (state.depth === 0) state.nestedPhase = "post";
 
 	urlStr = interpolateTemplates(urlStr, state.vars);
 	const target = parseHttpUrl(urlStr);
@@ -617,6 +636,18 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 				storeSetCookie(input.environmentId, urlStr, res.headers.getSetCookie());
 			}
 			appendSendLog({method: logMethod, url: logUrl, status: res.status, durationMs});
+			if (state.depth > 0) {
+				const nested: HttpNestedSend = {
+					actualRequest,
+					status: res.status,
+					headers: snap.headers,
+					body: limited.body,
+					durationMs,
+					truncated: limited.truncated
+				};
+				if (state.nestedPhase === "pre") state.preRequests.push(nested);
+				else state.postRequests.push(nested);
+			}
 			return {
 				status: res.status,
 				durationMs,
@@ -625,7 +656,9 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 				truncated: limited.truncated,
 				tests: state.tests,
 				logs: state.logs,
-				actualRequest
+				actualRequest,
+				preRequests: state.preRequests,
+				postRequests: state.postRequests
 			};
 		}
 	} catch (err) {

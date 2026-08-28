@@ -889,4 +889,87 @@ describe("step when + last sendRequest snap", () => {
 			await close();
 		}
 	});
+
+	it("records pre sendRequest on preRequests not postRequests", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((req, res) => {
+			res.writeHead(req.url === "/login" ? 201 : 200);
+			res.end(req.url === "/login" ? JSON.stringify({ok: true}) : "ok");
+		});
+		try {
+			const login = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "login",
+				method: "POST",
+				url: `http://127.0.0.1:${port}/login`
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/me`,
+					preOps: [{type: "sendRequest", requestId: login.id}]
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.equal(r.preRequests.length, 1);
+			assert.equal(r.postRequests.length, 0);
+			assert.equal(r.preRequests[0].status, 201);
+			assert.match(r.preRequests[0].actualRequest.url, /\/login$/);
+			assert.equal(r.preRequests[0].actualRequest.method, "POST");
+		} finally {
+			await close();
+		}
+	});
+
+	it("records post sendRequest on postRequests", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const hook = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "hook",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/hook`
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/me`,
+					postOps: [{type: "sendRequest", requestId: hook.id}]
+				})
+			);
+			assert.equal(r.preRequests.length, 0);
+			assert.equal(r.postRequests.length, 1);
+			assert.match(r.postRequests[0].actualRequest.url, /\/hook$/);
+		} finally {
+			await close();
+		}
+	});
+
+	it("records pre script pm.sendRequest on preRequests", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const nestedUrl = `http://127.0.0.1:${port}/nested`;
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/main`,
+					preScript: `await pm.sendRequest({method: "GET", url: ${JSON.stringify(nestedUrl)}});`
+				})
+			);
+			assert.equal(r.preRequests.length, 1);
+			assert.equal(r.postRequests.length, 0);
+			assert.equal(r.preRequests[0].actualRequest.url, nestedUrl);
+		} finally {
+			await close();
+		}
+	});
 });
