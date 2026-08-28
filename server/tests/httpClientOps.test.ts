@@ -119,6 +119,53 @@ describe("httpClientOps send pipeline", () => {
 		}
 	});
 
+	it("pre setHeader interpolates vars onto the outgoing request", async () => {
+		const seen: Record<string, string | undefined> = {};
+		const {port, close} = await listen((req, res) => {
+			seen.authorization = req.headers.authorization;
+			seen.xApp = req.headers["x-app"] as string | undefined;
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					headers: [{key: "X-App", value: "old", enabled: true}],
+					preOps: [
+						{type: "setVar", scope: "temp", key: "token", value: "abc"},
+						{type: "setHeader", key: "Authorization", value: "Bearer {{token}}"},
+						{type: "setHeader", key: "x-app", value: "new"}
+					]
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.equal(seen.authorization, "Bearer abc");
+			assert.equal(seen.xApp, "new");
+		} finally {
+			await close();
+		}
+	});
+
+	it("pre setHeader blank key is 400", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(
+			() =>
+				sendHttp(
+					base({
+						url: "http://127.0.0.1/",
+						preOps: [{type: "setHeader", key: "  ", value: "x"}]
+					})
+				),
+			(err: unknown) => {
+				assert.equal((err as {statusCode: number}).statusCode, 400);
+				assert.match((err as Error).message, /请求头名称不能为空/);
+				return true;
+			}
+		);
+	});
+
 	it("failed assertion still returns http 200", async () => {
 		const {port, close} = await listen((_req, res) => {
 			res.writeHead(200);

@@ -34,6 +34,7 @@ const OP_OPTIONS = [
 	{value: "wait", label: "等待"},
 	{value: "if", label: "判断"},
 	{value: "setVar", label: "设置变量"},
+	{value: "setHeader", label: "设置 Headers"},
 	{value: "extract", label: "提取变量"},
 	{value: "sendRequest", label: "发送请求"},
 	{value: "print", label: "打印"},
@@ -98,6 +99,7 @@ function emptyWhen(phase: "pre" | "post"): HttpCondition {
 function emptyOp(type: HttpOp["type"], phase: "pre" | "post" = "post"): HttpOp {
 	if (type === "wait") return {type: "wait", ms: 1000};
 	if (type === "setVar") return {type: "setVar", scope: "temp", key: "", value: ""};
+	if (type === "setHeader") return {type: "setHeader", key: "", value: ""};
 	if (type === "extract") {
 		return {type: "extract", source: "body", expr: "jsonpath", path: "$.", varKey: ""};
 	}
@@ -323,10 +325,11 @@ function OpRow({
 	readOnly?: boolean;
 }) {
 	const cases = requests.find((r) => r.id === (op.type === "sendRequest" ? op.requestId : ""))?.cases ?? [];
-	const typeOptions =
-		phase === "post" || op.type === "extract"
-			? OP_OPTIONS
-			: OP_OPTIONS.filter((o) => o.value !== "extract");
+	const typeOptions = OP_OPTIONS.filter((o) => {
+		if (o.value === "extract") return phase === "post" || op.type === "extract";
+		if (o.value === "setHeader") return phase === "pre" || op.type === "setHeader";
+		return true;
+	});
 	return (
 		<Flex gap={8} vertical style={{marginBottom: 8, padding: 8, background: "#1f1f1f", borderRadius: 6}}>
 			<Select
@@ -396,6 +399,12 @@ function OpRow({
 						onChange={(scope: "temp" | "env" | "collection") => onChange({...op, scope})}
 					/>
 					<Input placeholder="变量名" value={op.key} onChange={(e) => onChange({...op, key: e.target.value})} />
+					<Input placeholder="值，可用 {{var}}" value={op.value} onChange={(e) => onChange({...op, value: e.target.value})} />
+				</Flex>
+			) : null}
+			{op.type === "setHeader" ? (
+				<Flex gap={8}>
+					<Input placeholder="Header 名" value={op.key} onChange={(e) => onChange({...op, key: e.target.value})} />
 					<Input placeholder="值，可用 {{var}}" value={op.value} onChange={(e) => onChange({...op, value: e.target.value})} />
 				</Flex>
 			) : null}
@@ -535,7 +544,8 @@ export function OpsEditor({ops, onChange, requests, phase, readOnly}: Props) {
 			o.value !== "script" &&
 			o.value !== "print" &&
 			o.value !== "if" &&
-			(phase === "post" || o.value !== "extract")
+			(phase === "post" || o.value !== "extract") &&
+			(phase === "pre" || o.value !== "setHeader")
 	);
 	const body = (
 		<div>

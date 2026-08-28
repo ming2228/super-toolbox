@@ -106,6 +106,16 @@ function lookupHeader(headers: Record<string, string>, name: string): string | u
 	return found ? found[1] : undefined;
 }
 
+function applyRuntimeHeader(runtime: OpsRuntime, key: string, value: string): void {
+	const name = key.trim();
+	if (!name) throw httpError(400, "请求头名称不能为空");
+	const want = name.toLowerCase();
+	for (const existing of Object.keys(runtime.headers)) {
+		if (existing.toLowerCase() === want) delete runtime.headers[existing];
+	}
+	runtime.headers[name] = value;
+}
+
 function interpolateLoose(input: string, vars: Record<string, string>): string {
 	return input.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (match, rawName: string) => {
 		const name = String(rawName).trim();
@@ -348,6 +358,14 @@ export async function runOps(
 		}
 		if (op.type === "setVar") {
 			applyScopedVar(runtime, op.key, interpolateTemplates(op.value, runtime.vars), op.scope);
+			continue;
+		}
+		if (op.type === "setHeader") {
+			applyRuntimeHeader(
+				runtime,
+				interpolateTemplates(op.key, runtime.vars),
+				interpolateTemplates(op.value, runtime.vars)
+			);
 			continue;
 		}
 		if (op.type === "extract") {

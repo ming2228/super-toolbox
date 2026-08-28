@@ -88,6 +88,7 @@ export type HttpCondition = {
 export type HttpOp = (
 	| {type: "wait"; ms: number}
 	| {type: "setVar"; scope: "env" | "collection" | "temp"; key: string; value: string}
+	| {type: "setHeader"; key: string; value: string}
 	| ({type: "extract"} & HttpExtract)
 	| {
 			type: "sendRequest";
