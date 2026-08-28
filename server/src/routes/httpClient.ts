@@ -70,10 +70,16 @@ function httpError(statusCode: number, message: string): Error {
 
 function abortSignalFromClient(request: FastifyRequest, reply: FastifyReply): AbortSignal {
 	const ac = new AbortController();
-	const abort = () => ac.abort();
-	request.raw.on("close", abort);
+	const socket = request.raw.socket;
+	if (!socket) return ac.signal;
+	const abort = () => {
+		if (!ac.signal.aborted) ac.abort();
+	};
+	// IncomingMessage "close" also fires when the request body is fully read (keep-alive).
+	// Abort only when the TCP connection drops before we finish writing the reply.
+	socket.once("close", abort);
 	reply.raw.once("finish", () => {
-		request.raw.off("close", abort);
+		socket.off("close", abort);
 	});
 	return ac.signal;
 }

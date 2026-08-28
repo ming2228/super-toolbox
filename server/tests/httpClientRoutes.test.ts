@@ -49,6 +49,11 @@ async function listen(
 	};
 }
 
+async function listenApp(app: Awaited<ReturnType<typeof buildApp>>): Promise<number> {
+	await app.listen({port: 0, host: "127.0.0.1"});
+	return (app.server.address() as AddressInfo).port;
+}
+
 describe("httpClient routes", () => {
 	it("POST /collections creates an empty collection with 200", async () => {
 		const app = await buildApp();
@@ -496,5 +501,96 @@ describe("httpClient routes", () => {
 		assert.equal(body.result.requests[0].folderId, folder.id);
 		assert.equal(body.result.requests[0].method, "GET");
 		await app.close();
+	});
+
+	it("POST /sendSnapshot over a real HTTP connection is not aborted as 499", async () => {
+		const app = await buildApp();
+		const {port: targetPort, close: closeTarget} = await listen((_req, res) => {
+			res.writeHead(200, {"content-type": "application/json"});
+			res.end(JSON.stringify({ok: true}));
+		});
+		try {
+			const appPort = await listenApp(app);
+			const col = JSON.parse(
+				(
+					await app.inject({
+						method: "POST",
+						url: "/httpClient/collections",
+						payload: {name: "hist"}
+					})
+				).body
+			).result;
+			const res = await fetch(`http://127.0.0.1:${appPort}/httpClient/sendSnapshot`, {
+				method: "POST",
+				headers: {"content-type": "application/json"},
+				body: JSON.stringify({
+					environmentId: null,
+					snapshot: {
+						collectionId: col.id,
+						method: "GET",
+						url: `http://127.0.0.1:${targetPort}/hi`,
+						headers: {},
+						body: "",
+						bodyMode: "none"
+					}
+				})
+			});
+			const body = (await res.json()) as {code: number; message?: string; result?: {status: number}};
+			assert.equal(body.code, 200, JSON.stringify(body));
+			assert.equal(body.result?.status, 200);
+		} finally {
+			await closeTarget();
+			await app.close();
+		}
+	});
+
+	it("POST /sendSnapshot aborts outbound HTTP when the client disconnects", async () => {
+		const app = await buildApp();
+		let outboundClosed = false;
+		const {port: targetPort, close: closeTarget} = await listen((req) => {
+			req.on("close", () => {
+				outboundClosed = true;
+			});
+		});
+		try {
+			const appPort = await listenApp(app);
+			const col = JSON.parse(
+				(
+					await app.inject({
+						method: "POST",
+						url: "/httpClient/collections",
+						payload: {name: "hist"}
+					})
+				).body
+			).result;
+			const ac = new AbortController();
+			const pending = fetch(`http://127.0.0.1:${appPort}/httpClient/sendSnapshot`, {
+				method: "POST",
+				headers: {"content-type": "application/json"},
+				body: JSON.stringify({
+					environmentId: null,
+					snapshot: {
+						collectionId: col.id,
+						method: "GET",
+						url: `http://127.0.0.1:${targetPort}/hang`,
+						headers: {},
+						body: "",
+						bodyMode: "none"
+					}
+				}),
+				signal: ac.signal
+			});
+			await new Promise((r) => setTimeout(r, 80));
+			ac.abort();
+			await assert.rejects(pending);
+			const deadline = Date.now() + 2000;
+			while (!outboundClosed && Date.now() < deadline) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			assert.equal(outboundClosed, true);
+		} finally {
+			await closeTarget();
+			await app.close();
+		}
 	});
 });
