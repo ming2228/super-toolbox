@@ -1830,7 +1830,7 @@ export default function HttpClientPage() {
 								</Flex>
 								<Text type="secondary" style={{display: "block", marginBottom: 8}}>
 									{draft.historyScratch
-										? "历史快照，未保存到集合"
+										? "历史快照，未保存到集合。再次发送只用方法、URL、Headers 和 Body；Params / Auth / 前置后置不会带上。"
 										: draft.caseId
 											? `正在编辑用例「${draft.name}」。方法与 URL 跟随请求：${draft.method} ${draft.url}。Query、Body 等可单独覆盖。`
 											: "正在编辑请求定义（共享）。发送时使用此处的 URL 与步骤；用例可单独覆盖 Query、Body 等，不能覆盖方法和 URL。"}
