@@ -42,6 +42,7 @@ import httpClient, {
 	type HttpAuthMode,
 	type HttpBodyMode,
 	type HttpCollection,
+	type HttpCookie,
 	type HttpEnvironment,
 	type HttpFolder,
 	type HttpKvItem,
@@ -50,7 +51,9 @@ import httpClient, {
 	type HttpRequest,
 	type HttpRequestCase,
 	type HttpRequestSummary,
+	type HttpSendLog,
 	type HttpSendResult,
+	type HttpSendSnapshot,
 	type HttpZipAction,
 	type HttpZipDecision,
 	type HttpZipPreviewItem
@@ -78,10 +81,11 @@ const {DirectoryTree} = Tree;
 const {TextArea, Password} = Input;
 const {Paragraph, Text, Title} = Typography;
 
-type NodeKind = "collection" | "folder" | "request" | "case";
+type NodeKind = "collection" | "folder" | "request" | "case" | "history" | "historyItem";
 
 type EditorDraft = HttpRequest & {
 	caseId?: string | null;
+	historyScratch?: boolean;
 	requestLayer?: {
 		id: string;
 		name: string;
@@ -207,6 +211,57 @@ function showError(res: {message?: string; vaultLocked?: boolean}, fallback: str
 
 function emptyKv(): HttpKvItem[] {
 	return [{key: "", value: "", enabled: true}];
+}
+
+function headersRecordToKv(headers: Record<string, string>): HttpKvItem[] {
+	const items = Object.entries(headers).map(([key, value]) => ({key, value, enabled: true}));
+	return items.length > 0 ? items : emptyKv();
+}
+
+function kvToHeadersRecord(items: HttpKvItem[]): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const item of items) {
+		if (item.enabled === false || !item.key.trim()) continue;
+		out[item.key] = item.value;
+	}
+	return out;
+}
+
+function shortUrl(url: string, max = 48) {
+	return url.length > max ? `${url.slice(0, max)}…` : url;
+}
+
+function snapshotToDraft(snap: HttpSendSnapshot): EditorDraft {
+	return {
+		id: "",
+		collectionId: snap.collectionId,
+		folderId: null,
+		name: "历史快照",
+		method: (HTTP_METHODS.includes(snap.method as HttpMethod) ? snap.method : "GET") as HttpMethod,
+		url: snap.url,
+		query: emptyKv(),
+		headers: headersRecordToKv(snap.headers),
+		bodyMode: snap.bodyMode === "multipart" ? "none" : snap.bodyMode,
+		bodyText: snap.body,
+		authMode: "none",
+		auth: {},
+		preScript: "",
+		postScript: "",
+		description: "",
+		exampleStatus: null,
+		exampleHeaders: null,
+		exampleBody: null,
+		timeoutMs: 30000,
+		updateAt: 0,
+		preOps: [],
+		postOps: [],
+		assertions: [],
+		skipInheritPre: [],
+		skipInheritPost: [],
+		skipInheritHeaders: [],
+		caseId: null,
+		historyScratch: true
+	};
 }
 
 function zipFilename() {
@@ -402,8 +457,21 @@ export default function HttpClientPage() {
 	const [colVarsOpen, setColVarsOpen] = useState(false);
 	const [colVarRows, setColVarRows] = useState<{key: string; value: string}[]>([]);
 	const [originalColKeys, setOriginalColKeys] = useState<string[]>([]);
+	const [sendLogs, setSendLogs] = useState<HttpSendLog[]>([]);
+	const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
+	const [cookieModalOpen, setCookieModalOpen] = useState(false);
+	const [cookieAuto, setCookieAuto] = useState(true);
+	const [cookieRows, setCookieRows] = useState<HttpCookie[]>([]);
+	const cookieRowsRef = useRef<HttpCookie[]>([]);
+	cookieRowsRef.current = cookieRows;
+	const [cookieAdd, setCookieAdd] = useState({name: "", value: "", domain: "", path: "/"});
 
 	const selectedCollection = collections.find((c) => c.id === selectedCollectionId) ?? null;
+
+	const refreshLogs = useCallback(async () => {
+		const res = await httpClient.listLogs();
+		if (res.code === 200 && res.result) setSendLogs(res.result);
+	}, []);
 
 	const loadAll = useCallback(async () => {
 		const [colRes, envRes] = await Promise.all([
@@ -429,7 +497,8 @@ export default function HttpClientPage() {
 			})
 		);
 		setTrees(nextTrees);
-	}, []);
+		await refreshLogs();
+	}, [refreshLogs]);
 
 	useEffect(() => {
 		void loadAll();
@@ -463,6 +532,7 @@ export default function HttpClientPage() {
 	draftRef.current = draft;
 
 	const persistDraft = useCallback(async (d: EditorDraft) => {
+		if (d.historyScratch) return;
 		const key = persistKey(d);
 		if (key === lastSavedRef.current) return;
 		const patch = {
@@ -625,6 +695,7 @@ export default function HttpClientPage() {
 			lastSavedRef.current = persistKey(next);
 			setSelectedRequestId(id);
 			setSelectedCaseId(null);
+			setSelectedHistoryId(null);
 			setDraft(next);
 			setScopeDraft(null);
 			setSelectedCollectionId(res.result.collectionId);
@@ -652,10 +723,30 @@ export default function HttpClientPage() {
 		lastSavedRef.current = persistKey(next);
 		setSelectedRequestId(reqRes.result.id);
 		setSelectedCaseId(cseRes.result.id);
+		setSelectedHistoryId(null);
 		setDraft(next);
 		setScopeDraft(null);
 		setSelectedCollectionId(reqRes.result.collectionId);
 		setSelectedFolderId(reqRes.result.folderId);
+		setResponse(null);
+		setMultipartFiles([]);
+	};
+
+	const openHistoryItem = (log: HttpSendLog) => {
+		if (!log.snapshot) {
+			message.warning("旧记录没有快照，无法回放");
+			return;
+		}
+		const next = snapshotToDraft(log.snapshot);
+		applyingRemote.current = true;
+		lastSavedRef.current = persistKey(next);
+		setSelectedHistoryId(log.id);
+		setSelectedRequestId(null);
+		setSelectedCaseId(null);
+		setSelectedFolderId(null);
+		setSelectedCollectionId(log.snapshot.collectionId);
+		setDraft(next);
+		setScopeDraft(null);
 		setResponse(null);
 		setMultipartFiles([]);
 	};
@@ -666,6 +757,20 @@ export default function HttpClientPage() {
 
 	const handleSelect = (_keys: Key[], info: {node: DataNode}) => {
 		const {kind, id} = parseKey(String(info.node.key));
+		if (kind === "history") {
+			return;
+		}
+		if (kind === "historyItem") {
+			if (id === selectedHistoryId) return;
+			void (async () => {
+				await flushDraft();
+				await flushScope();
+				const log = sendLogs.find((l) => l.id === id);
+				if (!log) return;
+				openHistoryItem(log);
+			})();
+			return;
+		}
 		if (kind === "collection") {
 			void flushDraft();
 			void flushScope();
@@ -690,6 +795,7 @@ export default function HttpClientPage() {
 			setSelectedFolderId(null);
 			setSelectedRequestId(null);
 			setSelectedCaseId(null);
+			setSelectedHistoryId(null);
 		} else if (kind === "folder") {
 			void flushDraft();
 			void flushScope();
@@ -717,6 +823,7 @@ export default function HttpClientPage() {
 				setSelectedFolderId(folder.id);
 				setSelectedRequestId(null);
 				setSelectedCaseId(null);
+				setSelectedHistoryId(null);
 			}
 		} else if (kind === "case") {
 			if (id === selectedCaseId) return;
@@ -726,7 +833,7 @@ export default function HttpClientPage() {
 				await openCase(id);
 			})();
 		} else {
-			if (id === selectedRequestId && !selectedCaseId) return;
+			if (id === selectedRequestId && !selectedCaseId && !selectedHistoryId) return;
 			void (async () => {
 				await flushDraft();
 				await flushScope();
@@ -906,16 +1013,47 @@ export default function HttpClientPage() {
 	};
 
 	const handleSend = async () => {
-		const payload = sendDraftPayload();
-		if (!payload) return;
+		if (!draft) return;
 		const ac = new AbortController();
 		sendAbortRef.current = ac;
 		setSending(true);
 		try {
+			if (draft.historyScratch) {
+				const snapshot: HttpSendSnapshot = {
+					collectionId: draft.collectionId,
+					method: draft.method,
+					url: draft.url,
+					headers: kvToHeadersRecord(draft.headers),
+					body: draft.bodyText,
+					bodyMode: draft.bodyMode === "multipart" ? "none" : draft.bodyMode
+				};
+				const res = await httpClient.sendSnapshot(
+					{snapshot, environmentId: activeEnvId},
+					ac.signal
+				);
+				if (ac.signal.aborted) {
+					message.info("已终止请求");
+					return;
+				}
+				if (res.code === 200 && res.result) {
+					setResponse({
+						...res.result,
+						preRequests: res.result.preRequests ?? [],
+						postRequests: res.result.postRequests ?? []
+					});
+					setResponseTabsKey((k) => k + 1);
+					await refreshLogs();
+				} else {
+					showError(res, "发送失败");
+				}
+				return;
+			}
+			const payload = sendDraftPayload();
+			if (!payload) return;
 			// Persist skip lists (and other draft/scope fields) before send; /send does not write skips.
 			await flushDraft();
 			await flushScope();
-			const files = draft?.bodyMode === "multipart" ? multipartFiles : undefined;
+			const files = draft.bodyMode === "multipart" ? multipartFiles : undefined;
 			const res = await httpClient.send(payload, files, ac.signal);
 			if (ac.signal.aborted) {
 				message.info("已终止请求");
@@ -928,7 +1066,8 @@ export default function HttpClientPage() {
 					postRequests: res.result.postRequests ?? []
 				});
 				setResponseTabsKey((k) => k + 1);
-				if (draft) lastSavedRef.current = persistKey(draft);
+				lastSavedRef.current = persistKey(draft);
+				await refreshLogs();
 			} else {
 				showError(res, "发送失败");
 			}
@@ -1142,14 +1281,38 @@ export default function HttpClientPage() {
 		}
 	};
 
-	const handleCookieAuto = async (cookieAuto: boolean) => {
+	const handleCookieAuto = async (next: boolean) => {
 		if (!activeEnvId) return;
-		const res = await httpClient.patchEnvironment(activeEnvId, {cookieAuto});
+		const res = await httpClient.patchCookies(activeEnvId, {cookieAuto: next});
 		if (res.code === 200 && res.result) {
-			setEnvironments((prev) => prev.map((e) => (e.id === res.result!.id ? res.result! : e)));
+			setCookieAuto(res.result.cookieAuto);
+			setEnvironments((prev) =>
+				prev.map((e) => (e.id === activeEnvId ? {...e, cookieAuto: res.result!.cookieAuto} : e))
+			);
 		} else {
 			showError(res, "更新 Cookie 设置失败");
 		}
+	};
+
+	const loadCookies = useCallback(async () => {
+		if (!activeEnvId) return;
+		const res = await httpClient.getCookies(activeEnvId);
+		if (res.code === 200 && res.result) {
+			setCookieAuto(res.result.cookieAuto);
+			setCookieRows(res.result.cookies);
+			setEnvironments((prev) =>
+				prev.map((e) => (e.id === activeEnvId ? {...e, cookieAuto: res.result!.cookieAuto} : e))
+			);
+		} else {
+			showError(res, "加载 Cookie 失败");
+		}
+	}, [activeEnvId]);
+
+	const openCookieModal = async () => {
+		if (!activeEnvId) return;
+		setCookieAdd({name: "", value: "", domain: "", path: "/"});
+		setCookieModalOpen(true);
+		await loadCookies();
 	};
 
 	const handleClearCookies = async () => {
@@ -1157,9 +1320,65 @@ export default function HttpClientPage() {
 		const res = await httpClient.patchCookies(activeEnvId, {clear: true});
 		if (res.code === 200) {
 			message.success("已清空 Cookie");
+			await loadCookies();
 		} else {
 			showError(res, "清空 Cookie 失败");
 		}
+	};
+
+	const handleAddCookie = async () => {
+		if (!activeEnvId) return;
+		const res = await httpClient.createCookie(activeEnvId, {
+			name: cookieAdd.name,
+			value: cookieAdd.value,
+			domain: cookieAdd.domain,
+			path: cookieAdd.path || "/"
+		});
+		if (res.code === 200 && res.result) {
+			setCookieAdd({name: "", value: "", domain: "", path: "/"});
+			setCookieRows((prev) => [...prev, res.result!]);
+		} else {
+			showError(res, "添加 Cookie 失败");
+		}
+	};
+
+	const handleUpdateCookie = async (row: HttpCookie) => {
+		if (!activeEnvId) return;
+		const res = await httpClient.updateCookie(activeEnvId, row.id, {
+			name: row.name,
+			value: row.value,
+			domain: row.domain,
+			path: row.path || "/"
+		});
+		if (res.code === 200 && res.result) {
+			setCookieRows((prev) => prev.map((c) => (c.id === row.id ? res.result! : c)));
+		} else {
+			showError(res, "更新 Cookie 失败");
+			await loadCookies();
+		}
+	};
+
+	const handleDeleteCookie = async (cookieId: string) => {
+		if (!activeEnvId) return;
+		const res = await httpClient.deleteCookie(activeEnvId, cookieId);
+		if (res.code === 200) {
+			setCookieRows((prev) => prev.filter((c) => c.id !== cookieId));
+		} else {
+			showError(res, "删除 Cookie 失败");
+		}
+	};
+
+	const patchCookieRow = (id: string, patch: Partial<HttpCookie>) => {
+		setCookieRows((prev) => {
+			const next = prev.map((c) => (c.id === id ? {...c, ...patch} : c));
+			cookieRowsRef.current = next;
+			return next;
+		});
+	};
+
+	const saveCookieRow = (id: string) => {
+		const row = cookieRowsRef.current.find((c) => c.id === id);
+		if (row) void handleUpdateCookie(row);
 	};
 
 	const createEnv = async () => {
@@ -1199,13 +1418,26 @@ export default function HttpClientPage() {
 				}))
 			];
 		};
-		return collections.map((c) => ({
-			key: nodeKey("collection", c.id),
-			title: c.name,
+		const historyNode: DataNode = {
+			key: nodeKey("history", "root"),
+			title: "历史",
 			isLeaf: false,
-			children: buildFolder(c.id, null)
-		}));
-	}, [collections, trees]);
+			children: sendLogs.map((l) => ({
+				key: nodeKey("historyItem", l.id),
+				title: `${l.method} ${shortUrl(l.url)}`,
+				isLeaf: true
+			}))
+		};
+		return [
+			historyNode,
+			...collections.map((c) => ({
+				key: nodeKey("collection", c.id),
+				title: c.name,
+				isLeaf: false,
+				children: buildFolder(c.id, null)
+			}))
+		];
+	}, [collections, trees, sendLogs]);
 
 	const allRequests = useMemo(
 		() => Object.values(trees).flatMap((t) => t.requests),
@@ -1297,6 +1529,7 @@ export default function HttpClientPage() {
 	];
 
 	const treeContextItems = (kind: NodeKind, id: string, title: string): MenuProps["items"] => {
+		if (kind === "history" || kind === "historyItem") return [];
 		if (kind === "collection") {
 			const col = collections.find((c) => c.id === id);
 			return col ? collectionMenu(col) : [];
@@ -1501,6 +1734,7 @@ export default function HttpClientPage() {
 							onSelect={handleSelect}
 							onRightClick={({event, node}) => {
 								const {kind, id} = parseKey(String(node.key));
+								if (kind === "history" || kind === "historyItem") return;
 								setTreeCtx({
 									x: event.clientX,
 									y: event.clientY,
@@ -1510,15 +1744,17 @@ export default function HttpClientPage() {
 								});
 							}}
 							selectedKeys={
-								selectedCaseId
-									? [nodeKey("case", selectedCaseId)]
-									: selectedRequestId
-										? [nodeKey("request", selectedRequestId)]
-										: selectedFolderId
-											? [nodeKey("folder", selectedFolderId)]
-											: selectedCollectionId
-												? [nodeKey("collection", selectedCollectionId)]
-												: []
+								selectedHistoryId
+									? [nodeKey("historyItem", selectedHistoryId)]
+									: selectedCaseId
+										? [nodeKey("case", selectedCaseId)]
+										: selectedRequestId
+											? [nodeKey("request", selectedRequestId)]
+											: selectedFolderId
+												? [nodeKey("folder", selectedFolderId)]
+												: selectedCollectionId
+													? [nodeKey("collection", selectedCollectionId)]
+													: []
 							}
 							expandAction="doubleClick"
 							defaultExpandAll
@@ -1538,6 +1774,13 @@ export default function HttpClientPage() {
 							/>
 							<Button size="small" onClick={() => void openEnvModal()}>
 								变量
+							</Button>
+							<Button
+								size="small"
+								disabled={!activeEnvId}
+								onClick={() => void openCookieModal()}
+							>
+								Cookie
 							</Button>
 						</Space>
 						<Space>
@@ -1586,9 +1829,11 @@ export default function HttpClientPage() {
 									)}
 								</Flex>
 								<Text type="secondary" style={{display: "block", marginBottom: 8}}>
-									{draft.caseId
-										? `正在编辑用例「${draft.name}」。方法与 URL 跟随请求：${draft.method} ${draft.url}。Query、Body 等可单独覆盖。`
-										: "正在编辑请求定义（共享）。发送时使用此处的 URL 与步骤；用例可单独覆盖 Query、Body 等，不能覆盖方法和 URL。"}
+									{draft.historyScratch
+										? "历史快照，未保存到集合"
+										: draft.caseId
+											? `正在编辑用例「${draft.name}」。方法与 URL 跟随请求：${draft.method} ${draft.url}。Query、Body 等可单独覆盖。`
+											: "正在编辑请求定义（共享）。发送时使用此处的 URL 与步骤；用例可单独覆盖 Query、Body 等，不能覆盖方法和 URL。"}
 								</Text>
 								<Tabs
 									size="small"
@@ -1875,7 +2120,11 @@ export default function HttpClientPage() {
 										<Descriptions.Item label="Time">{response.durationMs} ms</Descriptions.Item>
 										<Descriptions.Item label="Truncated">{response.truncated ? "yes" : "no"}</Descriptions.Item>
 									</Descriptions>
-									<Button size="small" onClick={() => void handleSaveExample()}>
+									<Button
+										size="small"
+										disabled={Boolean(draft?.historyScratch)}
+										onClick={() => void handleSaveExample()}
+									>
 										保存为示例
 									</Button>
 								</Flex>
@@ -2215,19 +2464,6 @@ export default function HttpClientPage() {
 					/>
 					<Button onClick={() => void createEnv()}>创建环境</Button>
 				</Space>
-				{activeEnvId ? (
-					<Flex gap={8} align="center" style={{marginBottom: 12}}>
-						<Text>自动 Cookie</Text>
-						<Switch
-							size="small"
-							checked={environments.find((e) => e.id === activeEnvId)?.cookieAuto ?? true}
-							onChange={(v) => void handleCookieAuto(v)}
-						/>
-						<Button size="small" onClick={() => void handleClearCookies()}>
-							清空 Cookie
-						</Button>
-					</Flex>
-				) : null}
 				{varRows.map((row, i) => (
 					<Flex key={i} gap={8} style={{marginBottom: 8}}>
 						<Input
@@ -2292,6 +2528,88 @@ export default function HttpClientPage() {
 				>
 					添加变量
 				</Button>
+			</Modal>
+
+			<Modal
+				title="Cookie"
+				open={cookieModalOpen}
+				onCancel={() => setCookieModalOpen(false)}
+				footer={null}
+				width={720}
+			>
+				<Flex gap={8} align="center" style={{marginBottom: 12}} wrap>
+					<Text>自动 Cookie</Text>
+					<Switch size="small" checked={cookieAuto} onChange={(v) => void handleCookieAuto(v)} />
+					<Popconfirm title="清空当前环境全部 Cookie？" onConfirm={() => void handleClearCookies()}>
+						<Button size="small" danger>
+							清空全部
+						</Button>
+					</Popconfirm>
+				</Flex>
+				{cookieRows.map((row) => (
+					<Flex key={row.id} gap={8} style={{marginBottom: 8}} wrap>
+						<Input
+							placeholder="name"
+							value={row.name}
+							style={{flex: 1, minWidth: 100}}
+							onChange={(e) => patchCookieRow(row.id, {name: e.target.value})}
+							onBlur={() => saveCookieRow(row.id)}
+						/>
+						<Input
+							placeholder="value"
+							value={row.value}
+							style={{flex: 1, minWidth: 100}}
+							onChange={(e) => patchCookieRow(row.id, {value: e.target.value})}
+							onBlur={() => saveCookieRow(row.id)}
+						/>
+						<Input
+							placeholder="domain"
+							value={row.domain}
+							style={{flex: 1, minWidth: 100}}
+							onChange={(e) => patchCookieRow(row.id, {domain: e.target.value})}
+							onBlur={() => saveCookieRow(row.id)}
+						/>
+						<Input
+							placeholder="path"
+							value={row.path}
+							style={{width: 90}}
+							onChange={(e) => patchCookieRow(row.id, {path: e.target.value})}
+							onBlur={() => saveCookieRow(row.id)}
+						/>
+						<Popconfirm title="删除该 Cookie？" onConfirm={() => void handleDeleteCookie(row.id)}>
+							<Button type="text" icon={<DeleteOutlined />} />
+						</Popconfirm>
+					</Flex>
+				))}
+				<Flex gap={8} style={{marginTop: 8}} wrap>
+					<Input
+						placeholder="name"
+						value={cookieAdd.name}
+						style={{flex: 1, minWidth: 100}}
+						onChange={(e) => setCookieAdd((prev) => ({...prev, name: e.target.value}))}
+					/>
+					<Input
+						placeholder="value"
+						value={cookieAdd.value}
+						style={{flex: 1, minWidth: 100}}
+						onChange={(e) => setCookieAdd((prev) => ({...prev, value: e.target.value}))}
+					/>
+					<Input
+						placeholder="domain"
+						value={cookieAdd.domain}
+						style={{flex: 1, minWidth: 100}}
+						onChange={(e) => setCookieAdd((prev) => ({...prev, domain: e.target.value}))}
+					/>
+					<Input
+						placeholder="path"
+						value={cookieAdd.path}
+						style={{width: 90}}
+						onChange={(e) => setCookieAdd((prev) => ({...prev, path: e.target.value}))}
+					/>
+					<Button type="dashed" onClick={() => void handleAddCookie()}>
+						添加
+					</Button>
+				</Flex>
 			</Modal>
 		</div>
 	);

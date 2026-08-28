@@ -218,6 +218,15 @@ export type HttpSendResult = {
 	postRequests: HttpNestedSend[];
 };
 
+export type HttpSendSnapshot = {
+	collectionId: string;
+	method: string;
+	url: string;
+	headers: Record<string, string>;
+	body: string;
+	bodyMode: HttpBodyMode;
+};
+
 export type HttpSendLog = {
 	id: string;
 	method: string;
@@ -225,6 +234,15 @@ export type HttpSendLog = {
 	status: number | null;
 	durationMs: number | null;
 	createdAt: number;
+	snapshot: HttpSendSnapshot | null;
+};
+
+export type HttpCookie = {
+	id: string;
+	name: string;
+	value: string;
+	domain: string;
+	path: string;
 };
 
 export type HttpZipAction = "create" | "skip" | "overwrite" | "rename";
@@ -383,7 +401,7 @@ function patchEnvironment(id: string, body: {cookieAuto?: boolean}) {
 }
 
 function getCookies(id: string) {
-	return defaultInstance.get<{cookieAuto: boolean}>(
+	return defaultInstance.get<{cookieAuto: boolean; cookies: HttpCookie[]}>(
 		BASE + `/environments/${encodeURIComponent(id)}/cookies`
 	);
 }
@@ -392,6 +410,26 @@ function patchCookies(id: string, body: {clear?: boolean; cookieAuto?: boolean})
 	return defaultInstance.patch<{cookieAuto: boolean}>(
 		BASE + `/environments/${encodeURIComponent(id)}/cookies`,
 		body
+	);
+}
+
+function createCookie(envId: string, body: Omit<HttpCookie, "id">) {
+	return defaultInstance.post<HttpCookie>(
+		BASE + `/environments/${encodeURIComponent(envId)}/cookies`,
+		body
+	);
+}
+
+function updateCookie(envId: string, cookieId: string, body: Omit<HttpCookie, "id">) {
+	return defaultInstance.put<HttpCookie>(
+		BASE + `/environments/${encodeURIComponent(envId)}/cookies/${encodeURIComponent(cookieId)}`,
+		body
+	);
+}
+
+function deleteCookie(envId: string, cookieId: string) {
+	return defaultInstance.delete<null>(
+		BASE + `/environments/${encodeURIComponent(envId)}/cookies/${encodeURIComponent(cookieId)}`
 	);
 }
 
@@ -425,6 +463,16 @@ function send(payload: HttpSendPayload, files?: {field: string; file: File}[], s
 		return defaultInstance.post<HttpSendResult>(BASE + "/send", fd, config);
 	}
 	return defaultInstance.post<HttpSendResult>(BASE + "/send", payload, config);
+}
+
+function sendSnapshot(
+	body: {snapshot: HttpSendSnapshot; environmentId?: string | null},
+	signal?: AbortSignal
+) {
+	return defaultInstance.post<HttpSendResult>(BASE + "/sendSnapshot", body, {
+		timeout: 0,
+		signal
+	});
 }
 
 function exportZip(body: {
@@ -474,10 +522,14 @@ export default {
 	patchEnvironment,
 	getCookies,
 	patchCookies,
+	createCookie,
+	updateCookie,
+	deleteCookie,
 	listCollectionVars,
 	putCollectionVars,
 	deleteCollectionVar,
 	send,
+	sendSnapshot,
 	exportZip,
 	previewImport,
 	commitImport,
