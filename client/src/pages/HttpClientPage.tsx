@@ -56,7 +56,18 @@ import httpClient, {
 	type HttpZipDecision,
 	type HttpZipPreviewItem
 } from "../http/httpClient.ts";
-import {AssertionEditor, InheritSwitch, OpsEditor} from "../components/httpClient/OpsPanel.tsx";
+import {AssertionEditor, OpsEditor} from "../components/httpClient/OpsPanel.tsx";
+import {InheritPreview} from "../components/httpClient/InheritPreview.tsx";
+import {
+	buildInheritPreviewGroups,
+	listAncestorLayers,
+	mergeHeaderLayers,
+	requestLayerGroup,
+	skipFrom,
+	skipKey,
+	toggleSkipList,
+	type InheritKind
+} from "../components/httpClient/inheritSkip.ts";
 import {generatedContentTypeHeader} from "../components/httpClient/impliedContentType.ts";
 import {formatActualRequest} from "../components/httpClient/formatActualRequest.ts";
 import {asJsonViewerContent} from "../components/httpClient/asJsonViewerContent.ts";
@@ -69,7 +80,16 @@ const {Paragraph, Text, Title} = Typography;
 
 type NodeKind = "collection" | "folder" | "request" | "case";
 
-type EditorDraft = HttpRequest & {caseId?: string | null};
+type EditorDraft = HttpRequest & {
+	caseId?: string | null;
+	requestLayer?: {
+		id: string;
+		name: string;
+		preOps: HttpOp[];
+		postOps: HttpOp[];
+		headers: HttpKvItem[];
+	};
+};
 
 type ScopeDraft = {
 	kind: "collection" | "folder";
@@ -78,9 +98,17 @@ type ScopeDraft = {
 	name: string;
 	preOps: HttpOp[];
 	postOps: HttpOp[];
-	inheritPre?: boolean;
-	inheritPost?: boolean;
+	headers: HttpKvItem[];
+	skipInheritPre: string[];
+	skipInheritPost: string[];
+	skipInheritHeaders: string[];
 };
+
+function localLayerLabel(kind: InheritKind) {
+	if (kind === "pre") return "本层前置";
+	if (kind === "post") return "本层后置";
+	return "本层 Headers";
+}
 
 function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
 	if (!cse) {
@@ -89,8 +117,9 @@ function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
 			preOps: req.preOps ?? [],
 			postOps: req.postOps ?? [],
 			assertions: req.assertions ?? [],
-			inheritPre: req.inheritPre !== false,
-			inheritPost: req.inheritPost !== false,
+			skipInheritPre: req.skipInheritPre ?? [],
+			skipInheritPost: req.skipInheritPost ?? [],
+			skipInheritHeaders: req.skipInheritHeaders ?? [],
 			caseId: null
 		};
 	}
@@ -111,7 +140,17 @@ function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
 		assertions: cse.assertions ?? [],
 		preScript: cse.preScript,
 		postScript: cse.postScript,
-		caseId: cse.id
+		skipInheritPre: req.skipInheritPre ?? [],
+		skipInheritPost: req.skipInheritPost ?? [],
+		skipInheritHeaders: req.skipInheritHeaders ?? [],
+		caseId: cse.id,
+		requestLayer: {
+			id: req.id,
+			name: req.name,
+			preOps: req.preOps ?? [],
+			postOps: req.postOps ?? [],
+			headers: req.headers ?? []
+		}
 	};
 }
 
@@ -133,8 +172,9 @@ function persistKey(d: EditorDraft): string {
 		postOps: d.postOps ?? [],
 		assertions: d.assertions ?? [],
 		description: d.description,
-		inheritPre: d.inheritPre !== false,
-		inheritPost: d.inheritPost !== false
+		skipInheritPre: d.skipInheritPre ?? [],
+		skipInheritPost: d.skipInheritPost ?? [],
+		skipInheritHeaders: d.skipInheritHeaders ?? []
 	});
 }
 
@@ -228,11 +268,13 @@ function buildParentFolderOptions(folders: HttpFolder[], collectionName: string)
 function KvEditor({
 	items,
 	onChange,
-	generated = []
+	generated = [],
+	disabled
 }: {
 	items: HttpKvItem[];
 	onChange: (next: HttpKvItem[]) => void;
 	generated?: {key: string; value: string}[];
+	disabled?: boolean;
 }) {
 	const update = (index: number, patch: Partial<HttpKvItem>) => {
 		onChange(items.map((row, i) => (i === index ? {...row, ...patch} : row)));
@@ -253,26 +295,36 @@ function KvEditor({
 				<Flex key={i} gap={8} align="center" style={{marginBottom: 8}}>
 					<Checkbox
 						checked={row.enabled !== false}
+						disabled={disabled}
 						onChange={(e) => update(i, {enabled: e.target.checked})}
 					/>
 					<Input
 						placeholder="Key"
 						value={row.key}
+						disabled={disabled}
 						onChange={(e) => update(i, {key: e.target.value})}
 					/>
 					<Input
 						placeholder="Value"
 						value={row.value}
+						disabled={disabled}
 						onChange={(e) => update(i, {value: e.target.value})}
 					/>
 					<Button
 						type="text"
 						icon={<DeleteOutlined />}
+						disabled={disabled}
 						onClick={() => onChange(items.filter((_, idx) => idx !== i))}
 					/>
 				</Flex>
 			))}
-			<Button type="dashed" block icon={<PlusOutlined />} onClick={() => onChange([...items, ...emptyKv()])}>
+			<Button
+				type="dashed"
+				block
+				icon={<PlusOutlined />}
+				disabled={disabled}
+				onClick={() => onChange([...items, ...emptyKv()])}
+			>
 				添加
 			</Button>
 		</div>
@@ -447,7 +499,13 @@ export default function HttpClientPage() {
 			postOps: d.postOps ?? [],
 			assertions: d.assertions ?? [],
 			description: d.description,
-			...(d.caseId ? {} : {inheritPre: d.inheritPre !== false, inheritPost: d.inheritPost !== false})
+			...(d.caseId
+				? {}
+				: {
+						skipInheritPre: d.skipInheritPre ?? [],
+						skipInheritPost: d.skipInheritPost ?? [],
+						skipInheritHeaders: d.skipInheritHeaders ?? []
+					})
 		};
 		const res = d.caseId
 			? await httpClient.updateCase(d.caseId, patch)
@@ -489,7 +547,11 @@ export default function HttpClientPage() {
 		const key = JSON.stringify(d);
 		if (key === lastScopeKey.current) return;
 		if (d.kind === "collection") {
-			const res = await httpClient.patchCollection(d.id, {preOps: d.preOps, postOps: d.postOps});
+			const res = await httpClient.patchCollection(d.id, {
+				preOps: d.preOps,
+				postOps: d.postOps,
+				headers: d.headers
+			});
 			if (res.code !== 200 || !res.result) {
 				showError(res, "保存失败");
 				return;
@@ -501,8 +563,10 @@ export default function HttpClientPage() {
 		const res = await httpClient.patchFolder(d.id, {
 			preOps: d.preOps,
 			postOps: d.postOps,
-			inheritPre: d.inheritPre !== false,
-			inheritPost: d.inheritPost !== false
+			headers: d.headers,
+			skipInheritPre: d.skipInheritPre ?? [],
+			skipInheritPost: d.skipInheritPost ?? [],
+			skipInheritHeaders: d.skipInheritHeaders ?? []
 		});
 		if (res.code !== 200 || !res.result) {
 			showError(res, "保存失败");
@@ -632,7 +696,11 @@ export default function HttpClientPage() {
 				collectionId: id,
 				name: col?.name ?? "",
 				preOps: col?.preOps ?? [],
-				postOps: col?.postOps ?? []
+				postOps: col?.postOps ?? [],
+				headers: col?.headers ?? [],
+				skipInheritPre: [],
+				skipInheritPost: [],
+				skipInheritHeaders: []
 			};
 			lastScopeKey.current = JSON.stringify(next);
 			setScopeDraft(next);
@@ -656,8 +724,10 @@ export default function HttpClientPage() {
 					name: folder.name,
 					preOps: folder.preOps ?? [],
 					postOps: folder.postOps ?? [],
-					inheritPre: folder.inheritPre !== false,
-					inheritPost: folder.inheritPost !== false
+					headers: folder.headers ?? [],
+					skipInheritPre: folder.skipInheritPre ?? [],
+					skipInheritPost: folder.skipInheritPost ?? [],
+					skipInheritHeaders: folder.skipInheritHeaders ?? []
 				};
 				lastScopeKey.current = JSON.stringify(next);
 				setScopeDraft(next);
@@ -1153,6 +1223,54 @@ export default function HttpClientPage() {
 		[trees]
 	);
 
+	const scopeAncestors = useMemo(() => {
+		if (!scopeDraft || scopeDraft.kind !== "folder") return [];
+		const col = collections.find((c) => c.id === scopeDraft.collectionId);
+		const folders = trees[scopeDraft.collectionId]?.folders ?? [];
+		const folder = folders.find((f) => f.id === scopeDraft.id);
+		return listAncestorLayers(col, folders, folder?.parentId ?? null);
+	}, [scopeDraft, collections, trees]);
+
+	const requestAncestors = useMemo(() => {
+		if (!draft) return [];
+		const col = collections.find((c) => c.id === draft.collectionId);
+		const folders = trees[draft.collectionId]?.folders ?? [];
+		return listAncestorLayers(col, folders, draft.folderId);
+	}, [draft, collections, trees]);
+
+	const inheritedMergedHeaders = useMemo(() => {
+		if (!draft) return [];
+		const groups = buildInheritPreviewGroups(requestAncestors, "headers", skipFrom(draft));
+		const layers = groups.filter((g) => g.inherited).map((g) => g.headers ?? []);
+		if (draft.caseId && draft.requestLayer) layers.push(draft.requestLayer.headers);
+		return mergeHeaderLayers(layers);
+	}, [draft, requestAncestors]);
+
+	const previewGroupsFor = (kind: InheritKind) => {
+		if (scopeDraft?.kind === "folder") {
+			return buildInheritPreviewGroups(scopeAncestors, kind, skipFrom(scopeDraft));
+		}
+		if (!draft) return [];
+		const groups = buildInheritPreviewGroups(requestAncestors, kind, skipFrom(draft));
+		if (draft.caseId && draft.requestLayer) {
+			return [...groups, requestLayerGroup(draft.requestLayer, kind)];
+		}
+		return groups;
+	};
+
+	const onToggleInherit = (kind: InheritKind, ancestorId: string, inherited: boolean) => {
+		const key = skipKey(kind);
+		if (scopeDraft?.kind === "folder") {
+			setScopeDraft({
+				...scopeDraft,
+				[key]: toggleSkipList(scopeDraft[key], ancestorId, inherited)
+			});
+			return;
+		}
+		if (!draft || draft.caseId) return;
+		patchDraft({[key]: toggleSkipList(draft[key] ?? [], ancestorId, inherited)});
+	};
+
 	const collectionMenu = (col: HttpCollection): MenuProps["items"] => [
 		{
 			key: "folder",
@@ -1491,11 +1609,26 @@ export default function HttpClientPage() {
 											key: "headers",
 											label: "Headers",
 											children: (
-												<KvEditor
-													items={draft.headers}
-													onChange={(headers) => patchDraft({headers})}
-													generated={generatedContentTypeHeader(draft.bodyMode, draft.headers)}
-												/>
+												<>
+													<InheritPreview
+														groups={previewGroupsFor("headers")}
+														mode="headers"
+														onToggle={(id, inherited) => onToggleInherit("headers", id, inherited)}
+														disableToggle={Boolean(draft.caseId)}
+														requests={allRequests}
+													/>
+													<Text strong style={{display: "block", margin: "12px 0 8px"}}>
+														{localLayerLabel("headers")}
+													</Text>
+													<KvEditor
+														items={draft.headers}
+														onChange={(headers) => patchDraft({headers})}
+														generated={generatedContentTypeHeader(draft.bodyMode, [
+															...inheritedMergedHeaders,
+															...draft.headers
+														])}
+													/>
+												</>
 											)
 										},
 										{
@@ -1587,13 +1720,16 @@ export default function HttpClientPage() {
 											label: "前置",
 											children: (
 												<>
-													{!draft.caseId ? (
-														<InheritSwitch
-															phase="pre"
-															checked={draft.inheritPre !== false}
-															onChange={(inheritPre) => patchDraft({inheritPre})}
-														/>
-													) : null}
+													<InheritPreview
+														groups={previewGroupsFor("pre")}
+														mode="ops"
+														onToggle={(id, inherited) => onToggleInherit("pre", id, inherited)}
+														disableToggle={Boolean(draft.caseId)}
+														requests={allRequests}
+													/>
+													<Text strong style={{display: "block", margin: "12px 0 8px"}}>
+														{localLayerLabel("pre")}
+													</Text>
 													<OpsEditor
 														phase="pre"
 														ops={draft.preOps ?? []}
@@ -1608,13 +1744,16 @@ export default function HttpClientPage() {
 											label: "后置",
 											children: (
 												<>
-													{!draft.caseId ? (
-														<InheritSwitch
-															phase="post"
-															checked={draft.inheritPost !== false}
-															onChange={(inheritPost) => patchDraft({inheritPost})}
-														/>
-													) : null}
+													<InheritPreview
+														groups={previewGroupsFor("post")}
+														mode="ops"
+														onToggle={(id, inherited) => onToggleInherit("post", id, inherited)}
+														disableToggle={Boolean(draft.caseId)}
+														requests={allRequests}
+													/>
+													<Text strong style={{display: "block", margin: "12px 0 8px"}}>
+														{localLayerLabel("post")}
+													</Text>
 													<OpsEditor
 														phase="post"
 														ops={draft.postOps ?? []}
@@ -1642,8 +1781,8 @@ export default function HttpClientPage() {
 							<>
 								<Text style={{display: "block", marginBottom: 8}}>
 									{scopeDraft.kind === "collection"
-										? `合集「${scopeDraft.name}」的前置/后置，子文件夹和请求默认可继承。`
-										: `文件夹「${scopeDraft.name}」的前置/后置。`}
+										? `合集「${scopeDraft.name}」的前置、后置和 Headers，子文件夹和请求默认可继承。`
+										: `文件夹「${scopeDraft.name}」的前置、后置和 Headers。`}
 								</Text>
 								<Tabs
 									size="small"
@@ -1651,44 +1790,93 @@ export default function HttpClientPage() {
 										{
 											key: "preOps",
 											label: "前置",
-											children: (
-												<>
-													{scopeDraft.kind === "folder" ? (
-														<InheritSwitch
-															phase="pre"
-															checked={scopeDraft.inheritPre !== false}
-															onChange={(inheritPre) => setScopeDraft({...scopeDraft, inheritPre})}
-														/>
-													) : null}
+											children:
+												scopeDraft.kind === "collection" ? (
 													<OpsEditor
 														phase="pre"
 														ops={scopeDraft.preOps}
 														onChange={(preOps) => setScopeDraft({...scopeDraft, preOps})}
 														requests={allRequests}
 													/>
-												</>
-											)
+												) : (
+													<>
+														<InheritPreview
+															groups={previewGroupsFor("pre")}
+															mode="ops"
+															onToggle={(id, inherited) => onToggleInherit("pre", id, inherited)}
+															requests={allRequests}
+														/>
+														<Text strong style={{display: "block", margin: "12px 0 8px"}}>
+															{localLayerLabel("pre")}
+														</Text>
+														<OpsEditor
+															phase="pre"
+															ops={scopeDraft.preOps}
+															onChange={(preOps) => setScopeDraft({...scopeDraft, preOps})}
+															requests={allRequests}
+														/>
+													</>
+												)
 										},
 										{
 											key: "postOps",
 											label: "后置",
-											children: (
-												<>
-													{scopeDraft.kind === "folder" ? (
-														<InheritSwitch
-															phase="post"
-															checked={scopeDraft.inheritPost !== false}
-															onChange={(inheritPost) => setScopeDraft({...scopeDraft, inheritPost})}
-														/>
-													) : null}
+											children:
+												scopeDraft.kind === "collection" ? (
 													<OpsEditor
 														phase="post"
 														ops={scopeDraft.postOps}
 														onChange={(postOps) => setScopeDraft({...scopeDraft, postOps})}
 														requests={allRequests}
 													/>
-												</>
-											)
+												) : (
+													<>
+														<InheritPreview
+															groups={previewGroupsFor("post")}
+															mode="ops"
+															onToggle={(id, inherited) => onToggleInherit("post", id, inherited)}
+															requests={allRequests}
+														/>
+														<Text strong style={{display: "block", margin: "12px 0 8px"}}>
+															{localLayerLabel("post")}
+														</Text>
+														<OpsEditor
+															phase="post"
+															ops={scopeDraft.postOps}
+															onChange={(postOps) => setScopeDraft({...scopeDraft, postOps})}
+															requests={allRequests}
+														/>
+													</>
+												)
+										},
+										{
+											key: "headers",
+											label: "Headers",
+											children:
+												scopeDraft.kind === "collection" ? (
+													<KvEditor
+														items={scopeDraft.headers}
+														onChange={(headers) => setScopeDraft({...scopeDraft, headers})}
+													/>
+												) : (
+													<>
+														<InheritPreview
+															groups={previewGroupsFor("headers")}
+															mode="headers"
+															onToggle={(id, inherited) =>
+																onToggleInherit("headers", id, inherited)
+															}
+															requests={allRequests}
+														/>
+														<Text strong style={{display: "block", margin: "12px 0 8px"}}>
+															{localLayerLabel("headers")}
+														</Text>
+														<KvEditor
+															items={scopeDraft.headers}
+															onChange={(headers) => setScopeDraft({...scopeDraft, headers})}
+														/>
+													</>
+												)
 										}
 									]}
 								/>

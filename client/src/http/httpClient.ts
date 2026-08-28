@@ -18,6 +18,7 @@ export type HttpCollection = {
 	updateAt: number;
 	preOps: HttpOp[];
 	postOps: HttpOp[];
+	headers: HttpKvItem[];
 };
 
 export type HttpFolder = {
@@ -29,8 +30,10 @@ export type HttpFolder = {
 	updateAt: number;
 	preOps: HttpOp[];
 	postOps: HttpOp[];
-	inheritPre: boolean;
-	inheritPost: boolean;
+	headers: HttpKvItem[];
+	skipInheritPre: string[];
+	skipInheritPost: string[];
+	skipInheritHeaders: string[];
 };
 
 export type HttpRequestSummary = {
@@ -162,8 +165,9 @@ export type HttpRequest = {
 	preOps: HttpOp[];
 	postOps: HttpOp[];
 	assertions: HttpAssertion[];
-	inheritPre: boolean;
-	inheritPost: boolean;
+	skipInheritPre: string[];
+	skipInheritPost: string[];
+	skipInheritHeaders: string[];
 };
 
 export type HttpRequestPatch = Partial<
@@ -249,6 +253,7 @@ function patchCollection(
 		mockPort?: number;
 		preOps?: HttpOp[];
 		postOps?: HttpOp[];
+		headers?: HttpKvItem[];
 	}
 ) {
 	return defaultInstance.patch<HttpCollection>(BASE + `/collections/${encodeURIComponent(id)}`, body);
@@ -270,7 +275,14 @@ function createFolder(body: {collectionId: string; parentId: string | null; name
 
 function patchFolder(
 	id: string,
-	body: {preOps?: HttpOp[]; postOps?: HttpOp[]; inheritPre?: boolean; inheritPost?: boolean}
+	body: {
+		preOps?: HttpOp[];
+		postOps?: HttpOp[];
+		headers?: HttpKvItem[];
+		skipInheritPre?: string[];
+		skipInheritPost?: string[];
+		skipInheritHeaders?: string[];
+	}
 ) {
 	return defaultInstance.patch<HttpFolder>(BASE + `/folders/${encodeURIComponent(id)}`, body);
 }

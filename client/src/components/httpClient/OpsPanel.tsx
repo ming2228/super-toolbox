@@ -1,4 +1,4 @@
-import {Button, Dropdown, Flex, Input, InputNumber, Select, Switch, Typography} from "antd";
+import {Button, ConfigProvider, Dropdown, Flex, Input, InputNumber, Select, Typography} from "antd";
 import {
 	ArrowDownOutlined,
 	ArrowUpOutlined,
@@ -27,6 +27,7 @@ type Props = {
 	onChange: (ops: HttpOp[]) => void;
 	requests: HttpRequestSummary[];
 	phase: "pre" | "post";
+	readOnly?: boolean;
 };
 
 const OP_OPTIONS = [
@@ -312,12 +313,14 @@ function OpRow({
 	op,
 	onChange,
 	requests,
-	phase
+	phase,
+	readOnly
 }: {
 	op: HttpOp;
 	onChange: (op: HttpOp) => void;
 	requests: HttpRequestSummary[];
 	phase: "pre" | "post";
+	readOnly?: boolean;
 }) {
 	const cases = requests.find((r) => r.id === (op.type === "sendRequest" ? op.requestId : ""))?.cases ?? [];
 	const typeOptions =
@@ -337,20 +340,22 @@ function OpRow({
 			/>
 			{op.type !== "if" ? (
 				<Flex vertical gap={6}>
-					<Button
-						size="small"
-						type={op.when ? "primary" : "dashed"}
-						icon={<FilterOutlined />}
-						onClick={() => {
-							if (op.when) {
-								onChange({...op, when: undefined});
-							} else {
-								onChange({...op, when: emptyWhen(phase)});
-							}
-						}}
-					>
-						{op.when ? "清除条件" : "添加条件"}
-					</Button>
+					{readOnly ? null : (
+						<Button
+							size="small"
+							type={op.when ? "primary" : "dashed"}
+							icon={<FilterOutlined />}
+							onClick={() => {
+								if (op.when) {
+									onChange({...op, when: undefined});
+								} else {
+									onChange({...op, when: emptyWhen(phase)});
+								}
+							}}
+						>
+							{op.when ? "清除条件" : "添加条件"}
+						</Button>
+					)}
 					{op.when ? (
 						<ConditionEditor
 							phase={phase}
@@ -431,27 +436,32 @@ function OpRow({
 									}
 								/>
 							</div>
-							<Button
-								type="text"
-								icon={<DeleteOutlined />}
-								onClick={() =>
-									onChange({...op, extracts: (op.extracts ?? []).filter((_, idx) => idx !== i)})
-								}
-							/>
+							{readOnly ? null : (
+								<Button
+									type="text"
+									icon={<DeleteOutlined />}
+									onClick={() =>
+										onChange({...op, extracts: (op.extracts ?? []).filter((_, idx) => idx !== i)})
+									}
+								/>
+							)}
 						</Flex>
 					))}
-					<Button
-						size="small"
-						type="dashed"
-						icon={<PlusOutlined />}
-						onClick={() => onChange({...op, extracts: [...(op.extracts ?? []), emptyExtract()]})}
-					>
-						添加变量
-					</Button>
+					{readOnly ? null : (
+						<Button
+							size="small"
+							type="dashed"
+							icon={<PlusOutlined />}
+							onClick={() => onChange({...op, extracts: [...(op.extracts ?? []), emptyExtract()]})}
+						>
+							添加变量
+						</Button>
+					)}
 					<Typography.Text type="secondary">断言</Typography.Text>
 					<AssertionEditor
 						assertions={op.assertions ?? []}
 						onChange={(assertions) => onChange({...op, assertions})}
+						readOnly={readOnly}
 					/>
 					<Typography.Text type="secondary">打印</Typography.Text>
 					{(op.prints ?? []).map((item, i) => (
@@ -467,23 +477,27 @@ function OpRow({
 									}
 								/>
 							</div>
-							<Button
-								type="text"
-								icon={<DeleteOutlined />}
-								onClick={() =>
-									onChange({...op, prints: (op.prints ?? []).filter((_, idx) => idx !== i)})
-								}
-							/>
+							{readOnly ? null : (
+								<Button
+									type="text"
+									icon={<DeleteOutlined />}
+									onClick={() =>
+										onChange({...op, prints: (op.prints ?? []).filter((_, idx) => idx !== i)})
+									}
+								/>
+							)}
 						</Flex>
 					))}
-					<Button
-						size="small"
-						type="dashed"
-						icon={<PlusOutlined />}
-						onClick={() => onChange({...op, prints: [...(op.prints ?? []), emptyPrint()]})}
-					>
-						添加打印
-					</Button>
+					{readOnly ? null : (
+						<Button
+							size="small"
+							type="dashed"
+							icon={<PlusOutlined />}
+							onClick={() => onChange({...op, prints: [...(op.prints ?? []), emptyPrint()]})}
+						>
+							添加打印
+						</Button>
+					)}
 				</Flex>
 			) : null}
 			{op.type === "print" ? (
@@ -506,24 +520,7 @@ function OpRow({
 	);
 }
 
-export function InheritSwitch({
-	checked,
-	phase,
-	onChange
-}: {
-	checked: boolean;
-	phase: "pre" | "post";
-	onChange: (checked: boolean) => void;
-}) {
-	return (
-		<Flex gap={8} align="center" style={{marginBottom: 12}}>
-			<Switch checked={checked} onChange={onChange} />
-			<Typography.Text>{phase === "pre" ? "继承上级前置" : "继承上级后置"}</Typography.Text>
-		</Flex>
-	);
-}
-
-export function OpsEditor({ops, onChange, requests, phase}: Props) {
+export function OpsEditor({ops, onChange, requests, phase, readOnly}: Props) {
 	const add = (type: HttpOp["type"]) => onChange([...ops, emptyOp(type, phase)]);
 	const move = (index: number, dir: -1 | 1) => {
 		const nextIndex = index + dir;
@@ -540,9 +537,15 @@ export function OpsEditor({ops, onChange, requests, phase}: Props) {
 			o.value !== "if" &&
 			(phase === "post" || o.value !== "extract")
 	);
-	return (
+	const body = (
 		<div>
-			{ops.length === 0 ? (
+			{readOnly ? (
+				ops.length === 0 ? (
+					<Typography.Text type="secondary" style={{display: "block", marginBottom: 8}}>
+						（无步骤）
+					</Typography.Text>
+				) : null
+			) : ops.length === 0 ? (
 				<Typography.Text type="secondary" style={{display: "block", marginBottom: 8}}>
 					{phase === "pre"
 						? "前置只能按请求地址、变量、请求头判断。可按地址发送不同的前置请求。状态码 / JSONPath / 正文 / 耗时请写在后置，或写在「发送请求」的断言里。"
@@ -562,56 +565,65 @@ export function OpsEditor({ops, onChange, requests, phase}: Props) {
 							op={op}
 							phase={phase}
 							requests={requests}
+							readOnly={readOnly}
 							onChange={(next) => onChange(ops.map((row, idx) => (idx === i ? next : row)))}
 						/>
 					</div>
-					<Flex vertical>
-						<Button
-							type="text"
-							icon={<ArrowUpOutlined />}
-							disabled={i === 0}
-							onClick={() => move(i, -1)}
-						/>
-						<Button
-							type="text"
-							icon={<ArrowDownOutlined />}
-							disabled={i === ops.length - 1}
-							onClick={() => move(i, 1)}
-						/>
-						<Button
-							type="text"
-							icon={<DeleteOutlined />}
-							onClick={() => onChange(ops.filter((_, idx) => idx !== i))}
-						/>
-					</Flex>
+					{readOnly ? null : (
+						<Flex vertical>
+							<Button
+								type="text"
+								icon={<ArrowUpOutlined />}
+								disabled={i === 0}
+								onClick={() => move(i, -1)}
+							/>
+							<Button
+								type="text"
+								icon={<ArrowDownOutlined />}
+								disabled={i === ops.length - 1}
+								onClick={() => move(i, 1)}
+							/>
+							<Button
+								type="text"
+								icon={<DeleteOutlined />}
+								onClick={() => onChange(ops.filter((_, idx) => idx !== i))}
+							/>
+						</Flex>
+					)}
 				</Flex>
 			))}
-			<Flex gap={8}>
-				<Dropdown
-					menu={{
-						items: stepOptions.map((o) => ({
-							key: o.value,
-							label: o.label
-						})),
-						onClick: ({key}) => add(key as HttpOp["type"])
-					}}
-				>
-					<Button type="dashed" icon={<PlusOutlined />}>
-						添加步骤
+			{readOnly ? null : (
+				<Flex gap={8}>
+					<Dropdown
+						menu={{
+							items: stepOptions.map((o) => ({
+								key: o.value,
+								label: o.label
+							})),
+							onClick: ({key}) => add(key as HttpOp["type"])
+						}}
+					>
+						<Button type="dashed" icon={<PlusOutlined />}>
+							添加步骤
+						</Button>
+					</Dropdown>
+					<Button type="dashed" icon={<FilterOutlined />} onClick={() => add("if")}>
+						添加判断
 					</Button>
-				</Dropdown>
-				<Button type="dashed" icon={<FilterOutlined />} onClick={() => add("if")}>
-					添加判断
-				</Button>
-				<Button type="dashed" icon={<PrinterOutlined />} onClick={() => add("print")}>
-					添加打印
-				</Button>
-				<Button type="dashed" icon={<CodeOutlined />} onClick={() => add("script")}>
-					添加脚本
-				</Button>
-			</Flex>
+					<Button type="dashed" icon={<PrinterOutlined />} onClick={() => add("print")}>
+						添加打印
+					</Button>
+					<Button type="dashed" icon={<CodeOutlined />} onClick={() => add("script")}>
+						添加脚本
+					</Button>
+				</Flex>
+			)}
 		</div>
 	);
+	if (readOnly) {
+		return <ConfigProvider componentDisabled>{body}</ConfigProvider>;
+	}
+	return body;
 }
 
 function emptyAssertion(type: HttpAssertion["type"]): HttpAssertion {
@@ -784,17 +796,21 @@ function AssertionRow({
 
 export function AssertionEditor({
 	assertions,
-	onChange
+	onChange,
+	readOnly
 }: {
 	assertions: HttpAssertion[];
 	onChange: (next: HttpAssertion[]) => void;
+	readOnly?: boolean;
 }) {
 	const add = (type: HttpAssertion["type"]) => onChange([...assertions, emptyAssertion(type)]);
 	return (
 		<div>
 			{assertions.length === 0 ? (
 				<Typography.Text type="secondary" style={{display: "block", marginBottom: 8}}>
-					可添加可视化断言（等于、包含、存在、为空等），或点「添加脚本」用 pm.test 写断言。
+					{readOnly
+						? "（无断言）"
+						: "可添加可视化断言（等于、包含、存在、为空等），或点「添加脚本」用 pm.test 写断言。"}
 				</Typography.Text>
 			) : null}
 			{assertions.map((item, i) => (
@@ -805,31 +821,35 @@ export function AssertionEditor({
 							onChange={(next) => onChange(assertions.map((row, idx) => (idx === i ? next : row)))}
 						/>
 					</div>
-					<Button
-						type="text"
-						icon={<DeleteOutlined />}
-						onClick={() => onChange(assertions.filter((_, idx) => idx !== i))}
-					/>
+					{readOnly ? null : (
+						<Button
+							type="text"
+							icon={<DeleteOutlined />}
+							onClick={() => onChange(assertions.filter((_, idx) => idx !== i))}
+						/>
+					)}
 				</Flex>
 			))}
-			<Flex gap={8}>
-				<Dropdown
-					menu={{
-						items: ASSERT_OPTIONS.filter((o) => o.value !== "script").map((o) => ({
-							key: o.value,
-							label: o.label
-						})),
-						onClick: ({key}) => add(key as HttpAssertion["type"])
-					}}
-				>
-					<Button type="dashed" icon={<PlusOutlined />}>
-						添加断言
+			{readOnly ? null : (
+				<Flex gap={8}>
+					<Dropdown
+						menu={{
+							items: ASSERT_OPTIONS.filter((o) => o.value !== "script").map((o) => ({
+								key: o.value,
+								label: o.label
+							})),
+							onClick: ({key}) => add(key as HttpAssertion["type"])
+						}}
+					>
+						<Button type="dashed" icon={<PlusOutlined />}>
+							添加断言
+						</Button>
+					</Dropdown>
+					<Button type="dashed" icon={<CodeOutlined />} onClick={() => add("script")}>
+						添加脚本
 					</Button>
-				</Dropdown>
-				<Button type="dashed" icon={<CodeOutlined />} onClick={() => add("script")}>
-					添加脚本
-				</Button>
-			</Flex>
+				</Flex>
+			)}
 		</div>
 	);
 }
