@@ -125,8 +125,6 @@ function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
 	return {
 		...req,
 		name: cse.name,
-		method: cse.method,
-		url: cse.url,
 		query: cse.query,
 		headers: cse.headers,
 		bodyMode: cse.bodyMode,
@@ -453,8 +451,6 @@ export default function HttpClientPage() {
 		if (key === lastSavedRef.current) return;
 		const patch = {
 			name: d.name,
-			method: d.method,
-			url: d.url,
 			query: d.query,
 			headers: d.headers,
 			bodyMode: d.bodyMode,
@@ -469,6 +465,8 @@ export default function HttpClientPage() {
 			...(d.caseId
 				? {}
 				: {
+						method: d.method,
+						url: d.url,
 						skipInheritPre: d.skipInheritPre ?? [],
 						skipInheritPost: d.skipInheritPost ?? [],
 						skipInheritHeaders: d.skipInheritHeaders ?? []
@@ -1539,17 +1537,21 @@ export default function HttpClientPage() {
 						{draft ? (
 							<>
 								<Flex gap={8} style={{marginBottom: 8}}>
-									<Select
-										value={draft.method}
-										style={{width: 110}}
-										onChange={(v: HttpMethod) => patchDraft({method: v})}
-										options={HTTP_METHODS.map((m) => ({value: m, label: m}))}
-									/>
-									<Input
-										value={draft.url}
-										placeholder="URL"
-										onChange={(e) => patchDraft({url: e.target.value})}
-									/>
+									{!draft.caseId ? (
+										<>
+											<Select
+												value={draft.method}
+												style={{width: 110}}
+												onChange={(v: HttpMethod) => patchDraft({method: v})}
+												options={HTTP_METHODS.map((m) => ({value: m, label: m}))}
+											/>
+											<Input
+												value={draft.url}
+												placeholder="URL"
+												onChange={(e) => patchDraft({url: e.target.value})}
+											/>
+										</>
+									) : null}
 									{sending ? (
 										<Popconfirm
 											title="确定终止这次请求？"
@@ -1569,8 +1571,8 @@ export default function HttpClientPage() {
 								</Flex>
 								<Text type="secondary" style={{display: "block", marginBottom: 8}}>
 									{draft.caseId
-										? `正在编辑用例「${draft.name}」。发送时先执行合集/文件夹/请求共享步骤，再执行本用例步骤。`
-										: "正在编辑请求定义（共享）。发送时使用此处的 URL 与步骤；用例可单独覆盖。"}
+										? `正在编辑用例「${draft.name}」。方法与 URL 跟随请求：${draft.method} ${draft.url}。Query、Body 等可单独覆盖。`
+										: "正在编辑请求定义（共享）。发送时使用此处的 URL 与步骤；用例可单独覆盖 Query、Body 等，不能覆盖方法和 URL。"}
 								</Text>
 								<Tabs
 									size="small"
