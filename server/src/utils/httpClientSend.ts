@@ -8,7 +8,8 @@ import {
 	getRequest,
 	getRequestCase,
 	putEnvVar,
-	readEnvVarRecords
+	readEnvVarRecords,
+	type HttpSendSnapshot
 } from "./httpClientStore.js";
 import type {
 	HttpAssertion,
@@ -16,6 +17,7 @@ import type {
 	HttpAuthMode,
 	HttpBodyMode,
 	HttpKvItem,
+	HttpMethod,
 	HttpOp
 } from "./httpClientTypes.js";
 import http from "node:http";
@@ -647,7 +649,20 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 			if (input.environmentId) {
 				storeSetCookie(input.environmentId, urlStr, res.headers.getSetCookie());
 			}
-			appendSendLog({method: logMethod, url: logUrl, status: res.status, durationMs});
+			appendSendLog({
+				method: logMethod,
+				url: logUrl,
+				status: res.status,
+				durationMs,
+				snapshot: {
+					collectionId: input.collectionId,
+					method: actualRequest.method,
+					url: actualRequest.url,
+					headers: actualRequest.headers,
+					body: actualRequest.body,
+					bodyMode: input.bodyMode
+				}
+			});
 			return {
 				status: res.status,
 				durationMs,
@@ -666,4 +681,35 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 		if (err && typeof err === "object" && "statusCode" in err) throw err;
 		throw httpError(502, networkMessage(err));
 	}
+}
+
+export function snapshotFromLogOrThrow(snapshot: HttpSendSnapshot | null): HttpSendSnapshot {
+	if (!snapshot) throw httpError(400, "旧记录没有快照，无法回放");
+	return snapshot;
+}
+
+export async function sendSnapshot(
+	snap: HttpSendSnapshot,
+	environmentId: string | null,
+	signal?: AbortSignal
+): Promise<HttpSendResult> {
+	const headers = Object.entries(snap.headers).map(([key, value]) => ({
+		key,
+		value,
+		enabled: true
+	}));
+	return sendHttp({
+		collectionId: snap.collectionId,
+		environmentId,
+		method: snap.method as HttpMethod,
+		url: snap.url,
+		query: [],
+		headers,
+		bodyMode: snap.bodyMode === "multipart" ? "none" : snap.bodyMode,
+		bodyText: snap.body,
+		authMode: "none",
+		auth: {},
+		timeoutMs: 30000,
+		signal
+	});
 }

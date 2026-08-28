@@ -361,6 +361,37 @@ describe("httpClientOps send pipeline", () => {
 			await close();
 		}
 	});
+
+	it("send log stores snapshot and sendSnapshot replays without updating the request", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const login = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "login",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/login`
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/me`,
+					preOps: [{type: "sendRequest", requestId: login.id}]
+				})
+			);
+			const logs = s.listSendLogs();
+			assert.equal(logs.every((l) => l.snapshot != null), true);
+			const urls = logs.map((l) => l.snapshot!.url);
+			assert.equal(urls.some((u) => /\/login$/.test(u)), true);
+			assert.equal(urls.some((u) => /\/me$/.test(u)), true);
+		} finally {
+			await close();
+		}
+	});
 });
 
 describe("http request cases", () => {

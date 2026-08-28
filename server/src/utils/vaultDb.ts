@@ -285,7 +285,8 @@ function initSchema(database: Database.Database): void {
 			url TEXT NOT NULL,
 			status INTEGER,
 			duration_ms INTEGER,
-			created_at INTEGER NOT NULL
+			created_at INTEGER NOT NULL,
+			snapshot_json TEXT
 		);
 	`);
 	migrateRedisAccountDropHasFlags(database);
@@ -315,6 +316,7 @@ function migrateHttpRequestOpsColumns(database: Database.Database): void {
 	addColumnIfMissing(database, "http_request", "skip_inherit_headers_json", `TEXT NOT NULL DEFAULT '[]'`);
 	migrateHttpInheritSkipLists(database);
 	migrateHttpCaseMethodUrl(database);
+	addColumnIfMissing(database, "http_send_log", "snapshot_json", "TEXT");
 }
 
 function walkFolderAncestors(

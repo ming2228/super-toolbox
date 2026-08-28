@@ -6,7 +6,7 @@ import {
 	previewHttpClientZip,
 	type HttpZipDecision
 } from "../utils/httpClientPostman.js";
-import {inputFromSaved, sendHttp, type HttpSendInput} from "../utils/httpClientSend.js";
+import {inputFromSaved, sendHttp, sendSnapshot, snapshotFromLogOrThrow, type HttpSendInput} from "../utils/httpClientSend.js";
 import {
 	createCollection,
 	createEnvironment,
@@ -46,7 +46,8 @@ import {
 	type HttpRequestCaseCreate,
 	type HttpRequestCasePatch,
 	type HttpRequestCreate,
-	type HttpRequestPatch
+	type HttpRequestPatch,
+	type HttpSendSnapshot
 } from "../utils/httpClientStore.js";
 import {clearCookies} from "../utils/httpClientCookie.js";
 
@@ -457,6 +458,20 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				files,
 				signal
 			});
+			return Result.ok(result);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/sendSnapshot", async (request, reply) => {
+		try {
+			const body = (request.body ?? {}) as {
+				snapshot?: HttpSendSnapshot | null;
+				environmentId?: string | null;
+			};
+			const snap = snapshotFromLogOrThrow(body.snapshot ?? null);
+			const result = await sendSnapshot(snap, body.environmentId ?? null, abortSignalFromClient(request, reply));
 			return Result.ok(result);
 		} catch (e) {
 			return handleError(e);

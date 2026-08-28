@@ -1325,6 +1325,15 @@ export function clearHttpVarSecrets(): void {
 
 const SEND_LOG_CAP = 100;
 
+export type HttpSendSnapshot = {
+	collectionId: string;
+	method: string;
+	url: string;
+	headers: Record<string, string>;
+	body: string;
+	bodyMode: HttpBodyMode;
+};
+
 type SendLogRow = {
 	id: string;
 	method: string;
@@ -1332,6 +1341,7 @@ type SendLogRow = {
 	status: number | null;
 	duration_ms: number | null;
 	created_at: number;
+	snapshot_json: string | null;
 };
 
 export type HttpSendLog = {
@@ -1341,6 +1351,7 @@ export type HttpSendLog = {
 	status: number | null;
 	durationMs: number | null;
 	createdAt: number;
+	snapshot: HttpSendSnapshot | null;
 };
 
 export function appendSendLog(input: {
@@ -1348,11 +1359,20 @@ export function appendSendLog(input: {
 	url: string;
 	status: number;
 	durationMs: number;
+	snapshot: HttpSendSnapshot;
 }): void {
 	const db = getVaultDb();
 	db.prepare(
-		`INSERT INTO http_send_log (id, method, url, status, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?)`
-	).run(nextSnowflakeId(), input.method, input.url, input.status, input.durationMs, unixNow());
+		`INSERT INTO http_send_log (id, method, url, status, duration_ms, created_at, snapshot_json) VALUES (?, ?, ?, ?, ?, ?, ?)`
+	).run(
+		nextSnowflakeId(),
+		input.method,
+		input.url,
+		input.status,
+		input.durationMs,
+		unixNow(),
+		JSON.stringify(input.snapshot)
+	);
 	db.prepare(
 		`DELETE FROM http_send_log WHERE id IN (
 			SELECT id FROM http_send_log ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?
@@ -1360,10 +1380,19 @@ export function appendSendLog(input: {
 	).run(SEND_LOG_CAP);
 }
 
+function parseSnapshotJson(raw: string | null): HttpSendSnapshot | null {
+	if (raw == null || raw === "") return null;
+	try {
+		return JSON.parse(raw) as HttpSendSnapshot;
+	} catch {
+		return null;
+	}
+}
+
 export function listSendLogs(): HttpSendLog[] {
 	const rows = getVaultDb()
 		.prepare(
-			`SELECT id, method, url, status, duration_ms, created_at FROM http_send_log ORDER BY created_at DESC, id DESC`
+			`SELECT id, method, url, status, duration_ms, created_at, snapshot_json FROM http_send_log ORDER BY created_at DESC, id DESC`
 		)
 		.all() as SendLogRow[];
 	return rows.map((row) => ({
@@ -1372,6 +1401,7 @@ export function listSendLogs(): HttpSendLog[] {
 		url: row.url,
 		status: row.status,
 		durationMs: row.duration_ms,
-		createdAt: row.created_at
+		createdAt: row.created_at,
+		snapshot: parseSnapshotJson(row.snapshot_json)
 	}));
 }
