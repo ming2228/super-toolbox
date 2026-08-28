@@ -95,3 +95,30 @@ describe("inherited collection/folder ops", () => {
 		assert.deepEqual(printMessages(resolved.preOps), ["F-PRE", "R-PRE"]);
 	});
 });
+
+it("migrates inherit_pre 0 into skip list of ancestor ids", async () => {
+	const s = await import("../src/utils/httpClientStore.js");
+	const {getVaultDb, migrateHttpInheritSkipLists} = await import("../src/utils/vaultDb.js");
+	const folder = s.createFolder({collectionId: colId, parentId: null, name: "api"});
+	const req = s.createRequest({
+		collectionId: colId,
+		folderId: folder.id,
+		name: "get",
+		method: "GET",
+		url: "http://127.0.0.1/"
+	});
+	const db = getVaultDb();
+	db.prepare(`UPDATE http_folder SET inherit_pre = 0, skip_inherit_pre_json = '[]' WHERE id = ?`).run(folder.id);
+	db.prepare(`UPDATE http_request SET inherit_pre = 1, skip_inherit_pre_json = '[]' WHERE id = ?`).run(req.id);
+	migrateHttpInheritSkipLists(db);
+	const folderSkip = JSON.parse(
+		(db.prepare(`SELECT skip_inherit_pre_json AS j FROM http_folder WHERE id = ?`).get(folder.id) as {j: string}).j
+	);
+	assert.deepEqual(folderSkip, [colId]);
+	const reqSkip = JSON.parse(
+		(db.prepare(`SELECT skip_inherit_pre_json AS j FROM http_request WHERE id = ?`).get(req.id) as {j: string}).j
+	);
+	assert.deepEqual(reqSkip, []);
+	const folderFlag = (db.prepare(`SELECT inherit_pre AS f FROM http_folder WHERE id = ?`).get(folder.id) as {f: number}).f;
+	assert.equal(folderFlag, 1);
+});

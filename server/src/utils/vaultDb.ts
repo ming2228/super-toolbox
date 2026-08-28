@@ -173,7 +173,8 @@ function initSchema(database: Database.Database): void {
 			mock_enabled INTEGER NOT NULL DEFAULT 0,
 			mock_port INTEGER NOT NULL DEFAULT 18080,
 			pre_ops_json TEXT NOT NULL DEFAULT '[]',
-			post_ops_json TEXT NOT NULL DEFAULT '[]'
+			post_ops_json TEXT NOT NULL DEFAULT '[]',
+			headers_json TEXT NOT NULL DEFAULT '[]'
 		);
 		CREATE TABLE IF NOT EXISTS http_folder (
 			id TEXT PRIMARY KEY NOT NULL,
@@ -185,7 +186,11 @@ function initSchema(database: Database.Database): void {
 			pre_ops_json TEXT NOT NULL DEFAULT '[]',
 			post_ops_json TEXT NOT NULL DEFAULT '[]',
 			inherit_pre INTEGER NOT NULL DEFAULT 1,
-			inherit_post INTEGER NOT NULL DEFAULT 1
+			inherit_post INTEGER NOT NULL DEFAULT 1,
+			headers_json TEXT NOT NULL DEFAULT '[]',
+			skip_inherit_pre_json TEXT NOT NULL DEFAULT '[]',
+			skip_inherit_post_json TEXT NOT NULL DEFAULT '[]',
+			skip_inherit_headers_json TEXT NOT NULL DEFAULT '[]'
 		);
 		CREATE TABLE IF NOT EXISTS http_request (
 			id TEXT PRIMARY KEY NOT NULL,
@@ -300,6 +305,98 @@ function migrateHttpRequestOpsColumns(database: Database.Database): void {
 	addColumnIfMissing(database, "http_folder", "post_ops_json", `TEXT NOT NULL DEFAULT '[]'`);
 	addColumnIfMissing(database, "http_folder", "inherit_pre", `INTEGER NOT NULL DEFAULT 1`);
 	addColumnIfMissing(database, "http_folder", "inherit_post", `INTEGER NOT NULL DEFAULT 1`);
+	addColumnIfMissing(database, "http_collection", "headers_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_folder", "headers_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_folder", "skip_inherit_pre_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_folder", "skip_inherit_post_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_folder", "skip_inherit_headers_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_request", "skip_inherit_pre_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_request", "skip_inherit_post_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_request", "skip_inherit_headers_json", `TEXT NOT NULL DEFAULT '[]'`);
+	migrateHttpInheritSkipLists(database);
+}
+
+function walkFolderAncestors(
+	database: Database.Database,
+	collectionId: string,
+	startFolderId: string | null
+): string[] {
+	const ancestors = [collectionId];
+	if (!startFolderId) return ancestors;
+	const seen = new Set<string>();
+	let current: string | null = startFolderId;
+	while (current) {
+		if (seen.has(current)) break;
+		seen.add(current);
+		ancestors.push(current);
+		const row = database
+			.prepare(`SELECT parent_id FROM http_folder WHERE id = ?`)
+			.get(current) as {parent_id: string | null} | undefined;
+		current = row?.parent_id ?? null;
+	}
+	return ancestors;
+}
+
+function migrateInheritSkipList(
+	database: Database.Database,
+	table: "http_folder" | "http_request",
+	inheritColumn: "inherit_pre" | "inherit_post",
+	skipColumn: "skip_inherit_pre_json" | "skip_inherit_post_json",
+	startFromSelf: boolean
+): void {
+	if (table === "http_folder") {
+		const rows = database
+			.prepare(
+				`SELECT id, collection_id, parent_id
+				 FROM http_folder
+				 WHERE ${inheritColumn} = 0 AND (${skipColumn} = '[]' OR ${skipColumn} = '')`
+			)
+			.all() as {
+			id: string;
+			collection_id: string;
+			parent_id: string | null;
+		}[];
+
+		const updateSkip = database.prepare(
+			`UPDATE http_folder SET ${skipColumn} = ?, ${inheritColumn} = 1 WHERE id = ?`
+		);
+
+		for (const row of rows) {
+			const startId = startFromSelf ? row.parent_id : row.parent_id;
+			const ancestors = walkFolderAncestors(database, row.collection_id, startId);
+			updateSkip.run(JSON.stringify(ancestors), row.id);
+		}
+		return;
+	}
+
+	const rows = database
+		.prepare(
+			`SELECT id, collection_id, folder_id
+			 FROM http_request
+			 WHERE ${inheritColumn} = 0 AND (${skipColumn} = '[]' OR ${skipColumn} = '')`
+		)
+		.all() as {
+		id: string;
+		collection_id: string;
+		folder_id: string | null;
+	}[];
+
+	const updateSkip = database.prepare(
+		`UPDATE http_request SET ${skipColumn} = ?, ${inheritColumn} = 1 WHERE id = ?`
+	);
+
+	for (const row of rows) {
+		const startId = startFromSelf ? row.folder_id : row.folder_id;
+		const ancestors = walkFolderAncestors(database, row.collection_id, startId);
+		updateSkip.run(JSON.stringify(ancestors), row.id);
+	}
+}
+
+export function migrateHttpInheritSkipLists(database: Database.Database): void {
+	migrateInheritSkipList(database, "http_folder", "inherit_pre", "skip_inherit_pre_json", false);
+	migrateInheritSkipList(database, "http_request", "inherit_pre", "skip_inherit_pre_json", true);
+	migrateInheritSkipList(database, "http_folder", "inherit_post", "skip_inherit_post_json", false);
+	migrateInheritSkipList(database, "http_request", "inherit_post", "skip_inherit_post_json", true);
 }
 
 function addColumnIfMissing(
