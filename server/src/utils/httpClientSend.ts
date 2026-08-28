@@ -693,11 +693,14 @@ export async function sendSnapshot(
 	environmentId: string | null,
 	signal?: AbortSignal
 ): Promise<HttpSendResult> {
-	const headers = Object.entries(snap.headers).map(([key, value]) => ({
-		key,
-		value,
-		enabled: true
-	}));
+	// Drop Cookie from the logged actual request so sendHttp can re-apply once.
+	const headers = Object.entries(snap.headers)
+		.filter(([key]) => key.toLowerCase() !== "cookie")
+		.map(([key, value]) => ({
+			key,
+			value,
+			enabled: true
+		}));
 	return sendHttp({
 		collectionId: snap.collectionId,
 		environmentId,

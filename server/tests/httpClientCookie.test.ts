@@ -224,6 +224,38 @@ describe("httpClientCookie", () => {
 		}
 	});
 
+	it("sendSnapshot does not double-apply stored Cookie from log snapshot", async () => {
+		const cookies: string[] = [];
+		const {port, close} = await listen((req, res) => {
+			cookies.push(req.headers.cookie || "");
+			if (cookies.length === 1) {
+				res.setHeader("Set-Cookie", "sid=abc; Path=/");
+				res.end("1");
+				return;
+			}
+			res.end(req.headers.cookie || "");
+		});
+		try {
+			const {sendHttp, sendSnapshot} = await import("../src/utils/httpClientSend.js");
+			const {listSendLogs} = await import("../src/utils/httpClientStore.js");
+			const url = `http://127.0.0.1:${port}/`;
+			await sendHttp(base({url}));
+			await sendHttp(base({url}));
+			assert.equal(cookies[1], "sid=abc");
+
+			const logs = listSendLogs();
+			const second = logs.find((l) => l.snapshot?.headers && Object.keys(l.snapshot.headers).some((k) => k.toLowerCase() === "cookie"));
+			assert.ok(second?.snapshot);
+			const cookieFromSnap = Object.entries(second.snapshot.headers).find(([k]) => k.toLowerCase() === "cookie")?.[1];
+			assert.equal(cookieFromSnap, "sid=abc");
+
+			await sendSnapshot(second.snapshot, envId);
+			assert.equal(cookies[2], "sid=abc");
+		} finally {
+			await close();
+		}
+	});
+
 	it("lists creates updates and deletes a cookie", async () => {
 		const {listCookies, createCookie, updateCookie, deleteCookie} = await import(
 			"../src/utils/httpClientCookie.js"
