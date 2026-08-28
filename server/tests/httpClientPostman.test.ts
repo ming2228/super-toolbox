@@ -224,6 +224,54 @@ describe("httpClientPostman", () => {
 		assert.deepEqual(s.listEnvironments().map((e) => e.name).sort(), ["dev", "dev-bak"]);
 	});
 
+	it("round-trips collection headers and folder skip lists", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {exportHttpClientZip, importHttpClientZip} = await import(
+			"../src/utils/httpClientPostman.js"
+		);
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		s.updateCollection(col.id, {
+			headers: [{key: "Authorization", value: "Bearer {{token}}", enabled: true}]
+		});
+		const folder = s.createFolder({collectionId: col.id, parentId: null, name: "orders"});
+		s.updateFolder(folder.id, {
+			headers: [{key: "X-Folder", value: "1", enabled: true}],
+			skipInheritPre: [col.id],
+			skipInheritHeaders: [col.id]
+		});
+		s.createRequest({
+			collectionId: col.id,
+			folderId: folder.id,
+			name: "list",
+			method: "GET",
+			url: "/orders"
+		});
+
+		const bytes = await exportHttpClientZip({
+			collectionIds: [col.id],
+			environmentIds: [],
+			password: "123456"
+		});
+		await s.deleteCollection(col.id);
+
+		await importHttpClientZip(bytes, "123456", [
+			{kind: "collection", name: "shop", action: "create"}
+		]);
+
+		const imported = s.listCollections()[0];
+		assert.deepEqual(imported.headers, [
+			{key: "Authorization", value: "Bearer {{token}}", enabled: true}
+		]);
+		const folders = s.listFolders(imported.id);
+		assert.equal(folders.length, 1);
+		assert.deepEqual(folders[0].headers, [{key: "X-Folder", value: "1", enabled: true}]);
+		assert.deepEqual(folders[0].skipInheritPre, [imported.id]);
+		assert.deepEqual(folders[0].skipInheritPost, []);
+		assert.deepEqual(folders[0].skipInheritHeaders, [imported.id]);
+	});
+
 	it("no-conflict item rejects skip; rename suffix required; transaction rolls back", async () => {
 		const {s, col, env} = await seedShop();
 		const {exportHttpClientZip, importHttpClientZip} = await import(

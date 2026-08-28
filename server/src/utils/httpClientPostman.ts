@@ -24,12 +24,17 @@ import {
 	putEnvVar,
 	readCollectionVarRecords,
 	readEnvVarRecords,
+	updateCollection,
+	updateFolder,
+	updateRequest,
 	type HttpAuth,
 	type HttpAuthMode,
 	type HttpBodyMode,
 	type HttpFolder,
+	type HttpFolderPatch,
 	type HttpKvItem,
-	type HttpRequest
+	type HttpRequest,
+	type HttpRequestPatch
 } from "./httpClientStore.js";
 import {getVaultDb} from "./vaultDb.js";
 import {requireVaultUnlocked} from "./vaultService.js";
@@ -80,11 +85,22 @@ type PostmanItem = {
 		description?: string;
 	};
 	event?: PostmanEvent[];
+	/** Custom: source entity id for remapping skip lists on re-import. */
+	id?: string;
+	header?: PostmanKv[];
+	skipInheritPre?: string[];
+	skipInheritPost?: string[];
+	skipInheritHeaders?: string[];
+	inheritPre?: boolean;
+	inheritPost?: boolean;
 };
 type PostmanCollection = {
 	info?: {name?: string; schema?: string};
 	item?: PostmanItem[];
 	variable?: PostmanKv[];
+	/** Custom: source collection id for remapping skip lists on re-import. */
+	id?: string;
+	header?: PostmanKv[];
 };
 type PostmanEnvironment = {
 	name?: string;
@@ -95,6 +111,8 @@ type ParsedCollection = {
 	name: string;
 	item: PostmanItem[];
 	variable: PostmanKv[];
+	id?: string;
+	header?: PostmanKv[];
 };
 type ParsedEnvironment = {name: string; values: PostmanKv[]};
 type ParsedZip = {collections: ParsedCollection[]; environments: ParsedEnvironment[]};
@@ -254,6 +272,11 @@ function buildCollectionItems(
 	for (const folder of childFolders) {
 		items.push({
 			name: folder.name,
+			id: folder.id,
+			header: kvToPostman(folder.headers),
+			skipInheritPre: folder.skipInheritPre,
+			skipInheritPost: folder.skipInheritPost,
+			skipInheritHeaders: folder.skipInheritHeaders,
 			item: buildCollectionItems(folders, requests, folder.id)
 		});
 	}
@@ -264,6 +287,7 @@ function buildCollectionItems(
 }
 
 function collectionToPostman(collectionId: string, name: string): PostmanCollection {
+	const col = requireCollection(collectionId);
 	const folders = listFolders(collectionId);
 	const requests = listCollectionRequests(collectionId);
 	const variables = readCollectionVarRecords(collectionId).map((row) => ({
@@ -273,6 +297,8 @@ function collectionToPostman(collectionId: string, name: string): PostmanCollect
 	}));
 	return {
 		info: {name, schema: POSTMAN_COLLECTION_SCHEMA},
+		id: collectionId,
+		header: kvToPostman(col.headers),
 		item: buildCollectionItems(folders, requests, null),
 		variable: variables
 	};
@@ -371,7 +397,9 @@ function parseZipPayload(files: {filename: string; text: string}[]): ParsedZip {
 			collections.push({
 				name,
 				item: Array.isArray(json.item) ? json.item : [],
-				variable: Array.isArray(json.variable) ? json.variable : []
+				variable: Array.isArray(json.variable) ? json.variable : [],
+				id: typeof json.id === "string" ? json.id : undefined,
+				header: Array.isArray(json.header) ? json.header : undefined
 			});
 			continue;
 		}
@@ -440,14 +468,70 @@ function eventScript(events: PostmanEvent[] | undefined, listen: string): string
 	return scriptText(found?.script?.exec);
 }
 
-function insertPostmanItems(collectionId: string, items: PostmanItem[], parentId: string | null): void {
+function remapSkipIds(ids: string[] | undefined, idMap: Map<string, string>): string[] {
+	return (ids ?? []).map((id) => idMap.get(id) ?? id);
+}
+
+function readSkipArray(value: unknown): string[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	return value.map((x) => String(x));
+}
+
+/** Apply folder/request header + skip fields; expand legacy inheritPre/Post when skip absent. */
+function inheritPatchFromItem(
+	item: PostmanItem,
+	ancestorIds: string[],
+	idMap: Map<string, string>,
+	opts: {includeHeader: boolean}
+): HttpFolderPatch & HttpRequestPatch {
+	const patch: HttpFolderPatch & HttpRequestPatch = {};
+	if (opts.includeHeader && item.header) patch.headers = postmanToKv(item.header);
+
+	const skipPre = readSkipArray(item.skipInheritPre);
+	if (skipPre !== undefined) {
+		patch.skipInheritPre = remapSkipIds(skipPre, idMap);
+	} else if (item.inheritPre === false) {
+		patch.skipInheritPre = [...ancestorIds];
+	}
+
+	const skipPost = readSkipArray(item.skipInheritPost);
+	if (skipPost !== undefined) {
+		patch.skipInheritPost = remapSkipIds(skipPost, idMap);
+	} else if (item.inheritPost === false) {
+		patch.skipInheritPost = [...ancestorIds];
+	}
+
+	const skipHeaders = readSkipArray(item.skipInheritHeaders);
+	if (skipHeaders !== undefined) {
+		patch.skipInheritHeaders = remapSkipIds(skipHeaders, idMap);
+	}
+
+	return patch;
+}
+
+function hasInheritPatch(patch: HttpFolderPatch & HttpRequestPatch): boolean {
+	return (
+		patch.headers !== undefined ||
+		patch.skipInheritPre !== undefined ||
+		patch.skipInheritPost !== undefined ||
+		patch.skipInheritHeaders !== undefined
+	);
+}
+
+function insertPostmanItems(
+	collectionId: string,
+	items: PostmanItem[],
+	parentId: string | null,
+	idMap: Map<string, string>,
+	ancestorIds: string[]
+): void {
 	for (const item of items) {
 		const name = String(item.name ?? "").trim() || "untitled";
 		if (item.request) {
 			const url = parseUrl(item.request.url);
 			const auth = parseAuth(item.request.auth);
 			const body = parseBody(item.request.body);
-			createRequest({
+			const req = createRequest({
 				collectionId,
 				folderId: parentId,
 				name,
@@ -463,18 +547,29 @@ function insertPostmanItems(collectionId: string, items: PostmanItem[], parentId
 				postScript: eventScript(item.event, "test"),
 				description: item.request.description ?? ""
 			});
+			if (typeof item.id === "string") idMap.set(item.id, req.id);
+			const patch = inheritPatchFromItem(item, ancestorIds, idMap, {includeHeader: false});
+			if (hasInheritPatch(patch)) updateRequest(req.id, patch);
 			continue;
 		}
 		if (Array.isArray(item.item)) {
 			const folder = createFolder({collectionId, parentId, name});
-			insertPostmanItems(collectionId, item.item, folder.id);
+			if (typeof item.id === "string") idMap.set(item.id, folder.id);
+			const patch = inheritPatchFromItem(item, ancestorIds, idMap, {includeHeader: true});
+			if (hasInheritPatch(patch)) updateFolder(folder.id, patch);
+			insertPostmanItems(collectionId, item.item, folder.id, idMap, [...ancestorIds, folder.id]);
 		}
 	}
 }
 
 function insertCollection(parsed: ParsedCollection, writeName: string): void {
 	const col = createCollection(writeName);
-	insertPostmanItems(col.id, parsed.item, null);
+	const idMap = new Map<string, string>();
+	if (parsed.id) idMap.set(parsed.id, col.id);
+	if (parsed.header) {
+		updateCollection(col.id, {headers: postmanToKv(parsed.header)});
+	}
+	insertPostmanItems(col.id, parsed.item, null, idMap, [col.id]);
 	for (const variable of parsed.variable) {
 		const key = String(variable.key ?? "").trim();
 		if (!key) continue;
