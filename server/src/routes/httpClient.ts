@@ -42,6 +42,7 @@ import {
 	updateRequestCase,
 	type HttpCollectionVarPut,
 	type HttpEnvVarPut,
+	type HttpKvItem,
 	type HttpOp,
 	type HttpRequestCaseCreate,
 	type HttpRequestCasePatch,
@@ -142,15 +143,17 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				mockPort?: number;
 				preOps?: unknown;
 				postOps?: unknown;
+				headers?: unknown;
 			};
 			if (body.name !== undefined) renameCollection(id, body.name);
 			if (body.mockEnabled !== undefined) {
 				await setCollectionMock(id, body.mockEnabled, body.mockPort);
 			}
-			if (body.preOps !== undefined || body.postOps !== undefined) {
+			if (body.preOps !== undefined || body.postOps !== undefined || body.headers !== undefined) {
 				updateCollection(id, {
 					preOps: body.preOps as HttpOp[] | undefined,
-					postOps: body.postOps as HttpOp[] | undefined
+					postOps: body.postOps as HttpOp[] | undefined,
+					headers: body.headers as HttpKvItem[] | undefined
 				});
 			}
 			const col = listCollections().find((c) => c.id === id);
@@ -204,8 +207,10 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 			const body = (request.body ?? {}) as {
 				preOps?: HttpOp[];
 				postOps?: HttpOp[];
-				inheritPre?: boolean;
-				inheritPost?: boolean;
+				headers?: HttpKvItem[];
+				skipInheritPre?: string[];
+				skipInheritPost?: string[];
+				skipInheritHeaders?: string[];
 			};
 			return Result.ok(updateFolder(request.params.id, body));
 		} catch (e) {

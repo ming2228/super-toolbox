@@ -16,6 +16,7 @@ export type HttpCollection = {
 	updateAt: number;
 	preOps: HttpOp[];
 	postOps: HttpOp[];
+	headers: HttpKvItem[];
 };
 
 export type HttpFolder = {
@@ -27,8 +28,10 @@ export type HttpFolder = {
 	updateAt: number;
 	preOps: HttpOp[];
 	postOps: HttpOp[];
-	inheritPre: boolean;
-	inheritPost: boolean;
+	headers: HttpKvItem[];
+	skipInheritPre: string[];
+	skipInheritPost: string[];
+	skipInheritHeaders: string[];
 };
 
 export type HttpRequestSummary = {
@@ -138,8 +141,9 @@ export type HttpRequest = {
 	preOps: HttpOp[];
 	postOps: HttpOp[];
 	assertions: HttpAssertion[];
-	inheritPre: boolean;
-	inheritPost: boolean;
+	skipInheritPre: string[];
+	skipInheritPost: string[];
+	skipInheritHeaders: string[];
 };
 
 export type HttpRequestCase = {
@@ -207,8 +211,9 @@ export type HttpRequestCreate = {
 	preOps?: HttpOp[];
 	postOps?: HttpOp[];
 	assertions?: HttpAssertion[];
-	inheritPre?: boolean;
-	inheritPost?: boolean;
+	skipInheritPre?: string[];
+	skipInheritPost?: string[];
+	skipInheritHeaders?: string[];
 };
 
 export type HttpRequestPatch = Partial<Omit<HttpRequestCreate, "collectionId">>;
@@ -219,13 +224,16 @@ export type HttpCollectionPatch = {
 	mockPort?: number;
 	preOps?: HttpOp[];
 	postOps?: HttpOp[];
+	headers?: HttpKvItem[];
 };
 
 export type HttpFolderPatch = {
 	preOps?: HttpOp[];
 	postOps?: HttpOp[];
-	inheritPre?: boolean;
-	inheritPost?: boolean;
+	headers?: HttpKvItem[];
+	skipInheritPre?: string[];
+	skipInheritPost?: string[];
+	skipInheritHeaders?: string[];
 };
 
 export type HttpEnvironment = {

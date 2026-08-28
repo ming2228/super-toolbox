@@ -28,6 +28,25 @@ function printMessages(ops: {type: string; message?: string}[]): string[] {
 }
 
 describe("inherited collection/folder ops", () => {
+	it("stores collection and folder headers and skip lists", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		s.updateCollection(colId, {
+			headers: [{key: "Authorization", value: "Bearer {{token}}", enabled: true}]
+		});
+		const folder = s.createFolder({collectionId: colId, parentId: null, name: "api"});
+		s.updateFolder(folder.id, {
+			headers: [{key: "X-Folder", value: "1", enabled: true}],
+			skipInheritPre: [colId]
+		});
+		const col = s.listCollections().find((c) => c.id === colId)!;
+		assert.equal(col.headers[0].key, "Authorization");
+		const f = s.listFolders(colId)[0];
+		assert.equal(f.headers[0].value, "1");
+		assert.deepEqual(f.skipInheritPre, [colId]);
+		assert.deepEqual(f.skipInheritPost, []);
+		assert.deepEqual(f.skipInheritHeaders, []);
+	});
+
 	it("resolves pre outer-to-inner and post inner-to-outer", async () => {
 		const s = await import("../src/utils/httpClientStore.js");
 		s.updateCollection(colId, {
