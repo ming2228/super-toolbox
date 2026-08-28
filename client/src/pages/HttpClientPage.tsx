@@ -204,6 +204,19 @@ function parseKey(key: string): {kind: NodeKind; id: string} {
 	return {kind: key.slice(0, idx) as NodeKind, id: key.slice(idx + 1)};
 }
 
+function expandableKeysExceptHistory(nodes: DataNode[]): Key[] {
+	const keys: Key[] = [];
+	for (const n of nodes) {
+		const {kind} = parseKey(String(n.key));
+		if (kind === "history" || kind === "historyItem") continue;
+		if (n.children?.length) {
+			keys.push(n.key);
+			keys.push(...expandableKeysExceptHistory(n.children));
+		}
+	}
+	return keys;
+}
+
 function showError(res: {message?: string; vaultLocked?: boolean}, fallback: string) {
 	if (res.vaultLocked || isVaultLockedMessage(res.message || fallback)) return;
 	message.error(res.message || fallback);
@@ -459,6 +472,8 @@ export default function HttpClientPage() {
 	const [originalColKeys, setOriginalColKeys] = useState<string[]>([]);
 	const [sendLogs, setSendLogs] = useState<HttpSendLog[]>([]);
 	const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
+	const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
+	const autoExpandedRef = useRef(new Set<string>());
 	const [cookieModalOpen, setCookieModalOpen] = useState(false);
 	const [cookieAuto, setCookieAuto] = useState(true);
 	const [cookieRows, setCookieRows] = useState<HttpCookie[]>([]);
@@ -1439,6 +1454,17 @@ export default function HttpClientPage() {
 		];
 	}, [collections, trees, sendLogs]);
 
+	useEffect(() => {
+		const add: Key[] = [];
+		for (const k of expandableKeysExceptHistory(treeData)) {
+			const s = String(k);
+			if (autoExpandedRef.current.has(s)) continue;
+			autoExpandedRef.current.add(s);
+			add.push(k);
+		}
+		if (add.length) setExpandedKeys((prev) => [...prev, ...add]);
+	}, [treeData]);
+
 	const allRequests = useMemo(
 		() => Object.values(trees).flatMap((t) => t.requests),
 		[trees]
@@ -1757,7 +1783,8 @@ export default function HttpClientPage() {
 													: []
 							}
 							expandAction="doubleClick"
-							defaultExpandAll
+							expandedKeys={expandedKeys}
+							onExpand={(keys) => setExpandedKeys(keys)}
 						/>
 					)}
 				</div>
@@ -1796,21 +1823,19 @@ export default function HttpClientPage() {
 						{draft ? (
 							<>
 								<Flex gap={8} style={{marginBottom: 8}}>
-									{!draft.caseId ? (
-										<>
-											<Select
-												value={draft.method}
-												style={{width: 110}}
-												onChange={(v: HttpMethod) => patchDraft({method: v})}
-												options={HTTP_METHODS.map((m) => ({value: m, label: m}))}
-											/>
-											<Input
-												value={draft.url}
-												placeholder="URL"
-												onChange={(e) => patchDraft({url: e.target.value})}
-											/>
-										</>
-									) : null}
+									<Select
+										value={draft.method}
+										style={{width: 110}}
+										disabled={Boolean(draft.caseId)}
+										onChange={(v: HttpMethod) => patchDraft({method: v})}
+										options={HTTP_METHODS.map((m) => ({value: m, label: m}))}
+									/>
+									<Input
+										value={draft.url}
+										placeholder="URL"
+										disabled={Boolean(draft.caseId)}
+										onChange={(e) => patchDraft({url: e.target.value})}
+									/>
 									{sending ? (
 										<Popconfirm
 											title="确定终止这次请求？"
@@ -1832,7 +1857,7 @@ export default function HttpClientPage() {
 									{draft.historyScratch
 										? "历史快照，未保存到集合。再次发送只用方法、URL、Headers 和 Body；Params / Auth / 前置后置不会带上。"
 										: draft.caseId
-											? `正在编辑用例「${draft.name}」。方法与 URL 跟随请求：${draft.method} ${draft.url}。Query、Body 等可单独覆盖。`
+											? `正在编辑用例「${draft.name}」。方法和 URL 跟随请求，不可修改。Query、Body 等可单独覆盖。`
 											: "正在编辑请求定义（共享）。发送时使用此处的 URL 与步骤；用例可单独覆盖 Query、Body 等，不能覆盖方法和 URL。"}
 								</Text>
 								<Tabs
