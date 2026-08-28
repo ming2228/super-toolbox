@@ -49,6 +49,7 @@ describe("inherited collection/folder ops", () => {
 
 	it("resolves pre outer-to-inner and post inner-to-outer", async () => {
 		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveRequestInherit} = await import("../src/utils/httpClientInherit.js");
 		s.updateCollection(colId, {
 			preOps: [{type: "print", message: "COL-PRE"}],
 			postOps: [{type: "print", message: "COL-POST"}]
@@ -69,13 +70,14 @@ describe("inherited collection/folder ops", () => {
 			preOps: [{type: "print", message: "R-PRE"}],
 			postOps: [{type: "print", message: "R-POST"}]
 		});
-		const resolved = s.resolveRequestOps(req.id);
+		const resolved = resolveRequestInherit(req.id);
 		assert.deepEqual(printMessages(resolved.preOps), ["COL-PRE", "F-PRE", "R-PRE"]);
 		assert.deepEqual(printMessages(resolved.postOps), ["R-POST", "F-POST", "COL-POST"]);
 	});
 
-	it("request inheritPre false drops collection and folder pre", async () => {
+	it("request skipInheritPre of all ancestors drops collection and folder pre", async () => {
 		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveRequestInherit} = await import("../src/utils/httpClientInherit.js");
 		s.updateCollection(colId, {preOps: [{type: "print", message: "COL-PRE"}]});
 		const folder = s.createFolder({collectionId: colId, parentId: null, name: "api"});
 		s.updateFolder(folder.id, {preOps: [{type: "print", message: "F-PRE"}]});
@@ -88,19 +90,20 @@ describe("inherited collection/folder ops", () => {
 		});
 		s.updateRequest(req.id, {
 			preOps: [{type: "print", message: "R-PRE"}],
-			inheritPre: false
+			skipInheritPre: [colId, folder.id]
 		});
-		const resolved = s.resolveRequestOps(req.id);
+		const resolved = resolveRequestInherit(req.id);
 		assert.deepEqual(printMessages(resolved.preOps), ["R-PRE"]);
 	});
 
-	it("folder inheritPre false keeps folder and request but drops collection", async () => {
+	it("folder skipInheritPre of collection drops collection for descendant request", async () => {
 		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveRequestInherit} = await import("../src/utils/httpClientInherit.js");
 		s.updateCollection(colId, {preOps: [{type: "print", message: "COL-PRE"}]});
 		const folder = s.createFolder({collectionId: colId, parentId: null, name: "api"});
 		s.updateFolder(folder.id, {
 			preOps: [{type: "print", message: "F-PRE"}],
-			inheritPre: false
+			skipInheritPre: [colId]
 		});
 		const req = s.createRequest({
 			collectionId: colId,
@@ -109,9 +112,75 @@ describe("inherited collection/folder ops", () => {
 			method: "GET",
 			url: "http://127.0.0.1/"
 		});
-		s.updateRequest(req.id, {preOps: [{type: "print", message: "R-PRE"}]});
-		const resolved = s.resolveRequestOps(req.id);
+		s.updateRequest(req.id, {
+			preOps: [{type: "print", message: "R-PRE"}],
+			skipInheritPre: []
+		});
+		const resolved = resolveRequestInherit(req.id);
 		assert.deepEqual(printMessages(resolved.preOps), ["F-PRE", "R-PRE"]);
+	});
+
+	it("request cannot re-enable collection pre skipped by folder", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveRequestInherit} = await import("../src/utils/httpClientInherit.js");
+		s.updateCollection(colId, {preOps: [{type: "print", message: "COL-PRE"}]});
+		const folder = s.createFolder({collectionId: colId, parentId: null, name: "api"});
+		s.updateFolder(folder.id, {skipInheritPre: [colId]});
+		const req = s.createRequest({
+			collectionId: colId,
+			folderId: folder.id,
+			name: "get",
+			method: "GET",
+			url: "http://127.0.0.1/"
+		});
+		s.updateRequest(req.id, {skipInheritPre: []});
+		const resolved = resolveRequestInherit(req.id);
+		assert.equal(printMessages(resolved.preOps).includes("COL-PRE"), false);
+	});
+
+	it("merges headers outer-to-inner with child override", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveRequestInherit} = await import("../src/utils/httpClientInherit.js");
+		s.updateCollection(colId, {
+			headers: [
+				{key: "Authorization", value: "Bearer {{token}}", enabled: true},
+				{key: "X-App", value: "shop", enabled: true}
+			]
+		});
+		const folder = s.createFolder({collectionId: colId, parentId: null, name: "api"});
+		const req = s.createRequest({
+			collectionId: colId,
+			folderId: folder.id,
+			name: "get",
+			method: "GET",
+			url: "http://127.0.0.1/",
+			headers: [{key: "authorization", value: "Bearer child", enabled: true}]
+		});
+		const resolved = resolveRequestInherit(req.id);
+		const auth = resolved.headers.find((h) => h.key.toLowerCase() === "authorization");
+		const app = resolved.headers.find((h) => h.key.toLowerCase() === "x-app");
+		assert.equal(auth?.value, "Bearer child");
+		assert.equal(app?.value, "shop");
+	});
+
+	it("case headers overlay request inherit result", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveRequestInherit} = await import("../src/utils/httpClientInherit.js");
+		s.updateCollection(colId, {headers: [{key: "X-App", value: "shop", enabled: true}]});
+		const req = s.createRequest({
+			collectionId: colId,
+			folderId: null,
+			name: "get",
+			method: "GET",
+			url: "http://127.0.0.1/"
+		});
+		const cse = s.createRequestCase({
+			requestId: req.id,
+			name: "c1",
+			headers: [{key: "X-App", value: "case", enabled: true}]
+		});
+		const resolved = resolveRequestInherit(req.id, cse.id);
+		assert.equal(resolved.headers.find((h) => h.key.toLowerCase() === "x-app")?.value, "case");
 	});
 });
 

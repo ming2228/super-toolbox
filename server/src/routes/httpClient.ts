@@ -6,6 +6,7 @@ import {
 	previewHttpClientZip,
 	type HttpZipDecision
 } from "../utils/httpClientPostman.js";
+import {resolveRequestInherit} from "../utils/httpClientInherit.js";
 import {sendHttp, type HttpSendInput} from "../utils/httpClientSend.js";
 import {
 	createCollection,
@@ -32,7 +33,6 @@ import {
 	putCollectionVar,
 	putEnvVar,
 	renameCollection,
-	resolveRequestOps,
 	setActiveEnvironment,
 	setCollectionMock,
 	setEnvironmentCookieAuto,
@@ -444,7 +444,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				const savedCase = updateRequestCase(caseId, patch);
 				const req = getRequest(savedCase.requestId);
 				if (id && id !== req.id) throw httpError(400, "用例不属于该请求");
-				const inherited = resolveRequestOps(req.id, savedCase.id);
+				const inherited = resolveRequestInherit(req.id, savedCase.id);
 				const result = await sendHttp({
 					collectionId: req.collectionId,
 					environmentId: environmentId ?? null,
@@ -469,7 +469,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 			}
 			if (!id) throw httpError(400, "缺少请求 id");
 			const saved = updateRequest(id, patch);
-			const inherited = resolveRequestOps(saved.id, null);
+			const inherited = resolveRequestInherit(saved.id, null);
 			const result = await sendHttp({
 				collectionId: saved.collectionId,
 				environmentId: environmentId ?? null,

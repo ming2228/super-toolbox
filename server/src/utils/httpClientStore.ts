@@ -219,10 +219,6 @@ function assertAuthMode(mode: string): HttpAuthMode {
 	return mode as HttpAuthMode;
 }
 
-function flagOn(value: number | null | undefined): boolean {
-	return Number(value ?? 1) !== 0;
-}
-
 function collectionRowToPublic(row: CollectionRow): HttpCollection {
 	return {
 		id: row.id,
@@ -541,6 +537,10 @@ export function listCollections(): HttpCollection[] {
 	return rows.map(collectionRowToPublic);
 }
 
+export function getCollection(id: string): HttpCollection {
+	return collectionRowToPublic(requireCollectionRow(id));
+}
+
 export function renameCollection(id: string, name: string): HttpCollection {
 	requireCollectionRow(id);
 	const n = normalizeName(name);
@@ -698,70 +698,6 @@ export function updateFolder(id: string, patch: HttpFolderPatch): HttpFolder {
 			id
 		);
 	return folderRowToPublic(getFolderRow(id)!);
-}
-
-type InheritLayer = {
-	pre: HttpOp[];
-	post: HttpOp[];
-	inheritPre: boolean;
-	inheritPost: boolean;
-};
-
-export function resolveRequestOps(
-	requestId: string,
-	caseId?: string | null
-): {preOps: HttpOp[]; postOps: HttpOp[]} {
-	const reqRow = requireRequestRow(requestId);
-	const req = requestRowToPublic(reqRow);
-	const layers: InheritLayer[] = [
-		{
-			pre: req.preOps,
-			post: req.postOps,
-			inheritPre: flagOn(reqRow.inherit_pre),
-			inheritPost: flagOn(reqRow.inherit_post)
-		}
-	];
-	const seen = new Set<string>();
-	let folderId = req.folderId;
-	while (folderId) {
-		if (seen.has(folderId)) break;
-		seen.add(folderId);
-		const folderRow = requireFolderRow(folderId);
-		const folder = folderRowToPublic(folderRow);
-		layers.push({
-			pre: folder.preOps,
-			post: folder.postOps,
-			inheritPre: flagOn(folderRow.inherit_pre),
-			inheritPost: flagOn(folderRow.inherit_post)
-		});
-		folderId = folder.parentId;
-	}
-	const col = collectionRowToPublic(requireCollectionRow(req.collectionId));
-	layers.push({
-		pre: col.preOps,
-		post: col.postOps,
-		inheritPre: false,
-		inheritPost: false
-	});
-	const preAcc: HttpOp[][] = [];
-	for (const layer of layers) {
-		preAcc.push(layer.pre);
-		if (!layer.inheritPre) break;
-	}
-	const postAcc: HttpOp[][] = [];
-	for (const layer of layers) {
-		postAcc.push(layer.post);
-		if (!layer.inheritPost) break;
-	}
-	const preOps = preAcc.slice().reverse().flat();
-	const postOps = postAcc.flat();
-	if (!caseId) return {preOps, postOps};
-	const cse = getRequestCase(caseId);
-	if (cse.requestId !== requestId) throw httpError(400, "用例不属于该请求");
-	return {
-		preOps: [...preOps, ...cse.preOps],
-		postOps: [...cse.postOps, ...postOps]
-	};
 }
 
 export function listRequestSummaries(collectionId: string): HttpRequestSummary[] {

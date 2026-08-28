@@ -2,13 +2,13 @@ import {applyStoredCookies, storeSetCookie} from "./httpClientCookie.js";
 import {runAssertions, resolveOps, runOps, type OpsRuntime} from "./httpClientOps.js";
 import {interpolateTemplates, resolveMergedVars} from "./httpClientVars.js";
 import type {PmResponse, PmSendRequestFn} from "./httpClientScript.js";
+import {resolveRequestInherit} from "./httpClientInherit.js";
 import {
 	appendSendLog,
 	getRequest,
 	getRequestCase,
 	putEnvVar,
-	readEnvVarRecords,
-	resolveRequestOps
+	readEnvVarRecords
 } from "./httpClientStore.js";
 import type {
 	HttpAssertion,
@@ -370,7 +370,7 @@ function inputFromSaved(
 	environmentId: string | null
 ): HttpSendInput {
 	const req = getRequest(requestId);
-	const inherited = resolveRequestOps(requestId, caseId ?? null);
+	const inherited = resolveRequestInherit(requestId, caseId ?? null);
 	if (caseId) {
 		const cse = getRequestCase(caseId);
 		if (cse.requestId !== requestId) throw httpError(400, "用例不属于该请求");
