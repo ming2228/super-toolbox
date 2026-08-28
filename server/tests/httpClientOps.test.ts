@@ -376,7 +376,8 @@ describe("httpClientOps send pipeline", () => {
 				method: "GET",
 				url: `http://127.0.0.1:${port}/login`
 			});
-			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const before = s.getRequest(login.id);
+			const {sendHttp, sendSnapshot} = await import("../src/utils/httpClientSend.js");
 			await sendHttp(
 				base({
 					url: `http://127.0.0.1:${port}/me`,
@@ -388,9 +389,33 @@ describe("httpClientOps send pipeline", () => {
 			const urls = logs.map((l) => l.snapshot!.url);
 			assert.equal(urls.some((u) => /\/login$/.test(u)), true);
 			assert.equal(urls.some((u) => /\/me$/.test(u)), true);
+
+			const meLog = logs.find((l) => /\/me$/.test(l.snapshot!.url));
+			assert.ok(meLog?.snapshot);
+			const replay = await sendSnapshot(meLog.snapshot, null);
+			assert.equal(replay.status, meLog.status);
+			assert.equal(replay.status, 200);
+
+			const after = s.getRequest(login.id);
+			assert.equal(after.url, before.url);
+			assert.equal(after.method, before.method);
+			assert.match(after.url, /\/login$/);
+			assert.equal(after.method, "GET");
 		} finally {
 			await close();
 		}
+	});
+
+	it("snapshotFromLogOrThrow rejects null snapshot with 400", async () => {
+		const {snapshotFromLogOrThrow} = await import("../src/utils/httpClientSend.js");
+		assert.throws(
+			() => snapshotFromLogOrThrow(null),
+			(err: unknown) => {
+				assert.equal((err as {statusCode: number}).statusCode, 400);
+				assert.match((err as Error).message, /旧记录没有快照/);
+				return true;
+			}
+		);
 	});
 });
 
