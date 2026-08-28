@@ -364,7 +364,7 @@ function headersFromUnknown(raw: unknown): HttpKvItem[] {
 	}));
 }
 
-function inputFromSaved(
+export function inputFromSaved(
 	requestId: string,
 	caseId: string | null | undefined,
 	environmentId: string | null
@@ -380,7 +380,7 @@ function inputFromSaved(
 			method: cse.method,
 			url: cse.url,
 			query: cse.query,
-			headers: cse.headers,
+			headers: inherited.headers,
 			bodyMode: cse.bodyMode,
 			bodyText: cse.bodyText,
 			authMode: cse.authMode,
@@ -399,7 +399,7 @@ function inputFromSaved(
 		method: req.method,
 		url: req.url,
 		query: req.query,
-		headers: req.headers,
+		headers: inherited.headers,
 		bodyMode: req.bodyMode,
 		bodyText: req.bodyText,
 		authMode: req.authMode,

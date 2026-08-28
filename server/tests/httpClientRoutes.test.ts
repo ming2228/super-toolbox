@@ -136,6 +136,205 @@ describe("httpClient routes", () => {
 		}
 	});
 
+	it("POST /send merges collection headers and lets request override", async () => {
+		const app = await buildApp();
+		const seen: Record<string, string | undefined> = {};
+		const {port, close} = await listen((req, res) => {
+			seen.app = req.headers["x-app"] as string | undefined;
+			seen.authorization = req.headers.authorization;
+			res.end("ok");
+		});
+		try {
+			const col = JSON.parse(
+				(await app.inject({method: "POST", url: "/httpClient/collections", payload: {name: "h"}})).body
+			).result;
+			await app.inject({
+				method: "PATCH",
+				url: `/httpClient/collections/${col.id}`,
+				payload: {
+					headers: [
+						{key: "X-App", value: "shop", enabled: true},
+						{key: "Authorization", value: "Bearer col", enabled: true}
+					]
+				}
+			});
+			const req = JSON.parse(
+				(
+					await app.inject({
+						method: "POST",
+						url: "/httpClient/requests",
+						payload: {
+							collectionId: col.id,
+							folderId: null,
+							name: "get",
+							method: "GET",
+							url: `http://127.0.0.1:${port}/`
+						}
+					})
+				).body
+			).result;
+			await app.inject({
+				method: "PUT",
+				url: `/httpClient/requests/${req.id}`,
+				payload: {
+					headers: [{key: "X-App", value: "child", enabled: true}],
+					authMode: "bearer",
+					auth: {token: "req-token"}
+				}
+			});
+			const send = JSON.parse(
+				(
+					await app.inject({
+						method: "POST",
+						url: "/httpClient/send",
+						payload: {id: req.id, url: `http://127.0.0.1:${port}/`}
+					})
+				).body
+			);
+			assert.equal(send.code, 200);
+			assert.equal(seen.app, "child");
+			assert.equal(seen.authorization, "Bearer req-token");
+		} finally {
+			await close();
+			await app.close();
+		}
+	});
+
+	it("POST /send keeps collection Content-Type when request bodyMode is json", async () => {
+		const app = await buildApp();
+		const seen: Record<string, string | undefined> = {};
+		const {port, close} = await listen((req, res) => {
+			seen.contentType = req.headers["content-type"] as string | undefined;
+			res.end("ok");
+		});
+		try {
+			const col = JSON.parse(
+				(await app.inject({method: "POST", url: "/httpClient/collections", payload: {name: "ct"}})).body
+			).result;
+			await app.inject({
+				method: "PATCH",
+				url: `/httpClient/collections/${col.id}`,
+				payload: {
+					headers: [{key: "Content-Type", value: "text/plain", enabled: true}]
+				}
+			});
+			const req = JSON.parse(
+				(
+					await app.inject({
+						method: "POST",
+						url: "/httpClient/requests",
+						payload: {
+							collectionId: col.id,
+							folderId: null,
+							name: "json",
+							method: "POST",
+							url: `http://127.0.0.1:${port}/`
+						}
+					})
+				).body
+			).result;
+			await app.inject({
+				method: "PUT",
+				url: `/httpClient/requests/${req.id}`,
+				payload: {bodyMode: "json", bodyText: "{}", headers: []}
+			});
+			const send = JSON.parse(
+				(
+					await app.inject({
+						method: "POST",
+						url: "/httpClient/send",
+						payload: {
+							id: req.id,
+							url: `http://127.0.0.1:${port}/`,
+							bodyMode: "json",
+							bodyText: "{}"
+						}
+					})
+				).body
+			);
+			assert.equal(send.code, 200);
+			assert.equal(seen.contentType, "text/plain");
+		} finally {
+			await close();
+			await app.close();
+		}
+	});
+
+	it("POST /send nested sendRequest respects skipInheritHeaders", async () => {
+		const app = await buildApp();
+		const seen: Record<string, string | undefined> = {};
+		const {port, close} = await listen((req, res) => {
+			if (req.url === "/a") seen.a = req.headers["x-app"] as string | undefined;
+			else if (req.url === "/b") seen.b = req.headers["x-app"] as string | undefined;
+			res.end("ok");
+		});
+		try {
+			const col = JSON.parse(
+				(await app.inject({method: "POST", url: "/httpClient/collections", payload: {name: "nest"}})).body
+			).result;
+			await app.inject({
+				method: "PATCH",
+				url: `/httpClient/collections/${col.id}`,
+				payload: {headers: [{key: "X-App", value: "shop", enabled: true}]}
+			});
+			const b = JSON.parse(
+				(
+					await app.inject({
+						method: "POST",
+						url: "/httpClient/requests",
+						payload: {
+							collectionId: col.id,
+							folderId: null,
+							name: "B",
+							method: "GET",
+							url: `http://127.0.0.1:${port}/b`
+						}
+					})
+				).body
+			).result;
+			await app.inject({
+				method: "PUT",
+				url: `/httpClient/requests/${b.id}`,
+				payload: {skipInheritHeaders: [col.id]}
+			});
+			const a = JSON.parse(
+				(
+					await app.inject({
+						method: "POST",
+						url: "/httpClient/requests",
+						payload: {
+							collectionId: col.id,
+							folderId: null,
+							name: "A",
+							method: "GET",
+							url: `http://127.0.0.1:${port}/a`
+						}
+					})
+				).body
+			).result;
+			await app.inject({
+				method: "PUT",
+				url: `/httpClient/requests/${a.id}`,
+				payload: {preOps: [{type: "sendRequest", requestId: b.id}]}
+			});
+			const send = JSON.parse(
+				(
+					await app.inject({
+						method: "POST",
+						url: "/httpClient/send",
+						payload: {id: a.id, url: `http://127.0.0.1:${port}/a`}
+					})
+				).body
+			);
+			assert.equal(send.code, 200);
+			assert.equal(seen.a, "shop");
+			assert.equal(seen.b, undefined);
+		} finally {
+			await close();
+			await app.close();
+		}
+	});
+
 	it("POST /export rejects a short password with 400", async () => {
 		const app = await buildApp();
 		const col = JSON.parse(

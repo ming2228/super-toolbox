@@ -6,8 +6,7 @@ import {
 	previewHttpClientZip,
 	type HttpZipDecision
 } from "../utils/httpClientPostman.js";
-import {resolveRequestInherit} from "../utils/httpClientInherit.js";
-import {sendHttp, type HttpSendInput} from "../utils/httpClientSend.js";
+import {inputFromSaved, sendHttp, type HttpSendInput} from "../utils/httpClientSend.js";
 import {
 	createCollection,
 	createEnvironment,
@@ -444,24 +443,8 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				const savedCase = updateRequestCase(caseId, patch);
 				const req = getRequest(savedCase.requestId);
 				if (id && id !== req.id) throw httpError(400, "用例不属于该请求");
-				const inherited = resolveRequestInherit(req.id, savedCase.id);
 				const result = await sendHttp({
-					collectionId: req.collectionId,
-					environmentId: environmentId ?? null,
-					method: savedCase.method,
-					url: savedCase.url,
-					query: savedCase.query,
-					headers: savedCase.headers,
-					bodyMode: savedCase.bodyMode,
-					bodyText: savedCase.bodyText,
-					authMode: savedCase.authMode,
-					auth: savedCase.auth,
-					timeoutMs: savedCase.timeoutMs,
-					preOps: inherited.preOps,
-					postOps: inherited.postOps,
-					assertions: [...req.assertions, ...savedCase.assertions],
-					requestId: req.id,
-					caseId: savedCase.id,
+					...inputFromSaved(req.id, savedCase.id, environmentId ?? null),
 					files,
 					signal
 				});
@@ -469,25 +452,8 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 			}
 			if (!id) throw httpError(400, "缺少请求 id");
 			const saved = updateRequest(id, patch);
-			const inherited = resolveRequestInherit(saved.id, null);
 			const result = await sendHttp({
-				collectionId: saved.collectionId,
-				environmentId: environmentId ?? null,
-				method: saved.method,
-				url: saved.url,
-				query: saved.query,
-				headers: saved.headers,
-				bodyMode: saved.bodyMode,
-				bodyText: saved.bodyText,
-				authMode: saved.authMode,
-				auth: saved.auth,
-				timeoutMs: saved.timeoutMs,
-				preScript: saved.preScript,
-				postScript: saved.postScript,
-				preOps: inherited.preOps,
-				postOps: inherited.postOps,
-				assertions: saved.assertions,
-				requestId: saved.id,
+				...inputFromSaved(saved.id, null, environmentId ?? null),
 				files,
 				signal
 			});
