@@ -331,4 +331,34 @@ describe("httpClientPostman", () => {
 		);
 		assert.equal(s.listEnvironments().length, 0);
 	});
+
+	it("native export files use nt-collection suffix", async () => {
+		const {col} = await seedShop();
+		const {exportHttpClientZip} = await import("../src/utils/httpClientIo.js");
+		const {readImportBytes} = await import("../src/utils/httpClientZip.js");
+		const bytes = await exportHttpClientZip({
+			collectionIds: [col.id],
+			environmentIds: [],
+			password: "123456",
+			platform: "native"
+		});
+		const files = await readImportBytes(bytes, "123456");
+		assert.equal(files.some((f) => f.filename.endsWith(".nt-collection.json")), true);
+	});
+
+	it("rejects unsupported export platform", async () => {
+		const {col} = await seedShop();
+		const {exportHttpClientZip} = await import("../src/utils/httpClientIo.js");
+		await assert.rejects(
+			() =>
+				exportHttpClientZip({
+					collectionIds: [col.id],
+					environmentIds: [],
+					password: "123456",
+					platform: "postman"
+				}),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && e.message === "不支持的平台"
+		);
+	});
 });
