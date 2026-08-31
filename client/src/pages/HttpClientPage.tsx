@@ -45,6 +45,7 @@ import httpClient, {
 	type HttpCookie,
 	type HttpEnvironment,
 	type HttpFolder,
+	type HttpIoPlatform,
 	type HttpKvItem,
 	type HttpMethod,
 	type HttpOp,
@@ -277,13 +278,11 @@ function snapshotToDraft(snap: HttpSendSnapshot): EditorDraft {
 	};
 }
 
-function zipFilename() {
-	const d = new Date();
-	const p = (n: number) => String(n).padStart(2, "0");
-	return `http-client-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.zip`;
+function zipFilename(platform: HttpIoPlatform) {
+	return `http-client-${platform}.zip`;
 }
 
-function downloadBase64Zip(base64: string) {
+function downloadBase64Zip(base64: string, filename: string) {
 	const binary = atob(base64);
 	const bytes = new Uint8Array(binary.length);
 	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -291,7 +290,7 @@ function downloadBase64Zip(base64: string) {
 	const url = URL.createObjectURL(blob);
 	const a = document.createElement("a");
 	a.href = url;
-	a.download = zipFilename();
+	a.download = filename;
 	a.click();
 	URL.revokeObjectURL(url);
 }
@@ -448,19 +447,28 @@ export default function HttpClientPage() {
 		environmentIds: string[];
 		password: string;
 		confirmPassword: string;
+		platform: HttpIoPlatform;
 	}>();
+	const exportPlatform = Form.useWatch("platform", exportForm);
 
 	const [importOpen, setImportOpen] = useState(false);
 	const [importSubmitting, setImportSubmitting] = useState(false);
 	const [importStep, setImportStep] = useState<1 | 2>(1);
 	const [importBase64, setImportBase64] = useState("");
 	const [importPassword, setImportPassword] = useState("");
+	const [importUrl, setImportUrl] = useState("");
+	const [importPlatformUsed, setImportPlatformUsed] = useState<HttpIoPlatform | "springboot">("native");
 	const [importFileList, setImportFileList] = useState<UploadFile[]>([]);
 	const [previewCollections, setPreviewCollections] = useState<HttpZipPreviewItem[]>([]);
 	const [previewEnvironments, setPreviewEnvironments] = useState<HttpZipPreviewItem[]>([]);
 	const [importActions, setImportActions] = useState<Record<string, HttpZipAction>>({});
 	const [importSuffix, setImportSuffix] = useState("");
-	const [importForm] = Form.useForm<{password: string}>();
+	const [importForm] = Form.useForm<{
+		platform: HttpIoPlatform | "springboot";
+		password?: string;
+		url?: string;
+	}>();
+	const importPlatform = Form.useWatch("platform", importForm) ?? "native";
 
 	const [envModalOpen, setEnvModalOpen] = useState(false);
 	const [envName, setEnvName] = useState("");
@@ -1116,9 +1124,12 @@ export default function HttpClientPage() {
 			const values = await exportForm.validateFields();
 			setExportSubmitting(true);
 			try {
-				const res = await httpClient.exportZip(values);
+				const res = await httpClient.exportZip({
+					...values,
+					environmentIds: values.platform === "openapi" ? [] : values.environmentIds
+				});
 				if (res.code === 200 && res.result?.base64) {
-					downloadBase64Zip(res.result.base64);
+					downloadBase64Zip(res.result.base64, zipFilename(values.platform));
 					message.success("已导出");
 					setExportOpen(false);
 					exportForm.resetFields();
@@ -1135,16 +1146,37 @@ export default function HttpClientPage() {
 
 	const previewKey = (kind: "collection" | "environment", name: string) => `${kind}:${name}`;
 
+	const resetImportExceptPlatform = () => {
+		setImportBase64("");
+		setImportFileList([]);
+		setImportPassword("");
+		setImportUrl("");
+		importForm.setFieldsValue({password: undefined, url: undefined});
+	};
+
+	const resetImportStep = () => {
+		setImportStep(1);
+		resetImportExceptPlatform();
+	};
+
 	const handlePreview = async () => {
 		try {
-			const {password} = await importForm.validateFields();
-			if (!importBase64) {
-				message.error("请选择 zip 文件");
+			const values = await importForm.validateFields();
+			const platform = values.platform ?? "native";
+			if (platform !== "springboot" && !importBase64) {
+				message.error(platform === "native" ? "请选择 zip 文件" : "请选择文件");
 				return;
 			}
 			setImportSubmitting(true);
 			try {
-				const res = await httpClient.previewImport({base64: importBase64, password});
+				const res =
+					platform === "springboot"
+						? await httpClient.previewImportFromUrl({url: values.url ?? ""})
+						: await httpClient.previewImport({
+								base64: importBase64,
+								password: values.password,
+								platform
+							});
 				if (res.code === 200 && res.result) {
 					const next: Record<string, HttpZipAction> = {};
 					for (const item of res.result.collections) {
@@ -1156,7 +1188,9 @@ export default function HttpClientPage() {
 					setPreviewCollections(res.result.collections);
 					setPreviewEnvironments(res.result.environments);
 					setImportActions(next);
-					setImportPassword(password);
+					setImportPassword(values.password ?? "");
+					setImportUrl(values.url ?? "");
+					setImportPlatformUsed(platform);
 					setImportStep(2);
 				} else {
 					showError(res, "预览失败");
@@ -1189,17 +1223,19 @@ export default function HttpClientPage() {
 		}
 		setImportSubmitting(true);
 		try {
-			const res = await httpClient.commitImport({
-				base64: importBase64,
-				password: importPassword,
-				decisions
-			});
+			const res =
+				importPlatformUsed === "springboot"
+					? await httpClient.commitImportFromUrl({url: importUrl, decisions})
+					: await httpClient.commitImport({
+							base64: importBase64,
+							password: importPassword,
+							platform: importPlatformUsed,
+							decisions
+						});
 			if (res.code === 200) {
 				message.success("导入成功");
 				setImportOpen(false);
-				setImportStep(1);
-				setImportBase64("");
-				setImportFileList([]);
+				resetImportStep();
 				await loadAll();
 			} else {
 				showError(res, "导入失败");
@@ -2345,19 +2381,35 @@ export default function HttpClientPage() {
 					}
 				}}
 			>
-				<Form form={exportForm} layout="vertical" initialValues={{collectionIds: [], environmentIds: []}}>
+				<Form
+					form={exportForm}
+					layout="vertical"
+					initialValues={{collectionIds: [], environmentIds: [], platform: "native"}}
+				>
+					<Form.Item name="platform" label="平台">
+						<Select
+							options={[
+								{value: "native", label: "本项目"},
+								{value: "postman", label: "Postman"},
+								{value: "apifox", label: "Apifox"},
+								{value: "openapi", label: "OpenAPI"}
+							]}
+						/>
+					</Form.Item>
 					<Form.Item name="collectionIds" label="集合">
 						<Select
 							mode="multiple"
 							options={collections.map((c) => ({value: c.id, label: c.name}))}
 						/>
 					</Form.Item>
-					<Form.Item name="environmentIds" label="环境">
-						<Select
-							mode="multiple"
-							options={environments.map((e) => ({value: e.id, label: e.name}))}
-						/>
-					</Form.Item>
+					{exportPlatform !== "openapi" && (
+						<Form.Item name="environmentIds" label="环境">
+							<Select
+								mode="multiple"
+								options={environments.map((e) => ({value: e.id, label: e.name}))}
+							/>
+						</Form.Item>
+					)}
 					<Form.Item
 						name="password"
 						label="密钥"
@@ -2389,7 +2441,7 @@ export default function HttpClientPage() {
 				open={importOpen}
 				onCancel={() => {
 					setImportOpen(false);
-					setImportStep(1);
+					resetImportStep();
 				}}
 				onOk={() => void (importStep === 1 ? handlePreview() : handleCommit())}
 				confirmLoading={importSubmitting}
@@ -2397,30 +2449,74 @@ export default function HttpClientPage() {
 				destroyOnClose
 			>
 				{importStep === 1 ? (
-					<Form form={importForm} layout="vertical">
-						<Upload
-							fileList={importFileList}
-							maxCount={1}
-							beforeUpload={async (file) => {
-								setImportFileList([{uid: file.uid, name: file.name, originFileObj: file}]);
-								setImportBase64(await readFileAsBase64(file));
-								return false;
-							}}
-							onRemove={() => {
-								setImportFileList([]);
-								setImportBase64("");
-							}}
-						>
-							<Button icon={<UploadOutlined />}>选择 zip</Button>
-						</Upload>
-						<Form.Item
-							name="password"
-							label="密钥"
-							style={{marginTop: 12}}
-							rules={[{required: true, min: 6, message: "至少 6 位"}]}
-						>
-							<Password />
+					<Form form={importForm} layout="vertical" initialValues={{platform: "native"}}>
+						<Form.Item name="platform" label="来源平台">
+							<Select
+								options={[
+									{value: "native", label: "本项目"},
+									{value: "postman", label: "Postman"},
+									{value: "apifox", label: "Apifox"},
+									{value: "openapi", label: "OpenAPI"},
+									{value: "springboot", label: "Spring Boot Swagger"}
+								]}
+							/>
 						</Form.Item>
+						{importPlatform === "springboot" ? (
+							<Form.Item
+								name="url"
+								label="服务地址"
+								rules={[{required: true, message: "请输入服务地址"}]}
+							>
+								<Input placeholder="http://localhost:8080" />
+							</Form.Item>
+						) : (
+							<>
+								<Upload
+									accept={importPlatform === "native" ? ".zip" : ""}
+									fileList={importFileList}
+									maxCount={1}
+									beforeUpload={async (file) => {
+										setImportFileList([{uid: file.uid, name: file.name, originFileObj: file}]);
+										setImportBase64(await readFileAsBase64(file));
+										return false;
+									}}
+									onRemove={() => {
+										setImportFileList([]);
+										setImportBase64("");
+									}}
+								>
+									<Button icon={<UploadOutlined />}>
+										{importPlatform === "native" ? "选择 zip" : "选择文件"}
+									</Button>
+								</Upload>
+								<Form.Item
+									name="password"
+									label="密钥"
+									style={{marginTop: 12}}
+									rules={
+										importPlatform === "native"
+											? [{required: true, min: 6, message: "至少 6 位"}]
+											: [
+													{required: false},
+													{
+														validator: (_: unknown, value: string) => {
+															if (
+																importFileList.length > 0 &&
+																value &&
+																value.length < 6
+															) {
+																return Promise.reject(new Error("至少 6 位"));
+															}
+															return Promise.resolve();
+														}
+													}
+												]
+									}
+								>
+									<Password />
+								</Form.Item>
+							</>
+						)}
 					</Form>
 				) : (
 					<>

@@ -245,6 +245,7 @@ export type HttpCookie = {
 	path: string;
 };
 
+export type HttpIoPlatform = "native" | "postman" | "apifox" | "openapi";
 export type HttpZipAction = "create" | "skip" | "overwrite" | "rename";
 export type HttpZipDecision = {
 	kind: "collection" | "environment";
@@ -480,16 +481,30 @@ function exportZip(body: {
 	environmentIds: string[];
 	password: string;
 	confirmPassword: string;
+	platform: HttpIoPlatform;
 }) {
 	return defaultInstance.post<{base64: string}>(BASE + "/export", body);
 }
 
-function previewImport(body: {base64: string; password: string}) {
+function previewImport(body: {base64: string; password?: string; platform: HttpIoPlatform}) {
 	return defaultInstance.post<HttpZipPreview>(BASE + "/import/preview", body);
 }
 
-function commitImport(body: {base64: string; password: string; decisions: HttpZipDecision[]}) {
+function commitImport(body: {
+	base64: string;
+	password?: string;
+	platform: HttpIoPlatform;
+	decisions: HttpZipDecision[];
+}) {
 	return defaultInstance.post<null>(BASE + "/import/commit", body);
+}
+
+function previewImportFromUrl(body: {url: string}) {
+	return defaultInstance.post<HttpZipPreview>(BASE + "/import/fromUrl/preview", body);
+}
+
+function commitImportFromUrl(body: {url: string; decisions: HttpZipDecision[]}) {
+	return defaultInstance.post<null>(BASE + "/import/fromUrl/commit", body);
 }
 
 function listLogs() {
@@ -533,5 +548,7 @@ export default {
 	exportZip,
 	previewImport,
 	commitImport,
+	previewImportFromUrl,
+	commitImportFromUrl,
 	listLogs
 };
