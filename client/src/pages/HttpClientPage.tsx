@@ -1435,7 +1435,7 @@ export default function HttpClientPage() {
 		};
 		const historyNode: DataNode = {
 			key: nodeKey("history", "root"),
-			title: "历史",
+			title: "历史请求",
 			isLeaf: false,
 			children: sendLogs.map((l) => ({
 				key: nodeKey("historyItem", l.id),
