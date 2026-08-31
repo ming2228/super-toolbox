@@ -71,6 +71,19 @@ describe("httpClientIo postman", () => {
 		assert.equal(s.listCollections()[0].name, "plain");
 	});
 
+	it("native import of unmatched zip is rejected", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const {importHttpClientZip} = await import("../src/utils/httpClientIo.js");
+		const {writeEncryptedZip} = await import("../src/utils/httpClientZip.js");
+		ensureVaultDb();
+		const bytes = await writeEncryptedZip([{name: "foo.json", text: "{}"}], "123456");
+		await assert.rejects(
+			() => importHttpClientZip(bytes, "123456", [], "native"),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && e.message === "不是 native 格式"
+		);
+	});
+
 	it("native import without password is rejected", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const s = await import("../src/utils/httpClientStore.js");
@@ -220,6 +233,43 @@ describe("httpClientIo spring boot", () => {
 			assert.equal(vars.find((v) => v.key === "baseUrl")?.value, origin);
 			const reqs = s.listRequestSummaries(col.id);
 			assert.equal(reqs[0].url, "{{baseUrl}}/ping");
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
+
+	it("spring boot swagger2 uses spec path not document host", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const http = await import("node:http");
+		ensureVaultDb();
+		const doc = {
+			swagger: "2.0",
+			host: "localhost:8080",
+			basePath: "/api",
+			paths: {"/hi": {get: {}}},
+			info: {title: "v2host"}
+		};
+		const server = http.createServer((req, res) => {
+			if (req.url === "/v2/api-docs") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify(doc));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, resolve));
+		const {port} = server.address() as {port: number};
+		const origin = `http://127.0.0.1:${port}`;
+		try {
+			const {importFromUrl} = await import("../src/utils/httpClientIo.js");
+			await importFromUrl(origin, [{kind: "collection", name: "v2host", action: "create"}]);
+			const col = s.listCollections()[0];
+			assert.equal(col.name, "v2host");
+			const reqs = s.listRequestSummaries(col.id);
+			assert.equal(reqs[0].url, "{{baseUrl}}/api/hi");
+			assert.equal(/localhost/.test(reqs[0].url), false);
 		} finally {
 			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
 		}

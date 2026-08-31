@@ -83,7 +83,7 @@ function rewriteFolderUrls(folder: PortableFolder): void {
 }
 
 export function bundleFromSwagger(doc: unknown, origin: string): PortableBundle {
-	const col = parseOpenApiOrSwagger(doc);
+	const col = parseOpenApiOrSwagger(doc, {includeSwaggerHost: false});
 	col.variables = [{key: "baseUrl", value: origin, isSecret: false}];
 	for (const req of col.requests) rewriteRequestUrl(req);
 	for (const folder of col.folders) rewriteFolderUrls(folder);

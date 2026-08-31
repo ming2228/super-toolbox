@@ -197,8 +197,9 @@ function ensureFolderPath(
 	return cursor;
 }
 
-function swagger2ToOas3(doc: OasDoc): OasDoc {
-	const host = String(doc.host ?? "").trim().replace(/\/$/, "");
+function swagger2ToOas3(doc: OasDoc, opts?: {includeHost?: boolean}): OasDoc {
+	const host =
+		opts?.includeHost === false ? "" : String(doc.host ?? "").trim().replace(/\/$/, "");
 	const basePath = String(doc.basePath ?? "").replace(/\/$/, "");
 	const prefix = `${host}${basePath}`;
 	const consumes = Array.isArray(doc.consumes) ? doc.consumes : ["application/json"];
@@ -318,7 +319,7 @@ function operationToRequest(
 
 export function parseOpenApiOrSwagger(
 	doc: unknown,
-	opts?: {preferApifoxFolder?: boolean}
+	opts?: {preferApifoxFolder?: boolean; includeSwaggerHost?: boolean}
 ): PortableCollection {
 	if (!doc || typeof doc !== "object") {
 		throw httpIoError(400, "不是 OpenAPI 格式");
@@ -330,7 +331,7 @@ export function parseOpenApiOrSwagger(
 		throw httpIoError(400, "不是 OpenAPI 格式");
 	}
 	if (String(oas.swagger) === "2.0") {
-		oas = swagger2ToOas3(oas);
+		oas = swagger2ToOas3(oas, {includeHost: opts?.includeSwaggerHost !== false});
 	}
 	const title = String(oas.info?.title ?? "").trim() || "imported";
 	const schemes = oas.components?.securitySchemes ?? {};

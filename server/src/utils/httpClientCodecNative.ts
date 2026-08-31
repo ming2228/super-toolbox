@@ -503,5 +503,8 @@ export function nativeDecode(files: {filename: string; text: string}[]): Portabl
 			environments.push(postmanToPortableEnvironment(json));
 		}
 	}
+	if (!collections.length && !environments.length) {
+		throw httpIoError(400, "不是 native 格式");
+	}
 	return {collections, environments};
 }
