@@ -1,12 +1,3 @@
-import {
-	BlobReader,
-	BlobWriter,
-	TextReader,
-	TextWriter,
-	ZipReader,
-	ZipWriter,
-	configure
-} from "@zip.js/zip.js";
 import {stopHttpMock} from "./httpClientMock.js";
 import {applyRenameSuffix} from "./dataShareRename.js";
 import {
@@ -36,10 +27,9 @@ import {
 	type HttpRequest,
 	type HttpRequestPatch
 } from "./httpClientStore.js";
+import {readImportBytes, writeEncryptedZip} from "./httpClientZip.js";
 import {getVaultDb} from "./vaultDb.js";
 import {requireVaultUnlocked} from "./vaultService.js";
-
-configure({useWebWorkers: false});
 
 const PASSWORD_MIN = 6;
 const POSTMAN_COLLECTION_SCHEMA =
@@ -117,8 +107,6 @@ type ParsedCollection = {
 type ParsedEnvironment = {name: string; values: PostmanKv[]};
 type ParsedZip = {collections: ParsedCollection[]; environments: ParsedEnvironment[]};
 
-const ZIP_OPTS = {password: "", encryptionStrength: 3 as const, useWebWorkers: false};
-
 function httpError(statusCode: number, message: string): Error {
 	return Object.assign(new Error(message), {statusCode});
 }
@@ -127,10 +115,6 @@ function assertPassword(password: string): void {
 	if (typeof password !== "string" || password.length < PASSWORD_MIN) {
 		throw httpError(400, "密码长度不能少于 6 位");
 	}
-}
-
-function zipOptions(password: string) {
-	return {...ZIP_OPTS, password};
 }
 
 function safeFilePart(name: string): string {
@@ -332,55 +316,6 @@ function requireEnvironment(id: string) {
 	return env;
 }
 
-async function writeEncryptedZip(files: {name: string; text: string}[], password: string): Promise<Uint8Array> {
-	const blobWriter = new BlobWriter("application/zip");
-	const zipWriter = new ZipWriter(blobWriter, zipOptions(password));
-	try {
-		for (const file of files) {
-			await zipWriter.add(file.name, new TextReader(file.text), zipOptions(password));
-		}
-		await zipWriter.close();
-	} catch (err) {
-		try {
-			await zipWriter.close();
-		} catch {
-			/* ignore */
-		}
-		throw err;
-	}
-	const blob = await blobWriter.getData();
-	return new Uint8Array(await blob.arrayBuffer());
-}
-
-async function readEncryptedZip(
-	bytes: Uint8Array,
-	password: string
-): Promise<{filename: string; text: string}[]> {
-	let reader: ZipReader<Blob> | undefined;
-	try {
-		reader = new ZipReader(new BlobReader(new Blob([bytes])), zipOptions(password));
-		const entries = await reader.getEntries();
-		const files: {filename: string; text: string}[] = [];
-		for (const entry of entries) {
-			if (entry.directory) continue;
-			const text = await entry.getData(new TextWriter(), zipOptions(password));
-			files.push({filename: entry.filename, text});
-		}
-		return files;
-	} catch (err) {
-		if ((err as {statusCode?: number}).statusCode) throw err;
-		throw httpError(400, "密码不正确或解压失败");
-	} finally {
-		if (reader) {
-			try {
-				await reader.close();
-			} catch {
-				/* ignore */
-			}
-		}
-	}
-}
-
 function parseJsonFile(text: string, label: string): unknown {
 	try {
 		return JSON.parse(text);
@@ -422,7 +357,7 @@ function parseZipPayload(files: {filename: string; text: string}[]): ParsedZip {
 
 async function openZip(bytes: Uint8Array, password: string): Promise<ParsedZip> {
 	assertPassword(password);
-	const files = await readEncryptedZip(bytes, password);
+	const files = await readImportBytes(bytes, password);
 	return parseZipPayload(files);
 }
 
