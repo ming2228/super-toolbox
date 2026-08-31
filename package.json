@@ -42,7 +42,8 @@
     "svgicons2svgfont": "^15.0.0",
     "ttf2woff": "^3.0.0",
     "ttf2woff2": "^8.0.0",
-    "word-extractor": "^1.0.4"
+    "word-extractor": "^1.0.4",
+    "yaml": "^2.9.0"
   },
   "devDependencies": {
     "@types/archiver": "^6.0.3",

@@ -1,4 +1,5 @@
 import {nativeDecode, nativeEncode} from "./httpClientCodecNative.js";
+import {openapiDecode, openapiEncode} from "./httpClientCodecOpenapi.js";
 import {postmanDecode, postmanEncode} from "./httpClientCodecPostman.js";
 import {stopHttpMock} from "./httpClientMock.js";
 import {
@@ -35,12 +36,14 @@ function stripNative(bundle: PortableBundle): void {
 function encodeBundle(platform: HttpIoPlatform, bundle: PortableBundle): {name: string; text: string}[] {
 	if (platform === "native") return nativeEncode(bundle);
 	if (platform === "postman") return postmanEncode(bundle);
+	if (platform === "openapi") return openapiEncode(bundle);
 	throw httpIoError(400, "不支持的平台");
 }
 
 function decodeBundle(platform: HttpIoPlatform, files: {filename: string; text: string}[]): PortableBundle {
 	if (platform === "native") return nativeDecode(files);
 	if (platform === "postman") return postmanDecode(files);
+	if (platform === "openapi") return openapiDecode(files);
 	throw httpIoError(400, "不支持的平台");
 }
 

@@ -89,3 +89,50 @@ describe("httpClientIo postman", () => {
 		);
 	});
 });
+
+describe("httpClientIo openapi", () => {
+	it("openapi export writes one file per collection and no env", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {exportHttpClientZip, importHttpClientZip} = await import("../src/utils/httpClientIo.js");
+		const {readImportBytes} = await import("../src/utils/httpClientZip.js");
+		ensureVaultDb();
+		const a = s.createCollection("a");
+		const b = s.createCollection("b");
+		s.createRequest({collectionId: a.id, folderId: null, name: "ga", method: "GET", url: "/a"});
+		const fb = s.createFolder({collectionId: b.id, parentId: null, name: "订单"});
+		const nested = s.createFolder({collectionId: b.id, parentId: fb.id, name: "列表"});
+		s.createRequest({
+			collectionId: b.id,
+			folderId: nested.id,
+			name: "list",
+			method: "GET",
+			url: "/orders"
+		});
+		const env = s.createEnvironment("dev");
+		const bytes = await exportHttpClientZip({
+			collectionIds: [a.id, b.id],
+			environmentIds: [env.id],
+			password: "123456",
+			platform: "openapi"
+		});
+		const files = await readImportBytes(bytes, "123456");
+		assert.equal(files.filter((f) => f.filename.endsWith(".openapi.json")).length, 2);
+		assert.equal(files.some((f) => /environment/i.test(f.filename)), false);
+		await s.deleteCollection(a.id);
+		await s.deleteCollection(b.id);
+		await importHttpClientZip(
+			bytes,
+			"123456",
+			[
+				{kind: "collection", name: "a", action: "create"},
+				{kind: "collection", name: "b", action: "create"}
+			],
+			"openapi"
+		);
+		const colB = s.listCollections().find((c) => c.name === "b")!;
+		const folders = s.listFolders(colB.id);
+		assert.equal(folders.some((f) => f.name === "订单"), true);
+		assert.equal(folders.some((f) => f.name === "列表"), true);
+	});
+});
