@@ -187,3 +187,69 @@ describe("httpClientIo apifox", () => {
 		assert.equal(s.listFolders(imported.id)[0].name, "订单");
 	});
 });
+
+describe("httpClientIo spring boot", () => {
+	it("spring boot fetch uses v3 then rewrites baseUrl", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const http = await import("node:http");
+		ensureVaultDb();
+		const doc = {
+			openapi: "3.0.3",
+			info: {title: "demo"},
+			paths: {"/ping": {get: {summary: "ping"}}}
+		};
+		const server = http.createServer((req, res) => {
+			if (req.url === "/v3/api-docs") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify(doc));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, resolve));
+		const {port} = server.address() as {port: number};
+		const origin = `http://127.0.0.1:${port}`;
+		try {
+			const {importFromUrl} = await import("../src/utils/httpClientIo.js");
+			await importFromUrl(origin, [{kind: "collection", name: "demo", action: "create"}]);
+			const col = s.listCollections()[0];
+			assert.equal(col.name, "demo");
+			const vars = s.listCollectionVars(col.id);
+			assert.equal(vars.find((v) => v.key === "baseUrl")?.value, origin);
+			const reqs = s.listRequestSummaries(col.id);
+			assert.equal(reqs[0].url, "{{baseUrl}}/ping");
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
+
+	it("spring boot falls back to v2 api-docs", async () => {
+		const http = await import("node:http");
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const doc = {swagger: "2.0", info: {title: "v2"}, paths: {"/hi": {get: {}}}};
+		const server = http.createServer((req, res) => {
+			if (req.url === "/v2/api-docs") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify(doc));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, resolve));
+		const {port} = server.address() as {port: number};
+		try {
+			const {importFromUrl} = await import("../src/utils/httpClientIo.js");
+			await importFromUrl(`http://127.0.0.1:${port}`, [
+				{kind: "collection", name: "v2", action: "create"}
+			]);
+			assert.equal(s.listCollections()[0].name, "v2");
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
+});

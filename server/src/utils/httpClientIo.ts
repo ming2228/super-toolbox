@@ -18,6 +18,11 @@ import {requireVaultUnlocked} from "./vaultService.js";
 export type HttpIoPlatform = "native" | "postman" | "apifox" | "openapi";
 export type HttpZipPreviewItem = {name: string; conflict: boolean};
 export type {HttpZipAction, HttpZipDecision} from "./httpClientPortable.js";
+export {
+	fetchSpringBootSwagger,
+	previewFromUrl,
+	importFromUrl
+} from "./httpClientSwaggerFetch.js";
 
 function stripNative(bundle: PortableBundle): void {
 	for (const col of bundle.collections) {
