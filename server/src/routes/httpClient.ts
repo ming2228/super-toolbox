@@ -2,10 +2,13 @@ import type {FastifyInstance, FastifyReply, FastifyRequest} from "fastify";
 import {Result} from "../entity/Result.js";
 import {
 	exportHttpClientZip,
+	importFromUrl,
 	importHttpClientZip,
+	previewFromUrl,
 	previewHttpClientZip,
+	type HttpIoPlatform,
 	type HttpZipDecision
-} from "../utils/httpClientPostman.js";
+} from "../utils/httpClientIo.js";
 import {inputFromSaved, sendHttp, sendSnapshot, snapshotFromLogOrThrow, type HttpSendInput} from "../utils/httpClientSend.js";
 import {
 	createCollection,
@@ -560,6 +563,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				environmentIds?: string[];
 				password?: string;
 				confirmPassword?: string;
+				platform?: HttpIoPlatform;
 			};
 			const password = body.password ?? "";
 			if (body.confirmPassword !== undefined && password !== body.confirmPassword) {
@@ -568,7 +572,8 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 			const bytes = await exportHttpClientZip({
 				collectionIds: body.collectionIds ?? [],
 				environmentIds: body.environmentIds ?? [],
-				password
+				password,
+				platform: body.platform
 			});
 			return Result.ok({base64: Buffer.from(bytes).toString("base64")});
 		} catch (e) {
@@ -578,8 +583,14 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 
 	fastify.post("/import/preview", async (request) => {
 		try {
-			const {base64, password} = (request.body ?? {}) as {base64?: string; password?: string};
-			return Result.ok(await previewHttpClientZip(decodeZipBase64(base64), password ?? ""));
+			const {base64, password, platform} = (request.body ?? {}) as {
+				base64?: string;
+				password?: string;
+				platform?: HttpIoPlatform;
+			};
+			return Result.ok(
+				await previewHttpClientZip(decodeZipBase64(base64), password ?? "", platform)
+			);
 		} catch (e) {
 			return handleError(e);
 		}
@@ -587,12 +598,40 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 
 	fastify.post("/import/commit", async (request) => {
 		try {
-			const {base64, password, decisions} = (request.body ?? {}) as {
+			const {base64, password, decisions, platform} = (request.body ?? {}) as {
 				base64?: string;
 				password?: string;
 				decisions?: HttpZipDecision[];
+				platform?: HttpIoPlatform;
 			};
-			await importHttpClientZip(decodeZipBase64(base64), password ?? "", decisions ?? []);
+			await importHttpClientZip(
+				decodeZipBase64(base64),
+				password ?? "",
+				decisions ?? [],
+				platform
+			);
+			return Result.ok(null);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/import/fromUrl/preview", async (request) => {
+		try {
+			const {url} = (request.body ?? {}) as {url?: string};
+			return Result.ok(await previewFromUrl(String(url ?? "")));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/import/fromUrl/commit", async (request) => {
+		try {
+			const {url, decisions} = (request.body ?? {}) as {
+				url?: string;
+				decisions?: HttpZipDecision[];
+			};
+			await importFromUrl(String(url ?? ""), decisions ?? []);
 			return Result.ok(null);
 		} catch (e) {
 			return handleError(e);
