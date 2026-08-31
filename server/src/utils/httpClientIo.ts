@@ -1,4 +1,5 @@
 import {nativeDecode, nativeEncode} from "./httpClientCodecNative.js";
+import {postmanDecode, postmanEncode} from "./httpClientCodecPostman.js";
 import {stopHttpMock} from "./httpClientMock.js";
 import {
 	collectionToPortable,
@@ -33,12 +34,20 @@ function stripNative(bundle: PortableBundle): void {
 
 function encodeBundle(platform: HttpIoPlatform, bundle: PortableBundle): {name: string; text: string}[] {
 	if (platform === "native") return nativeEncode(bundle);
+	if (platform === "postman") return postmanEncode(bundle);
 	throw httpIoError(400, "不支持的平台");
 }
 
 function decodeBundle(platform: HttpIoPlatform, files: {filename: string; text: string}[]): PortableBundle {
 	if (platform === "native") return nativeDecode(files);
+	if (platform === "postman") return postmanDecode(files);
 	throw httpIoError(400, "不支持的平台");
+}
+
+function requireNativePassword(password: string, platform: HttpIoPlatform): void {
+	if (platform === "native" && (!password || password.length < 6)) {
+		throw httpIoError(400, "密码长度不能少于 6 位");
+	}
 }
 
 export async function exportHttpClientZip(opts: {
@@ -69,10 +78,8 @@ export async function previewHttpClientZip(
 	password: string,
 	platform?: HttpIoPlatform
 ): Promise<{collections: HttpZipPreviewItem[]; environments: HttpZipPreviewItem[]}> {
-	if (!password || password.length < 6) {
-		throw httpIoError(400, "密码长度不能少于 6 位");
-	}
 	const resolved = platform ?? "native";
+	requireNativePassword(password, resolved);
 	const files = await readImportBytes(bytes, password);
 	const bundle = decodeBundle(resolved, files);
 	const collectionNames = new Set(listCollections().map((c) => c.name));
@@ -95,11 +102,9 @@ export async function importHttpClientZip(
 	decisions: HttpZipDecision[],
 	platform?: HttpIoPlatform
 ): Promise<void> {
-	if (!password || password.length < 6) {
-		throw httpIoError(400, "密码长度不能少于 6 位");
-	}
-	requireVaultUnlocked();
 	const resolved = platform ?? "native";
+	requireNativePassword(password, resolved);
+	requireVaultUnlocked();
 	const files = await readImportBytes(bytes, password);
 	const bundle = decodeBundle(resolved, files);
 	const overwriteNames = new Set(
