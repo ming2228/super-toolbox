@@ -753,7 +753,7 @@ export function deleteFolder(id: string): void {
 	db.prepare(`DELETE FROM http_folder WHERE id IN (${placeholders})`).run(...allFolderIds);
 }
 
-export function createRequest(input: HttpRequestCreate): HttpRequest {
+export function createRequest(input: HttpRequestCreate & {skipDefaultCase?: boolean}): HttpRequest {
 	requireCollectionRow(input.collectionId);
 	const name = normalizeName(input.name);
 	if (input.folderId != null) requireFolderInCollection(input.folderId, input.collectionId);
@@ -798,7 +798,7 @@ export function createRequest(input: HttpRequestCreate): HttpRequest {
 			1,
 			now
 		);
-	insertDefaultCase(id);
+	if (!input.skipDefaultCase) insertDefaultCase(id);
 	return requestRowToPublic(getRequestRow(id)!);
 }
 
@@ -971,10 +971,7 @@ export function updateRequestCase(id: string, patch: HttpRequestCasePatch): Http
 }
 
 export function deleteRequestCase(id: string): void {
-	const row = requireCaseRow(id);
-	if (countCases(row.request_id) <= 1) {
-		throw httpError(400, "至少保留一个用例");
-	}
+	requireCaseRow(id);
 	getVaultDb().prepare(`DELETE FROM http_request_case WHERE id = ?`).run(id);
 }
 

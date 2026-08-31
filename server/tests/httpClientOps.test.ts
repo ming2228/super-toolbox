@@ -450,10 +450,12 @@ describe("http request cases", () => {
 			const r = await sendHttp(input);
 			assert.equal(r.status, 200);
 			assert.match(r.actualRequest.url, /\/req$/);
-			assert.throws(
-				() => s.deleteRequestCase(cse.id),
-				(e: Error & {statusCode?: number}) => e.statusCode === 400
-			);
+			s.deleteRequestCase(cse.id);
+			assert.equal(s.listRequestSummaries(colId)[0].cases.length, 0);
+			const again = inputFromSaved(req.id, null, null);
+			assert.match(again.url, /\/req$/);
+			const r2 = await sendHttp(again);
+			assert.equal(r2.status, 200);
 		} finally {
 			await close();
 		}
