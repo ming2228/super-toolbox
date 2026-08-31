@@ -355,7 +355,7 @@ describe("httpClientPostman", () => {
 					collectionIds: [col.id],
 					environmentIds: [],
 					password: "123456",
-					platform: "apifox"
+					platform: "insomnia" as "native"
 				}),
 			(e: Error & {statusCode?: number}) =>
 				e.statusCode === 400 && e.message === "不支持的平台"

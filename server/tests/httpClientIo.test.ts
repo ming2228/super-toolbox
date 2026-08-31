@@ -154,3 +154,36 @@ describe("httpClientIo openapi", () => {
 		assert.match(col.requests[0]!.url, /api\.example\.com/);
 	});
 });
+
+describe("httpClientIo apifox", () => {
+	it("apifox export writes x-apifox-folder and imports the tree", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {exportHttpClientZip, importHttpClientZip} = await import("../src/utils/httpClientIo.js");
+		const {readImportBytes} = await import("../src/utils/httpClientZip.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		const folder = s.createFolder({collectionId: col.id, parentId: null, name: "订单"});
+		s.createRequest({
+			collectionId: col.id,
+			folderId: folder.id,
+			name: "list",
+			method: "GET",
+			url: "/orders"
+		});
+		const bytes = await exportHttpClientZip({
+			collectionIds: [col.id],
+			environmentIds: [],
+			password: "123456",
+			platform: "apifox"
+		});
+		const files = await readImportBytes(bytes, "123456");
+		const doc = JSON.parse(files.find((f) => f.filename.endsWith(".apifox.json"))!.text);
+		const op = doc.paths["/orders"].get;
+		assert.equal(op["x-apifox-folder"], "订单");
+		await s.deleteCollection(col.id);
+		await importHttpClientZip(bytes, "123456", [{kind: "collection", name: "shop", action: "create"}], "apifox");
+		const imported = s.listCollections()[0];
+		assert.equal(s.listFolders(imported.id)[0].name, "订单");
+	});
+});

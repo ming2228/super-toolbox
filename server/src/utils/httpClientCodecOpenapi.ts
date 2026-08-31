@@ -31,11 +31,14 @@ type OasOperation = {
 	summary?: string;
 	operationId?: string;
 	tags?: string[];
+	"x-apifox-folder"?: string;
 	parameters?: OasParameter[];
 	requestBody?: OasRequestBody;
 	security?: Record<string, string[]>[];
 	responses?: Record<string, unknown>;
 };
+
+export type OpenApiFolderExt = "tag" | "x-apifox-folder";
 
 type OasPathItem = Record<string, OasOperation | OasParameter[] | undefined> & {
 	parameters?: OasParameter[];
@@ -313,7 +316,10 @@ function operationToRequest(
 	};
 }
 
-export function parseOpenApiOrSwagger(doc: unknown): PortableCollection {
+export function parseOpenApiOrSwagger(
+	doc: unknown,
+	opts?: {preferApifoxFolder?: boolean}
+): PortableCollection {
 	if (!doc || typeof doc !== "object") {
 		throw httpIoError(400, "不是 OpenAPI 格式");
 	}
@@ -340,7 +346,16 @@ export function parseOpenApiOrSwagger(doc: unknown): PortableCollection {
 			if (!HTTP_METHODS.has(key.toLowerCase()) || !value || typeof value !== "object") continue;
 			const op = value as OasOperation;
 			const req = operationToRequest(key, path, op, pathParams, schemes, oas.security);
-			const tag = Array.isArray(op.tags) && op.tags.length ? String(op.tags[0]) : "";
+			const apifoxFolder =
+				opts?.preferApifoxFolder && typeof op["x-apifox-folder"] === "string"
+					? op["x-apifox-folder"]
+					: null;
+			const tag =
+				apifoxFolder != null
+					? apifoxFolder
+					: Array.isArray(op.tags) && op.tags.length
+						? String(op.tags[0])
+						: "";
 			if (!tag) {
 				root.requests.push(req);
 			} else {
@@ -383,16 +398,26 @@ function kvToParameters(items: PortableKv[], location: "query" | "header"): OasP
 		}));
 }
 
-function requestToOperation(req: PortableRequest, folderPath: string | null): OasOperation {
+function requestToOperation(
+	req: PortableRequest,
+	folderPath: string | null,
+	folderExt: OpenApiFolderExt = "tag"
+): OasOperation {
 	const urlQuery = queryFromUrl(req.url);
 	const query = mergeQuery(req.query.filter((q) => q.enabled !== false), urlQuery);
 	const parameters = [
 		...kvToParameters(query, "query"),
 		...kvToParameters(req.headers, "header")
 	];
+	const folderMeta =
+		folderPath == null || folderPath === ""
+			? {}
+			: folderExt === "x-apifox-folder"
+				? {"x-apifox-folder": folderPath}
+				: {tags: [folderPath]};
 	const op: OasOperation = {
 		summary: req.name,
-		...(folderPath ? {tags: [folderPath]} : {}),
+		...folderMeta,
 		...(parameters.length ? {parameters} : {}),
 		responses: {"200": {description: "OK"}}
 	};
@@ -421,7 +446,7 @@ function requestToOperation(req: PortableRequest, folderPath: string | null): Oa
 	return op;
 }
 
-function collectionToOpenApi(col: PortableCollection): OasDoc {
+function collectionToOpenApi(col: PortableCollection, folderExt: OpenApiFolderExt = "tag"): OasDoc {
 	const paths: Record<string, OasPathItem> = {};
 	let needsBearer = false;
 	let needsBasic = false;
@@ -430,7 +455,7 @@ function collectionToOpenApi(col: PortableCollection): OasDoc {
 		const path = urlToPath(req.url) || "/";
 		const method = (req.method || "GET").toLowerCase();
 		if (!paths[path]) paths[path] = {};
-		const op = requestToOperation(req, folderPath);
+		const op = requestToOperation(req, folderPath, folderExt);
 		if (req.authMode === "bearer") needsBearer = true;
 		if (req.authMode === "basic") needsBasic = true;
 		paths[path][method] = op;
@@ -459,10 +484,14 @@ function collectionToOpenApi(col: PortableCollection): OasDoc {
 	};
 }
 
-export function openapiEncode(bundle: PortableBundle): {name: string; text: string}[] {
+export function openapiEncode(
+	bundle: PortableBundle,
+	opts?: {folderExt?: OpenApiFolderExt}
+): {name: string; text: string}[] {
+	const folderExt = opts?.folderExt ?? "tag";
 	return bundle.collections.map((col) => ({
 		name: `${safeFilePart(col.name)}.openapi.json`,
-		text: JSON.stringify(collectionToOpenApi(col), null, 2)
+		text: JSON.stringify(collectionToOpenApi(col, folderExt), null, 2)
 	}));
 }
 

@@ -1,3 +1,4 @@
+import {apifoxDecode, apifoxEncode} from "./httpClientCodecApifox.js";
 import {nativeDecode, nativeEncode} from "./httpClientCodecNative.js";
 import {openapiDecode, openapiEncode} from "./httpClientCodecOpenapi.js";
 import {postmanDecode, postmanEncode} from "./httpClientCodecPostman.js";
@@ -37,6 +38,7 @@ function encodeBundle(platform: HttpIoPlatform, bundle: PortableBundle): {name: 
 	if (platform === "native") return nativeEncode(bundle);
 	if (platform === "postman") return postmanEncode(bundle);
 	if (platform === "openapi") return openapiEncode(bundle);
+	if (platform === "apifox") return apifoxEncode(bundle);
 	throw httpIoError(400, "不支持的平台");
 }
 
@@ -44,6 +46,7 @@ function decodeBundle(platform: HttpIoPlatform, files: {filename: string; text: 
 	if (platform === "native") return nativeDecode(files);
 	if (platform === "postman") return postmanDecode(files);
 	if (platform === "openapi") return openapiDecode(files);
+	if (platform === "apifox") return apifoxDecode(files);
 	throw httpIoError(400, "不支持的平台");
 }
 
