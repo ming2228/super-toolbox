@@ -135,4 +135,22 @@ describe("httpClientIo openapi", () => {
 		assert.equal(folders.some((f) => f.name === "订单"), true);
 		assert.equal(folders.some((f) => f.name === "列表"), true);
 	});
+
+	it("swagger2 host and basePath appear in request url", async () => {
+		const {parseOpenApiOrSwagger} = await import("../src/utils/httpClientCodecOpenapi.js");
+		const col = parseOpenApiOrSwagger({
+			swagger: "2.0",
+			info: {title: "pets", version: "1.0.0"},
+			host: "api.example.com",
+			basePath: "/v1",
+			paths: {
+				"/pets": {
+					get: {summary: "list pets", responses: {"200": {description: "ok"}}}
+				}
+			}
+		});
+		assert.equal(col.requests.length, 1);
+		assert.equal(col.requests[0]!.url, "api.example.com/v1/pets");
+		assert.match(col.requests[0]!.url, /api\.example\.com/);
+	});
 });

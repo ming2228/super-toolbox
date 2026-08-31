@@ -195,11 +195,13 @@ function ensureFolderPath(
 }
 
 function swagger2ToOas3(doc: OasDoc): OasDoc {
+	const host = String(doc.host ?? "").trim().replace(/\/$/, "");
 	const basePath = String(doc.basePath ?? "").replace(/\/$/, "");
+	const prefix = `${host}${basePath}`;
 	const consumes = Array.isArray(doc.consumes) ? doc.consumes : ["application/json"];
 	const paths: Record<string, OasPathItem> = {};
 	for (const [rawPath, item] of Object.entries(doc.paths ?? {})) {
-		const fullPath = `${basePath}${rawPath.startsWith("/") ? rawPath : `/${rawPath}`}` || "/";
+		const fullPath = `${prefix}${rawPath.startsWith("/") ? rawPath : `/${rawPath}`}` || "/";
 		const outItem: OasPathItem = {};
 		if (Array.isArray(item.parameters)) {
 			outItem.parameters = item.parameters;
