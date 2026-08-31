@@ -16,6 +16,7 @@ import {
 import {LockOutlined} from "@ant-design/icons";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import vault, {type VaultIdleUnit, type VaultStatus} from "../http/vault.ts";
+import {notifyVaultStatusChanged, subscribeVaultStatusChanged} from "../utils/vaultStatusSync.ts";
 
 const {Text} = Typography;
 
@@ -59,6 +60,9 @@ export function VaultKeyButton({collapsed}: {collapsed: boolean}) {
 
 	useEffect(() => {
 		void refreshStatus();
+		return subscribeVaultStatusChanged(() => {
+			void refreshStatus();
+		});
 	}, []);
 
 	const buttonLabel =
@@ -100,6 +104,7 @@ export function VaultKeyButton({collapsed}: {collapsed: boolean}) {
 				if (res.code === 200) {
 					message.success("密钥已设置");
 					closeKeyModal();
+					notifyVaultStatusChanged();
 					await refreshStatus();
 				} else {
 					message.error(res.message || "设置失败");
@@ -119,6 +124,7 @@ export function VaultKeyButton({collapsed}: {collapsed: boolean}) {
 			if (res.code === 200) {
 				message.success("已重置为设备默认加密");
 				closeKeyModal();
+				notifyVaultStatusChanged();
 				await refreshStatus();
 			} else {
 				message.error(res.message || "重置失败");
@@ -165,6 +171,7 @@ export function VaultKeyButton({collapsed}: {collapsed: boolean}) {
 				if (res.code === 200) {
 					message.success("密钥已修改");
 					closeKeyModal();
+					notifyVaultStatusChanged();
 					await refreshStatus();
 				} else {
 					message.error(res.message || "修改失败");
@@ -189,6 +196,7 @@ export function VaultKeyButton({collapsed}: {collapsed: boolean}) {
 			if (res.code === 200) {
 				message.success("已重置为设备默认加密，加密信息已清空");
 				closeKeyModal();
+				notifyVaultStatusChanged();
 				await refreshStatus();
 			} else {
 				message.error(res.message || "重置失败");

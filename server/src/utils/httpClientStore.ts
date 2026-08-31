@@ -12,6 +12,8 @@ import {
 	type HttpCollectionPatch,
 	type HttpCollectionVarPut,
 	type HttpEnvironment,
+	type HttpEnvVarMatrix,
+	type HttpEnvVarMatrixRowPut,
 	type HttpEnvVarPut,
 	type HttpFolder,
 	type HttpFolderPatch,
@@ -39,6 +41,8 @@ export {
 	type HttpCollection,
 	type HttpCollectionVarPut,
 	type HttpEnvironment,
+	type HttpEnvVarMatrix,
+	type HttpEnvVarMatrixRowPut,
 	type HttpEnvVarPut,
 	type HttpFolder,
 	type HttpKvItem,
@@ -62,6 +66,8 @@ const APP_STATE_ID = "default";
 const BODY_MODES: HttpBodyMode[] = ["none", "json", "raw", "urlencoded", "multipart"];
 const AUTH_MODES: HttpAuthMode[] = ["none", "bearer", "basic"];
 const DEFAULT_TIMEOUT_MS = 30000;
+const COLLECTION_COLUMNS =
+	"id, update_at, name, mock_enabled, mock_port, pre_ops_json, post_ops_json, headers_json, swagger_source_url, swagger_basic_username, swagger_basic_password_enc";
 
 type CollectionRow = {
 	id: string;
@@ -72,6 +78,9 @@ type CollectionRow = {
 	pre_ops_json: string;
 	post_ops_json: string;
 	headers_json: string;
+	swagger_source_url: string | null;
+	swagger_basic_username: string | null;
+	swagger_basic_password_enc: string | null;
 };
 
 type FolderRow = {
@@ -220,6 +229,9 @@ function assertAuthMode(mode: string): HttpAuthMode {
 }
 
 function collectionRowToPublic(row: CollectionRow): HttpCollection {
+	const swagger = row.swagger_source_url?.trim() ?? "";
+	const username = row.swagger_basic_username?.trim() ?? "";
+	const passwordEnc = row.swagger_basic_password_enc ?? "";
 	return {
 		id: row.id,
 		name: row.name,
@@ -228,7 +240,11 @@ function collectionRowToPublic(row: CollectionRow): HttpCollection {
 		updateAt: row.update_at,
 		preOps: parseJson<HttpOp[]>(row.pre_ops_json ?? "[]", []),
 		postOps: parseJson<HttpOp[]>(row.post_ops_json ?? "[]", []),
-		headers: parseJson<HttpKvItem[]>(row.headers_json ?? "[]", [])
+		headers: parseJson<HttpKvItem[]>(row.headers_json ?? "[]", []),
+		swaggerSourceUrl: swagger || null,
+		swaggerBasicUsername: username || null,
+		swaggerBasicPassword:
+			username || passwordEnc ? decryptStoredVar({value: "", valueEnc: passwordEnc}) : null
 	};
 }
 
@@ -335,7 +351,7 @@ function getCollectionRow(id: string): CollectionRow | null {
 	return (
 		(getVaultDb()
 			.prepare(
-				`SELECT id, update_at, name, mock_enabled, mock_port, pre_ops_json, post_ops_json, headers_json FROM http_collection WHERE id = ?`
+				`SELECT ${COLLECTION_COLUMNS} FROM http_collection WHERE id = ?`
 			)
 			.get(id) as CollectionRow | undefined) ?? null
 	);
@@ -531,7 +547,7 @@ export function createCollection(name: string): HttpCollection {
 export function listCollections(): HttpCollection[] {
 	const rows = getVaultDb()
 		.prepare(
-			`SELECT id, update_at, name, mock_enabled, mock_port, pre_ops_json, post_ops_json, headers_json FROM http_collection ORDER BY update_at DESC`
+			`SELECT ${COLLECTION_COLUMNS} FROM http_collection ORDER BY update_at DESC`
 		)
 		.all() as CollectionRow[];
 	return rows.map(collectionRowToPublic);
@@ -609,6 +625,35 @@ export async function deleteCollection(id: string): Promise<void> {
 export function deleteCollectionData(id: string): void {
 	requireCollectionRow(id);
 	deleteCollectionRows(id);
+}
+
+export function clearCollectionTree(id: string): void {
+	requireCollectionRow(id);
+	const db = getVaultDb();
+	db.prepare(
+		`DELETE FROM http_request_case WHERE request_id IN (SELECT id FROM http_request WHERE collection_id = ?)`
+	).run(id);
+	db.prepare(`DELETE FROM http_request WHERE collection_id = ?`).run(id);
+	db.prepare(`DELETE FROM http_folder WHERE collection_id = ?`).run(id);
+}
+
+export function setCollectionSwaggerSourceUrl(id: string, url: string | null): void {
+	requireCollectionRow(id);
+	getVaultDb()
+		.prepare(`UPDATE http_collection SET swagger_source_url = ?, update_at = ? WHERE id = ?`)
+		.run(url, unixNow(), id);
+}
+
+export function setCollectionSwaggerBasicAuth(id: string, username: string | null, password: string | null): void {
+	requireCollectionRow(id);
+	const user = (username ?? "").trim();
+	const pass = password ?? "";
+	const enc = user ? encodeVarStorage(pass).valueEnc : "";
+	getVaultDb()
+		.prepare(
+			`UPDATE http_collection SET swagger_basic_username = ?, swagger_basic_password_enc = ?, update_at = ? WHERE id = ?`
+		)
+		.run(user || null, enc, unixNow(), id);
 }
 
 export function createFolder(input: {
@@ -1090,7 +1135,10 @@ export function deleteRequest(id: string): void {
 	getVaultDb().prepare(`DELETE FROM http_request WHERE id = ?`).run(id);
 }
 
-export function createEnvironment(name: string): HttpEnvironment {
+export function createEnvironment(
+	name: string,
+	vars?: {key: string; value: string}[]
+): HttpEnvironment {
 	const n = normalizeName(name);
 	assertUniqueEnvironmentName(n);
 	const id = nextSnowflakeId();
@@ -1100,6 +1148,17 @@ export function createEnvironment(name: string): HttpEnvironment {
 			`INSERT INTO http_environment (id, name, cookie_auto, update_at) VALUES (?, ?, 1, ?)`
 		)
 		.run(id, n, now);
+	const initial = new Map<string, string>();
+	for (const item of vars ?? []) {
+		const key = String(item.key ?? "").trim();
+		if (!key) continue;
+		initial.set(normalizeVarKey(key), item.value ?? "");
+	}
+	const keys = new Set([...listEnvVarKeys(), ...initial.keys()]);
+	for (const key of keys) {
+		writeEnvVarRow(id, key, initial.get(key) ?? "");
+		if (initial.has(key)) ensureKeyOnOtherEnvironments(id, key);
+	}
 	return environmentRowToPublic(getEnvironmentRow(id)!);
 }
 
@@ -1188,10 +1247,8 @@ function varRowToPublic(row: VarRow): HttpVarPublic {
 	return {key: row.key, isSecret: true, hasValue: value.length > 0, value};
 }
 
-export function putEnvVar(input: HttpEnvVarPut): void {
-	requireEnvironmentRow(input.environmentId);
-	const key = normalizeVarKey(input.key);
-	const stored = encodeVarStorage(input.value);
+function writeEnvVarRow(environmentId: string, key: string, value: string): void {
+	const stored = encodeVarStorage(value);
 	const now = unixNow();
 	getVaultDb()
 		.prepare(
@@ -1203,7 +1260,117 @@ export function putEnvVar(input: HttpEnvVarPut): void {
 				is_secret = 1,
 				update_at = excluded.update_at`
 		)
-		.run(nextSnowflakeId(), input.environmentId, key, stored.value, stored.valueEnc, now);
+		.run(nextSnowflakeId(), environmentId, key, stored.value, stored.valueEnc, now);
+}
+
+function writeEnvVarDefault(key: string, value: string): void {
+	const stored = encodeVarStorage(value);
+	const now = unixNow();
+	getVaultDb()
+		.prepare(
+			`INSERT INTO http_env_var_default (id, key, value, value_enc, update_at)
+			 VALUES (?, ?, ?, ?, ?)
+			 ON CONFLICT(key) DO UPDATE SET
+				value = excluded.value,
+				value_enc = excluded.value_enc,
+				update_at = excluded.update_at`
+		)
+		.run(nextSnowflakeId(), key, stored.value, stored.valueEnc, now);
+}
+
+export function readEnvVarDefaults(): Record<string, string> {
+	const rows = getVaultDb()
+		.prepare(`SELECT key, value, value_enc FROM http_env_var_default`)
+		.all() as {key: string; value: string; value_enc: string}[];
+	const out: Record<string, string> = {};
+	for (const row of rows) {
+		out[row.key] = decryptStoredVar({value: row.value, valueEnc: row.value_enc});
+	}
+	return out;
+}
+
+function envHasVar(environmentId: string, key: string): boolean {
+	const row = getVaultDb()
+		.prepare(`SELECT 1 AS ok FROM http_env_var WHERE environment_id = ? AND key = ?`)
+		.get(environmentId, key) as {ok: number} | undefined;
+	return Boolean(row);
+}
+
+function ensureKeyOnOtherEnvironments(exceptId: string, key: string): void {
+	for (const env of listEnvironments()) {
+		if (env.id === exceptId) continue;
+		if (!envHasVar(env.id, key)) writeEnvVarRow(env.id, key, "");
+	}
+}
+
+export function listEnvVarKeys(): string[] {
+	const rows = getVaultDb()
+		.prepare(
+			`SELECT key FROM http_env_var
+			 UNION
+			 SELECT key FROM http_env_var_default
+			 ORDER BY key`
+		)
+		.all() as {key: string}[];
+	return rows.map((r) => r.key);
+}
+
+export function syncEnvVarSchema(): void {
+	const keys = listEnvVarKeys();
+	for (const env of listEnvironments()) {
+		for (const key of keys) {
+			if (!envHasVar(env.id, key)) writeEnvVarRow(env.id, key, "");
+		}
+	}
+}
+
+export function listEnvVarMatrix(): HttpEnvVarMatrix {
+	syncEnvVarSchema();
+	const keys = listEnvVarKeys();
+	const defaults = readEnvVarDefaults();
+	return {
+		keys,
+		defaults,
+		environments: listEnvironments().map((e) => {
+			const map = Object.fromEntries(listEnvVars(e.id).map((v) => [v.key, v.value ?? ""]));
+			const values: Record<string, string> = {};
+			for (const k of keys) values[k] = map[k] ?? "";
+			return {id: e.id, name: e.name, values};
+		})
+	};
+}
+
+export function replaceEnvVarMatrix(rows: HttpEnvVarMatrixRowPut[]): HttpEnvVarMatrix {
+	const seen = new Set<string>();
+	const normalized: {key: string; defaultValue: string; values: Record<string, string>}[] = [];
+	for (const row of rows) {
+		const key = normalizeVarKey(row.key);
+		if (seen.has(key)) throw httpError(400, `变量名重复：${key}`);
+		seen.add(key);
+		normalized.push({key, defaultValue: row.defaultValue ?? "", values: row.values ?? {}});
+	}
+	const oldKeys = listEnvVarKeys();
+	for (const key of oldKeys) {
+		if (!seen.has(key)) {
+			getVaultDb().prepare(`DELETE FROM http_env_var WHERE key = ?`).run(key);
+			getVaultDb().prepare(`DELETE FROM http_env_var_default WHERE key = ?`).run(key);
+		}
+	}
+	const envs = listEnvironments();
+	for (const row of normalized) {
+		writeEnvVarDefault(row.key, row.defaultValue);
+		for (const env of envs) {
+			writeEnvVarRow(env.id, row.key, row.values[env.id] ?? "");
+		}
+	}
+	return listEnvVarMatrix();
+}
+
+export function putEnvVar(input: HttpEnvVarPut): void {
+	requireEnvironmentRow(input.environmentId);
+	const key = normalizeVarKey(input.key);
+	writeEnvVarRow(input.environmentId, key, input.value);
+	ensureKeyOnOtherEnvironments(input.environmentId, key);
 }
 
 export function putCollectionVar(input: HttpCollectionVarPut): void {
@@ -1267,9 +1434,8 @@ export function readCollectionVarRecords(collectionId: string): HttpVarRecord[] 
 export function deleteEnvVar(environmentId: string, key: string): void {
 	requireEnvironmentRow(environmentId);
 	const k = normalizeVarKey(key);
-	getVaultDb()
-		.prepare(`DELETE FROM http_env_var WHERE environment_id = ? AND key = ?`)
-		.run(environmentId, k);
+	getVaultDb().prepare(`DELETE FROM http_env_var WHERE key = ?`).run(k);
+	getVaultDb().prepare(`DELETE FROM http_env_var_default WHERE key = ?`).run(k);
 }
 
 export function deleteCollectionVar(collectionId: string, key: string): void {
@@ -1294,7 +1460,7 @@ export function reencryptAllHttpVars(fromKey: string, toKey: string): void {
 	const database = getVaultDb();
 	const reencrypt = database.transaction(() => {
 		const now = unixNow();
-		for (const table of ["http_env_var", "http_collection_var"] as const) {
+		for (const table of ["http_env_var", "http_env_var_default", "http_collection_var"] as const) {
 			const rows = database
 				.prepare(`SELECT id, value, value_enc FROM ${table} ORDER BY id`)
 				.all() as HttpVarEncRow[];
@@ -1310,6 +1476,21 @@ export function reencryptAllHttpVars(fromKey: string, toKey: string): void {
 				update.run(nextEnc, now, row.id);
 			}
 		}
+		const swaggerRows = database
+			.prepare(
+				`SELECT id, swagger_basic_password_enc FROM http_collection WHERE swagger_basic_password_enc IS NOT NULL AND swagger_basic_password_enc != '' ORDER BY id`
+			)
+			.all() as {id: string; swagger_basic_password_enc: string}[];
+		const updateSwagger = database.prepare(
+			`UPDATE http_collection SET swagger_basic_password_enc = ?, update_at = ? WHERE id = ?`
+		);
+		for (const row of swaggerRows) {
+			updateSwagger.run(
+				vaultEncrypt(vaultDecrypt(row.swagger_basic_password_enc, fromKey), toKey),
+				now,
+				row.id
+			);
+		}
 	});
 	reencrypt();
 }
@@ -1317,7 +1498,9 @@ export function reencryptAllHttpVars(fromKey: string, toKey: string): void {
 export function clearHttpVarSecrets(): void {
 	const db = getVaultDb();
 	db.prepare(`UPDATE http_env_var SET value = '', value_enc = ''`).run();
+	db.prepare(`UPDATE http_env_var_default SET value = '', value_enc = ''`).run();
 	db.prepare(`UPDATE http_collection_var SET value = '', value_enc = ''`).run();
+	db.prepare(`UPDATE http_collection SET swagger_basic_password_enc = ''`).run();
 }
 
 const SEND_LOG_CAP = 100;

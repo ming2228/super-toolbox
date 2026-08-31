@@ -63,6 +63,7 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 			if (!projectId) {
 				setFolders([]);
 				setSnippets([]);
+				setExpandedKeys([]);
 				return;
 			}
 			if (!opts?.silent) setLoading(true);
@@ -71,9 +72,6 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 				if (res.code === 200 && res.result) {
 					setFolders(res.result.folders);
 					setSnippets(res.result.snippets);
-					if (!opts?.silent) {
-						setExpandedKeys(res.result.folders.map((f) => nodeKey("folder", f.id)));
-					}
 					if (selectedSnippetId && !res.result.snippets.some((s) => s.id === selectedSnippetId)) {
 						onSelectSnippet(null);
 					}
@@ -90,6 +88,7 @@ export default function FileTreePanel({projectId, selectedSnippetId, onSelectSni
 	useEffect(() => {
 		setContextFolderId(null);
 		setTreeCtx(null);
+		setExpandedKeys([]);
 		void fetchTree();
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [projectId]);

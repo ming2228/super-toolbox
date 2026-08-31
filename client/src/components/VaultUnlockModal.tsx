@@ -1,6 +1,7 @@
-import {useEffect, useState} from "react";
+import {useEffect, useRef, useState} from "react";
 import {Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Typography, message} from "antd";
 import vault, {type VaultIdleUnit, type VaultStatus} from "../http/vault.ts";
+import {notifyVaultStatusChanged} from "../utils/vaultStatusSync.ts";
 
 const {Text} = Typography;
 
@@ -18,6 +19,7 @@ export type VaultUnlockModalProps = {
 export default function VaultUnlockModal({open, onCancel, onUnlocked}: VaultUnlockModalProps) {
 	const [status, setStatus] = useState<VaultStatus | null>(null);
 	const [submitting, setSubmitting] = useState(false);
+	const submittingRef = useRef(false);
 	const [form] = Form.useForm<{
 		key: string;
 		idleTimeout: number;
@@ -42,20 +44,24 @@ export default function VaultUnlockModal({open, onCancel, onUnlocked}: VaultUnlo
 	}, [open, form]);
 
 	const handleUnlock = async () => {
+		if (submittingRef.current) return;
 		try {
 			const values = await form.validateFields();
+			submittingRef.current = true;
 			setSubmitting(true);
 			try {
 				const res = await vault.unlock(values);
 				if (res.code === 200) {
 					message.success("已解锁");
 					form.resetFields();
+					notifyVaultStatusChanged();
 					onUnlocked();
 				} else {
 					message.error(res.message || "密钥不正确");
 					await refreshStatus();
 				}
 			} finally {
+				submittingRef.current = false;
 				setSubmitting(false);
 			}
 		} catch {
@@ -64,18 +70,22 @@ export default function VaultUnlockModal({open, onCancel, onUnlocked}: VaultUnlo
 	};
 
 	const handleWipeReset = async () => {
+		if (submittingRef.current) return;
+		submittingRef.current = true;
 		setSubmitting(true);
 		try {
 			const res = await vault.wipeReset();
 			if (res.code === 200) {
 				message.success("已重置为设备默认加密");
 				form.resetFields();
+				notifyVaultStatusChanged();
 				onUnlocked();
 			} else {
 				message.error(res.message || "重置失败");
 				await refreshStatus();
 			}
 		} finally {
+			submittingRef.current = false;
 			setSubmitting(false);
 		}
 	};
@@ -114,14 +124,19 @@ export default function VaultUnlockModal({open, onCancel, onUnlocked}: VaultUnlo
 			]}
 			destroyOnHidden
 		>
-			<Form form={form} layout="vertical" initialValues={{idleTimeout: 30, idleUnit: "minutes"}}>
+			<Form
+				form={form}
+				layout="vertical"
+				initialValues={{idleTimeout: 30, idleUnit: "minutes"}}
+				onFinish={() => void handleUnlock()}
+			>
 				{status?.keyHint ? (
 					<Text type="secondary" style={{display: "block", marginBottom: 12}}>
 						提示：{status.keyHint}
 					</Text>
 				) : null}
 				<Form.Item name="key" label="密钥" rules={[{required: true, message: "请输入密钥"}]}>
-					<Input.Password />
+					<Input.Password onPressEnter={() => void handleUnlock()} />
 				</Form.Item>
 				<Form.Item label="不活跃超时">
 					<Space.Compact style={{width: "100%"}}>
@@ -130,7 +145,7 @@ export default function VaultUnlockModal({open, onCancel, onUnlocked}: VaultUnlo
 							noStyle
 							rules={[{required: true, type: "number", min: 1, message: "至少为 1"}]}
 						>
-							<InputNumber min={1} style={{width: "60%"}} />
+							<InputNumber min={1} style={{width: "60%"}} onPressEnter={() => void handleUnlock()} />
 						</Form.Item>
 						<Form.Item name="idleUnit" noStyle rules={[{required: true}]}>
 							<Select options={idleUnitOptions} style={{width: "40%"}} />

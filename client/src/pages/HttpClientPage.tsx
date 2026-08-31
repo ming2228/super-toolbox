@@ -1,10 +1,12 @@
-import {useCallback, useEffect, useMemo, useRef, useState, type Key} from "react";
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Key} from "react";
 import {createPortal} from "react-dom";
 import {
 	Button,
 	Checkbox,
 	ConfigProvider,
 	Descriptions,
+	Divider,
+	Dropdown,
 	Empty,
 	Flex,
 	Form,
@@ -28,13 +30,15 @@ import type {DataNode} from "antd/es/tree";
 import type {MenuProps} from "antd";
 import type {UploadFile} from "antd/es/upload/interface";
 import {
+	AimOutlined,
 	DeleteOutlined,
 	ExportOutlined,
-	FolderAddOutlined,
 	ImportOutlined,
 	LoadingOutlined,
 	PlusOutlined,
 	SendOutlined,
+	SettingOutlined,
+	ShrinkOutlined,
 	UploadOutlined
 } from "@ant-design/icons";
 import httpClient, {
@@ -55,6 +59,7 @@ import httpClient, {
 	type HttpSendLog,
 	type HttpSendResult,
 	type HttpSendSnapshot,
+	type HttpSwaggerOrphanRequest,
 	type HttpZipAction,
 	type HttpZipDecision,
 	type HttpZipPreviewItem
@@ -73,10 +78,33 @@ import {
 	type InheritKind
 } from "../components/httpClient/inheritSkip.ts";
 import {generatedContentTypeHeader} from "../components/httpClient/impliedContentType.ts";
+import {EnvVarMatrixEditor} from "../components/httpClient/EnvVarMatrixEditor.tsx";
+import {
+	ADD_ENVIRONMENT_VALUE,
+	createEnvInitialRows,
+	emptyValues,
+	envValuePlaceholder,
+	findDuplicateKeys,
+	payloadFromRows,
+	rowsFromMatrix,
+	type EnvVarMatrixRow
+} from "../components/httpClient/envVarMatrix.ts";
+import {
+	ALL_COLLECTIONS,
+	HTTP_TREE_ITEM_HEIGHT,
+	buildHttpClientTree,
+	collectExpandableKeys,
+	filterTreeByScope,
+	filterTreeNodes,
+	keysToRevealSelection,
+	mergeExpandedKeys,
+	type SearchNode
+} from "../components/httpClient/treeSearch.ts";
 import {ActualRequestPanel} from "../components/httpClient/ActualRequestPanel.tsx";
 import {NestedSendList} from "../components/httpClient/NestedSendList.tsx";
 import {ResponseBodyView} from "../components/httpClient/ResponseBodyView.tsx";
 import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
+import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
 
 const {DirectoryTree} = Tree;
 const {TextArea, Password} = Input;
@@ -205,19 +233,6 @@ function parseKey(key: string): {kind: NodeKind; id: string} {
 	return {kind: key.slice(0, idx) as NodeKind, id: key.slice(idx + 1)};
 }
 
-function expandableKeysExceptHistory(nodes: DataNode[]): Key[] {
-	const keys: Key[] = [];
-	for (const n of nodes) {
-		const {kind} = parseKey(String(n.key));
-		if (kind === "history" || kind === "historyItem") continue;
-		if (n.children?.length) {
-			keys.push(n.key);
-			keys.push(...expandableKeysExceptHistory(n.children));
-		}
-	}
-	return keys;
-}
-
 function showError(res: {message?: string; vaultLocked?: boolean}, fallback: string) {
 	if (res.vaultLocked || isVaultLockedMessage(res.message || fallback)) return;
 	message.error(res.message || fallback);
@@ -239,10 +254,6 @@ function kvToHeadersRecord(items: HttpKvItem[]): Record<string, string> {
 		out[item.key] = item.value;
 	}
 	return out;
-}
-
-function shortUrl(url: string, max = 48) {
-	return url.length > max ? `${url.slice(0, max)}…` : url;
 }
 
 function snapshotToDraft(snap: HttpSendSnapshot): EditorDraft {
@@ -457,6 +468,8 @@ export default function HttpClientPage() {
 	const [importBase64, setImportBase64] = useState("");
 	const [importPassword, setImportPassword] = useState("");
 	const [importUrl, setImportUrl] = useState("");
+	const [importSwaggerUsername, setImportSwaggerUsername] = useState("");
+	const [importSwaggerPassword, setImportSwaggerPassword] = useState("");
 	const [importPlatformUsed, setImportPlatformUsed] = useState<HttpIoPlatform | "springboot">("native");
 	const [importFileList, setImportFileList] = useState<UploadFile[]>([]);
 	const [previewCollections, setPreviewCollections] = useState<HttpZipPreviewItem[]>([]);
@@ -467,21 +480,45 @@ export default function HttpClientPage() {
 		platform: HttpIoPlatform | "springboot";
 		password?: string;
 		url?: string;
+		swaggerUsername?: string;
+		swaggerPassword?: string;
 	}>();
 	const importPlatform = Form.useWatch("platform", importForm) ?? "native";
 
 	const [envModalOpen, setEnvModalOpen] = useState(false);
+	const [createEnvOpen, setCreateEnvOpen] = useState(false);
 	const [envName, setEnvName] = useState("");
-	const [varRows, setVarRows] = useState<{key: string; value: string}[]>([]);
-	const [originalEnvKeys, setOriginalEnvKeys] = useState<string[]>([]);
+	const [matrixRows, setMatrixRows] = useState<EnvVarMatrixRow[]>([]);
+	const [matrixExpanded, setMatrixExpanded] = useState<string[]>([]);
+	const [createVarRows, setCreateVarRows] = useState<
+		{key: string; value: string; locked: boolean; defaultValue: string}[]
+	>([]);
+	const matrixUidRef = useRef(0);
 	const [mockPortDraft, setMockPortDraft] = useState<number | null>(null);
 	const [colVarsOpen, setColVarsOpen] = useState(false);
+	const [settingsCollectionId, setSettingsCollectionId] = useState<string | null>(null);
 	const [colVarRows, setColVarRows] = useState<{key: string; value: string}[]>([]);
 	const [originalColKeys, setOriginalColKeys] = useState<string[]>([]);
+	const [swaggerUrlDraft, setSwaggerUrlDraft] = useState("");
+	const [swaggerUserDraft, setSwaggerUserDraft] = useState("");
+	const [swaggerPassDraft, setSwaggerPassDraft] = useState("");
+	const [swaggerPruneOpen, setSwaggerPruneOpen] = useState(false);
+	const [swaggerPruneRows, setSwaggerPruneRows] = useState<HttpSwaggerOrphanRequest[]>([]);
+	const [swaggerPruneLoading, setSwaggerPruneLoading] = useState(false);
+	const [swaggerPruneSubmitting, setSwaggerPruneSubmitting] = useState(false);
 	const [sendLogs, setSendLogs] = useState<HttpSendLog[]>([]);
 	const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
 	const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
-	const autoExpandedRef = useRef(new Set<string>());
+	const expandedKeysRef = useRef<Key[]>([]);
+	expandedKeysRef.current = expandedKeys;
+	const preSearchExpandedRef = useRef<Key[] | null>(null);
+	const treeBodyRef = useRef<HTMLDivElement>(null);
+	const httpTreeRef = useRef<ComponentRef<typeof DirectoryTree>>(null);
+	const pendingScrollToSelectedRef = useRef(false);
+	const [treeViewportHeight, setTreeViewportHeight] = useState(0);
+	const [searchCollectionId, setSearchCollectionId] = useState(ALL_COLLECTIONS);
+	const [searchInput, setSearchInput] = useState("");
+	const [searchQuery, setSearchQuery] = useState("");
 	const [cookieModalOpen, setCookieModalOpen] = useState(false);
 	const [cookieAuto, setCookieAuto] = useState(true);
 	const [cookieRows, setCookieRows] = useState<HttpCookie[]>([]);
@@ -489,7 +526,7 @@ export default function HttpClientPage() {
 	cookieRowsRef.current = cookieRows;
 	const [cookieAdd, setCookieAdd] = useState({name: "", value: "", domain: "", path: "/"});
 
-	const selectedCollection = collections.find((c) => c.id === selectedCollectionId) ?? null;
+	const settingsCollection = collections.find((c) => c.id === settingsCollectionId) ?? null;
 
 	const refreshLogs = useCallback(async () => {
 		const res = await httpClient.listLogs();
@@ -530,6 +567,18 @@ export default function HttpClientPage() {
 	useEffect(() => {
 		setMockPortDraft(null);
 	}, [selectedCollectionId]);
+
+	useEffect(() => {
+		const timer = window.setTimeout(() => setSearchQuery(searchInput), 500);
+		return () => window.clearTimeout(timer);
+	}, [searchInput]);
+
+	useEffect(() => {
+		if (searchCollectionId === ALL_COLLECTIONS) return;
+		if (!collections.some((c) => c.id === searchCollectionId)) {
+			setSearchCollectionId(ALL_COLLECTIONS);
+		}
+	}, [collections, searchCollectionId]);
 
 	useEffect(() => {
 		if (!treeCtx) return;
@@ -1006,6 +1055,30 @@ export default function HttpClientPage() {
 		}
 	};
 
+	const handleRefreshSwagger = async (collectionId: string) => {
+		setTreeCtx(null);
+		const hide = message.loading("正在更新文档…", 0);
+		try {
+			const res = await httpClient.refreshSwagger(collectionId);
+			hide();
+			if (res.code !== 200) {
+				showError(res, "更新文档失败");
+				return;
+			}
+			if (selectedCollectionId === collectionId) {
+				setSelectedRequestId(null);
+				setSelectedCaseId(null);
+				setSelectedFolderId(null);
+				setDraft(null);
+			}
+			message.success("文档已更新");
+			await loadAll();
+		} catch {
+			hide();
+			message.error("更新文档失败");
+		}
+	};
+
 	const handleEnvChange = async (id: string | null) => {
 		setActiveEnvId(id);
 		const res = await httpClient.setActiveEnvironment(id);
@@ -1151,7 +1224,14 @@ export default function HttpClientPage() {
 		setImportFileList([]);
 		setImportPassword("");
 		setImportUrl("");
-		importForm.setFieldsValue({password: undefined, url: undefined});
+		setImportSwaggerUsername("");
+		setImportSwaggerPassword("");
+		importForm.setFieldsValue({
+			password: undefined,
+			url: undefined,
+			swaggerUsername: undefined,
+			swaggerPassword: undefined
+		});
 	};
 
 	const resetImportStep = () => {
@@ -1171,7 +1251,11 @@ export default function HttpClientPage() {
 			try {
 				const res =
 					platform === "springboot"
-						? await httpClient.previewImportFromUrl({url: values.url ?? ""})
+						? await httpClient.previewImportFromUrl({
+							url: values.url ?? "",
+							username: values.swaggerUsername,
+							password: values.swaggerPassword
+						})
 						: await httpClient.previewImport({
 								base64: importBase64,
 								password: values.password,
@@ -1190,6 +1274,8 @@ export default function HttpClientPage() {
 					setImportActions(next);
 					setImportPassword(values.password ?? "");
 					setImportUrl(values.url ?? "");
+					setImportSwaggerUsername(values.swaggerUsername ?? "");
+					setImportSwaggerPassword(values.swaggerPassword ?? "");
 					setImportPlatformUsed(platform);
 					setImportStep(2);
 				} else {
@@ -1225,7 +1311,12 @@ export default function HttpClientPage() {
 		try {
 			const res =
 				importPlatformUsed === "springboot"
-					? await httpClient.commitImportFromUrl({url: importUrl, decisions})
+					? await httpClient.commitImportFromUrl({
+							url: importUrl,
+							username: importSwaggerUsername,
+							password: importSwaggerPassword,
+							decisions
+						})
 					: await httpClient.commitImport({
 							base64: importBase64,
 							password: importPassword,
@@ -1246,43 +1337,44 @@ export default function HttpClientPage() {
 	};
 
 	const openEnvModal = async () => {
-		if (!activeEnvId) {
-			setEnvModalOpen(true);
-			setVarRows([]);
-			setOriginalEnvKeys([]);
-			return;
-		}
-		const res = await httpClient.listEnvVars(activeEnvId);
+		const res = await httpClient.listEnvVarMatrix();
 		if (res.code === 200 && res.result) {
-			setVarRows(
-				res.result.map((v) => ({
-					key: v.key,
-					value: v.value ?? ""
-				}))
+			matrixUidRef.current = res.result.keys.length;
+			setMatrixRows(
+				rowsFromMatrix(res.result.keys, res.result.environments, res.result.defaults ?? {})
 			);
-			setOriginalEnvKeys(res.result.map((v) => v.key));
+			setMatrixExpanded([]);
 			setEnvModalOpen(true);
 		} else {
 			showError(res, "加载变量失败");
 		}
 	};
 
-	const saveEnvVars = async () => {
-		if (!activeEnvId) return;
-		const kept = new Set(varRows.filter((r) => r.key.trim()).map((r) => r.key.trim()));
-		for (const key of originalEnvKeys) {
-			if (!kept.has(key)) {
-				const del = await httpClient.deleteEnvVar(activeEnvId, key);
-				if (del.code !== 200) {
-					showError(del, "删除变量失败");
-					return;
-				}
-			}
+	const openCreateEnvModal = async () => {
+		const res = await httpClient.listEnvVarMatrix();
+		if (res.code !== 200 || !res.result) {
+			showError(res, "加载变量失败");
+			return;
 		}
-		const res = await httpClient.putEnvVars(
-			activeEnvId,
-			varRows.filter((r) => r.key.trim())
+		const matrix = res.result;
+		setEnvName("");
+		setCreateVarRows(
+			createEnvInitialRows(matrix.keys).map((r) => ({
+				...r,
+				locked: true,
+				defaultValue: matrix.defaults?.[r.key] ?? ""
+			}))
 		);
+		setCreateEnvOpen(true);
+	};
+
+	const saveEnvVars = async () => {
+		const dup = findDuplicateKeys(matrixRows);
+		if (dup) {
+			message.error(`变量名重复：${dup}`);
+			return;
+		}
+		const res = await httpClient.putEnvVarMatrix(payloadFromRows(matrixRows));
 		if (res.code === 200) {
 			message.success("变量已保存");
 			setEnvModalOpen(false);
@@ -1291,9 +1383,16 @@ export default function HttpClientPage() {
 		}
 	};
 
-	const openColVarsModal = async () => {
-		if (!selectedCollectionId) return;
-		const res = await httpClient.listCollectionVars(selectedCollectionId);
+	const openCollectionSettings = async (collectionId: string) => {
+		const col = collections.find((c) => c.id === collectionId);
+		setSettingsCollectionId(collectionId);
+		setMockPortDraft(col?.mockPort ?? null);
+		setSwaggerUrlDraft(col?.swaggerSourceUrl ?? "");
+		setSwaggerUserDraft(col?.swaggerBasicUsername ?? "");
+		setSwaggerPassDraft(col?.swaggerBasicPassword ?? "");
+		setSwaggerPruneOpen(false);
+		setSwaggerPruneRows([]);
+		const res = await httpClient.listCollectionVars(collectionId);
 		if (res.code === 200 && res.result) {
 			setColVarRows(
 				res.result.map((v) => ({
@@ -1308,12 +1407,57 @@ export default function HttpClientPage() {
 		}
 	};
 
+	const closeCollectionSettings = () => {
+		setColVarsOpen(false);
+		setSettingsCollectionId(null);
+		setMockPortDraft(null);
+		setSwaggerUrlDraft("");
+		setSwaggerUserDraft("");
+		setSwaggerPassDraft("");
+		setSwaggerPruneOpen(false);
+		setSwaggerPruneRows([]);
+	};
+
+	const saveSwaggerSourceUrl = async (): Promise<boolean> => {
+		if (!settingsCollectionId) return true;
+		const col = collections.find((c) => c.id === settingsCollectionId);
+		if (!col?.swaggerSourceUrl) return true;
+		const nextUrl = swaggerUrlDraft.trim();
+		const nextUser = swaggerUserDraft.trim();
+		const nextPass = swaggerPassDraft;
+		const currentUrl = col.swaggerSourceUrl.trim();
+		const currentUser = (col.swaggerBasicUsername ?? "").trim();
+		const currentPass = col.swaggerBasicPassword ?? "";
+		if (
+			nextUrl.replace(/\/$/, "") === currentUrl.replace(/\/$/, "") &&
+			nextUser === currentUser &&
+			nextPass === currentPass
+		) {
+			return true;
+		}
+		const res = await httpClient.patchCollection(settingsCollectionId, {
+			swaggerSourceUrl: nextUrl,
+			swaggerBasicUsername: nextUser,
+			swaggerBasicPassword: nextPass
+		});
+		if (res.code === 200 && res.result) {
+			setCollections((prev) => prev.map((c) => (c.id === res.result!.id ? res.result! : c)));
+			setSwaggerUrlDraft(res.result.swaggerSourceUrl ?? nextUrl);
+			setSwaggerUserDraft(res.result.swaggerBasicUsername ?? nextUser);
+			setSwaggerPassDraft(res.result.swaggerBasicPassword ?? nextPass);
+			return true;
+		}
+		showError(res, "保存文档地址失败");
+		return false;
+	};
+
 	const saveColVars = async () => {
-		if (!selectedCollectionId) return;
+		if (!settingsCollectionId) return;
+		if (!(await saveSwaggerSourceUrl())) return;
 		const kept = new Set(colVarRows.filter((r) => r.key.trim()).map((r) => r.key.trim()));
 		for (const key of originalColKeys) {
 			if (!kept.has(key)) {
-				const del = await httpClient.deleteCollectionVar(selectedCollectionId, key);
+				const del = await httpClient.deleteCollectionVar(settingsCollectionId, key);
 				if (del.code !== 200) {
 					showError(del, "删除变量失败");
 					return;
@@ -1321,14 +1465,59 @@ export default function HttpClientPage() {
 			}
 		}
 		const res = await httpClient.putCollectionVars(
-			selectedCollectionId,
+			settingsCollectionId,
 			colVarRows.filter((r) => r.key.trim())
 		);
 		if (res.code === 200) {
-			message.success("集合变量已保存");
-			setColVarsOpen(false);
+			message.success("集合设置已保存");
+			closeCollectionSettings();
 		} else {
 			showError(res, "保存集合变量失败");
+		}
+	};
+
+	const openSwaggerPrunePreview = async () => {
+		if (!settingsCollectionId) return;
+		if (!(await saveSwaggerSourceUrl())) return;
+		setSwaggerPruneLoading(true);
+		try {
+			const res = await httpClient.previewSwaggerPrune(settingsCollectionId);
+			if (res.code !== 200 || !res.result) {
+				showError(res, "预览失败");
+				return;
+			}
+			if (res.result.length === 0) {
+				message.info("没有文档中不存在的接口");
+				return;
+			}
+			setSwaggerPruneRows(res.result);
+			setSwaggerPruneOpen(true);
+		} finally {
+			setSwaggerPruneLoading(false);
+		}
+	};
+
+	const confirmSwaggerPrune = async () => {
+		if (!settingsCollectionId) return;
+		setSwaggerPruneSubmitting(true);
+		try {
+			const res = await httpClient.pruneSwagger(settingsCollectionId);
+			if (res.code !== 200 || !res.result) {
+				showError(res, "清除失败");
+				return;
+			}
+			if (selectedCollectionId === settingsCollectionId) {
+				setSelectedRequestId(null);
+				setSelectedCaseId(null);
+				setSelectedFolderId(null);
+				setDraft(null);
+			}
+			message.success(`已清除 ${res.result.deleted} 个接口`);
+			setSwaggerPruneOpen(false);
+			setSwaggerPruneRows([]);
+			await loadAll();
+		} finally {
+			setSwaggerPruneSubmitting(false);
 		}
 	};
 
@@ -1434,9 +1623,18 @@ export default function HttpClientPage() {
 
 	const createEnv = async () => {
 		if (!envName.trim()) return;
-		const res = await httpClient.createEnvironment(envName.trim());
+		const dup = findDuplicateKeys(createVarRows);
+		if (dup) {
+			message.error(`变量名重复：${dup}`);
+			return;
+		}
+		const res = await httpClient.createEnvironment(
+			envName.trim(),
+			createVarRows.filter((r) => r.key.trim()).map((r) => ({key: r.key.trim(), value: r.value}))
+		);
 		if (res.code === 200 && res.result) {
 			setEnvName("");
+			setCreateEnvOpen(false);
 			await handleEnvChange(res.result.id);
 			await loadAll();
 			message.success("已创建环境");
@@ -1445,61 +1643,109 @@ export default function HttpClientPage() {
 		}
 	};
 
-	const treeData = useMemo<DataNode[]>(() => {
-		const buildFolder = (collectionId: string, parentId: string | null): DataNode[] => {
-			const tree = trees[collectionId] ?? {folders: [], requests: []};
-			const childFolders = tree.folders.filter((f) => f.parentId === parentId);
-			const childReqs = tree.requests.filter((r) => r.folderId === parentId);
-			return [
-				...childFolders.map((f) => ({
-					key: nodeKey("folder", f.id),
-					title: f.name,
-					isLeaf: false,
-					children: buildFolder(collectionId, f.id)
-				})),
-				...childReqs.map((r) => ({
-					key: nodeKey("request", r.id),
-					title: `${r.method} ${r.name}`,
-					isLeaf: false,
-					children: (r.cases ?? []).map((c) => ({
-						key: nodeKey("case", c.id),
-						title: c.name,
-						isLeaf: true
-					}))
-				}))
-			];
-		};
-		const historyNode: DataNode = {
-			key: nodeKey("history", "root"),
-			title: "历史请求",
-			isLeaf: false,
-			children: sendLogs.map((l) => ({
-				key: nodeKey("historyItem", l.id),
-				title: `${l.method} ${shortUrl(l.url)}`,
-				isLeaf: true
-			}))
-		};
-		return [
-			historyNode,
-			...collections.map((c) => ({
-				key: nodeKey("collection", c.id),
-				title: c.name,
-				isLeaf: false,
-				children: buildFolder(c.id, null)
-			}))
-		];
-	}, [collections, trees, sendLogs]);
+	const treeData = useMemo<SearchNode[]>(
+		() =>
+			buildHttpClientTree({
+				collections,
+				trees,
+				history: sendLogs
+			}),
+		[collections, trees, sendLogs]
+	);
+
+	const visibleTree = useMemo(
+		() => filterTreeNodes(filterTreeByScope(treeData, searchCollectionId), searchQuery),
+		[treeData, searchCollectionId, searchQuery]
+	);
+
+	const selectedTreeKey = selectedHistoryId
+		? nodeKey("historyItem", selectedHistoryId)
+		: selectedCaseId
+			? nodeKey("case", selectedCaseId)
+			: selectedRequestId
+				? nodeKey("request", selectedRequestId)
+				: selectedFolderId
+					? nodeKey("folder", selectedFolderId)
+					: selectedCollectionId
+						? nodeKey("collection", selectedCollectionId)
+						: null;
+
+	useLayoutEffect(() => {
+		const el = treeBodyRef.current;
+		if (!el) return;
+		const update = () => setTreeViewportHeight(el.clientHeight);
+		update();
+		const ro = new ResizeObserver(update);
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, [visibleTree.length]);
 
 	useEffect(() => {
-		const add: Key[] = [];
-		for (const k of expandableKeysExceptHistory(treeData)) {
-			const s = String(k);
-			if (autoExpandedRef.current.has(s)) continue;
-			autoExpandedRef.current.add(s);
-			add.push(k);
+		const q = searchQuery.trim();
+		if (q) {
+			if (preSearchExpandedRef.current == null) {
+				preSearchExpandedRef.current = expandedKeysRef.current;
+			}
+			setExpandedKeys(collectExpandableKeys(visibleTree));
+			return;
 		}
-		if (add.length) setExpandedKeys((prev) => [...prev, ...add]);
-	}, [treeData]);
+		if (preSearchExpandedRef.current == null) return;
+		const restored = preSearchExpandedRef.current;
+		preSearchExpandedRef.current = null;
+		const hasSelection = Boolean(
+			selectedFolderId ||
+				selectedRequestId ||
+				selectedCaseId ||
+				selectedHistoryId ||
+				selectedCollectionId
+		);
+		if (!hasSelection) {
+			setExpandedKeys(restored);
+			return;
+		}
+		pendingScrollToSelectedRef.current = true;
+		setExpandedKeys(
+			mergeExpandedKeys(
+				restored,
+				keysToRevealSelection({
+					collectionId: selectedCollectionId,
+					folderId: selectedFolderId,
+					requestId: selectedRequestId,
+					caseId: selectedCaseId,
+					historyId: selectedHistoryId,
+					folders: selectedCollectionId ? (trees[selectedCollectionId]?.folders ?? []) : []
+				})
+			)
+		);
+	}, [
+		searchQuery,
+		searchCollectionId,
+		visibleTree,
+		selectedCollectionId,
+		selectedFolderId,
+		selectedRequestId,
+		selectedCaseId,
+		selectedHistoryId,
+		trees
+	]);
+
+	useEffect(() => {
+		if (!pendingScrollToSelectedRef.current || !selectedTreeKey) return;
+		let cancelled = false;
+		const frame = window.requestAnimationFrame(() => {
+			if (cancelled) return;
+			pendingScrollToSelectedRef.current = false;
+			httpTreeRef.current?.scrollTo?.({key: selectedTreeKey, align: "auto"});
+		});
+		return () => {
+			cancelled = true;
+			window.cancelAnimationFrame(frame);
+		};
+	}, [
+		expandedKeys,
+		visibleTree,
+		selectedTreeKey
+	]);
 
 	const allRequests = useMemo(
 		() => Object.values(trees).flatMap((t) => t.requests),
@@ -1579,7 +1825,23 @@ export default function HttpClientPage() {
 			label: col.mockEnabled ? "关闭 Mock" : "开启 Mock",
 			onClick: () => void handleMock(col.id, !col.mockEnabled)
 		},
-		{type: "divider"},
+		...(col.swaggerSourceUrl
+			? [
+					{
+						key: "refreshSwagger",
+						label: (
+							<Popconfirm
+								title="将按文档更新已有接口并添加新接口，文档中没有的本地接口会保留。继续？"
+								okText="更新"
+								onConfirm={() => void handleRefreshSwagger(col.id)}
+							>
+								<span onClick={(e) => e.stopPropagation()}>更新文档</span>
+							</Popconfirm>
+						)
+					}
+				]
+			: []),
+		{type: "divider" as const},
 		{
 			key: "delete",
 			label: (
@@ -1720,79 +1982,122 @@ export default function HttpClientPage() {
 		<div className="http-client-page">
 			<Flex className="http-client-page-body" gap={12}>
 				<div className="http-client-tree">
-					<Space style={{marginBottom: 8}} wrap>
-						<Button
-							size="small"
-							icon={<PlusOutlined />}
-							onClick={() => {
-								setNameModal({mode: "createCollection"});
-								nameForm.setFieldsValue({name: ""});
-							}}
-						>
-							集合
-						</Button>
-						<Button
-							size="small"
-							icon={<FolderAddOutlined />}
-							disabled={collections.length === 0}
-							onClick={() => {
-								const colId = selectedCollectionId ?? collections[0]?.id;
-								if (!colId) return;
-								openCreateFolderModal(colId, contextParentId);
-							}}
-						>
-							文件夹
-						</Button>
-						<Button
-							size="small"
-							disabled={collections.length === 0}
-							onClick={() => {
-								const colId = selectedCollectionId ?? collections[0]?.id;
-								if (!colId) return;
-								openCreateRequestModal(colId, contextParentId);
-							}}
-						>
-							请求
-						</Button>
-					</Space>
-					{selectedCollection ? (
-						<Flex gap={8} align="center" style={{marginBottom: 8}} wrap>
-							<Switch
+					<div className="http-client-tree-header">
+					<Flex justify="space-between" align="center" gap={4} style={{marginBottom: 8}}>
+						<Space size={4}>
+							<Dropdown
+								trigger={["click"]}
+								getPopupContainer={() => document.body}
+								menu={{
+									items: [
+										{
+											key: "collection",
+											label: "集合",
+											onClick: () => {
+												setNameModal({mode: "createCollection"});
+												nameForm.setFieldsValue({name: ""});
+											}
+										},
+										{
+											key: "folder",
+											label: "文件夹",
+											disabled: collections.length === 0,
+											onClick: () => {
+												const colId = selectedCollectionId ?? collections[0]?.id;
+												if (!colId) return;
+												openCreateFolderModal(colId, contextParentId);
+											}
+										},
+										{
+											key: "request",
+											label: "请求",
+											disabled: collections.length === 0,
+											onClick: () => {
+												const colId = selectedCollectionId ?? collections[0]?.id;
+												if (!colId) return;
+												openCreateRequestModal(colId, contextParentId);
+											}
+										}
+									]
+								}}
+							>
+								<Button
+									size="small"
+									icon={<PlusOutlined />}
+									title="添加"
+									aria-label="添加"
+								/>
+							</Dropdown>
+							<Button
 								size="small"
-								checked={selectedCollection.mockEnabled}
-								onChange={(v) =>
-									void handleMock(
-										selectedCollection.id,
-										v,
-										mockPortDraft ?? selectedCollection.mockPort
+								icon={<ShrinkOutlined />}
+								disabled={expandedKeys.length === 0}
+								title="收起全部"
+								aria-label="收起全部"
+								onClick={() => setExpandedKeys([])}
+							/>
+						</Space>
+						<Button
+							size="small"
+							icon={<AimOutlined />}
+							disabled={!selectedFolderId && !selectedRequestId && !selectedCaseId}
+							title="定位到选中项"
+							aria-label="定位到选中项"
+							onClick={() => {
+								pendingScrollToSelectedRef.current = true;
+								setExpandedKeys((prev) =>
+									mergeExpandedKeys(
+										prev,
+										keysToRevealSelection({
+											collectionId: selectedCollectionId,
+											folderId: selectedFolderId,
+											requestId: selectedRequestId,
+											caseId: selectedCaseId,
+											historyId: null,
+											folders: selectedCollectionId
+												? (trees[selectedCollectionId]?.folders ?? [])
+												: []
+										})
 									)
-								}
-							/>
-							<Text type="secondary">Mock</Text>
-							<InputNumber
-								size="small"
-								min={1}
-								max={65535}
-								value={mockPortDraft ?? selectedCollection.mockPort}
-								onChange={(v) => {
-									if (typeof v === "number") setMockPortDraft(v);
-								}}
-								onBlur={() => {
-									const port = mockPortDraft ?? selectedCollection.mockPort;
-									if (port === selectedCollection.mockPort) return;
-									void handleMock(selectedCollection.id, selectedCollection.mockEnabled, port);
-								}}
-							/>
-							<Button size="small" onClick={() => void openColVarsModal()}>
-								集合变量
-							</Button>
-						</Flex>
-					) : null}
+								);
+							}}
+						/>
+					</Flex>
+					<Flex gap={8} align="center" style={{marginBottom: 8}}>
+						<Select
+							size="small"
+							value={searchCollectionId}
+							onChange={setSearchCollectionId}
+							style={{width: 108, flex: "0 0 auto"}}
+							options={[
+								{value: ALL_COLLECTIONS, label: "全合集"},
+								...collections.map((c) => ({value: c.id, label: c.name}))
+							]}
+						/>
+						<Input
+							size="small"
+							allowClear
+							placeholder="搜索"
+							value={searchInput}
+							onChange={(e) => setSearchInput(e.target.value)}
+							style={{flex: 1, minWidth: 0}}
+						/>
+					</Flex>
+					</div>
+					<div className="http-client-tree-body" ref={treeBodyRef}>
 					{treeData.length === 0 ? (
 						<Empty description="暂无集合" />
+					) : visibleTree.length === 0 ? (
+						<Empty description="无匹配请求" />
 					) : (
 						<DirectoryTree
-							treeData={treeData}
+							ref={httpTreeRef}
+							blockNode
+							virtual
+							motion={null}
+							height={treeViewportHeight > 0 ? treeViewportHeight : undefined}
+							itemHeight={HTTP_TREE_ITEM_HEIGHT}
+							treeData={visibleTree}
 							onSelect={handleSelect}
 							onRightClick={({event, node}) => {
 								const {kind, id} = parseKey(String(node.key));
@@ -1805,24 +2110,38 @@ export default function HttpClientPage() {
 									title: String(node.title ?? "")
 								});
 							}}
-							selectedKeys={
-								selectedHistoryId
-									? [nodeKey("historyItem", selectedHistoryId)]
-									: selectedCaseId
-										? [nodeKey("case", selectedCaseId)]
-										: selectedRequestId
-											? [nodeKey("request", selectedRequestId)]
-											: selectedFolderId
-												? [nodeKey("folder", selectedFolderId)]
-												: selectedCollectionId
-													? [nodeKey("collection", selectedCollectionId)]
-													: []
-							}
+							selectedKeys={selectedTreeKey ? [selectedTreeKey] : []}
 							expandAction="doubleClick"
 							expandedKeys={expandedKeys}
 							onExpand={(keys) => setExpandedKeys(keys)}
+							titleRender={(node) => {
+								const {kind, id} = parseKey(String(node.key));
+								const title = String(node.title ?? "");
+								if (kind !== "collection") {
+									return <TruncatedTextPopover text={title} className="http-client-tree-node-label" />;
+								}
+								return (
+									<span className="http-client-tree-col-title">
+										<TruncatedTextPopover text={title} className="http-client-tree-col-name" />
+										<Button
+											type="text"
+											size="small"
+											className="http-client-tree-col-settings"
+											icon={<SettingOutlined />}
+											title="集合设置"
+											aria-label="集合设置"
+											onMouseDown={(e) => e.stopPropagation()}
+											onClick={(e) => {
+												e.stopPropagation();
+												void openCollectionSettings(id);
+											}}
+										/>
+									</span>
+								);
+							}}
 						/>
 					)}
+					</div>
 				</div>
 				<div className="http-client-main">
 					<Flex className="http-client-toolbar" justify="space-between" align="center" gap={8}>
@@ -1832,8 +2151,33 @@ export default function HttpClientPage() {
 								placeholder="环境"
 								style={{width: 180}}
 								value={activeEnvId}
-								onChange={(v) => void handleEnvChange(v ?? null)}
-								options={environments.map((e) => ({value: e.id, label: e.name}))}
+								onChange={(v) => {
+									if (v === ADD_ENVIRONMENT_VALUE) {
+										void openCreateEnvModal();
+										return;
+									}
+									void handleEnvChange(v ?? null);
+								}}
+								optionFilterProp="label"
+								filterOption={(input, option) => {
+									if (option?.value === ADD_ENVIRONMENT_VALUE) return true;
+									return String(option?.label ?? "")
+										.toLowerCase()
+										.includes(input.toLowerCase());
+								}}
+								optionRender={(option) =>
+									option.value === ADD_ENVIRONMENT_VALUE ? (
+										<span className="http-client-env-add-option">
+											<PlusOutlined /> 添加环境
+										</span>
+									) : (
+										option.label
+									)
+								}
+								options={[
+									...environments.map((e) => ({value: e.id, label: e.name})),
+									{value: ADD_ENVIRONMENT_VALUE, label: "添加环境"}
+								]}
 							/>
 							<Button size="small" onClick={() => void openEnvModal()}>
 								变量
@@ -2462,13 +2806,21 @@ export default function HttpClientPage() {
 							/>
 						</Form.Item>
 						{importPlatform === "springboot" ? (
-							<Form.Item
-								name="url"
-								label="服务地址"
-								rules={[{required: true, message: "请输入服务地址"}]}
-							>
-								<Input placeholder="http://localhost:8080" />
-							</Form.Item>
+							<>
+								<Form.Item
+									name="url"
+									label="服务地址"
+									rules={[{required: true, message: "请输入服务地址"}]}
+								>
+									<Input placeholder="http://localhost:8080" />
+								</Form.Item>
+								<Form.Item name="swaggerUsername" label="文档账号">
+									<Input placeholder="需要认证时填写" />
+								</Form.Item>
+								<Form.Item name="swaggerPassword" label="文档密码">
+									<Password placeholder="需要认证时填写" />
+								</Form.Item>
+							</>
 						) : (
 							<>
 								<Upload
@@ -2575,50 +2927,177 @@ export default function HttpClientPage() {
 				open={envModalOpen}
 				onCancel={() => setEnvModalOpen(false)}
 				onOk={() => void saveEnvVars()}
-				okButtonProps={{disabled: !activeEnvId}}
+				okButtonProps={{disabled: environments.length === 0}}
+				width={720}
 			>
-				<Space style={{marginBottom: 12}}>
-					<Input
-						placeholder="新环境名称"
-						value={envName}
-						onChange={(e) => setEnvName(e.target.value)}
-					/>
-					<Button onClick={() => void createEnv()}>创建环境</Button>
-				</Space>
-				{varRows.map((row, i) => (
-					<Flex key={i} gap={8} style={{marginBottom: 8}}>
-						<Input
-							placeholder="key"
-							value={row.key}
-							onChange={(e) =>
-								setVarRows((prev) => prev.map((r, idx) => (idx === i ? {...r, key: e.target.value} : r)))
-							}
-						/>
-						<Input
-							placeholder="value"
-							value={row.value}
-							onChange={(e) =>
-								setVarRows((prev) => prev.map((r, idx) => (idx === i ? {...r, value: e.target.value} : r)))
-							}
+				{environments.length === 0 && matrixRows.length === 0 ? (
+					<Text type="secondary">请先从环境选择器添加环境</Text>
+				) : (
+					<>
+						<EnvVarMatrixEditor
+							environments={environments}
+							rows={matrixRows}
+							expandedKeys={matrixExpanded}
+							onExpandedKeysChange={setMatrixExpanded}
+							onChange={setMatrixRows}
 						/>
 						<Button
-							type="text"
-							icon={<DeleteOutlined />}
-							onClick={() => setVarRows((prev) => prev.filter((_, idx) => idx !== i))}
+							type="dashed"
+							block
+							style={{marginTop: 12}}
+							onClick={() => {
+								matrixUidRef.current += 1;
+								const uid = `new-${matrixUidRef.current}`;
+								setMatrixRows((prev) => [
+									...prev,
+									{uid, key: "", defaultValue: "", values: emptyValues(environments.map((e) => e.id))}
+								]);
+								setMatrixExpanded((prev) => [...prev, uid]);
+							}}
+						>
+							添加变量
+						</Button>
+					</>
+				)}
+			</Modal>
+
+			<Modal
+				title="添加环境"
+				open={createEnvOpen}
+				onCancel={() => setCreateEnvOpen(false)}
+				onOk={() => void createEnv()}
+				okButtonProps={{disabled: !envName.trim()}}
+			>
+				<Input
+					placeholder="环境名称"
+					value={envName}
+					onChange={(e) => setEnvName(e.target.value)}
+					style={{marginBottom: 12}}
+				/>
+				<Text type="secondary" style={{display: "block", marginBottom: 8}}>
+					变量名与其他环境保持一致，未填写则使用默认值
+				</Text>
+				{createVarRows.map((row, i) => (
+					<Flex key={i} gap={8} style={{marginBottom: 8}}>
+						<Input
+							placeholder="变量名"
+							value={row.key}
+							disabled={row.locked}
+							onChange={(e) =>
+								setCreateVarRows((prev) =>
+									prev.map((r, idx) => (idx === i ? {...r, key: e.target.value} : r))
+								)
+							}
 						/>
+						<Input
+							placeholder={envValuePlaceholder(row.defaultValue)}
+							value={row.value}
+							onChange={(e) =>
+								setCreateVarRows((prev) =>
+									prev.map((r, idx) => (idx === i ? {...r, value: e.target.value} : r))
+								)
+							}
+						/>
+						{row.locked ? null : (
+							<Button
+								type="text"
+								icon={<DeleteOutlined />}
+								onClick={() => setCreateVarRows((prev) => prev.filter((_, idx) => idx !== i))}
+							/>
+						)}
 					</Flex>
 				))}
-				<Button type="dashed" block onClick={() => setVarRows((prev) => [...prev, {key: "", value: ""}])}>
+				<Button
+					type="dashed"
+					block
+					onClick={() =>
+						setCreateVarRows((prev) => [
+							...prev,
+							{key: "", value: "", locked: false, defaultValue: ""}
+						])
+					}
+				>
 					添加变量
 				</Button>
 			</Modal>
 
 			<Modal
-				title="集合变量"
+				title={settingsCollection ? `${settingsCollection.name} 设置` : "集合设置"}
 				open={colVarsOpen}
-				onCancel={() => setColVarsOpen(false)}
+				onCancel={closeCollectionSettings}
 				onOk={() => void saveColVars()}
 			>
+				{settingsCollection ? (
+					<Flex gap={8} align="center" style={{marginBottom: 12}} wrap>
+						<Switch
+							size="small"
+							checked={settingsCollection.mockEnabled}
+							onChange={(v) =>
+								void handleMock(
+									settingsCollection.id,
+									v,
+									mockPortDraft ?? settingsCollection.mockPort
+								)
+							}
+						/>
+						<Text type="secondary">Mock</Text>
+						<InputNumber
+							size="small"
+							min={1}
+							max={65535}
+							value={mockPortDraft ?? settingsCollection.mockPort}
+							onChange={(v) => {
+								if (typeof v === "number") setMockPortDraft(v);
+							}}
+							onBlur={() => {
+								const port = mockPortDraft ?? settingsCollection.mockPort;
+								if (port === settingsCollection.mockPort) return;
+								void handleMock(settingsCollection.id, settingsCollection.mockEnabled, port);
+							}}
+						/>
+					</Flex>
+				) : null}
+				{settingsCollection?.swaggerSourceUrl ? (
+					<>
+						<Divider style={{margin: "8px 0 12px"}} />
+						<Text type="secondary" style={{display: "block", marginBottom: 8}}>
+							Spring Boot 文档地址
+						</Text>
+						<Input
+							placeholder="http(s)://host:port"
+							value={swaggerUrlDraft}
+							onChange={(e) => setSwaggerUrlDraft(e.target.value)}
+							onBlur={() => void saveSwaggerSourceUrl()}
+							style={{marginBottom: 8}}
+						/>
+						<Flex gap={8} style={{marginBottom: 8}}>
+							<Input
+								placeholder="文档账号（可选）"
+								value={swaggerUserDraft}
+								onChange={(e) => setSwaggerUserDraft(e.target.value)}
+								onBlur={() => void saveSwaggerSourceUrl()}
+							/>
+							<Password
+								placeholder="文档密码"
+								value={swaggerPassDraft}
+								onChange={(e) => setSwaggerPassDraft(e.target.value)}
+								onBlur={() => void saveSwaggerSourceUrl()}
+							/>
+						</Flex>
+						<Button
+							danger
+							block
+							loading={swaggerPruneLoading}
+							onClick={() => void openSwaggerPrunePreview()}
+						>
+							清除文档中不存在的接口
+						</Button>
+					</>
+				) : null}
+				<Divider style={{margin: "8px 0 12px"}} />
+				<Text type="secondary" style={{display: "block", marginBottom: 8}}>
+					集合变量
+				</Text>
 				{colVarRows.map((row, i) => (
 					<Flex key={i} gap={8} style={{marginBottom: 8}}>
 						<Input
@@ -2649,6 +3128,42 @@ export default function HttpClientPage() {
 				>
 					添加变量
 				</Button>
+			</Modal>
+
+			<Modal
+				title="将删除以下接口"
+				open={swaggerPruneOpen}
+				okText="删除"
+				okButtonProps={{danger: true, loading: swaggerPruneSubmitting}}
+				cancelText="取消"
+				width={720}
+				onCancel={() => {
+					if (swaggerPruneSubmitting) return;
+					setSwaggerPruneOpen(false);
+				}}
+				onOk={() => void confirmSwaggerPrune()}
+			>
+				<Text type="secondary" style={{display: "block", marginBottom: 12}}>
+					这些接口在当前文档中不存在，确认后会从本地集合中删除。
+				</Text>
+				<Table
+					size="small"
+					pagination={false}
+					scroll={{y: 360}}
+					rowKey={(r) => `${r.method}\n${r.url}\n${r.folderPath.join("/")}`}
+					dataSource={swaggerPruneRows}
+					columns={[
+						{title: "方法", dataIndex: "method", width: 80},
+						{title: "名称", dataIndex: "name", ellipsis: true},
+						{title: "URL", dataIndex: "url", ellipsis: true},
+						{
+							title: "路径",
+							dataIndex: "folderPath",
+							ellipsis: true,
+							render: (path: string[]) => (path.length ? path.join(" / ") : "根目录")
+						}
+					]}
+				/>
 			</Modal>
 
 			<Modal

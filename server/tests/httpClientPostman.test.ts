@@ -211,7 +211,7 @@ describe("httpClientPostman", () => {
 		const names = getVaultDb()
 			.prepare(`SELECT name FROM http_request WHERE collection_id = ?`)
 			.all(overwritten.id) as {name: string}[];
-		assert.deepEqual(names.map((r) => r.name).sort(), ["list orders"]);
+		assert.deepEqual(names.map((r) => r.name).sort(), ["list orders", "local only"]);
 		const {resolveMergedVars} = await import("../src/utils/httpClientVars.js");
 		const envId = s.listEnvironments().find((e) => e.name === "dev")!.id;
 		assert.equal(resolveMergedVars(overwritten.id, envId).token, "secret-token");

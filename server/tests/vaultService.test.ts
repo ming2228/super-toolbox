@@ -318,16 +318,20 @@ describe("vaultService", () => {
 			value: "col-secret",
 			isSecret: true
 		});
+		store.setCollectionSwaggerSourceUrl(col.id, "http://swagger.test");
+		store.setCollectionSwaggerBasicAuth(col.id, "admin", "swagger-pass");
 
 		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
 		let vars = resolveMergedVars(col.id, env.id);
 		assert.equal(vars.token, "env-secret");
 		assert.equal(vars.apiKey, "col-secret");
+		assert.equal(store.getCollection(col.id).swaggerBasicPassword, "swagger-pass");
 
 		svc.modifyUserKey({oldKey: "secret1", newKey: "secret2", confirmNewKey: "secret2"});
 		vars = resolveMergedVars(col.id, env.id);
 		assert.equal(vars.token, "env-secret");
 		assert.equal(vars.apiKey, "col-secret");
+		assert.equal(store.getCollection(col.id).swaggerBasicPassword, "swagger-pass");
 	});
 
 	it("resetToDefaultKey and wipeResetAfterFailures clear http var ciphertexts but keep rows", async () => {
@@ -351,6 +355,8 @@ describe("vaultService", () => {
 			value: "c1",
 			isSecret: true
 		});
+		store.setCollectionSwaggerSourceUrl(col.id, "http://swagger.test");
+		store.setCollectionSwaggerBasicAuth(col.id, "admin", "p1");
 		svc.setUserKey({key: "secret1", confirmKey: "secret1", idleTimeout: 30, idleUnit: "minutes"});
 
 		svc.resetToDefaultKey({oldKey: "secret1"});
@@ -364,6 +370,7 @@ describe("vaultService", () => {
 		assert.equal(envAfterReset.value_enc, "");
 		assert.equal(colAfterReset.key, "apiKey");
 		assert.equal(colAfterReset.value_enc, "");
+		assert.equal(store.getCollection(col.id).swaggerBasicPassword, "");
 
 		const col2 = store.createCollection("wipe-http-b");
 		const env2 = store.createEnvironment("dev-b");

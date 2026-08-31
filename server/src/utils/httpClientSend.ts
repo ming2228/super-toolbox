@@ -8,6 +8,7 @@ import {
 	getRequest,
 	getRequestCase,
 	putEnvVar,
+	readCollectionVarRecords,
 	readEnvVarRecords,
 	type HttpSendSnapshot
 } from "./httpClientStore.js";
@@ -89,6 +90,8 @@ type ChainState = {
 	logs: string[];
 	originalVars: Record<string, string>;
 	envKeys: Set<string>;
+	collectionKeys: Set<string>;
+	tempKeys: Set<string>;
 	preRequests: HttpNestedSend[];
 	postRequests: HttpNestedSend[];
 	nestedPhase: "pre" | "post";
@@ -447,6 +450,10 @@ export async function sendHttp(input: HttpSendInput, chain?: ChainState): Promis
 				? readEnvVarRecords(input.environmentId).map((row) => row.key)
 				: []
 		);
+	const collectionKeys =
+		chain?.collectionKeys ??
+		new Set(readCollectionVarRecords(input.collectionId).map((row) => row.key));
+	const tempKeys = chain?.tempKeys ?? new Set<string>();
 	const state: ChainState = chain ?? {
 		depth: 0,
 		path: [],
@@ -455,6 +462,8 @@ export async function sendHttp(input: HttpSendInput, chain?: ChainState): Promis
 		logs: [],
 		originalVars: {...vars},
 		envKeys,
+		collectionKeys,
+		tempKeys,
 		preRequests: [],
 		postRequests: [],
 		nestedPhase: "pre"
@@ -545,6 +554,8 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 		collectionId: input.collectionId,
 		environmentId: input.environmentId,
 		envKeys: state.envKeys,
+		collectionKeys: state.collectionKeys,
+		tempKeys: state.tempKeys,
 		logs: state.logs,
 		tests: state.tests,
 		sendRequest,

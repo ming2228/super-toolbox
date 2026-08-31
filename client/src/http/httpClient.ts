@@ -19,6 +19,9 @@ export type HttpCollection = {
 	preOps: HttpOp[];
 	postOps: HttpOp[];
 	headers: HttpKvItem[];
+	swaggerSourceUrl: string | null;
+	swaggerBasicUsername: string | null;
+	swaggerBasicPassword: string | null;
 };
 
 export type HttpFolder = {
@@ -189,6 +192,18 @@ export type HttpVarPublic = {
 	value?: string;
 };
 
+export type HttpEnvVarMatrixEnv = {
+	id: string;
+	name: string;
+	values: Record<string, string>;
+};
+
+export type HttpEnvVarMatrix = {
+	keys: string[];
+	defaults: Record<string, string>;
+	environments: HttpEnvVarMatrixEnv[];
+};
+
 export type HttpActualRequest = {
 	method: string;
 	url: string;
@@ -285,6 +300,9 @@ function patchCollection(
 		preOps?: HttpOp[];
 		postOps?: HttpOp[];
 		headers?: HttpKvItem[];
+		swaggerSourceUrl?: string;
+		swaggerBasicUsername?: string;
+		swaggerBasicPassword?: string;
 	}
 ) {
 	return defaultInstance.patch<HttpCollection>(BASE + `/collections/${encodeURIComponent(id)}`, body);
@@ -369,12 +387,22 @@ function listEnvironments() {
 	);
 }
 
-function createEnvironment(name: string) {
-	return defaultInstance.post<HttpEnvironment>(BASE + "/environments", {name});
+function createEnvironment(name: string, vars?: {key: string; value: string}[]) {
+	return defaultInstance.post<HttpEnvironment>(BASE + "/environments", {name, vars});
 }
 
 function setActiveEnvironment(id: string | null) {
 	return defaultInstance.put<{activeId: string | null}>(BASE + "/environments/active", {id});
+}
+
+function listEnvVarMatrix() {
+	return defaultInstance.get<HttpEnvVarMatrix>(BASE + "/envVarMatrix");
+}
+
+function putEnvVarMatrix(
+	rows: {key: string; defaultValue?: string; values: Record<string, string>}[]
+) {
+	return defaultInstance.put<HttpEnvVarMatrix>(BASE + "/envVarMatrix", {rows});
 }
 
 function listEnvVars(id: string) {
@@ -499,12 +527,40 @@ function commitImport(body: {
 	return defaultInstance.post<null>(BASE + "/import/commit", body);
 }
 
-function previewImportFromUrl(body: {url: string}) {
+function previewImportFromUrl(body: {url: string; username?: string; password?: string}) {
 	return defaultInstance.post<HttpZipPreview>(BASE + "/import/fromUrl/preview", body);
 }
 
-function commitImportFromUrl(body: {url: string; decisions: HttpZipDecision[]}) {
+function commitImportFromUrl(body: {
+	url: string;
+	username?: string;
+	password?: string;
+	decisions: HttpZipDecision[];
+}) {
 	return defaultInstance.post<null>(BASE + "/import/fromUrl/commit", body);
+}
+
+export type HttpSwaggerOrphanRequest = {
+	name: string;
+	method: string;
+	url: string;
+	folderPath: string[];
+};
+
+function refreshSwagger(id: string) {
+	return defaultInstance.post<null>(BASE + `/collections/${encodeURIComponent(id)}/refreshSwagger`);
+}
+
+function previewSwaggerPrune(id: string) {
+	return defaultInstance.get<HttpSwaggerOrphanRequest[]>(
+		BASE + `/collections/${encodeURIComponent(id)}/swaggerOrphans`
+	);
+}
+
+function pruneSwagger(id: string) {
+	return defaultInstance.post<{deleted: number}>(
+		BASE + `/collections/${encodeURIComponent(id)}/pruneSwagger`
+	);
 }
 
 function listLogs() {
@@ -531,6 +587,8 @@ export default {
 	listEnvironments,
 	createEnvironment,
 	setActiveEnvironment,
+	listEnvVarMatrix,
+	putEnvVarMatrix,
 	listEnvVars,
 	putEnvVars,
 	deleteEnvVar,
@@ -550,5 +608,8 @@ export default {
 	commitImport,
 	previewImportFromUrl,
 	commitImportFromUrl,
+	refreshSwagger,
+	previewSwaggerPrune,
+	pruneSwagger,
 	listLogs
 };

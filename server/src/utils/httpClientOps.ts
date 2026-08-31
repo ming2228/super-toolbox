@@ -55,6 +55,8 @@ export type OpsRuntime = {
 	collectionId: string;
 	environmentId: string | null;
 	envKeys: Set<string>;
+	collectionKeys: Set<string>;
+	tempKeys: Set<string>;
 	logs: string[];
 	tests: ScriptResult["tests"];
 	sendRequest?: PmSendRequestFn;
@@ -183,6 +185,7 @@ function applyScopedVar(
 	const k = key.trim();
 	if (!k) throw httpError(400, "变量名不能为空");
 	if (scope === "temp") {
+		runtime.tempKeys.add(k);
 		runtime.vars[k] = value;
 		return;
 	}
@@ -190,11 +193,12 @@ function applyScopedVar(
 		if (!runtime.environmentId) throw httpError(400, "未选择环境，无法写入环境变量");
 		putEnvVar({environmentId: runtime.environmentId, key: k, value});
 		runtime.envKeys.add(k);
-		runtime.vars[k] = value;
+		if (!runtime.tempKeys.has(k) && !runtime.collectionKeys.has(k)) runtime.vars[k] = value;
 		return;
 	}
 	putCollectionVar({collectionId: runtime.collectionId, key: k, value});
-	if (!runtime.envKeys.has(k)) runtime.vars[k] = value;
+	runtime.collectionKeys.add(k);
+	if (!runtime.tempKeys.has(k)) runtime.vars[k] = value;
 }
 
 function applyExtract(extract: HttpExtract, runtime: OpsRuntime, response: HttpResponseSnap): void {

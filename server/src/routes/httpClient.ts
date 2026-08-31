@@ -6,12 +6,18 @@ import {
 	importHttpClientZip,
 	previewFromUrl,
 	previewHttpClientZip,
+	refreshFromUrl,
+	previewSwaggerPrune,
+	pruneSwaggerOrphans,
+	normalizeSwaggerOrigin,
 	type HttpIoPlatform,
 	type HttpZipDecision
 } from "../utils/httpClientIo.js";
 import {inputFromSaved, sendHttp, sendSnapshot, snapshotFromLogOrThrow, type HttpSendInput} from "../utils/httpClientSend.js";
 import {
 	createCollection,
+	getCollection,
+	setCollectionSwaggerSourceUrl,
 	createEnvironment,
 	createFolder,
 	createRequest,
@@ -28,6 +34,7 @@ import {
 	listCollections,
 	listCollectionVars,
 	listEnvironments,
+	listEnvVarMatrix,
 	listEnvVars,
 	listFolders,
 	listRequestSummaries,
@@ -35,8 +42,10 @@ import {
 	putCollectionVar,
 	putEnvVar,
 	renameCollection,
+	replaceEnvVarMatrix,
 	setActiveEnvironment,
 	setCollectionMock,
+	setCollectionSwaggerBasicAuth,
 	setEnvironmentCookieAuto,
 	updateCollection,
 	updateFolder,
@@ -159,6 +168,9 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				preOps?: unknown;
 				postOps?: unknown;
 				headers?: unknown;
+				swaggerSourceUrl?: string;
+				swaggerBasicUsername?: string;
+				swaggerBasicPassword?: string;
 			};
 			if (body.name !== undefined) renameCollection(id, body.name);
 			if (body.mockEnabled !== undefined) {
@@ -170,6 +182,24 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 					postOps: body.postOps as HttpOp[] | undefined,
 					headers: body.headers as HttpKvItem[] | undefined
 				});
+			}
+			if (body.swaggerSourceUrl !== undefined) {
+				const col = getCollection(id);
+				if (!col.swaggerSourceUrl) throw httpError(400, "该合集不是 Spring Boot Swagger 导入");
+				setCollectionSwaggerSourceUrl(id, normalizeSwaggerOrigin(body.swaggerSourceUrl));
+			}
+			if (body.swaggerBasicUsername !== undefined || body.swaggerBasicPassword !== undefined) {
+				const col = getCollection(id);
+				if (!col.swaggerSourceUrl) throw httpError(400, "该合集不是 Spring Boot Swagger 导入");
+				setCollectionSwaggerBasicAuth(
+					id,
+					body.swaggerBasicUsername !== undefined
+						? body.swaggerBasicUsername
+						: (col.swaggerBasicUsername ?? ""),
+					body.swaggerBasicPassword !== undefined
+						? body.swaggerBasicPassword
+						: (col.swaggerBasicPassword ?? "")
+				);
 			}
 			const col = listCollections().find((c) => c.id === id);
 			if (!col) throw httpError(404, "集合不存在");
@@ -183,6 +213,31 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 		try {
 			await deleteCollection(request.params.id);
 			return Result.ok(null);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post<{Params: {id: string}}>("/collections/:id/refreshSwagger", async (request) => {
+		try {
+			await refreshFromUrl(request.params.id);
+			return Result.ok(null);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get<{Params: {id: string}}>("/collections/:id/swaggerOrphans", async (request) => {
+		try {
+			return Result.ok(await previewSwaggerPrune(request.params.id));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post<{Params: {id: string}}>("/collections/:id/pruneSwagger", async (request) => {
+		try {
+			return Result.ok(await pruneSwaggerOrphans(request.params.id));
 		} catch (e) {
 			return handleError(e);
 		}
@@ -325,8 +380,44 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 
 	fastify.post("/environments", async (request) => {
 		try {
-			const {name} = (request.body ?? {}) as {name?: string};
-			return Result.ok(createEnvironment(name ?? ""));
+			const {name, vars} = (request.body ?? {}) as {
+				name?: string;
+				vars?: {key?: string; value?: string}[];
+			};
+			const initial = Array.isArray(vars)
+				? vars
+						.filter((v) => String(v.key ?? "").trim())
+						.map((v) => ({key: String(v.key), value: v.value ?? ""}))
+				: undefined;
+			return Result.ok(createEnvironment(name ?? "", initial));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get("/envVarMatrix", async () => {
+		try {
+			return Result.ok(listEnvVarMatrix());
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.put("/envVarMatrix", async (request) => {
+		try {
+			const {rows} = (request.body ?? {}) as {
+				rows?: {key?: string; defaultValue?: string; values?: Record<string, string>}[];
+			};
+			if (!Array.isArray(rows)) throw httpError(400, "变量必须是数组");
+			return Result.ok(
+				replaceEnvVarMatrix(
+					rows.map((row) => ({
+						key: row.key ?? "",
+						defaultValue: row.defaultValue ?? "",
+						values: row.values ?? {}
+					}))
+				)
+			);
 		} catch (e) {
 			return handleError(e);
 		}
@@ -618,8 +709,12 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 
 	fastify.post("/import/fromUrl/preview", async (request) => {
 		try {
-			const {url} = (request.body ?? {}) as {url?: string};
-			return Result.ok(await previewFromUrl(String(url ?? "")));
+			const {url, username, password} = (request.body ?? {}) as {
+				url?: string;
+				username?: string;
+				password?: string;
+			};
+			return Result.ok(await previewFromUrl(String(url ?? ""), {username, password}));
 		} catch (e) {
 			return handleError(e);
 		}
@@ -627,11 +722,13 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 
 	fastify.post("/import/fromUrl/commit", async (request) => {
 		try {
-			const {url, decisions} = (request.body ?? {}) as {
+			const {url, username, password, decisions} = (request.body ?? {}) as {
 				url?: string;
+				username?: string;
+				password?: string;
 				decisions?: HttpZipDecision[];
 			};
-			await importFromUrl(String(url ?? ""), decisions ?? []);
+			await importFromUrl(String(url ?? ""), decisions ?? [], {username, password});
 			return Result.ok(null);
 		} catch (e) {
 			return handleError(e);

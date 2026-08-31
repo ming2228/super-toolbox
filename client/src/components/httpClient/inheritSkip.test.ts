@@ -123,7 +123,10 @@ describe("listAncestorLayers", () => {
 				updateAt: 0,
 				preOps: [],
 				postOps: [],
-				headers: [{key: "H", value: "1", enabled: true}]
+				headers: [{key: "H", value: "1", enabled: true}],
+				swaggerSourceUrl: null,
+				swaggerBasicUsername: null,
+				swaggerBasicPassword: null
 			},
 			[
 				{

@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useId, useMemo, useRef, useState, type Key} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState, type Key} from "react";
 import {
 	Alert,
 	Button,
@@ -10,7 +10,6 @@ import {
 	List,
 	Modal,
 	Popconfirm,
-	Popover,
 	Select,
 	Space,
 	Spin,
@@ -32,6 +31,7 @@ import type {DataNode} from "antd/es/tree";
 import redis from "../http/redis.ts";
 import vault, {type VaultStatus} from "../http/vault.ts";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
+import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
 import {
 	LOAD_MORE_KEY_PREFIX,
 	collectFolderKeysInTree,
@@ -53,8 +53,6 @@ import SetEditor from "../components/redis/SetEditor.tsx";
 import ZSetEditor from "../components/redis/ZSetEditor.tsx";
 
 const {Title, Text} = Typography;
-
-const KEY_TOOLTIP_HIDE_DELAY_MS = 280;
 
 function buildFolderRawPrefix(prefixPath: string[], delimiter: string): string {
 	if (prefixPath.length === 0) return "";
@@ -163,118 +161,13 @@ function decorateTreeTitles(
 	});
 }
 
-function isKeyTextTruncated(el: HTMLElement | null): boolean {
-	if (!el) return false;
-	return el.scrollWidth > el.clientWidth;
-}
-
-/** Keys 列表：省略显示，右侧可悬停进入的气泡展示完整 key 便于复制 */
 function RedisKeyLabel({value}: {value: string}) {
-	const popoverUid = useId().replace(/:/g, "");
-	const popoverRootClass = `redis-key-popover-${popoverUid}`;
-	const textRef = useRef<HTMLSpanElement>(null);
-	const [open, setOpen] = useState(false);
-	const hideTimerRef = useRef<number | undefined>(undefined);
-
-	const clearHideTimer = useCallback(() => {
-		if (hideTimerRef.current !== undefined) {
-			window.clearTimeout(hideTimerRef.current);
-			hideTimerRef.current = undefined;
-		}
-	}, []);
-
-	const scheduleHide = useCallback(() => {
-		clearHideTimer();
-		hideTimerRef.current = window.setTimeout(() => setOpen(false), KEY_TOOLTIP_HIDE_DELAY_MS);
-	}, [clearHideTimer]);
-
-	const syncTruncation = useCallback(() => {
-		const truncated = isKeyTextTruncated(textRef.current);
-		if (!truncated) {
-			clearHideTimer();
-			setOpen(false);
-		}
-		return truncated;
-	}, [clearHideTimer]);
-
-	const showIfTruncated = useCallback(() => {
-		const truncated = syncTruncation();
-		if (!truncated) return;
-		clearHideTimer();
-		setOpen(true);
-	}, [syncTruncation, clearHideTimer]);
-
-	useEffect(() => () => clearHideTimer(), [clearHideTimer]);
-
-	useEffect(() => {
-		const el = textRef.current;
-		if (!el) return;
-
-		syncTruncation();
-		const observer = new ResizeObserver(() => syncTruncation());
-		observer.observe(el);
-		return () => observer.disconnect();
-	}, [value, syncTruncation]);
-
-	const wasOpenRef = useRef(false);
-	useEffect(() => {
-		if (open) {
-			wasOpenRef.current = true;
-			return;
-		}
-		if (!wasOpenRef.current) return;
-		wasOpenRef.current = false;
-		window.getSelection()?.removeAllRanges();
-	}, [open]);
-
-	useEffect(() => {
-		if (!open) return;
-		let cleanup: (() => void) | undefined;
-		const frame = requestAnimationFrame(() => {
-			const popup = document.querySelector<HTMLElement>(`.${popoverRootClass}`);
-			if (!popup) return;
-			const onEnter = () => clearHideTimer();
-			const onLeave = () => scheduleHide();
-			popup.addEventListener("mouseenter", onEnter);
-			popup.addEventListener("mouseleave", onLeave);
-			cleanup = () => {
-				popup.removeEventListener("mouseenter", onEnter);
-				popup.removeEventListener("mouseleave", onLeave);
-			};
-		});
-		return () => {
-			cancelAnimationFrame(frame);
-			cleanup?.();
-		};
-	}, [open, popoverRootClass, clearHideTimer, scheduleHide]);
-
 	return (
-		<Popover
-			open={open}
-			trigger={[]}
-			placement="right"
-			arrow={false}
-			align={{offset: [-6, 0]}}
-			classNames={{root: popoverRootClass}}
-			content={
-				<div
-					className="redis-key-tooltip-content"
-					onClick={(e) => e.stopPropagation()}
-				>
-					{value}
-				</div>
-			}
-		>
-			<Text
-				ref={textRef}
-				ellipsis
-				className="redis-key-item-text"
-				onMouseEnter={showIfTruncated}
-				onMouseLeave={scheduleHide}
-			>
-				{value}
-			</Text>
-		</Popover>
+		<TruncatedTextPopover
+			text={value}
+			className="redis-key-item-text"
+			contentClassName="redis-key-tooltip-content"
+		/>
 	);
 }
 

@@ -174,7 +174,10 @@ function initSchema(database: Database.Database): void {
 			mock_port INTEGER NOT NULL DEFAULT 18080,
 			pre_ops_json TEXT NOT NULL DEFAULT '[]',
 			post_ops_json TEXT NOT NULL DEFAULT '[]',
-			headers_json TEXT NOT NULL DEFAULT '[]'
+			headers_json TEXT NOT NULL DEFAULT '[]',
+			swagger_source_url TEXT,
+			swagger_basic_username TEXT,
+			swagger_basic_password_enc TEXT
 		);
 		CREATE TABLE IF NOT EXISTS http_folder (
 			id TEXT PRIMARY KEY NOT NULL,
@@ -256,6 +259,13 @@ function initSchema(database: Database.Database): void {
 			update_at INTEGER NOT NULL,
 			UNIQUE(environment_id, key)
 		);
+		CREATE TABLE IF NOT EXISTS http_env_var_default (
+			id TEXT PRIMARY KEY NOT NULL,
+			key TEXT NOT NULL UNIQUE,
+			value TEXT NOT NULL,
+			value_enc TEXT NOT NULL,
+			update_at INTEGER NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS http_collection_var (
 			id TEXT PRIMARY KEY NOT NULL,
 			collection_id TEXT NOT NULL,
@@ -307,6 +317,9 @@ function migrateHttpRequestOpsColumns(database: Database.Database): void {
 	addColumnIfMissing(database, "http_folder", "inherit_pre", `INTEGER NOT NULL DEFAULT 1`);
 	addColumnIfMissing(database, "http_folder", "inherit_post", `INTEGER NOT NULL DEFAULT 1`);
 	addColumnIfMissing(database, "http_collection", "headers_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_collection", "swagger_source_url", "TEXT");
+	addColumnIfMissing(database, "http_collection", "swagger_basic_username", "TEXT");
+	addColumnIfMissing(database, "http_collection", "swagger_basic_password_enc", "TEXT");
 	addColumnIfMissing(database, "http_folder", "headers_json", `TEXT NOT NULL DEFAULT '[]'`);
 	addColumnIfMissing(database, "http_folder", "skip_inherit_pre_json", `TEXT NOT NULL DEFAULT '[]'`);
 	addColumnIfMissing(database, "http_folder", "skip_inherit_post_json", `TEXT NOT NULL DEFAULT '[]'`);

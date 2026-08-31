@@ -119,6 +119,40 @@ describe("httpClientOps send pipeline", () => {
 		}
 	});
 
+	it("temp overlays collection which overlays env on the request url", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const env = s.createEnvironment("dev");
+		s.putEnvVar({environmentId: env.id, key: "path", value: "/env", isSecret: false});
+		s.putCollectionVar({collectionId: colId, key: "path", value: "/col", isSecret: false});
+		const seen: string[] = [];
+		const {port, close} = await listen((req, res) => {
+			seen.push(req.url ?? "");
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r1 = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}{{path}}`,
+					environmentId: env.id
+				})
+			);
+			assert.equal(r1.status, 200);
+			const r2 = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}{{path}}`,
+					environmentId: env.id,
+					preOps: [{type: "setVar", scope: "temp", key: "path", value: "/temp"}]
+				})
+			);
+			assert.equal(r2.status, 200);
+			assert.deepEqual(seen, ["/col", "/temp"]);
+		} finally {
+			await close();
+		}
+	});
+
 	it("pre setHeader interpolates vars onto the outgoing request", async () => {
 		const seen: Record<string, string | undefined> = {};
 		const {port, close} = await listen((req, res) => {

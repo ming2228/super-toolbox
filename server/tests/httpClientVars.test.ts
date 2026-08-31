@@ -22,7 +22,7 @@ afterEach(async () => {
 });
 
 describe("httpClientVars", () => {
-	it("environment vars override collection vars", async () => {
+	it("collection vars override environment vars of the same name", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const s = await import("../src/utils/httpClientStore.js");
 		const {resolveMergedVars, interpolateTemplates} = await import(
@@ -44,7 +44,79 @@ describe("httpClientVars", () => {
 			isSecret: false
 		});
 		const vars = resolveMergedVars(col.id, env.id);
-		assert.equal(interpolateTemplates("{{baseUrl}}/x", vars), "http://b/x");
+		assert.equal(interpolateTemplates("{{baseUrl}}/x", vars), "http://a/x");
+	});
+
+	it("collection var can reference an environment var", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveMergedVars, interpolateTemplates} = await import(
+			"../src/utils/httpClientVars.js"
+		);
+		ensureVaultDb();
+		const mall = s.createCollection("mall");
+		const admin = s.createCollection("admin");
+		const env = s.createEnvironment("test");
+		s.putCollectionVar({
+			collectionId: mall.id,
+			key: "baseUrl",
+			value: "{{mallHost}}",
+			isSecret: false
+		});
+		s.putCollectionVar({
+			collectionId: admin.id,
+			key: "baseUrl",
+			value: "{{adminHost}}",
+			isSecret: false
+		});
+		s.putEnvVar({environmentId: env.id, key: "mallHost", value: "http://mall.test", isSecret: false});
+		s.putEnvVar({environmentId: env.id, key: "adminHost", value: "http://admin.test", isSecret: false});
+		assert.equal(
+			interpolateTemplates("{{baseUrl}}/orders", resolveMergedVars(mall.id, env.id)),
+			"http://mall.test/orders"
+		);
+		assert.equal(
+			interpolateTemplates("{{baseUrl}}/users", resolveMergedVars(admin.id, env.id)),
+			"http://admin.test/users"
+		);
+	});
+
+	it("environment vars do not resolve collection var names", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveMergedVars} = await import("../src/utils/httpClientVars.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		const env = s.createEnvironment("dev");
+		s.putCollectionVar({
+			collectionId: col.id,
+			key: "baseUrl",
+			value: "http://collection",
+			isSecret: false
+		});
+		s.putEnvVar({
+			environmentId: env.id,
+			key: "baseUrl",
+			value: "http://env",
+			isSecret: false
+		});
+		s.putEnvVar({
+			environmentId: env.id,
+			key: "note",
+			value: "{{baseUrl}}",
+			isSecret: false
+		});
+		const vars = resolveMergedVars(col.id, env.id);
+		assert.equal(vars.baseUrl, "http://collection");
+		assert.equal(vars.note, "http://env");
+	});
+
+	it("circular variable references throw 400", async () => {
+		const {interpolateTemplates} = await import("../src/utils/httpClientVars.js");
+		assert.throws(
+			() => interpolateTemplates("{{a}}", {a: "{{b}}", b: "{{a}}"}),
+			(e: Error & {statusCode?: number}) => e.statusCode === 400 && /循环/.test(e.message)
+		);
 	});
 
 	it("missing template name throws 400", async () => {
@@ -228,3 +300,106 @@ describe("httpClientVars", () => {
 		assert.equal(s.listEnvVars(env.id).length, 0);
 	});
 });
+
+describe("env var schema", () => {
+	it("putEnvVar adds the key to every environment as empty string", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const dev = s.createEnvironment("dev");
+		const prod = s.createEnvironment("prod");
+		s.putEnvVar({environmentId: dev.id, key: "host", value: "http://dev"});
+		const prodHost = s.listEnvVars(prod.id).find((v) => v.key === "host");
+		assert.equal(prodHost?.value, "");
+		assert.equal(s.listEnvVars(dev.id).find((v) => v.key === "host")?.value, "http://dev");
+	});
+
+	it("createEnvironment copies existing keys and applies initial values", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const dev = s.createEnvironment("dev");
+		s.putEnvVar({environmentId: dev.id, key: "host", value: "http://dev"});
+		s.putEnvVar({environmentId: dev.id, key: "token", value: "t1"});
+		const staging = s.createEnvironment("staging", [
+			{key: "host", value: "http://staging"},
+			{key: "region", value: "cn"}
+		]);
+		const stagingVars = Object.fromEntries(s.listEnvVars(staging.id).map((v) => [v.key, v.value]));
+		assert.equal(stagingVars.host, "http://staging");
+		assert.equal(stagingVars.token, "");
+		assert.equal(stagingVars.region, "cn");
+		assert.equal(s.listEnvVars(dev.id).find((v) => v.key === "region")?.value, "");
+	});
+
+	it("deleteEnvVar removes the key from every environment", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const dev = s.createEnvironment("dev");
+		const prod = s.createEnvironment("prod");
+		s.putEnvVar({environmentId: dev.id, key: "host", value: "http://dev"});
+		s.putEnvVar({environmentId: prod.id, key: "host", value: "http://prod"});
+		s.deleteEnvVar(dev.id, "host");
+		assert.equal(s.listEnvVars(dev.id).length, 0);
+		assert.equal(s.listEnvVars(prod.id).length, 0);
+	});
+
+	it("replaceEnvVarMatrix saves per-env values and drops removed keys", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const dev = s.createEnvironment("dev");
+		const prod = s.createEnvironment("prod");
+		s.putEnvVar({environmentId: dev.id, key: "host", value: "http://dev"});
+		s.putEnvVar({environmentId: dev.id, key: "gone", value: "x"});
+		const matrix = s.replaceEnvVarMatrix([
+			{
+				key: "host",
+				values: {[dev.id]: "http://dev2", [prod.id]: "http://prod"}
+			},
+			{key: "token", values: {[dev.id]: "abc"}}
+		]);
+		assert.deepEqual(matrix.keys, ["host", "token"]);
+		assert.equal(matrix.environments.find((e) => e.id === prod.id)?.values.token, "");
+		assert.equal(matrix.environments.find((e) => e.id === prod.id)?.values.host, "http://prod");
+		assert.equal(s.listEnvVars(dev.id).find((v) => v.key === "gone"), undefined);
+	});
+
+	it("replaceEnvVarMatrix stores a default value per key", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const dev = s.createEnvironment("dev");
+		const prod = s.createEnvironment("prod");
+		const matrix = s.replaceEnvVarMatrix([
+			{
+				key: "host",
+				defaultValue: "http://default",
+				values: {[dev.id]: "http://dev", [prod.id]: ""}
+			}
+		]);
+		assert.equal(matrix.defaults.host, "http://default");
+		assert.equal(matrix.environments.find((e) => e.id === prod.id)?.values.host, "");
+	});
+
+	it("resolveMergedVars falls back to the key default when an env value is empty", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveMergedVars} = await import("../src/utils/httpClientVars.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		const dev = s.createEnvironment("dev");
+		const prod = s.createEnvironment("prod");
+		s.replaceEnvVarMatrix([
+			{
+				key: "host",
+				defaultValue: "http://default",
+				values: {[dev.id]: "http://dev", [prod.id]: ""}
+			}
+		]);
+		assert.equal(resolveMergedVars(col.id, dev.id).host, "http://dev");
+		assert.equal(resolveMergedVars(col.id, prod.id).host, "http://default");
+	});
+});
+

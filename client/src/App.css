@@ -193,13 +193,23 @@ body {
   max-width: 100%;
 }
 
-.redis-key-tooltip-content {
+.redis-key-tooltip-content,
+.truncated-text-popover-content {
   max-width: min(480px, 70vw);
   word-break: break-all;
   user-select: all;
   cursor: text;
   font-size: 12px;
   line-height: 1.5;
+}
+
+.truncated-text-popover-label {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .redis-keys-breadcrumb {
@@ -1333,13 +1343,87 @@ body {
 	width: 280px;
 	flex-shrink: 0;
 	min-height: 0;
-	overflow: auto;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
 	border-right: 1px solid #303030;
 	padding-right: 8px;
 }
 
+.http-client-tree-header {
+	flex-shrink: 0;
+}
+
+.http-client-tree-body {
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.http-client-tree .ant-tree {
+	width: 100%;
+}
+
 .http-client-tree .ant-tree .ant-tree-node-content-wrapper {
 	padding-inline-start: 0;
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	height: 28px;
+	overflow: hidden;
+}
+
+.http-client-tree .ant-tree-treenode {
+	width: 100%;
+	height: 28px;
+	align-items: center;
+	overflow: hidden;
+}
+
+.http-client-tree .ant-tree-title {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	line-height: 28px;
+}
+
+.http-client-tree-node-label {
+	display: block;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.http-client-tree-col-title {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px;
+	width: 100%;
+	min-width: 0;
+}
+
+.http-client-tree-col-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.http-client-tree-col-settings {
+	flex-shrink: 0;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	opacity: 0.55;
+}
+
+.http-client-tree-col-settings:hover {
+	opacity: 1;
 }
 
 .http-client-tree .ant-tree .ant-tree-treenode > .ant-tree-switcher {
@@ -1389,6 +1473,43 @@ body {
 .http-client-toolbar {
 	flex-shrink: 0;
 	margin-bottom: 8px;
+}
+
+.http-client-env-var-collapse .ant-collapse-header {
+	align-items: center;
+}
+
+.http-client-env-var-collapse .ant-collapse-header .ant-collapse-header-text {
+	flex: 1;
+	min-width: 0;
+}
+
+.http-client-env-var-head {
+	flex: 1;
+	min-width: 0;
+}
+
+.http-client-env-var-key,
+.http-client-env-var-default {
+	flex: 1;
+	min-width: 0;
+}
+
+.http-client-env-var-env-row {
+	margin-bottom: 8px;
+}
+
+.http-client-env-var-env-row:last-child {
+	margin-bottom: 0;
+}
+
+.http-client-env-var-env-name {
+	width: 96px;
+	flex-shrink: 0;
+}
+
+.http-client-env-add-option {
+	color: #1677ff;
 }
 
 .http-client-editor {

@@ -1,4 +1,8 @@
 import axios, {type AxiosInstance, type AxiosRequestConfig, type AxiosResponse} from "axios";
+import {
+	retryAfterVaultUnlock,
+	shouldSkipVaultLockedRetry
+} from "../utils/vaultLockedRetry.ts";
 
 const instance: AxiosInstance = axios.create({
 	timeout: 60 * 1000,
@@ -23,11 +27,7 @@ instance.interceptors.request.use(function (config) {
 
 function normalizeResult<T>(data: unknown): AppClient.Result<T> {
 	if (typeof data === "object" && data !== null && "code" in data && "message" in data && "success" in data) {
-		const result = data as AppClient.Result<T>;
-		if (!result.success && result.vaultLocked && vaultUnlockHandler) {
-			vaultUnlockHandler();
-		}
-		return result;
+		return data as AppClient.Result<T>;
 	}
 	return {
 		result: data as T,
@@ -46,8 +46,21 @@ function errorResult<T>(error: unknown): AppClient.Result<T> {
 	};
 }
 
-function request<T>(promise: Promise<AxiosResponse<T>>): Promise<AppClient.Result<T>> {
-	return promise.then((response) => normalizeResult<T>(response.data)).catch((error: unknown) => errorResult<T>(error));
+async function execute<T>(run: () => Promise<AxiosResponse<T>>): Promise<AppClient.Result<T>> {
+	try {
+		const response = await run();
+		return normalizeResult<T>(response.data);
+	} catch (error: unknown) {
+		return errorResult<T>(error);
+	}
+}
+
+function request<T>(uri: string, run: () => Promise<AxiosResponse<T>>): Promise<AppClient.Result<T>> {
+	const once = () => execute(run);
+	return once().then((result) => {
+		if (shouldSkipVaultLockedRetry(uri)) return result;
+		return retryAfterVaultUnlock(result, once, vaultUnlockHandler);
+	});
 }
 
 function formatUri(uri: string, data: any) {
@@ -71,23 +84,24 @@ function formatUri(uri: string, data: any) {
 }
 
 function get<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
-	return request(instance.get<T>(formatUri(uri, data), config));
+	const url = formatUri(uri, data);
+	return request(url, () => instance.get<T>(url, config));
 }
 
 function post<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
-	return request(instance.post<T>(uri, data, config));
+	return request(uri, () => instance.post<T>(uri, data, config));
 }
 
 function put<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
-	return request(instance.put<T>(uri, data, config));
+	return request(uri, () => instance.put<T>(uri, data, config));
 }
 
 function del<T = any>(uri: string, config?: AxiosRequestConfig) {
-	return request(instance.delete<T>(uri, config));
+	return request(uri, () => instance.delete<T>(uri, config));
 }
 
 function patch<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
-	return request(instance.patch<T>(uri, data, config));
+	return request(uri, () => instance.patch<T>(uri, data, config));
 }
 
 export default {

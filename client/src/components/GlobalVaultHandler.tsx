@@ -1,5 +1,6 @@
 import {useEffect, useState} from "react";
 import {setVaultUnlockHandler} from "../http/defaultInstance";
+import {resolveVaultUnlockWaiters} from "../utils/vaultLockedRetry.ts";
 import VaultUnlockModal from "./VaultUnlockModal";
 
 export default function GlobalVaultHandler() {
@@ -11,16 +12,14 @@ export default function GlobalVaultHandler() {
 		});
 	}, []);
 
-	const handleUnlocked = () => {
-		setUnlockOpen(false);
-		// 解锁成功后，用户可以手动重试之前的操作
-	};
-
 	return (
 		<VaultUnlockModal
 			open={unlockOpen}
-			onCancel={() => setUnlockOpen(false)}
-			onUnlocked={handleUnlocked}
+			onCancel={() => {
+				setUnlockOpen(false);
+				resolveVaultUnlockWaiters(false);
+			}}
+			onUnlocked={() => setUnlockOpen(false)}
 		/>
 	);
 }

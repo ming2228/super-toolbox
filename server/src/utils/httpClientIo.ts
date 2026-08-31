@@ -21,8 +21,13 @@ export type {HttpZipAction, HttpZipDecision} from "./httpClientPortable.js";
 export {
 	fetchSpringBootSwagger,
 	previewFromUrl,
-	importFromUrl
+	importFromUrl,
+	refreshFromUrl,
+	previewSwaggerPrune,
+	pruneSwaggerOrphans,
+	normalizeSwaggerOrigin
 } from "./httpClientSwaggerFetch.js";
+export type {SwaggerOrphanRequest, SwaggerFetchAuth} from "./httpClientSwaggerFetch.js";
 
 function stripNative(bundle: PortableBundle): void {
 	for (const col of bundle.collections) {

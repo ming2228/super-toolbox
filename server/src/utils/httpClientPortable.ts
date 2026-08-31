@@ -1,13 +1,14 @@
 import {applyRenameSuffix} from "./dataShareRename.js";
 import {httpIoError} from "./httpClientZip.js";
+import {mergeSwaggerCollection} from "./httpClientSwaggerMerge.js";
 import {
 	createCollection,
 	createEnvironment,
 	createFolder,
 	createRequest,
 	createRequestCase,
+	clearCollectionTree,
 	decryptStoredVar,
-	deleteCollectionData,
 	getCollection,
 	getRequest,
 	getRequestCase,
@@ -17,8 +18,11 @@ import {
 	listRequestSummaries,
 	putCollectionVar,
 	putEnvVar,
+	syncEnvVarSchema,
 	readCollectionVarRecords,
 	readEnvVarRecords,
+	setCollectionSwaggerSourceUrl,
+	setCollectionSwaggerBasicAuth,
 	updateCollection,
 	updateFolder,
 	updateRequest,
@@ -60,6 +64,7 @@ export type PortableRequest = {
 	authMode: string;
 	auth: PortableCase["auth"];
 	description: string;
+	bodyParamKeys?: string[];
 	native?: {
 		id?: string;
 		preOps: unknown[];
@@ -95,6 +100,9 @@ export type PortableCollection = {
 	variables: PortableVar[];
 	folders: PortableFolder[];
 	requests: PortableRequest[];
+	swaggerSourceUrl?: string | null;
+	swaggerBasicUsername?: string | null;
+	swaggerBasicPassword?: string | null;
 	native?: {
 		id?: string;
 		preOps: unknown[];
@@ -219,6 +227,9 @@ export function collectionToPortable(collectionId: string): PortableCollection {
 		})),
 		folders: tree.folders,
 		requests: tree.requests,
+		swaggerSourceUrl: col.swaggerSourceUrl,
+		swaggerBasicUsername: col.swaggerBasicUsername,
+		swaggerBasicPassword: col.swaggerBasicPassword,
 		native: {
 			id: col.id,
 			preOps: col.preOps,
@@ -270,6 +281,7 @@ function writeEnvironmentVars(environmentId: string, variables: PortableVar[]): 
 			isSecret: variable.isSecret
 		});
 	}
+	syncEnvVarSchema();
 }
 
 function insertPortableRequest(
@@ -379,6 +391,18 @@ function writeCollectionNativeMeta(collectionId: string, col: PortableCollection
 		.run(mockEnabled ? 1 : 0, mockPort, unixNow(), collectionId);
 }
 
+function persistSwaggerSourceUrl(collectionId: string, col: PortableCollection): void {
+	const url = col.swaggerSourceUrl?.trim() ?? "";
+	if (url) setCollectionSwaggerSourceUrl(collectionId, url);
+	if (col.swaggerBasicUsername != null || col.swaggerBasicPassword != null) {
+		setCollectionSwaggerBasicAuth(
+			collectionId,
+			col.swaggerBasicUsername ?? "",
+			col.swaggerBasicPassword ?? ""
+		);
+	}
+}
+
 function insertPortableCollection(col: PortableCollection, writeName: string): void {
 	const created = createCollection(writeName);
 	const idMap = new Map<string, string>();
@@ -386,6 +410,13 @@ function insertPortableCollection(col: PortableCollection, writeName: string): v
 	writeCollectionNativeMeta(created.id, col);
 	insertPortableChildren(created.id, null, col.folders, col.requests, idMap);
 	writeCollectionVars(created.id, col.variables);
+	persistSwaggerSourceUrl(created.id, col);
+}
+
+export function replaceCollectionTree(collectionId: string, col: PortableCollection): void {
+	clearCollectionTree(collectionId);
+	insertPortableChildren(collectionId, null, col.folders, col.requests, new Map());
+	writeCollectionVars(collectionId, col.variables);
 }
 
 function insertPortableEnvironment(env: PortableEnvironment, writeName: string): void {
@@ -395,8 +426,13 @@ function insertPortableEnvironment(env: PortableEnvironment, writeName: string):
 
 function overwriteCollection(col: PortableCollection): void {
 	const existing = listCollections().find((c) => c.name === col.name);
-	if (existing) deleteCollectionData(existing.id);
-	insertPortableCollection(col, col.name);
+	if (!existing) {
+		insertPortableCollection(col, col.name);
+		return;
+	}
+	const merged = mergeSwaggerCollection(collectionToPortable(existing.id), col);
+	replaceCollectionTree(existing.id, merged);
+	persistSwaggerSourceUrl(existing.id, merged);
 }
 
 function overwriteEnvironment(env: PortableEnvironment): void {

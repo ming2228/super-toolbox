@@ -17,6 +17,9 @@ export type HttpCollection = {
 	preOps: HttpOp[];
 	postOps: HttpOp[];
 	headers: HttpKvItem[];
+	swaggerSourceUrl: string | null;
+	swaggerBasicUsername: string | null;
+	swaggerBasicPassword: string | null;
 };
 
 export type HttpFolder = {
@@ -256,6 +259,24 @@ export type HttpEnvVarPut = {
 	key: string;
 	value: string;
 	isSecret?: boolean;
+};
+
+export type HttpEnvVarMatrixEnv = {
+	id: string;
+	name: string;
+	values: Record<string, string>;
+};
+
+export type HttpEnvVarMatrix = {
+	keys: string[];
+	defaults: Record<string, string>;
+	environments: HttpEnvVarMatrixEnv[];
+};
+
+export type HttpEnvVarMatrixRowPut = {
+	key: string;
+	defaultValue?: string;
+	values: Record<string, string>;
 };
 
 export type HttpCollectionVarPut = {

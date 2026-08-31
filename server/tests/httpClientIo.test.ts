@@ -202,6 +202,30 @@ describe("httpClientIo apifox", () => {
 });
 
 describe("httpClientIo spring boot", () => {
+	it("strips context path already present on spec paths", async () => {
+		const {bundleFromSwagger} = await import("../src/utils/httpClientSwaggerFetch.js");
+		const bundle = bundleFromSwagger(
+			{
+				openapi: "3.0.3",
+				info: {title: "mall"},
+				paths: {
+					"/mall-boot/orders": {get: {summary: "list"}},
+					"/mall-boot": {get: {summary: "root"}},
+					"/ping": {get: {summary: "ping"}},
+					"/mall-boot-admin/x": {get: {summary: "other"}}
+				}
+			},
+			"http://localhost:8090/mall-boot"
+		);
+		const col = bundle.collections[0];
+		assert.equal(col.variables.find((v) => v.key === "baseUrl")?.value, "http://localhost:8090/mall-boot");
+		const byName = Object.fromEntries(col.requests.map((r) => [r.name, r.url]));
+		assert.equal(byName.list, "{{baseUrl}}/orders");
+		assert.equal(byName.root, "{{baseUrl}}/");
+		assert.equal(byName.ping, "{{baseUrl}}/ping");
+		assert.equal(byName.other, "{{baseUrl}}/mall-boot-admin/x");
+	});
+
 	it("spring boot fetch uses v3 then rewrites baseUrl", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const s = await import("../src/utils/httpClientStore.js");
@@ -275,6 +299,325 @@ describe("httpClientIo spring boot", () => {
 		}
 	});
 
+	it("stores swagger source url so the collection can refresh in place", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const http = await import("node:http");
+		ensureVaultDb();
+		let paths: Record<string, unknown> = {"/ping": {get: {summary: "ping"}}};
+		const server = http.createServer((req, res) => {
+			if (req.url === "/v3/api-docs") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify({openapi: "3.0.3", info: {title: "demo"}, paths}));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, resolve));
+		const {port} = server.address() as {port: number};
+		const origin = `http://127.0.0.1:${port}`;
+		try {
+			const {importFromUrl, refreshFromUrl} = await import("../src/utils/httpClientIo.js");
+			await importFromUrl(origin, [{kind: "collection", name: "demo", action: "create"}]);
+			const col = s.listCollections()[0]!;
+			assert.equal(col.swaggerSourceUrl, origin);
+			s.putCollectionVar({collectionId: col.id, key: "token", value: "keep-me", isSecret: false});
+			paths = {"/pong": {get: {summary: "pong"}}};
+			await refreshFromUrl(col.id);
+			const after = s.getCollection(col.id);
+			assert.equal(after.id, col.id);
+			assert.equal(after.name, "demo");
+			assert.equal(after.swaggerSourceUrl, origin);
+			const urls = s.listRequestSummaries(col.id).map((r) => r.url).sort();
+			assert.deepEqual(urls, ["{{baseUrl}}/ping", "{{baseUrl}}/pong"]);
+			const vars = s.listCollectionVars(col.id);
+			assert.equal(vars.find((v) => v.key === "token")?.value, "keep-me");
+			assert.equal(vars.find((v) => v.key === "baseUrl")?.value, origin);
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
+
+	it("refreshFromUrl keeps collection vars that reference other variables", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const http = await import("node:http");
+		ensureVaultDb();
+		const paths: Record<string, unknown> = {"/ping": {get: {summary: "ping"}}};
+		const server = http.createServer((req, res) => {
+			if (req.url === "/v3/api-docs") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify({openapi: "3.0.3", info: {title: "demo"}, paths}));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, resolve));
+		const {port} = server.address() as {port: number};
+		const origin = `http://127.0.0.1:${port}`;
+		try {
+			const {importFromUrl, refreshFromUrl} = await import("../src/utils/httpClientIo.js");
+			await importFromUrl(origin, [{kind: "collection", name: "demo", action: "create"}]);
+			const col = s.listCollections()[0]!;
+			s.putCollectionVar({collectionId: col.id, key: "baseUrl", value: "{{mallBaseUrl}}", isSecret: false});
+			await refreshFromUrl(col.id);
+			const vars = s.listCollectionVars(col.id);
+			assert.equal(vars.find((v) => v.key === "baseUrl")?.value, "{{mallBaseUrl}}");
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
+
+	it("refreshFromUrl fetches the updated swaggerSourceUrl", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const http = await import("node:http");
+		ensureVaultDb();
+		const makeServer = (paths: Record<string, unknown>) => {
+			const server = http.createServer((req, res) => {
+				if (req.url === "/v3/api-docs") {
+					res.writeHead(200, {"content-type": "application/json"});
+					res.end(JSON.stringify({openapi: "3.0.3", info: {title: "demo"}, paths}));
+					return;
+				}
+				res.writeHead(404);
+				res.end();
+			});
+			return server;
+		};
+		const first = makeServer({"/old": {get: {summary: "old"}}});
+		const second = makeServer({"/new": {get: {summary: "new"}}});
+		await new Promise<void>((resolve) => first.listen(0, resolve));
+		await new Promise<void>((resolve) => second.listen(0, resolve));
+		const firstOrigin = `http://127.0.0.1:${(first.address() as {port: number}).port}`;
+		const secondOrigin = `http://127.0.0.1:${(second.address() as {port: number}).port}`;
+		try {
+			const {importFromUrl, refreshFromUrl} = await import("../src/utils/httpClientIo.js");
+			await importFromUrl(firstOrigin, [{kind: "collection", name: "demo", action: "create"}]);
+			const col = s.listCollections()[0]!;
+			s.setCollectionSwaggerSourceUrl(col.id, secondOrigin);
+			await refreshFromUrl(col.id);
+			assert.equal(s.getCollection(col.id).swaggerSourceUrl, secondOrigin);
+			const urls = s.listRequestSummaries(col.id).map((r) => r.url).sort();
+			assert.deepEqual(urls, ["{{baseUrl}}/new", "{{baseUrl}}/old"]);
+		} finally {
+			await new Promise<void>((resolve, reject) => first.close((e) => (e ? reject(e) : resolve())));
+			await new Promise<void>((resolve, reject) => second.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
+
+	it("pruneSwaggerOrphans deletes local requests missing from the document", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const http = await import("node:http");
+		ensureVaultDb();
+		let paths: Record<string, unknown> = {
+			"/ping": {get: {summary: "ping"}},
+			"/keep": {get: {summary: "keep"}}
+		};
+		const server = http.createServer((req, res) => {
+			if (req.url === "/v3/api-docs") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify({openapi: "3.0.3", info: {title: "demo"}, paths}));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, resolve));
+		const {port} = server.address() as {port: number};
+		const origin = `http://127.0.0.1:${port}`;
+		try {
+			const {importFromUrl, previewSwaggerPrune, pruneSwaggerOrphans} = await import(
+				"../src/utils/httpClientIo.js"
+			);
+			await importFromUrl(origin, [{kind: "collection", name: "demo", action: "create"}]);
+			const col = s.listCollections()[0]!;
+			s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "local extra",
+				method: "GET",
+				url: "{{baseUrl}}/local"
+			});
+			paths = {"/keep": {get: {summary: "keep"}}};
+			const preview = await previewSwaggerPrune(col.id);
+			assert.deepEqual(preview.map((p) => p.url).sort(), ["{{baseUrl}}/local", "{{baseUrl}}/ping"]);
+			const result = await pruneSwaggerOrphans(col.id);
+			assert.equal(result.deleted, 2);
+			assert.deepEqual(s.listRequestSummaries(col.id).map((r) => r.url), ["{{baseUrl}}/keep"]);
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
+
+	it("refreshFromUrl keeps query values ops headers assertions and drops removed params", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const http = await import("node:http");
+		ensureVaultDb();
+		let paths: Record<string, unknown> = {
+			"/echo": {
+				get: {
+					summary: "echo",
+					parameters: [
+						{name: "q", in: "query", schema: {type: "string"}},
+						{name: "gone", in: "query", schema: {type: "string"}}
+					]
+				}
+			}
+		};
+		const server = http.createServer((req, res) => {
+			if (req.url === "/v3/api-docs") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify({openapi: "3.0.3", info: {title: "keep"}, paths}));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, resolve));
+		const {port} = server.address() as {port: number};
+		const origin = `http://127.0.0.1:${port}`;
+		try {
+			const {importFromUrl, refreshFromUrl} = await import("../src/utils/httpClientIo.js");
+			await importFromUrl(origin, [{kind: "collection", name: "keep", action: "create"}]);
+			const col = s.listCollections()[0]!;
+			const reqId = s.listRequestSummaries(col.id)[0]!.id;
+			s.updateRequest(reqId, {
+				query: [
+					{key: "q", value: "hello", enabled: true},
+					{key: "gone", value: "x", enabled: true}
+				],
+				headers: [{key: "X-Token", value: "abc", enabled: true}],
+				preOps: [{type: "wait", ms: 10}],
+				postOps: [{type: "print", message: "done"}],
+				assertions: [{type: "status", op: "eq", value: 200}]
+			});
+			s.createRequestCase({
+				requestId: reqId,
+				name: "用例A",
+				query: [
+					{key: "q", value: "case-q", enabled: true},
+					{key: "gone", value: "case-gone", enabled: true}
+				],
+				headers: [{key: "X-Case", value: "1", enabled: true}],
+				preOps: [{type: "wait", ms: 5}],
+				assertions: [{type: "status", op: "eq", value: 201}]
+			});
+			paths = {
+				"/echo": {
+					get: {
+						summary: "echo",
+						parameters: [
+							{name: "q", in: "query", schema: {type: "string"}},
+							{name: "page", in: "query", schema: {type: "string"}}
+						]
+					}
+				}
+			};
+			await refreshFromUrl(col.id);
+			const afterId = s.listRequestSummaries(col.id)[0]!.id;
+			const after = s.getRequest(afterId);
+			assert.deepEqual(
+				after.query.map((q) => ({key: q.key, value: q.value})),
+				[
+					{key: "q", value: "hello"},
+					{key: "page", value: ""}
+				]
+			);
+			assert.equal(after.headers.find((h) => h.key === "X-Token")?.value, "abc");
+			assert.deepEqual(after.preOps, [{type: "wait", ms: 10}]);
+			assert.deepEqual(after.postOps, [{type: "print", message: "done"}]);
+			assert.deepEqual(after.assertions, [{type: "status", op: "eq", value: 200}]);
+			const cse = s.getRequestCase(s.listRequestSummaries(col.id)[0]!.cases[0]!.id);
+			assert.equal(cse.name, "用例A");
+			assert.deepEqual(
+				cse.query.map((q) => ({key: q.key, value: q.value})),
+				[
+					{key: "q", value: "case-q"},
+					{key: "page", value: ""}
+				]
+			);
+			assert.equal(cse.headers.find((h) => h.key === "X-Case")?.value, "1");
+			assert.deepEqual(cse.preOps, [{type: "wait", ms: 5}]);
+			assert.deepEqual(cse.assertions, [{type: "status", op: "eq", value: 201}]);
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
+
+	it("refreshFromUrl drops body fields removed from the spec and keeps remaining values", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const http = await import("node:http");
+		ensureVaultDb();
+		const body = (properties: Record<string, unknown>) => ({
+			post: {
+				summary: "create",
+				requestBody: {
+					content: {
+						"application/json": {
+							schema: {type: "object", properties}
+						}
+					}
+				}
+			}
+		});
+		let paths: Record<string, unknown> = {
+			"/item": body({a: {type: "string"}, b: {type: "string"}})
+		};
+		const server = http.createServer((req, res) => {
+			if (req.url === "/v3/api-docs") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify({openapi: "3.0.3", info: {title: "body"}, paths}));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, resolve));
+		const {port} = server.address() as {port: number};
+		const origin = `http://127.0.0.1:${port}`;
+		try {
+			const {importFromUrl, refreshFromUrl} = await import("../src/utils/httpClientIo.js");
+			await importFromUrl(origin, [{kind: "collection", name: "body", action: "create"}]);
+			const col = s.listCollections()[0]!;
+			const reqId = s.listRequestSummaries(col.id)[0]!.id;
+			s.updateRequest(reqId, {
+				bodyMode: "json",
+				bodyText: JSON.stringify({a: "keep", b: "old", extra: 1})
+			});
+			paths = {"/item": body({a: {type: "string"}, c: {type: "string"}})};
+			await refreshFromUrl(col.id);
+			const after = s.getRequest(s.listRequestSummaries(col.id)[0]!.id);
+			assert.equal(after.bodyMode, "json");
+			assert.deepEqual(JSON.parse(after.bodyText), {a: "keep", c: ""});
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
+
+
+	it("refreshFromUrl rejects a collection without swagger source", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const col = s.createCollection("plain");
+		const {refreshFromUrl} = await import("../src/utils/httpClientIo.js");
+		await assert.rejects(
+			() => refreshFromUrl(col.id),
+			(err: unknown) => {
+				const e = err as Error & {statusCode?: number};
+				assert.equal(e.statusCode, 400);
+				assert.match(e.message, /Swagger/);
+				return true;
+			}
+		);
+	});
+
 	it("spring boot falls back to v2 api-docs", async () => {
 		const http = await import("node:http");
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
@@ -302,4 +645,162 @@ describe("httpClientIo spring boot", () => {
 			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
 		}
 	});
+
+	it("fetches swagger docs with http basic auth and reuses stored credentials", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const http = await import("node:http");
+		ensureVaultDb();
+		const user = "admin";
+		const pass = "soboring";
+		const expected = `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
+		const server = http.createServer((req, res) => {
+			if (req.url === "/v3/api-docs" || req.url === "/v2/api-docs") {
+				if (req.headers.authorization !== expected) {
+					res.writeHead(401, {"www-authenticate": 'Basic realm="swagger"'});
+					res.end();
+					return;
+				}
+				if (req.url === "/v3/api-docs") {
+					res.writeHead(200, {"content-type": "application/json"});
+					res.end(
+						JSON.stringify({
+							openapi: "3.0.3",
+							info: {title: "secure"},
+							paths: {"/ping": {get: {summary: "ping"}}}
+						})
+					);
+					return;
+				}
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, resolve));
+		const {port} = server.address() as {port: number};
+		const origin = `http://127.0.0.1:${port}`;
+		try {
+			const {importFromUrl, refreshFromUrl} = await import("../src/utils/httpClientIo.js");
+			await assert.rejects(
+				() => importFromUrl(origin, [{kind: "collection", name: "secure", action: "create"}]),
+				/文档需要账号密码/
+			);
+			await assert.rejects(
+				() =>
+					importFromUrl(origin, [{kind: "collection", name: "secure", action: "create"}], {
+						username: user,
+						password: "wrong"
+					}),
+				/账号或密码不正确/
+			);
+			await importFromUrl(origin, [{kind: "collection", name: "secure", action: "create"}], {
+				username: user,
+				password: pass
+			});
+			const col = s.listCollections()[0]!;
+			assert.equal(col.swaggerBasicUsername, user);
+			assert.equal(col.swaggerBasicPassword, pass);
+			await refreshFromUrl(col.id);
+			assert.deepEqual(
+				s.listRequestSummaries(col.id).map((r) => r.url),
+				["{{baseUrl}}/ping"]
+			);
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
 });
+
+describe("httpClient import overwrite", () => {
+	it("keeps query values ops headers assertions like swagger refresh", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {writePortableBundle} = await import("../src/utils/httpClientPortable.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		const created = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "echo",
+			method: "GET",
+			url: "{{baseUrl}}/echo",
+			query: [
+				{key: "q", value: "hello", enabled: true},
+				{key: "gone", value: "x", enabled: true}
+			],
+			headers: [{key: "X-Token", value: "abc", enabled: true}],
+			preOps: [{type: "wait", ms: 10}],
+			postOps: [{type: "print", message: "done"}],
+			assertions: [{type: "status", op: "eq", value: 200}]
+		});
+		s.createRequestCase({
+			requestId: created.id,
+			name: "用例A",
+			query: [
+				{key: "q", value: "case-q", enabled: true},
+				{key: "gone", value: "case-gone", enabled: true}
+			],
+			headers: [{key: "X-Case", value: "1", enabled: true}],
+			preOps: [{type: "wait", ms: 5}],
+			assertions: [{type: "status", op: "eq", value: 201}]
+		});
+		writePortableBundle(
+			{
+				collections: [
+					{
+						name: "shop",
+						headers: [],
+						variables: [],
+						folders: [],
+						requests: [
+							{
+								name: "echo v2",
+								method: "GET",
+								url: "{{baseUrl}}/echo",
+								query: [
+									{key: "q", value: ""},
+									{key: "page", value: ""}
+								],
+								headers: [],
+								bodyMode: "none",
+								bodyText: "",
+								authMode: "none",
+								auth: {},
+								description: ""
+							}
+						]
+					}
+				],
+				environments: []
+			},
+			[{kind: "collection", name: "shop", action: "overwrite"}]
+		);
+		assert.equal(s.listCollections()[0]!.id, col.id);
+		const after = s.getRequest(s.listRequestSummaries(col.id)[0]!.id);
+		assert.deepEqual(
+			after.query.map((q) => ({key: q.key, value: q.value})),
+			[
+				{key: "q", value: "hello"},
+				{key: "page", value: ""}
+			]
+		);
+		assert.equal(after.headers.find((h) => h.key === "X-Token")?.value, "abc");
+		assert.deepEqual(after.preOps, [{type: "wait", ms: 10}]);
+		assert.deepEqual(after.postOps, [{type: "print", message: "done"}]);
+		assert.deepEqual(after.assertions, [{type: "status", op: "eq", value: 200}]);
+		const cse = s.getRequestCase(
+			s.listRequestSummaries(col.id)[0]!.cases.find((c) => c.name === "用例A")!.id
+		);
+		assert.deepEqual(
+			cse.query.map((q) => ({key: q.key, value: q.value})),
+			[
+				{key: "q", value: "case-q"},
+				{key: "page", value: ""}
+			]
+		);
+		assert.equal(cse.headers.find((h) => h.key === "X-Case")?.value, "1");
+		assert.deepEqual(cse.preOps, [{type: "wait", ms: 5}]);
+		assert.deepEqual(cse.assertions, [{type: "status", op: "eq", value: 201}]);
+	});
+});
+

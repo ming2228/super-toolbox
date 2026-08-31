@@ -18,7 +18,12 @@ type OasParameter = {
 };
 
 type OasMedia = {
-	schema?: {example?: unknown; default?: unknown};
+	schema?: {
+		example?: unknown;
+		default?: unknown;
+		properties?: Record<string, unknown>;
+		type?: string;
+	};
 	example?: unknown;
 	examples?: Record<string, {value?: unknown}>;
 };
@@ -150,6 +155,24 @@ function extractExample(media: OasMedia): string {
 		return typeof named === "string" ? named : JSON.stringify(named, null, 2);
 	}
 	return "{}";
+}
+
+function bodyParamKeys(body: OasRequestBody | undefined): string[] | undefined {
+	if (!body?.content) return undefined;
+	const json = body.content["application/json"];
+	const media = json ?? Object.values(body.content)[0];
+	const properties = media?.schema?.properties;
+	if (properties && typeof properties === "object") return Object.keys(properties);
+	if (!media) return [];
+	try {
+		const example = JSON.parse(extractExample(media)) as unknown;
+		if (example != null && typeof example === "object" && !Array.isArray(example)) {
+			return Object.keys(example as Record<string, unknown>);
+		}
+	} catch {
+		/* ignore */
+	}
+	return [];
 }
 
 function resolveAuth(
@@ -313,7 +336,8 @@ function operationToRequest(
 		bodyText,
 		authMode: auth.authMode,
 		auth: auth.auth,
-		description: ""
+		description: "",
+		bodyParamKeys: bodyParamKeys(op.requestBody)
 	};
 }
 
