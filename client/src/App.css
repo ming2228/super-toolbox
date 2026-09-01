@@ -1609,9 +1609,10 @@ body {
 	margin-bottom: 4px;
 }
 
-.http-client-response-tabs {
+.http-client-response-tabs.ant-tabs {
 	flex: 1;
 	min-height: 0;
+	height: 100%;
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
@@ -1621,15 +1622,18 @@ body {
 	flex-shrink: 0;
 }
 
-.http-client-response-tabs .ant-tabs-content-holder {
+.http-client-response-tabs .ant-tabs-content-holder,
+.http-client-response-tabs .ant-tabs-content,
+.http-client-response-tabs .ant-tabs-tabpane {
 	flex: 1;
 	min-height: 0;
-	overflow: hidden;
 }
 
 .http-client-response-tabs .ant-tabs-content,
 .http-client-response-tabs .ant-tabs-tabpane {
 	height: 100%;
+	display: flex;
+	flex-direction: column;
 }
 
 .http-client-response-tabs .ant-tabs-tabpane {
@@ -1637,6 +1641,8 @@ body {
 }
 
 .http-client-response-pane {
+	flex: 1;
+	min-height: 0;
 	height: 100%;
 	overflow: auto;
 }
@@ -1656,13 +1662,12 @@ body {
 .http-client-code-block {
 	margin: 0;
 	padding: 8px;
-	height: 100%;
 	box-sizing: border-box;
 	background: #1f1f1f;
 	border-radius: 4px;
 	white-space: pre-wrap;
 	word-break: break-all;
-	overflow: auto;
+	overflow: visible;
 	font-size: 12px;
 }
 
@@ -1671,8 +1676,8 @@ body {
 }
 
 .http-client-json-viewer {
+	min-height: 240px;
 	height: 100%;
-	min-height: 0;
 	display: flex;
 	flex-direction: column;
 }

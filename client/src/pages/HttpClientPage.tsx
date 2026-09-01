@@ -2624,15 +2624,21 @@ export default function HttpClientPage() {
 										{
 											key: "body",
 											label: "Body",
-											children: <ResponseBodyView body={response.body} />
+											children: (
+												<div className="http-client-response-pane">
+													<ResponseBodyView body={response.body} />
+												</div>
+											)
 										},
 										{
 											key: "headers",
 											label: "Headers",
 											children: (
-												<pre className="http-client-code-block">
-													{JSON.stringify(response.headers, null, 2)}
-												</pre>
+												<div className="http-client-response-pane">
+													<pre className="http-client-code-block">
+														{JSON.stringify(response.headers, null, 2)}
+													</pre>
+												</div>
 											)
 										},
 										{
@@ -2659,11 +2665,13 @@ export default function HttpClientPage() {
 											key: "print",
 											label: `打印${response.logs.length ? ` (${response.logs.length})` : ""}`,
 											children: (
-												<pre className="http-client-code-block">
-													{response.logs.length
-														? response.logs.join("\n")
-														: "暂无打印。可用前置/后置的「添加打印」输出调试文本，或在「发送请求」步骤里打印接口结果，也可在脚本中使用 pm.console.log。"}
-												</pre>
+												<div className="http-client-response-pane">
+													<pre className="http-client-code-block">
+														{response.logs.length
+															? response.logs.join("\n")
+															: "暂无打印。可用前置/后置的「添加打印」输出调试文本，或在「发送请求」步骤里打印接口结果，也可在脚本中使用 pm.console.log。"}
+													</pre>
+												</div>
 											)
 										},
 										{
