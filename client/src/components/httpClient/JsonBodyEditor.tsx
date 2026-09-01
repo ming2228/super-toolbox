@@ -1,0 +1,96 @@
+import {useEffect, useRef} from "react";
+import {Compartment, EditorState} from "@codemirror/state";
+import {EditorView, basicSetup} from "codemirror";
+import {json} from "@codemirror/lang-json";
+import {oneDark} from "@codemirror/theme-one-dark";
+import {autocompletion, type CompletionSource} from "@codemirror/autocomplete";
+import {applyVarHint, filterVarNames, findOpenTemplate} from "./varHint.ts";
+
+function varCompletion(varNames: string[]): CompletionSource {
+	return (context) => {
+		const text = context.state.doc.toString();
+		const open = findOpenTemplate(text, context.pos);
+		if (!open || varNames.length === 0) return null;
+		const names = filterVarNames(varNames, open.prefix);
+		if (names.length === 0) return null;
+		return {
+			from: open.from + 2,
+			to: context.pos,
+			filter: false,
+			options: names.map((name) => ({
+				label: name,
+				apply: (view) => {
+					const cur = view.state.doc.toString();
+					const next = applyVarHint(cur, view.state.selection.main.head, name);
+					if (!next) return;
+					view.dispatch({
+						changes: {from: 0, to: cur.length, insert: next.text},
+						selection: {anchor: next.cursor}
+					});
+				}
+			}))
+		};
+	};
+}
+
+export function JsonBodyEditor({
+	value,
+	onChange,
+	varNames
+}: {
+	value: string;
+	onChange: (text: string) => void;
+	varNames: string[];
+}) {
+	const parentRef = useRef<HTMLDivElement | null>(null);
+	const viewRef = useRef<EditorView | null>(null);
+	const hintComp = useRef(new Compartment()).current;
+	const onChangeRef = useRef(onChange);
+	const lastEmittedRef = useRef(value);
+	onChangeRef.current = onChange;
+
+	useEffect(() => {
+		if (!parentRef.current) return;
+		const view = new EditorView({
+			parent: parentRef.current,
+			state: EditorState.create({
+				doc: value,
+				extensions: [
+					basicSetup,
+					oneDark,
+					json(),
+					hintComp.of(autocompletion({override: [varCompletion(varNames)]})),
+					EditorView.updateListener.of((update) => {
+						if (!update.docChanged) return;
+						const next = update.state.doc.toString();
+						lastEmittedRef.current = next;
+						onChangeRef.current(next);
+					})
+				]
+			})
+		});
+		viewRef.current = view;
+		return () => {
+			view.destroy();
+			viewRef.current = null;
+		};
+		// mount once
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, []);
+
+	useEffect(() => {
+		viewRef.current?.dispatch({
+			effects: hintComp.reconfigure(autocompletion({override: [varCompletion(varNames)]}))
+		});
+	}, [varNames, hintComp]);
+
+	useEffect(() => {
+		const view = viewRef.current;
+		if (!view || value === lastEmittedRef.current) return;
+		if (view.state.doc.toString() === value) return;
+		lastEmittedRef.current = value;
+		view.dispatch({changes: {from: 0, to: view.state.doc.length, insert: value}});
+	}, [value]);
+
+	return <div ref={parentRef} className="http-client-json-body" />;
+}

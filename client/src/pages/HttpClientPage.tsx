@@ -65,6 +65,7 @@ import httpClient, {
 	type HttpZipPreviewItem
 } from "../http/httpClient.ts";
 import {AssertionEditor, OpsEditor} from "../components/httpClient/OpsPanel.tsx";
+import {JsonBodyEditor} from "../components/httpClient/JsonBodyEditor.tsx";
 import {VarHintInput} from "../components/httpClient/VarHintInput.tsx";
 import {mergeVarNames} from "../components/httpClient/varHint.ts";
 import {InheritPreview} from "../components/httpClient/InheritPreview.tsx";
@@ -109,7 +110,7 @@ import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
 
 const {DirectoryTree} = Tree;
-const {TextArea, Password} = Input;
+const {Password} = Input;
 const {Paragraph, Text, Title} = Typography;
 
 type NodeKind = "collection" | "folder" | "request" | "case" | "history" | "historyItem";
@@ -2356,11 +2357,7 @@ export default function HttpClientPage() {
 															onChange={(bodyText) => patchDraft({bodyText})}
 														/>
 													) : draft.bodyMode === "json" || draft.bodyMode === "raw" ? (
-														<TextArea
-															rows={8}
-															value={draft.bodyText}
-															onChange={(e) => patchDraft({bodyText: e.target.value})}
-														/>
+														<JsonBodyEditor value={draft.bodyText} onChange={(bodyText) => patchDraft({bodyText})} varNames={varNames} />
 													) : null}
 													{draft.bodyMode === "multipart" ? (
 														<Upload

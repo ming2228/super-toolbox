@@ -1713,3 +1713,18 @@ body {
 .http-client-var-hint-list button:hover {
 	background: #1677ff;
 }
+
+.http-client-json-body {
+	min-height: 168px;
+	max-height: 280px;
+	overflow: hidden;
+	border: 1px solid #434343;
+	border-radius: 6px;
+}
+.http-client-json-body .cm-editor {
+	height: 168px;
+	max-height: 280px;
+}
+.http-client-json-body .cm-scroller {
+	overflow: auto;
+}
