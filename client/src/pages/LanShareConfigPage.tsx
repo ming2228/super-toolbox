@@ -97,6 +97,8 @@ export default function LanShareConfigPage() {
 	const [deletingNames, setDeletingNames] = useState<Record<string, boolean>>({});
 	const [inboxRefreshing, setInboxRefreshing] = useState(false);
 	const pageAliveRef = useRef(true);
+	const inboxAdmin = Boolean(inboxStatus?.isLocal);
+	const inboxOn = Boolean(inboxStatus?.enabled);
 
 	const load = useCallback(async () => {
 		setLoading(true);
@@ -231,6 +233,7 @@ export default function LanShareConfigPage() {
 	};
 
 	const openInboxPicker = () => {
+		if (!inboxAdmin) return;
 		setPickerMode("inbox");
 		setPickerFolderIndex(null);
 		setPickerOpen(true);
@@ -243,6 +246,7 @@ export default function LanShareConfigPage() {
 			return;
 		}
 		if (pickerMode === "inbox") {
+			if (!inboxAdmin) return;
 			setInboxStoragePath(browse.path);
 			setPickerOpen(false);
 			return;
@@ -370,6 +374,7 @@ export default function LanShareConfigPage() {
 		checked: boolean,
 		e: React.MouseEvent<HTMLButtonElement> | React.KeyboardEvent<HTMLButtonElement>
 	) => {
+		if (!inboxAdmin) return;
 		if (checked) {
 			if (!inboxStatus?.hasStorage) {
 				e.preventDefault();
@@ -395,6 +400,7 @@ export default function LanShareConfigPage() {
 	};
 
 	const handleInboxSettingsSubmit = async () => {
+		if (!inboxAdmin) return;
 		let storagePath = inboxStoragePath.trim();
 		if (!storagePath && inboxStatus?.hasStorage && inboxStatus.storagePath?.trim()) {
 			storagePath = inboxStatus.storagePath.trim();
@@ -539,43 +545,43 @@ export default function LanShareConfigPage() {
 				</Flex>
 
 				<Flex vertical gap="small">
-					<Title level={4} style={{margin: 0}}>
-						接收文件
-					</Title>
-					<Flex align="center" gap="small" wrap>
-						{inboxStatus?.isLocal ? (
-							<>
-								<Switch
-									checked={Boolean(inboxStatus.enabled)}
-									onChange={(checked, e) => void handleInboxSwitch(checked, e)}
-								/>
+					<Flex align="center" gap="small">
+						<Title level={4} style={{margin: 0}}>
+							接收文件
+						</Title>
+						<Switch
+							checked={inboxOn}
+							disabled={!inboxAdmin}
+							onChange={(checked, e) => void handleInboxSwitch(checked, e)}
+						/>
+					</Flex>
+					{inboxOn ? (
+						<>
+							<Flex align="center" gap="small" wrap>
 								<Button icon={<SettingOutlined />} onClick={() => void openInboxSettings()}>
 									设置
 								</Button>
 								<Button icon={<CopyOutlined />} onClick={copyReceiveUrl}>
 									复制上传地址
 								</Button>
-							</>
-						) : null}
-						<Button
-							icon={<ReloadOutlined />}
-							loading={inboxRefreshing}
-							onClick={() => void handleInboxRefresh()}
-						>
-							刷新
-						</Button>
-					</Flex>
-					{inboxStatus?.enabled ? (
-						<Table
-							className="lan-inbox-table"
-							rowKey="name"
-							size="small"
-							loading={inboxListLoading}
-							dataSource={inboxEntries}
-							pagination={false}
-							scroll={{y: 360}}
-							locale={{emptyText: "暂无文件"}}
-							columns={[
+								<Button
+									icon={<ReloadOutlined />}
+									loading={inboxRefreshing}
+									onClick={() => void handleInboxRefresh()}
+								>
+									刷新
+								</Button>
+							</Flex>
+							<Table
+								className="lan-inbox-table"
+								rowKey="name"
+								size="small"
+								loading={inboxListLoading}
+								dataSource={inboxEntries}
+								pagination={false}
+								scroll={{y: 360}}
+								locale={{emptyText: "暂无文件"}}
+								columns={[
 								{title: "名称", dataIndex: "name", ellipsis: true},
 								{
 									title: "类型",
@@ -600,7 +606,7 @@ export default function LanShareConfigPage() {
 									title: "操作",
 									width: 160,
 									render: (_: unknown, row: InboxEntry) =>
-										inboxStatus.isLocal ? (
+										inboxAdmin ? (
 											<Space size="small">
 												<Button size="small" onClick={() => void handleInboxReveal(row)}>
 													查看
@@ -627,6 +633,7 @@ export default function LanShareConfigPage() {
 								}
 							]}
 						/>
+						</>
 					) : null}
 				</Flex>
 
@@ -847,6 +854,14 @@ export default function LanShareConfigPage() {
 				onOk={() => void handleInboxSettingsSubmit()}
 				onCancel={() => setSettingsOpen(false)}
 				okText="保存"
+				cancelText={inboxAdmin ? "取消" : "关闭"}
+				footer={
+					inboxAdmin
+						? undefined
+						: (
+								<Button onClick={() => setSettingsOpen(false)}>关闭</Button>
+							)
+				}
 				destroyOnHidden
 			>
 				<Flex vertical gap="middle" style={{marginTop: 8}}>
@@ -857,8 +872,9 @@ export default function LanShareConfigPage() {
 								value={inboxStoragePath}
 								onChange={(e) => setInboxStoragePath(e.target.value)}
 								placeholder="例如：U:\\Inbox"
+								disabled={!inboxAdmin}
 							/>
-							<Button icon={<FolderOpenOutlined />} onClick={openInboxPicker}>
+							<Button icon={<FolderOpenOutlined />} onClick={openInboxPicker} disabled={!inboxAdmin}>
 								选择目录
 							</Button>
 						</Space.Compact>
@@ -868,28 +884,39 @@ export default function LanShareConfigPage() {
 						<Input.Password
 							style={{marginTop: 8}}
 							value={inboxPassword}
-							onChange={(e) => setInboxPassword(e.target.value)}
+							onChange={(e) => {
+								if (!inboxAdmin) return;
+								setInboxPassword(e.target.value);
+							}}
+							readOnly={!inboxAdmin}
 							placeholder={
-								inboxPasswordLoaded
-									? "不修改则留空"
-									: inboxStatus?.hasPassword
-										? "已设置，重新填写后可回显"
-										: "可选"
+								inboxAdmin
+									? inboxPasswordLoaded
+										? "不修改则留空"
+										: inboxStatus?.hasPassword
+											? "已设置，重新填写后可回显"
+											: "可选"
+									: inboxPassword
+										? undefined
+										: "未设置"
 							}
-							disabled={clearPassword}
+							disabled={inboxAdmin && clearPassword}
+							visibilityToggle
 						/>
-						{inboxStatus?.hasPassword && !inboxPasswordLoaded && !clearPassword ? (
+						{inboxAdmin && inboxStatus?.hasPassword && !inboxPasswordLoaded && !clearPassword ? (
 							<Text type="secondary" style={{display: "block", marginTop: 8}}>
 								已设置密码，旧值无法还原，重新保存一次后即可回显
 							</Text>
 						) : null}
 					</div>
-					<Checkbox
-						checked={clearPassword}
-						onChange={(e) => setClearPassword(e.target.checked)}
-					>
-						清除密码
-					</Checkbox>
+					{inboxAdmin ? (
+						<Checkbox
+							checked={clearPassword}
+							onChange={(e) => setClearPassword(e.target.checked)}
+						>
+							清除密码
+						</Checkbox>
+					) : null}
 				</Flex>
 			</Modal>
 

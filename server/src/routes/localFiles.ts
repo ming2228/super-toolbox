@@ -516,9 +516,8 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.get("/inbox/settings", async (request) => {
+	fastify.get("/inbox/settings", async () => {
 		try {
-			requireLocalClient(request);
 			return Result.ok(getInboxSettings());
 		} catch (err) {
 			return wrapError(err);

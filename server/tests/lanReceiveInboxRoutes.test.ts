@@ -361,6 +361,48 @@ describe("lanReceiveInbox routes", () => {
 		}
 	});
 
+	it("lan client can read inbox settings password but cannot save", async () => {
+		const app = await buildApp();
+		try {
+			assert.equal(
+				json(
+					await app.inject({
+						method: "POST",
+						url: "/localFiles/inbox/settings",
+						payload: {storagePath: store, password: "secret"}
+					})
+				).code,
+				200
+			);
+			const got = json(
+				await app.inject({
+					method: "GET",
+					url: "/localFiles/inbox/settings",
+					remoteAddress: "192.0.2.8"
+				})
+			);
+			assert.equal(got.code, 200);
+			assert.equal((got.result as {password: string}).password, "secret");
+
+			const save = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/settings",
+				remoteAddress: "192.0.2.8",
+				payload: {storagePath: store, password: "other"}
+			});
+			assert.equal(json(save).code, 403);
+			assert.equal(
+				(
+					json(await app.inject({method: "GET", url: "/localFiles/inbox/settings"}))
+						.result as {password: string}
+				).password,
+				"secret"
+			);
+		} finally {
+			await app.close();
+		}
+	});
+
 	it("lan client cannot change inbox settings or toggle receive", async () => {
 		const app = await buildApp();
 		try {

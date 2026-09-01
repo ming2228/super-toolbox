@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@ant-design/icons": "^6.3.4",
     "@codemirror/autocomplete": "^6.20.3",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lang-sql": "^6.10.0",
@@ -21,6 +22,7 @@
     "axios": "^1.13.6",
     "codemirror": "^6.0.2",
     "mammoth": "^1.12.0",
+    "pdfjs-dist": "5.4.296",
     "plyr": "^3.8.4",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
