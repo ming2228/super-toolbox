@@ -21,7 +21,7 @@ export function shouldSkipVaultLockedRetry(uri: string): boolean {
 	} catch {
 		path = uri;
 	}
-	return /(?:^|\/)vault(?:\/|$)/.test(path);
+	return /(?:^|\/)vault(?:\/|$)/.test(path) || /(?:^|\/)localFiles\/inbox(?:\/|$)/.test(path);
 }
 
 export function resolveVaultUnlockWaiters(unlocked: boolean): void {

@@ -1,7 +1,10 @@
+import type {AxiosProgressEvent} from "axios";
+
 import defaultInstance from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 
 const BASE = apiUrl("/localFiles");
+const INBOX_BASE = BASE + "/inbox";
 
 export interface LocalFilesFolder {
 	id: string;
@@ -248,6 +251,84 @@ export function sharePagePath(projectRoute: string, relPath = ""): string {
 		: `/share/${encodeURIComponent(projectRoute)}`;
 }
 
+export type InboxStatus = {
+	enabled: boolean;
+	hasStorage: boolean;
+	hasPassword: boolean;
+	isLocal: boolean;
+};
+
+export type InboxEntry = {name: string; type: "file" | "dir"; size: number; mtime: string};
+
+function inboxAuthConfig(token: string | undefined, onUploadProgress?: (e: AxiosProgressEvent) => void) {
+	return {
+		...(token ? {headers: {Authorization: `Bearer ${token}`}} : {}),
+		...(onUploadProgress ? {onUploadProgress} : {})
+	};
+}
+
+export function inboxStatus() {
+	return defaultInstance.get<InboxStatus>(INBOX_BASE + "/status");
+}
+
+export function inboxSettings(body: {storagePath: string; password?: string; clearPassword?: boolean}) {
+	return defaultInstance.post(INBOX_BASE + "/settings", body);
+}
+
+export function inboxEnable() {
+	return defaultInstance.post(INBOX_BASE + "/enable", {});
+}
+
+export function inboxDisable() {
+	return defaultInstance.post(INBOX_BASE + "/disable", {});
+}
+
+export function inboxList() {
+	return defaultInstance.get<InboxEntry[]>(INBOX_BASE + "/list");
+}
+
+export function inboxLogin(body: {password: string}) {
+	return defaultInstance.post<{token: string; expiresAt: number}>(INBOX_BASE + "/login", body);
+}
+
+export function inboxHeartbeat(token: string) {
+	return defaultInstance.post<{expiresAt: number; token?: string}>(
+		INBOX_BASE + "/heartbeat",
+		{},
+		inboxAuthConfig(token)
+	);
+}
+
+export function inboxUpload(
+	file: File,
+	relativePath: string | undefined,
+	token: string | undefined,
+	onUploadProgress?: (e: AxiosProgressEvent) => void
+) {
+	const formData = new FormData();
+	formData.append("file", file);
+	if (relativePath !== undefined) {
+		formData.append("relativePath", relativePath);
+	}
+	return defaultInstance.post<{ok: true; name: string}>(
+		INBOX_BASE + "/upload",
+		formData,
+		inboxAuthConfig(token, onUploadProgress)
+	);
+}
+
+export function inboxReveal(body: {name?: string}) {
+	return defaultInstance.post<{ok: true}>(INBOX_BASE + "/reveal", body);
+}
+
+export function inboxZip(body: {name: string}) {
+	return defaultInstance.post<ZipJobPublic>(INBOX_BASE + "/zip", body);
+}
+
+export function inboxDownloadUrl(name: string): string {
+	return apiUrl("/localFiles/inbox/download/" + encodeURIComponent(name));
+}
+
 export default {
 	listProjects,
 	createProject,
@@ -272,5 +353,16 @@ export default {
 	createZipJob,
 	getZipJob,
 	zipJobFileUrl,
-	sharePagePath
+	sharePagePath,
+	inboxStatus,
+	inboxSettings,
+	inboxEnable,
+	inboxDisable,
+	inboxList,
+	inboxLogin,
+	inboxHeartbeat,
+	inboxUpload,
+	inboxReveal,
+	inboxZip,
+	inboxDownloadUrl
 };

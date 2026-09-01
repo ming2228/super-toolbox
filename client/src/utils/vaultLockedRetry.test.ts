@@ -29,6 +29,15 @@ describe("shouldSkipVaultLockedRetry", () => {
 		assert.equal(shouldSkipVaultLockedRetry("/httpClient/collections"), false);
 		assert.equal(shouldSkipVaultLockedRetry("/redis/connections"), false);
 	});
+
+	it("skips localFiles inbox endpoints", () => {
+		assert.equal(shouldSkipVaultLockedRetry("/localFiles/inbox/status"), true);
+		assert.equal(shouldSkipVaultLockedRetry("/localFiles/inbox/login"), true);
+		assert.equal(shouldSkipVaultLockedRetry("/localFiles/inbox/upload"), true);
+		assert.equal(shouldSkipVaultLockedRetry("/localFiles/inbox/heartbeat"), true);
+		assert.equal(shouldSkipVaultLockedRetry("http://127.0.0.1:3000/localFiles/inbox/list"), true);
+		assert.equal(shouldSkipVaultLockedRetry("/localFiles/projects"), false);
+	});
 });
 
 describe("retryAfterVaultUnlock", () => {
