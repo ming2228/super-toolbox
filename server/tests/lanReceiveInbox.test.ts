@@ -42,3 +42,35 @@ describe("lanReceiveInbox config", () => {
 		assert.equal(m.getInboxRecord().rev, rev2);
 	});
 });
+
+describe("lanReceiveInbox token", () => {
+	it("wrong password does not issue; heartbeat renews in last 20m; rev mismatch 401", async () => {
+		const m = await import("../src/utils/lanReceiveInbox.js");
+		m.saveInboxSettings({storagePath: store, password: "secret"});
+		m.enableInbox();
+		assert.equal(m.verifyInboxPassword("nope"), false);
+		const t0 = 1_000_000;
+		const issued = m.issueInboxToken(t0);
+		assert.equal(issued.expiresAt, t0 + m.INBOX_TOKEN_TTL_MS);
+		const mid = m.heartbeatInboxToken(issued.token, t0 + 10 * 60 * 1000);
+		assert.equal(mid.token, undefined);
+		const late = m.heartbeatInboxToken(issued.token, t0 + 50 * 60 * 1000);
+		assert.equal(typeof late.token, "string");
+		assert.equal(late.expiresAt, t0 + 50 * 60 * 1000 + m.INBOX_TOKEN_TTL_MS);
+		m.saveInboxSettings({storagePath: store, password: "other"});
+		assert.throws(
+			() => m.verifyInboxToken(issued.token, t0 + 1000),
+			(e: Error & {statusCode?: number}) => e.statusCode === 401
+		);
+	});
+
+	it("login helpers reject when disabled", async () => {
+		const m = await import("../src/utils/lanReceiveInbox.js");
+		m.saveInboxSettings({storagePath: store, password: "secret"});
+		m.disableInbox();
+		assert.throws(
+			() => m.issueInboxToken(),
+			(e: Error & {statusCode?: number}) => e.statusCode === 403
+		);
+	});
+});

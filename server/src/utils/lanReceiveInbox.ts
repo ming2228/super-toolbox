@@ -164,3 +164,81 @@ export function requireInboxStoragePath(): string {
 	}
 	return normalizeStoragePath(storagePath);
 }
+
+export const INBOX_TOKEN_TTL_MS = 60 * 60 * 1000;
+export const INBOX_RENEW_WINDOW_MS = 20 * 60 * 1000;
+
+function signInboxPayload(payloadB64: string, secret: string): Buffer {
+	return crypto.createHmac("sha256", secret).update(payloadB64).digest();
+}
+
+export function issueInboxToken(now?: number): {token: string; expiresAt: number} {
+	requireInboxEnabled();
+	const t = now ?? Date.now();
+	const expiresAt = t + INBOX_TOKEN_TTL_MS;
+	const {rev, tokenSecret} = getInboxRecord();
+	const payloadB64 = Buffer.from(JSON.stringify({exp: expiresAt, rev}), "utf8").toString("base64url");
+	const mac = signInboxPayload(payloadB64, tokenSecret).toString("base64url");
+	return {token: `${payloadB64}.${mac}`, expiresAt};
+}
+
+export function verifyInboxToken(token: string, now?: number): {exp: number; rev: number} {
+	const t = now ?? Date.now();
+	const {rev, tokenSecret} = getInboxRecord();
+	const parts = token.split(".");
+	if (parts.length !== 2) {
+		throw httpErr(401, "无效的上传令牌");
+	}
+	const [payloadB64, macB64] = parts;
+	const expected = signInboxPayload(payloadB64, tokenSecret);
+	let actual: Buffer;
+	try {
+		actual = Buffer.from(macB64, "base64url");
+	} catch {
+		throw httpErr(401, "无效的上传令牌");
+	}
+	if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
+		throw httpErr(401, "无效的上传令牌");
+	}
+	let payload: {exp?: unknown; rev?: unknown};
+	try {
+		payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+	} catch {
+		throw httpErr(401, "无效的上传令牌");
+	}
+	if (typeof payload.exp !== "number" || typeof payload.rev !== "number") {
+		throw httpErr(401, "无效的上传令牌");
+	}
+	if (payload.exp <= t) {
+		throw httpErr(401, "上传令牌已过期");
+	}
+	if (payload.rev !== rev) {
+		throw httpErr(401, "上传令牌已失效");
+	}
+	return {exp: payload.exp, rev: payload.rev};
+}
+
+export function heartbeatInboxToken(token: string, now?: number): {expiresAt: number; token?: string} {
+	requireInboxEnabled();
+	const t = now ?? Date.now();
+	const {exp} = verifyInboxToken(token, t);
+	if (exp - t > INBOX_RENEW_WINDOW_MS) {
+		return {expiresAt: exp};
+	}
+	const issued = issueInboxToken(t);
+	return {expiresAt: issued.expiresAt, token: issued.token};
+}
+
+export function requireInboxUploadAuth(header: string | undefined, now?: number): void {
+	if (!inboxHasPassword()) return;
+	const raw = typeof header === "string" ? header.trim() : "";
+	const prefix = "Bearer ";
+	if (!raw.startsWith(prefix)) {
+		throw httpErr(401, "需要上传令牌");
+	}
+	const token = raw.slice(prefix.length).trim();
+	if (!token) {
+		throw httpErr(401, "需要上传令牌");
+	}
+	verifyInboxToken(token, now);
+}
