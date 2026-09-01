@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import {spawn} from "child_process";
 import {loadConfigFile, saveConfigFileMutate} from "./configStore.js";
 import {listLanIpv4Addresses} from "./localFilesStore.js";
 import type {LocalFilesInbox} from "../types/config.js";
@@ -353,4 +354,21 @@ export function listInboxRoot(): InboxListEntry[] {
 		return a.name.localeCompare(b.name, "zh");
 	});
 	return rows;
+}
+
+/** Empty name → storage root; with name → must be a root-level directory. */
+export function revealInboxAbs(name?: string): string {
+	requireInboxEnabled();
+	const storagePath = requireInboxStoragePath();
+	if (!name) {
+		return path.resolve(storagePath);
+	}
+	return resolveInboxRootChild(name, "dir");
+}
+
+export function openInboxPath(abs: string): void {
+	const platform = process.platform;
+	const cmd = platform === "darwin" ? "open" : platform === "win32" ? "explorer" : "xdg-open";
+	const child = spawn(cmd, [abs], {detached: true, stdio: "ignore"});
+	child.unref();
 }

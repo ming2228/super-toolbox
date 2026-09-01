@@ -47,9 +47,12 @@ import {
 	isLocalClientIp,
 	issueInboxToken,
 	listInboxRoot,
+	openInboxPath,
 	requireInboxEnabled,
 	requireInboxUploadAuth,
+	resolveInboxRootChild,
 	resolveInboxWriteAbs,
+	revealInboxAbs,
 	saveInboxSettings,
 	verifyInboxPassword
 } from "../utils/lanReceiveInbox.js";
@@ -580,6 +583,52 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 			}
 			await pipeline(mp.file, fs.createWriteStream(dest));
 			return Result.ok({ok: true, name: path.basename(dest)});
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.get<{Params: {name: string}}>("/inbox/download/:name", async (request, reply) => {
+		try {
+			const abs = resolveInboxRootChild(request.params.name, "file");
+			reply.header(
+				"Content-Disposition",
+				`attachment; filename*=UTF-8''${encodeURIComponent(path.basename(abs))}`
+			);
+			return reply.send(fs.createReadStream(abs));
+		} catch (err) {
+			const e = err as Error & {statusCode?: number};
+			return reply.code(e.statusCode || 500).send(Result.error(e.statusCode || 500, e.message || "failed"));
+		}
+	});
+
+	fastify.post("/inbox/zip", async (request) => {
+		try {
+			const body = (request.body || {}) as {name?: string};
+			const name = typeof body.name === "string" ? body.name : "";
+			const absDir = resolveInboxRootChild(name, "dir");
+			return Result.ok(
+				createOrReuseZipJob({
+					projectRoute: "__inbox__",
+					relPath: name,
+					absDir
+				})
+			);
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/reveal", async (request) => {
+		try {
+			if (!isLocalClientIp(request.ip)) {
+				throw Object.assign(new Error("仅本机可打开"), {statusCode: 403});
+			}
+			const body = (request.body || {}) as {name?: string};
+			const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : undefined;
+			const abs = revealInboxAbs(name);
+			openInboxPath(abs);
+			return Result.ok({ok: true});
 		} catch (err) {
 			return wrapError(err);
 		}

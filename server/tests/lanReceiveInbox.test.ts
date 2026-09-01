@@ -110,4 +110,14 @@ describe("lanReceiveInbox paths", () => {
 		assert.equal(m.isLocalClientIp("::ffff:127.0.0.1"), true);
 		assert.equal(m.isLocalClientIp("8.8.8.8"), false);
 	});
+
+	it("revealInboxAbs opens storage or child dir", async () => {
+		const m = await import("../src/utils/lanReceiveInbox.js");
+		m.saveInboxSettings({storagePath: store});
+		m.enableInbox();
+		fs.mkdirSync(path.join(store, "d"));
+		assert.equal(m.revealInboxAbs(), path.resolve(store));
+		assert.equal(m.revealInboxAbs("d"), path.resolve(store, "d"));
+		assert.throws(() => m.revealInboxAbs("missing"), (e: Error & {statusCode?: number}) => (e.statusCode ?? 0) >= 400);
+	});
 });

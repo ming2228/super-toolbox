@@ -249,4 +249,34 @@ describe("lanReceiveInbox routes", () => {
 			await app.close();
 		}
 	});
+
+	it("remote reveal is 403; download serves file", async () => {
+		const app = await buildApp();
+		try {
+			await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/settings",
+				payload: {storagePath: store}
+			});
+			await app.inject({method: "POST", url: "/localFiles/inbox/enable"});
+			fs.writeFileSync(path.join(store, "a.txt"), "hi");
+
+			const remote = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/reveal",
+				remoteAddress: "8.8.8.8",
+				payload: {}
+			});
+			assert.equal(json(remote).code, 403);
+
+			const dl = await app.inject({
+				method: "GET",
+				url: "/localFiles/inbox/download/" + encodeURIComponent("a.txt")
+			});
+			assert.equal(dl.statusCode, 200);
+			assert.equal(dl.body, "hi");
+		} finally {
+			await app.close();
+		}
+	});
 });
