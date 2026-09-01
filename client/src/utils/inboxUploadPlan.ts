@@ -16,7 +16,15 @@ export type InboxLargePlan = {
 	chunkCount: number;
 };
 
-export type InboxUploadPlan = {zips: InboxZipBatch[]; larges: InboxLargePlan[]};
+export type InboxUploadPlanOrderEntry =
+	| {kind: "zip"; id: string}
+	| {kind: "large"; itemId: number};
+
+export type InboxUploadPlan = {
+	zips: InboxZipBatch[];
+	larges: InboxLargePlan[];
+	order: InboxUploadPlanOrderEntry[];
+};
 
 export function chunkCountForSize(size: number, chunkSize = INBOX_CHUNK_SIZE): number {
 	if (size === 0) return 1;
@@ -26,6 +34,7 @@ export function chunkCountForSize(size: number, chunkSize = INBOX_CHUNK_SIZE): n
 export function planInboxUploads(items: InboxPlanItem[]): InboxUploadPlan {
 	const zips: InboxZipBatch[] = [];
 	const larges: InboxLargePlan[] = [];
+	const order: InboxUploadPlanOrderEntry[] = [];
 	let zipIndex = 0;
 	let currentBatch: InboxZipBatch | null = null;
 	let currentBytes = 0;
@@ -33,6 +42,7 @@ export function planInboxUploads(items: InboxPlanItem[]): InboxUploadPlan {
 	const sealZip = () => {
 		if (currentBatch) {
 			zips.push(currentBatch);
+			order.push({kind: "zip", id: currentBatch.id});
 			currentBatch = null;
 			currentBytes = 0;
 		}
@@ -47,6 +57,7 @@ export function planInboxUploads(items: InboxPlanItem[]): InboxUploadPlan {
 				size: item.size,
 				chunkCount: chunkCountForSize(item.size)
 			});
+			order.push({kind: "large", itemId: item.id});
 			continue;
 		}
 
@@ -73,5 +84,5 @@ export function planInboxUploads(items: InboxPlanItem[]): InboxUploadPlan {
 
 	sealZip();
 
-	return {zips, larges};
+	return {zips, larges, order};
 }

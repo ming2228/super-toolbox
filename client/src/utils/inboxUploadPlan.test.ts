@@ -18,6 +18,10 @@ describe("planInboxUploads", () => {
 		assert.equal(plan.larges.length, 1);
 		assert.equal(plan.larges[0].itemId, 2);
 		assert.equal(plan.larges[0].chunkCount, 2);
+		assert.deepEqual(plan.order, [
+			{kind: "zip", id: "z0"},
+			{kind: "large", itemId: 2}
+		]);
 		assert.equal(chunkCountForSize(INBOX_CHUNK_SIZE + 1), 2);
 		assert.equal(chunkCountForSize(INBOX_CHUNK_SIZE), 1);
 	});
