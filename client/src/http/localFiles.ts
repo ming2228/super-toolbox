@@ -318,6 +318,58 @@ export function inboxUpload(
 	);
 }
 
+export function inboxUploadZip(
+	file: Blob,
+	token: string | undefined,
+	signal?: AbortSignal,
+	onUploadProgress?: (e: AxiosProgressEvent) => void
+) {
+	const formData = new FormData();
+	formData.append("file", file);
+	return defaultInstance.post<{ok: true; names: string[]}>(
+		INBOX_BASE + "/upload-zip",
+		formData,
+		{...inboxAuthConfig(token, onUploadProgress), ...(signal ? {signal} : {}), timeout: 0}
+	);
+}
+
+export function inboxUploadInit(
+	body: {relativePath: string; size: number; chunkSize: number},
+	token: string | undefined
+) {
+	return defaultInstance.post<{fileId: string; chunkCount: number; name: string}>(
+		INBOX_BASE + "/upload-init",
+		body,
+		{...inboxAuthConfig(token), timeout: 0}
+	);
+}
+
+export function inboxUploadChunk(
+	fileId: string,
+	index: number,
+	blob: Blob,
+	token: string | undefined,
+	signal?: AbortSignal
+) {
+	const formData = new FormData();
+	formData.append("fileId", fileId);
+	formData.append("index", String(index));
+	formData.append("file", blob);
+	return defaultInstance.post<{ok: true}>(
+		INBOX_BASE + "/upload-chunk",
+		formData,
+		{...inboxAuthConfig(token), ...(signal ? {signal} : {}), timeout: 0}
+	);
+}
+
+export function inboxUploadComplete(fileId: string, token: string | undefined) {
+	return defaultInstance.post<{name: string}>(
+		INBOX_BASE + "/upload-complete",
+		{fileId},
+		{...inboxAuthConfig(token), timeout: 0}
+	);
+}
+
 export function inboxReveal(body: {name?: string}) {
 	return defaultInstance.post<{ok: true}>(INBOX_BASE + "/reveal", body);
 }
@@ -363,6 +415,10 @@ export default {
 	inboxLogin,
 	inboxHeartbeat,
 	inboxUpload,
+	inboxUploadZip,
+	inboxUploadInit,
+	inboxUploadChunk,
+	inboxUploadComplete,
 	inboxReveal,
 	inboxZip,
 	inboxDownloadUrl
