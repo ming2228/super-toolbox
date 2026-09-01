@@ -1688,3 +1688,28 @@ body {
 .http-client-json-viewer button[title*="编辑"] {
 	display: none !important;
 }
+
+.http-client-var-hint-list {
+	margin: 0;
+	padding: 4px 0;
+	list-style: none;
+	background: #1f1f1f;
+	border: 1px solid #434343;
+	border-radius: 6px;
+	max-height: 180px;
+	overflow: auto;
+	min-width: 140px;
+}
+.http-client-var-hint-list button {
+	display: block;
+	width: 100%;
+	text-align: left;
+	background: none;
+	border: 0;
+	color: #fff;
+	padding: 4px 10px;
+	cursor: pointer;
+}
+.http-client-var-hint-list button:hover {
+	background: #1677ff;
+}
