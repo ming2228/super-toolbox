@@ -22,8 +22,10 @@ function defaultConfig(): ConfigFile {
 }
 
 function ensureLocalFiles(cfg: ConfigFile): ConfigFile {
-	if (!cfg.localFiles || !Array.isArray(cfg.localFiles.projects)) {
+	if (!cfg.localFiles) {
 		cfg.localFiles = {projects: []};
+	} else if (!Array.isArray(cfg.localFiles.projects)) {
+		cfg.localFiles.projects = [];
 	}
 	return cfg;
 }

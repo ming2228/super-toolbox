@@ -10,7 +10,7 @@ import type {
 	LocalFilesProjectInput
 } from "../types/config.js";
 
-const RESERVED_ROUTES = new Set(["projects", "fs"]);
+const RESERVED_ROUTES = new Set(["projects", "fs", "inbox"]);
 const ROUTE_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9_-]{0,62}[a-zA-Z0-9])?$/;
 
 function normalizeRoute(route: string, label = "访问路由"): string {

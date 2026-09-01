@@ -33,10 +33,19 @@ export interface LocalFilesProjectInput {
 	folders: LocalFilesFolderInput[];
 }
 
+export interface LocalFilesInbox {
+	enabled?: boolean;
+	storagePath?: string;
+	passwordHash?: string;
+	rev?: number;
+	tokenSecret?: string;
+}
+
 export interface ConfigFile {
 	version: 1;
 	localFiles?: {
 		projects: LocalFilesProject[];
+		inbox?: LocalFilesInbox;
 	};
 }
 
