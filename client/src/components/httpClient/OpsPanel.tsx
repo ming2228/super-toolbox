@@ -1,3 +1,4 @@
+import {createContext, useContext} from "react";
 import {Button, ConfigProvider, Dropdown, Flex, Input, InputNumber, Select, Typography, message} from "antd";
 import {
 	ArrowDownOutlined,
@@ -22,8 +23,14 @@ import type {
 	HttpRequestSummary
 } from "../../http/httpClient.ts";
 import {encodeOpsClipboard, parseOpsClipboard, validatePastedOps} from "./opsClipboard.ts";
+import {VarHintInput} from "./VarHintInput.tsx";
 
 const {TextArea} = Input;
+
+const VarNamesCtx = createContext<string[]>([]);
+function useVarNames() {
+	return useContext(VarNamesCtx);
+}
 
 type Props = {
 	ops: HttpOp[];
@@ -32,6 +39,7 @@ type Props = {
 	phase: "pre" | "post";
 	readOnly?: boolean;
 	pasteRequests?: HttpRequestSummary[];
+	varNames?: string[];
 };
 
 const OP_OPTIONS = [
@@ -136,6 +144,7 @@ function ExtractFields({
 	onChange: (next: HttpExtract) => void;
 	showScope?: boolean;
 }) {
+	const varNames = useVarNames();
 	return (
 		<Flex gap={8} wrap>
 			{showScope ? (
@@ -168,24 +177,27 @@ function ExtractFields({
 				]}
 				onChange={(expr: "jsonpath" | "regex") => onChange({...value, expr})}
 			/>
-			<Input
+			<VarHintInput
+				varNames={varNames}
 				placeholder={value.expr === "regex" ? "正则" : "$.data.id"}
 				value={value.path}
-				onChange={(e) => onChange({...value, path: e.target.value})}
+				onChange={(v) => onChange({...value, path: v})}
 				style={{flex: 1, minWidth: 140}}
 			/>
 			{value.source === "header" ? (
-				<Input
+				<VarHintInput
+					varNames={varNames}
 					placeholder="Header 名"
 					value={value.headerName ?? ""}
-					onChange={(e) => onChange({...value, headerName: e.target.value})}
+					onChange={(v) => onChange({...value, headerName: v})}
 					style={{width: 140}}
 				/>
 			) : null}
-			<Input
+			<VarHintInput
+				varNames={varNames}
 				placeholder="写入变量"
 				value={value.varKey}
-				onChange={(e) => onChange({...value, varKey: e.target.value})}
+				onChange={(v) => onChange({...value, varKey: v})}
 				style={{width: 140}}
 			/>
 		</Flex>
@@ -193,6 +205,7 @@ function ExtractFields({
 }
 
 function PrintFields({value, onChange}: {value: HttpPrint; onChange: (next: HttpPrint) => void}) {
+	const varNames = useVarNames();
 	return (
 		<Flex gap={8} wrap>
 			<Select
@@ -214,26 +227,29 @@ function PrintFields({value, onChange}: {value: HttpPrint; onChange: (next: Http
 				}}
 			/>
 			{value.type === "header" ? (
-				<Input
+				<VarHintInput
+					varNames={varNames}
 					placeholder="Header 名"
 					value={value.name}
-					onChange={(e) => onChange({...value, name: e.target.value})}
+					onChange={(v) => onChange({...value, name: v})}
 					style={{flex: 1}}
 				/>
 			) : null}
 			{value.type === "jsonpath" ? (
-				<Input
+				<VarHintInput
+					varNames={varNames}
 					placeholder="$.token"
 					value={value.path}
-					onChange={(e) => onChange({...value, path: e.target.value})}
+					onChange={(v) => onChange({...value, path: v})}
 					style={{flex: 1}}
 				/>
 			) : null}
 			{value.type === "text" ? (
-				<Input
+				<VarHintInput
+					varNames={varNames}
 					placeholder="文本，可用 {{var}}"
 					value={value.value}
-					onChange={(e) => onChange({...value, value: e.target.value})}
+					onChange={(v) => onChange({...value, value: v})}
 					style={{flex: 1}}
 				/>
 			) : null}
@@ -254,6 +270,7 @@ function ConditionEditor({
 	thenValue?: HttpIfThen;
 	onThenChange?: (then: HttpIfThen) => void;
 }) {
+	const varNames = useVarNames();
 	const allowed = opsForSource(value.source);
 	const showKey = value.source === "var" || value.source === "jsonpath" || value.source === "header";
 	const keyPlaceholder =
@@ -274,10 +291,11 @@ function ConditionEditor({
 				}}
 			/>
 			{showKey ? (
-				<Input
+				<VarHintInput
+					varNames={varNames}
 					placeholder={keyPlaceholder}
 					value={value.key ?? ""}
-					onChange={(e) => onChange({...value, key: e.target.value})}
+					onChange={(v) => onChange({...value, key: v})}
 					style={{width: 160}}
 				/>
 			) : null}
@@ -288,10 +306,11 @@ function ConditionEditor({
 				onChange={(op: HttpCompareOp) => onChange({...value, op})}
 			/>
 			{VALUELESS_OPS.has(value.op) ? null : (
-				<Input
+				<VarHintInput
+					varNames={varNames}
 					placeholder={valuePlaceholder}
 					value={value.value ?? ""}
-					onChange={(e) => onChange({...value, value: e.target.value})}
+					onChange={(v) => onChange({...value, value: v})}
 					style={{flex: 1, minWidth: 120}}
 				/>
 			)}
@@ -328,6 +347,7 @@ function OpRow({
 	phase: "pre" | "post";
 	readOnly?: boolean;
 }) {
+	const varNames = useVarNames();
 	const cases = requests.find((r) => r.id === (op.type === "sendRequest" ? op.requestId : ""))?.cases ?? [];
 	const typeOptions = OP_OPTIONS.filter((o) => {
 		if (o.value === "extract") return phase === "post" || op.type === "extract";
@@ -402,14 +422,34 @@ function OpRow({
 						]}
 						onChange={(scope: "temp" | "env" | "collection") => onChange({...op, scope})}
 					/>
-					<Input placeholder="变量名" value={op.key} onChange={(e) => onChange({...op, key: e.target.value})} />
-					<Input placeholder="值，可用 {{var}}" value={op.value} onChange={(e) => onChange({...op, value: e.target.value})} />
+					<VarHintInput
+						varNames={varNames}
+						placeholder="变量名"
+						value={op.key}
+						onChange={(v) => onChange({...op, key: v})}
+					/>
+					<VarHintInput
+						varNames={varNames}
+						placeholder="值，可用 {{var}}"
+						value={op.value}
+						onChange={(v) => onChange({...op, value: v})}
+					/>
 				</Flex>
 			) : null}
 			{op.type === "setHeader" ? (
 				<Flex gap={8}>
-					<Input placeholder="Header 名" value={op.key} onChange={(e) => onChange({...op, key: e.target.value})} />
-					<Input placeholder="值，可用 {{var}}" value={op.value} onChange={(e) => onChange({...op, value: e.target.value})} />
+					<VarHintInput
+						varNames={varNames}
+						placeholder="Header 名"
+						value={op.key}
+						onChange={(v) => onChange({...op, key: v})}
+					/>
+					<VarHintInput
+						varNames={varNames}
+						placeholder="值，可用 {{var}}"
+						value={op.value}
+						onChange={(v) => onChange({...op, value: v})}
+					/>
 				</Flex>
 			) : null}
 			{op.type === "extract" ? <ExtractFields value={op} onChange={(next) => onChange({...op, ...next, type: "extract"})} /> : null}
@@ -475,6 +515,7 @@ function OpRow({
 						assertions={op.assertions ?? []}
 						onChange={(assertions) => onChange({...op, assertions})}
 						readOnly={readOnly}
+						varNames={varNames}
 					/>
 					<Typography.Text type="secondary">打印</Typography.Text>
 					{(op.prints ?? []).map((item, i) => (
@@ -514,10 +555,11 @@ function OpRow({
 				</Flex>
 			) : null}
 			{op.type === "print" ? (
-				<Input
+				<VarHintInput
+					varNames={varNames}
 					placeholder="任意文本，可用 {{变量名}}，例如 token={{token}}"
 					value={op.message}
-					onChange={(e) => onChange({...op, message: e.target.value})}
+					onChange={(v) => onChange({...op, message: v})}
 				/>
 			) : null}
 			{op.type === "script" ? (
@@ -533,7 +575,7 @@ function OpRow({
 	);
 }
 
-export function OpsEditor({ops, onChange, requests, phase, readOnly, pasteRequests}: Props) {
+export function OpsEditor({ops, onChange, requests, phase, readOnly, pasteRequests, varNames = []}: Props) {
 	const pasteSource = pasteRequests ?? requests;
 
 	const copyOp = async (op: HttpOp) => {
@@ -672,10 +714,8 @@ export function OpsEditor({ops, onChange, requests, phase, readOnly, pasteReques
 			)}
 		</div>
 	);
-	if (readOnly) {
-		return <ConfigProvider componentDisabled>{body}</ConfigProvider>;
-	}
-	return body;
+	const wrapped = readOnly ? <ConfigProvider componentDisabled>{body}</ConfigProvider> : body;
+	return <VarNamesCtx.Provider value={varNames}>{wrapped}</VarNamesCtx.Provider>;
 }
 
 function emptyAssertion(type: HttpAssertion["type"]): HttpAssertion {
@@ -719,6 +759,7 @@ function AssertionRow({
 	item: HttpAssertion;
 	onChange: (item: HttpAssertion) => void;
 }) {
+	const varNames = useVarNames();
 	return (
 		<Flex gap={8} vertical style={{marginBottom: 8, padding: 8, background: "#1f1f1f", borderRadius: 6}}>
 			<Select
@@ -756,10 +797,11 @@ function AssertionRow({
 			) : null}
 			{item.type === "jsonpath" ? (
 				<Flex gap={8}>
-					<Input
+					<VarHintInput
+						varNames={varNames}
 						placeholder="$.data.id"
 						value={item.path}
-						onChange={(e) => onChange({...item, path: e.target.value})}
+						onChange={(v) => onChange({...item, path: v})}
 					/>
 					<Select
 						value={item.op}
@@ -768,17 +810,23 @@ function AssertionRow({
 						onChange={(op: HttpCompareOp) => onChange({...item, op})}
 					/>
 					{VALUELESS_OPS.has(item.op) ? null : (
-						<Input
+						<VarHintInput
+							varNames={varNames}
 							placeholder="期望值，可用 {{var}}"
 							value={item.value ?? ""}
-							onChange={(e) => onChange({...item, value: e.target.value})}
+							onChange={(v) => onChange({...item, value: v})}
 						/>
 					)}
 				</Flex>
 			) : null}
 			{item.type === "header" ? (
 				<Flex gap={8}>
-					<Input placeholder="Header 名" value={item.name} onChange={(e) => onChange({...item, name: e.target.value})} />
+					<VarHintInput
+						varNames={varNames}
+						placeholder="Header 名"
+						value={item.name}
+						onChange={(v) => onChange({...item, name: v})}
+					/>
 					<Select
 						value={item.op}
 						style={{width: 110}}
@@ -786,10 +834,11 @@ function AssertionRow({
 						onChange={(op: HttpCompareOp) => onChange({...item, op})}
 					/>
 					{VALUELESS_OPS.has(item.op) ? null : (
-						<Input
+						<VarHintInput
+							varNames={varNames}
 							placeholder="期望值，可用 {{var}}"
 							value={item.value ?? ""}
-							onChange={(e) => onChange({...item, value: e.target.value})}
+							onChange={(v) => onChange({...item, value: v})}
 						/>
 					)}
 				</Flex>
@@ -803,20 +852,22 @@ function AssertionRow({
 						onChange={(op: NonNullable<(typeof item)["op"]>) => onChange({...item, op})}
 					/>
 					{VALUELESS_OPS.has(item.op ?? "contains") ? null : (
-						<Input
+						<VarHintInput
+							varNames={varNames}
 							placeholder="期望值，可用 {{var}}"
 							value={item.value ?? ""}
-							onChange={(e) => onChange({...item, value: e.target.value})}
+							onChange={(v) => onChange({...item, value: v})}
 						/>
 					)}
 				</Flex>
 			) : null}
 			{item.type === "var" ? (
 				<Flex gap={8}>
-					<Input
+					<VarHintInput
+						varNames={varNames}
 						placeholder="变量名"
 						value={item.key}
-						onChange={(e) => onChange({...item, key: e.target.value})}
+						onChange={(v) => onChange({...item, key: v})}
 					/>
 					<Select
 						value={item.op}
@@ -825,10 +876,11 @@ function AssertionRow({
 						onChange={(op: HttpCompareOp) => onChange({...item, op})}
 					/>
 					{VALUELESS_OPS.has(item.op) ? null : (
-						<Input
+						<VarHintInput
+							varNames={varNames}
 							placeholder="期望值，可用 {{var}}"
 							value={item.value ?? ""}
-							onChange={(e) => onChange({...item, value: e.target.value})}
+							onChange={(v) => onChange({...item, value: v})}
 						/>
 					)}
 				</Flex>
@@ -849,59 +901,63 @@ function AssertionRow({
 export function AssertionEditor({
 	assertions,
 	onChange,
-	readOnly
+	readOnly,
+	varNames = []
 }: {
 	assertions: HttpAssertion[];
 	onChange: (next: HttpAssertion[]) => void;
 	readOnly?: boolean;
+	varNames?: string[];
 }) {
 	const add = (type: HttpAssertion["type"]) => onChange([...assertions, emptyAssertion(type)]);
 	return (
-		<div>
-			{assertions.length === 0 ? (
-				<Typography.Text type="secondary" style={{display: "block", marginBottom: 8}}>
-					{readOnly
-						? "（无断言）"
-						: "可添加可视化断言（等于、包含、存在、为空等），或点「添加脚本」用 pm.test 写断言。"}
-				</Typography.Text>
-			) : null}
-			{assertions.map((item, i) => (
-				<Flex key={i} gap={8} align="flex-start">
-					<div style={{flex: 1}}>
-						<AssertionRow
-							item={item}
-							onChange={(next) => onChange(assertions.map((row, idx) => (idx === i ? next : row)))}
-						/>
-					</div>
-					{readOnly ? null : (
-						<Button
-							type="text"
-							icon={<DeleteOutlined />}
-							onClick={() => onChange(assertions.filter((_, idx) => idx !== i))}
-						/>
-					)}
-				</Flex>
-			))}
-			{readOnly ? null : (
-				<Flex gap={8}>
-					<Dropdown
-						menu={{
-							items: ASSERT_OPTIONS.filter((o) => o.value !== "script").map((o) => ({
-								key: o.value,
-								label: o.label
-							})),
-							onClick: ({key}) => add(key as HttpAssertion["type"])
-						}}
-					>
-						<Button type="dashed" icon={<PlusOutlined />}>
-							添加断言
+		<VarNamesCtx.Provider value={varNames}>
+			<div>
+				{assertions.length === 0 ? (
+					<Typography.Text type="secondary" style={{display: "block", marginBottom: 8}}>
+						{readOnly
+							? "（无断言）"
+							: "可添加可视化断言（等于、包含、存在、为空等），或点「添加脚本」用 pm.test 写断言。"}
+					</Typography.Text>
+				) : null}
+				{assertions.map((item, i) => (
+					<Flex key={i} gap={8} align="flex-start">
+						<div style={{flex: 1}}>
+							<AssertionRow
+								item={item}
+								onChange={(next) => onChange(assertions.map((row, idx) => (idx === i ? next : row)))}
+							/>
+						</div>
+						{readOnly ? null : (
+							<Button
+								type="text"
+								icon={<DeleteOutlined />}
+								onClick={() => onChange(assertions.filter((_, idx) => idx !== i))}
+							/>
+						)}
+					</Flex>
+				))}
+				{readOnly ? null : (
+					<Flex gap={8}>
+						<Dropdown
+							menu={{
+								items: ASSERT_OPTIONS.filter((o) => o.value !== "script").map((o) => ({
+									key: o.value,
+									label: o.label
+								})),
+								onClick: ({key}) => add(key as HttpAssertion["type"])
+							}}
+						>
+							<Button type="dashed" icon={<PlusOutlined />}>
+								添加断言
+							</Button>
+						</Dropdown>
+						<Button type="dashed" icon={<CodeOutlined />} onClick={() => add("script")}>
+							添加脚本
 						</Button>
-					</Dropdown>
-					<Button type="dashed" icon={<CodeOutlined />} onClick={() => add("script")}>
-						添加脚本
-					</Button>
-				</Flex>
-			)}
-		</div>
+					</Flex>
+				)}
+			</div>
+		</VarNamesCtx.Provider>
 	);
 }
