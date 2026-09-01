@@ -66,6 +66,25 @@ describe("lanReceiveInbox token", () => {
 		);
 	});
 
+	it("disable bumps rev so leftover tokens fail after re-enable", async () => {
+		const m = await import("../src/utils/lanReceiveInbox.js");
+		m.saveInboxSettings({storagePath: store, password: "secret"});
+		m.enableInbox();
+		const issued = m.issueInboxToken();
+		const rev1 = m.getInboxRecord().rev;
+		m.disableInbox();
+		assert.equal(m.getInboxRecord().rev, rev1 + 1);
+		m.enableInbox();
+		assert.throws(
+			() => m.verifyInboxToken(issued.token),
+			(e: Error & {statusCode?: number}) => e.statusCode === 401
+		);
+		assert.throws(
+			() => m.heartbeatInboxToken(issued.token),
+			(e: Error & {statusCode?: number}) => e.statusCode === 401
+		);
+	});
+
 	it("login helpers reject when disabled", async () => {
 		const m = await import("../src/utils/lanReceiveInbox.js");
 		m.saveInboxSettings({storagePath: store, password: "secret"});

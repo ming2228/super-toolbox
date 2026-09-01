@@ -197,6 +197,44 @@ describe("lanReceiveInbox routes", () => {
 		}
 	});
 
+	it("old token upload and heartbeat are 401 after disable then enable", async () => {
+		const app = await buildApp();
+		try {
+			await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/settings",
+				payload: {storagePath: store, password: "secret"}
+			});
+			await app.inject({method: "POST", url: "/localFiles/inbox/enable"});
+			const inbox = await import("../src/utils/lanReceiveInbox.js");
+			const {token} = inbox.issueInboxToken();
+
+			assert.equal(json(await app.inject({method: "POST", url: "/localFiles/inbox/disable"})).code, 200);
+			assert.equal(json(await app.inject({method: "POST", url: "/localFiles/inbox/enable"})).code, 200);
+
+			const form = filePayload("old.txt", "x");
+			const up = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/upload",
+				headers: {
+					...form.headers,
+					authorization: `Bearer ${token}`
+				},
+				payload: form.payload
+			});
+			assert.equal(json(up).code, 401);
+
+			const hb = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/heartbeat",
+				headers: {authorization: `Bearer ${token}`}
+			});
+			assert.equal(json(hb).code, 401);
+		} finally {
+			await app.close();
+		}
+	});
+
 	it("heartbeat with old token after password change is 401", async () => {
 		const app = await buildApp();
 		try {

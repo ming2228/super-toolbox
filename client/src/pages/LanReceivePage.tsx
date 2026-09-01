@@ -80,13 +80,34 @@ export default function LanReceivePage() {
 	const [loginLoading, setLoginLoading] = useState(false);
 	const [queue, setQueue] = useState<QueueItem[]>([]);
 	const [uploading, setUploading] = useState(false);
+	const [uploadIndex, setUploadIndex] = useState(0);
+	const [uploadTotal, setUploadTotal] = useState(0);
+	const [uploadPercent, setUploadPercent] = useState(0);
 	const [dragOver, setDragOver] = useState(false);
 	const nextIdRef = useRef(1);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const dirInputRef = useRef<HTMLInputElement>(null);
 
 	const applyStatus = useCallback((next: InboxStatus) => {
+		if (!next.enabled) {
+			clearLanReceiveToken();
+		}
 		setStatus(next);
+	}, []);
+
+	const markDisabled = useCallback(() => {
+		clearLanReceiveToken();
+		setStatus((prev) =>
+			prev
+				? {...prev, enabled: false}
+				: {
+						enabled: false,
+						hasStorage: false,
+						hasPassword: false,
+						storagePath: "",
+						isLocal: false
+					}
+		);
 	}, []);
 
 	const loadStatus = useCallback(async () => {
@@ -138,17 +159,7 @@ export default function LanReceivePage() {
 				return;
 			}
 			if (res.code === 403) {
-				setStatus((prev) =>
-					prev
-						? {...prev, enabled: false}
-						: {
-								enabled: false,
-								hasStorage: false,
-								hasPassword: false,
-								storagePath: "",
-								isLocal: false
-							}
-				);
+				markDisabled();
 				return;
 			}
 			if (res.code === 200 && res.result) {
@@ -165,6 +176,7 @@ export default function LanReceivePage() {
 			if (document.visibilityState === "visible") void tick();
 		};
 
+		void tick();
 		const id = setInterval(() => void tick(), HEARTBEAT_MS);
 		document.addEventListener("visibilitychange", onVisibility);
 		return () => {
@@ -172,7 +184,7 @@ export default function LanReceivePage() {
 			clearInterval(id);
 			document.removeEventListener("visibilitychange", onVisibility);
 		};
-	}, [canHeartbeat]);
+	}, [canHeartbeat, markDisabled]);
 
 	const addItems = (items: Array<{file: File; relativePath: string}>) => {
 		if (items.length === 0) return;
@@ -226,17 +238,7 @@ export default function LanReceivePage() {
 				return;
 			}
 			if (res.code === 403) {
-				setStatus((prev) =>
-					prev
-						? {...prev, enabled: false}
-						: {
-								enabled: false,
-								hasStorage: false,
-								hasPassword: false,
-								storagePath: "",
-								isLocal: false
-							}
-				);
+				markDisabled();
 				return;
 			}
 			message.error(res.message || "登录失败");
@@ -247,39 +249,41 @@ export default function LanReceivePage() {
 
 	const handleUpload = async () => {
 		if (queue.length === 0 || uploading) return;
+		const items = queue;
 		setUploading(true);
+		setUploadTotal(items.length);
+		setUploadIndex(1);
+		setUploadPercent(0);
 		const remaining: QueueItem[] = [];
 		try {
-			for (const item of queue) {
+			for (let i = 0; i < items.length; i++) {
+				const item = items[i];
+				setUploadIndex(i + 1);
+				setUploadPercent(0);
 				const token = readLanReceiveToken()?.token;
-				const res = await inboxUpload(item.file, item.relativePath, token);
+				const res = await inboxUpload(item.file, item.relativePath, token, (e) => {
+					if (!e.total) return;
+					setUploadPercent(Math.round((e.loaded / e.total) * 100));
+				});
 				if (res.code === 401) {
 					clearLanReceiveToken();
 					remaining.push(item);
-					remaining.push(...queue.slice(queue.indexOf(item) + 1));
+					remaining.push(...items.slice(i + 1));
 					setStatus((prev) => (prev ? {...prev} : prev));
 					message.error(res.message || "需要重新输入密码");
 					break;
 				}
 				if (res.code === 403) {
-					setStatus((prev) =>
-						prev
-							? {...prev, enabled: false}
-							: {
-									enabled: false,
-									hasStorage: false,
-									hasPassword: false,
-									storagePath: "",
-									isLocal: false
-								}
-					);
+					markDisabled();
 					remaining.push(item);
-					remaining.push(...queue.slice(queue.indexOf(item) + 1));
+					remaining.push(...items.slice(i + 1));
 					break;
 				}
 				if (res.code !== 200) {
 					message.error(res.message || `上传失败：${item.relativePath}`);
 					remaining.push(item);
+				} else {
+					setUploadPercent(100);
 				}
 			}
 			setQueue(remaining);
@@ -288,6 +292,9 @@ export default function LanReceivePage() {
 			}
 		} finally {
 			setUploading(false);
+			setUploadPercent(0);
+			setUploadIndex(0);
+			setUploadTotal(0);
 		}
 	};
 
@@ -383,6 +390,13 @@ export default function LanReceivePage() {
 									</List.Item>
 								)}
 							/>
+						) : null}
+
+						{uploading && uploadTotal > 0 ? (
+							<Text type="secondary">
+								正在上传 {uploadIndex}/{uploadTotal}
+								{uploadPercent > 0 ? ` ${uploadPercent}%` : ""}
+							</Text>
 						) : null}
 
 						<Button

@@ -141,6 +141,7 @@ export function disableInbox(): InboxPublicStatus {
 	saveConfigFileMutate((cfg) => {
 		const inbox = ensureInbox(cfg);
 		inbox.enabled = false;
+		inbox.rev = (typeof inbox.rev === "number" ? inbox.rev : 0) + 1;
 		status = publicStatus(inbox);
 	});
 	return status;

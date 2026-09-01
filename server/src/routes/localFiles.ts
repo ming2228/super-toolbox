@@ -583,7 +583,16 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 				mp.file.resume();
 				throw err;
 			}
-			await pipeline(mp.file, fs.createWriteStream(dest));
+			try {
+				await pipeline(mp.file, fs.createWriteStream(dest));
+			} catch (err) {
+				try {
+					if (fs.existsSync(dest)) fs.unlinkSync(dest);
+				} catch {
+					// ignore cleanup
+				}
+				throw err;
+			}
 			return Result.ok({ok: true, name: path.basename(dest)});
 		} catch (err) {
 			return wrapError(err);

@@ -314,7 +314,7 @@ export function inboxUpload(
 	return defaultInstance.post<{ok: true; name: string}>(
 		INBOX_BASE + "/upload",
 		formData,
-		inboxAuthConfig(token, onUploadProgress)
+		{...inboxAuthConfig(token, onUploadProgress), timeout: 0}
 	);
 }
 
