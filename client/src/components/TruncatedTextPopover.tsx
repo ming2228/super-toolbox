@@ -8,12 +8,14 @@ export type TruncatedTextPopoverProps = {
 	text: string;
 	className?: string;
 	contentClassName?: string;
+	placement?: "top" | "right";
 };
 
 export default function TruncatedTextPopover({
 	text,
 	className,
-	contentClassName
+	contentClassName,
+	placement = "right"
 }: TruncatedTextPopoverProps) {
 	const popoverUid = useId().replace(/:/g, "");
 	const popoverRootClass = `truncated-text-popover-${popoverUid}`;
@@ -95,9 +97,9 @@ export default function TruncatedTextPopover({
 		<Popover
 			open={open}
 			trigger={[]}
-			placement="right"
+			placement={placement}
 			arrow={false}
-			align={{offset: [-6, 0]}}
+			align={{offset: placement === "top" ? [0, -6] : [-6, 0]}}
 			classNames={{root: popoverRootClass}}
 			getPopupContainer={() => document.body}
 			content={
