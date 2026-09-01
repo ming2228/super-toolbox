@@ -74,3 +74,40 @@ describe("lanReceiveInbox token", () => {
 		);
 	});
 });
+
+describe("lanReceiveInbox paths", () => {
+	it("unique name and reject .. in relativePath", async () => {
+		const m = await import("../src/utils/lanReceiveInbox.js");
+		m.saveInboxSettings({storagePath: store});
+		m.enableInbox();
+		fs.writeFileSync(path.join(store, "a.txt"), "1");
+		assert.equal(m.uniqueFileName(store, "a.txt"), "a (1).txt");
+		assert.throws(
+			() => m.resolveInboxWriteAbs("x.txt", "../x.txt"),
+			(e: Error & {statusCode?: number}) => e.statusCode === 400
+		);
+		const abs = m.resolveInboxWriteAbs("shot.jpg", "vacation/shot.jpg");
+		assert.equal(abs.startsWith(path.resolve(store)), true);
+		assert.equal(path.basename(path.dirname(abs)), "vacation");
+	});
+
+	it("lists only root files and dirs", async () => {
+		const m = await import("../src/utils/lanReceiveInbox.js");
+		m.saveInboxSettings({storagePath: store});
+		m.enableInbox();
+		fs.writeFileSync(path.join(store, "f.txt"), "x");
+		fs.mkdirSync(path.join(store, "d"));
+		fs.writeFileSync(path.join(store, "d", "inner.txt"), "y");
+		const rows = m.listInboxRoot();
+		assert.equal(rows.some((r) => r.name === "f.txt" && r.type === "file"), true);
+		assert.equal(rows.some((r) => r.name === "d" && r.type === "dir"), true);
+		assert.equal(rows.some((r) => r.name === "inner.txt"), false);
+	});
+
+	it("loopback is local", async () => {
+		const m = await import("../src/utils/lanReceiveInbox.js");
+		assert.equal(m.isLocalClientIp("127.0.0.1"), true);
+		assert.equal(m.isLocalClientIp("::ffff:127.0.0.1"), true);
+		assert.equal(m.isLocalClientIp("8.8.8.8"), false);
+	});
+});

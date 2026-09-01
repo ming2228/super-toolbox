@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import {loadConfigFile, saveConfigFileMutate} from "./configStore.js";
+import {listLanIpv4Addresses} from "./localFilesStore.js";
 import type {LocalFilesInbox} from "../types/config.js";
 
 export type InboxPublicStatus = {
@@ -241,4 +242,115 @@ export function requireInboxUploadAuth(header: string | undefined, now?: number)
 		throw httpErr(401, "需要上传令牌");
 	}
 	verifyInboxToken(token, now);
+}
+
+export type InboxListEntry = {
+	name: string;
+	type: "file" | "dir";
+	size: number;
+	mtime: string;
+};
+
+export function isLocalClientIp(ip: string): boolean {
+	const normalized = ip.startsWith("::ffff:") ? ip.slice("::ffff:".length) : ip;
+	if (
+		normalized === "127.0.0.1" ||
+		normalized === "::1" ||
+		normalized === "0:0:0:0:0:0:0:1"
+	) {
+		return true;
+	}
+	return listLanIpv4Addresses().includes(normalized);
+}
+
+export function uniqueFileName(dir: string, fileName: string): string {
+	const parsed = path.parse(fileName);
+	const stem = parsed.name;
+	const ext = parsed.ext;
+	let candidate = fileName;
+	let n = 0;
+	while (fs.existsSync(path.join(dir, candidate))) {
+		n += 1;
+		candidate = `${stem} (${n})${ext}`;
+	}
+	return candidate;
+}
+
+export function resolveInboxWriteAbs(originalName: string, relativePath?: string): string {
+	requireInboxEnabled();
+	const storagePath = requireInboxStoragePath();
+	const raw = (relativePath || originalName).replace(/\\/g, "/");
+	const segments = raw.split("/");
+	if (segments.some((s) => s === ".." || s === "." || s === "")) {
+		throw httpErr(400, "路径不合法");
+	}
+	const fileName = segments[segments.length - 1];
+	const subDirs = segments.slice(0, -1);
+	const targetDir = subDirs.length > 0 ? path.join(storagePath, ...subDirs) : storagePath;
+	const resolvedDir = path.resolve(targetDir);
+	const relToRoot = path.relative(storagePath, resolvedDir);
+	if (relToRoot.startsWith("..") || path.isAbsolute(relToRoot)) {
+		throw httpErr(400, "路径不合法");
+	}
+	fs.mkdirSync(resolvedDir, {recursive: true});
+	const unique = uniqueFileName(resolvedDir, fileName);
+	return path.join(resolvedDir, unique);
+}
+
+export function resolveInboxRootChild(name: string, kind: "file" | "dir" | "any"): string {
+	requireInboxEnabled();
+	const storagePath = requireInboxStoragePath();
+	if (!name || name.includes("/") || name.includes("\\") || name === "." || name === "..") {
+		throw httpErr(400, "路径不合法");
+	}
+	const abs = path.resolve(storagePath, name);
+	const rel = path.relative(storagePath, abs);
+	if (rel.startsWith("..") || path.isAbsolute(rel) || rel.includes(path.sep)) {
+		throw httpErr(400, "路径不合法");
+	}
+	if (!fs.existsSync(abs)) {
+		throw httpErr(404, "文件不存在");
+	}
+	const st = fs.statSync(abs);
+	if (kind === "file" && !st.isFile()) {
+		throw httpErr(404, "文件不存在");
+	}
+	if (kind === "dir" && !st.isDirectory()) {
+		throw httpErr(404, "目录不存在");
+	}
+	return abs;
+}
+
+export function listInboxRoot(): InboxListEntry[] {
+	requireInboxEnabled();
+	const storagePath = requireInboxStoragePath();
+	let names: string[];
+	try {
+		names = fs.readdirSync(storagePath);
+	} catch (err) {
+		throw httpErr(400, `无法读取目录：${(err as Error).message}`);
+	}
+	const rows: InboxListEntry[] = [];
+	for (const name of names) {
+		if (name === "." || name === "..") continue;
+		const full = path.join(storagePath, name);
+		let st: fs.Stats;
+		try {
+			st = fs.statSync(full);
+		} catch {
+			continue;
+		}
+		const isDir = st.isDirectory();
+		rows.push({
+			name,
+			type: isDir ? "dir" : "file",
+			size: isDir ? 0 : st.size,
+			mtime: st.mtime.toISOString()
+		});
+	}
+	rows.sort((a, b) => {
+		if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
+		return a.name.localeCompare(b.name, "zh");
+	});
+	return rows;
 }
