@@ -317,6 +317,14 @@ export default function LanReceivePage() {
 		phaseRef.current = "uploading";
 		setPhase("uploading");
 
+		const clearDeadChunkSession = (id: number) => {
+			replaceQueue(
+				queueRef.current.map((row) =>
+					row.id === id ? {id: row.id, file: row.file, relativePath: row.relativePath} : row
+				)
+			);
+		};
+
 		const tryCompletePending = async (): Promise<"ok" | "401" | "403" | "abort"> => {
 			for (const item of [...queueRef.current]) {
 				if (ac.signal.aborted) return "abort";
@@ -338,6 +346,9 @@ export default function LanReceivePage() {
 				if (res.code === 403) {
 					markDisabled();
 					return "403";
+				}
+				if (res.code === 400) {
+					clearDeadChunkSession(item.id);
 				}
 				message.error(res.message || `上传失败：${item.relativePath}`);
 			}
@@ -429,7 +440,16 @@ export default function LanReceivePage() {
 		};
 
 		const patchItem = (id: number, patch: Partial<QueueItem>) => {
-			replaceQueue(queueRef.current.map((row) => (row.id === id ? {...row, ...patch} : row)));
+			replaceQueue(
+				queueRef.current.map((row) => {
+					if (row.id !== id) return row;
+					const next = {...row, ...patch};
+					if (!next.fileId) {
+						return {id: next.id, file: next.file, relativePath: next.relativePath};
+					}
+					return next;
+				})
+			);
 		};
 
 		const executeUnit = async (unit: InboxWorkUnit) => {
@@ -531,6 +551,9 @@ export default function LanReceivePage() {
 				noteAuth(res.code, res.message);
 				return;
 			}
+			if (res.code === 400) {
+				clearDeadChunkSession(item.id);
+			}
 			if (res.code !== 200) {
 				skipKeys.add(workUnitKey(unit));
 				message.error(res.message || `上传失败：${item.relativePath}`);
@@ -558,6 +581,9 @@ export default function LanReceivePage() {
 			if (completeRes.code === 401 || completeRes.code === 403) {
 				noteAuth(completeRes.code, completeRes.message);
 				return;
+			}
+			if (completeRes.code === 400) {
+				clearDeadChunkSession(item.id);
 			}
 			skipKeys.add(workUnitKey(unit));
 			message.error(completeRes.message || `上传失败：${item.relativePath}`);

@@ -161,4 +161,25 @@ describe("lanReceiveInbox zip extract", () => {
 			await app.close();
 		}
 	});
+
+	it("concurrent extracts of the same basename write unique dests", async () => {
+		const app = await buildApp();
+		try {
+			await enableStore(app);
+			const {extractInboxZipBuffer} = await import("../src/utils/lanReceiveInboxZip.js");
+			const zipA = await makeZip([{name: "a.txt", text: "aaa"}]);
+			const zipB = await makeZip([{name: "a.txt", text: "bbb"}]);
+			const [ra, rb] = await Promise.all([
+				extractInboxZipBuffer(zipA),
+				extractInboxZipBuffer(zipB)
+			]);
+			const names = [...ra.names, ...rb.names].sort();
+			assert.equal(names.length, 2);
+			assert.notEqual(names[0], names[1]);
+			const texts = names.map((n) => fs.readFileSync(path.join(store, n), "utf8")).sort();
+			assert.deepEqual(texts, ["aaa", "bbb"]);
+		} finally {
+			await app.close();
+		}
+	});
 });

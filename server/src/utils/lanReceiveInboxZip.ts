@@ -5,6 +5,17 @@ import {requireInboxEnabled, requireInboxStoragePath, resolveInboxWriteAbs} from
 
 configure({useWebWorkers: false});
 
+let destWriteChain: Promise<void> = Promise.resolve();
+
+function withInboxDestWriteLock<T>(fn: () => T): Promise<T> {
+	const run = destWriteChain.then(() => fn());
+	destWriteChain = run.then(
+		() => undefined,
+		() => undefined
+	);
+	return run;
+}
+
 function cleanupExtract(written: string[], touchedDirs: string[], storagePath: string) {
 	for (const dest of written) {
 		try {
@@ -44,12 +55,14 @@ export async function extractInboxZipBuffer(bytes: Uint8Array): Promise<{names: 
 		for (const entry of entries) {
 			if (entry.directory || !entry.getData) continue;
 			const filename = entry.filename.replace(/\\/g, "/");
-			const dest = resolveInboxWriteAbs(path.basename(filename), filename);
-			touchedDirs.push(path.dirname(dest));
-			written.push(dest);
 			const data = await entry.getData(new Uint8ArrayWriter());
-			fs.writeFileSync(dest, Buffer.from(data));
-			names.push(path.relative(storagePath, dest).split(path.sep).join("/"));
+			await withInboxDestWriteLock(() => {
+				const dest = resolveInboxWriteAbs(path.basename(filename), filename);
+				touchedDirs.push(path.dirname(dest));
+				written.push(dest);
+				fs.writeFileSync(dest, Buffer.from(data));
+				names.push(path.relative(storagePath, dest).split(path.sep).join("/"));
+			});
 		}
 		return {names};
 	} catch (err) {
