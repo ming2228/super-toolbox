@@ -1,8 +1,9 @@
-import {useCallback, useEffect, useState} from "react";
+import {useCallback, useEffect, useRef, useState} from "react";
 import {
 	Alert,
 	Button,
 	Card,
+	Checkbox,
 	Flex,
 	Form,
 	Input,
@@ -12,6 +13,7 @@ import {
 	Popover,
 	Space,
 	Spin,
+	Switch,
 	Table,
 	Typography,
 	message
@@ -24,13 +26,18 @@ import {
 	FolderOutlined,
 	LinkOutlined,
 	PlusOutlined,
+	SettingOutlined,
 	UpOutlined
 } from "@ant-design/icons";
 import localFiles, {
 	type HostFsBrowseResult,
+	type InboxEntry,
+	type InboxStatus,
 	type LocalFilesProject,
 	type LocalFilesProjectInput,
-	sharePagePath
+	getZipJob,
+	sharePagePath,
+	zipJobFileUrl
 } from "../http/localFiles.ts";
 
 function buildShareUrl(host: string, sharePath: string): string {
@@ -38,6 +45,15 @@ function buildShareUrl(host: string, sharePath: string): string {
 	const portPart = port ? `:${port}` : "";
 	return `${protocol}//${host}${portPart}${sharePath}`;
 }
+
+function formatInboxSize(n: number): string {
+	if (n < 1024) return `${n} B`;
+	if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+	if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+	return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+const ZIP_POLL_MS = 800;
 
 const {Title, Text, Paragraph} = Typography;
 
@@ -62,18 +78,32 @@ export default function LanShareConfigPage() {
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const [pickerLoading, setPickerLoading] = useState(false);
 	const [pickerFolderIndex, setPickerFolderIndex] = useState<number | null>(null);
+	const [pickerMode, setPickerMode] = useState<"project" | "inbox">("project");
 	const [browse, setBrowse] = useState<HostFsBrowseResult | null>(null);
 	const [lanAddresses, setLanAddresses] = useState<string[]>([]);
 	const [copyPopoverKey, setCopyPopoverKey] = useState<string | null>(null);
 
+	const [inboxStatus, setInboxStatus] = useState<InboxStatus | null>(null);
+	const [inboxEntries, setInboxEntries] = useState<InboxEntry[]>([]);
+	const [inboxListLoading, setInboxListLoading] = useState(false);
+	const [settingsOpen, setSettingsOpen] = useState(false);
+	const [inboxStoragePath, setInboxStoragePath] = useState("");
+	const [inboxPassword, setInboxPassword] = useState("");
+	const [clearPassword, setClearPassword] = useState(false);
+	const [zippingNames, setZippingNames] = useState<Record<string, boolean>>({});
+	const pageAliveRef = useRef(true);
+
 	const load = useCallback(async () => {
 		setLoading(true);
 		try {
-			const res = await localFiles.listProjects();
+			const [res, inboxRes] = await Promise.all([localFiles.listProjects(), localFiles.inboxStatus()]);
 			if (res.code === 200 && res.result) {
 				setProjects(res.result);
 			} else {
 				message.error(res.message || "加载失败");
+			}
+			if (inboxRes.code === 200 && inboxRes.result) {
+				setInboxStatus(inboxRes.result);
 			}
 		} catch {
 			message.error("请求失败");
@@ -82,9 +112,27 @@ export default function LanShareConfigPage() {
 		}
 	}, []);
 
+	const refreshInboxStatus = useCallback(async () => {
+		try {
+			const inboxRes = await localFiles.inboxStatus();
+			if (inboxRes.code === 200 && inboxRes.result) {
+				setInboxStatus(inboxRes.result);
+			}
+		} catch {
+			// 开关/设置后再拉一次
+		}
+	}, []);
+
 	useEffect(() => {
 		void load();
 	}, [load]);
+
+	useEffect(() => {
+		pageAliveRef.current = true;
+		return () => {
+			pageAliveRef.current = false;
+		};
+	}, []);
 
 	useEffect(() => {
 		void (async () => {
@@ -98,6 +146,34 @@ export default function LanShareConfigPage() {
 			}
 		})();
 	}, []);
+
+	useEffect(() => {
+		if (!inboxStatus?.enabled) {
+			setInboxEntries([]);
+			return;
+		}
+		let cancelled = false;
+		const tick = async () => {
+			try {
+				const res = await localFiles.inboxList();
+				if (cancelled) return;
+				if (res.code === 200 && res.result) {
+					setInboxEntries(res.result);
+				}
+			} catch {
+				// 轮询失败不刷屏
+			} finally {
+				if (!cancelled) setInboxListLoading(false);
+			}
+		};
+		setInboxListLoading(true);
+		void tick();
+		const id = setInterval(() => void tick(), 3000);
+		return () => {
+			cancelled = true;
+			clearInterval(id);
+		};
+	}, [inboxStatus?.enabled]);
 
 	const loadBrowse = useCallback(async (dirPath?: string) => {
 		setPickerLoading(true);
@@ -143,14 +219,27 @@ export default function LanShareConfigPage() {
 	const openPicker = (index: number) => {
 		const folders = form.getFieldValue("folders") as ProjectFormValues["folders"] | undefined;
 		const current = folders?.[index]?.rootPath?.trim();
+		setPickerMode("project");
 		setPickerFolderIndex(index);
 		setPickerOpen(true);
 		void loadBrowse(current || undefined);
 	};
 
+	const openInboxPicker = () => {
+		setPickerMode("inbox");
+		setPickerFolderIndex(null);
+		setPickerOpen(true);
+		void loadBrowse(inboxStoragePath.trim() || undefined);
+	};
+
 	const confirmPick = () => {
 		if (!browse || browse.path === "") {
 			message.warning("请进入具体目录后再选择（不能选盘符根列表）");
+			return;
+		}
+		if (pickerMode === "inbox") {
+			setInboxStoragePath(browse.path);
+			setPickerOpen(false);
 			return;
 		}
 		if (pickerFolderIndex == null) return;
@@ -249,6 +338,122 @@ export default function LanShareConfigPage() {
 		await copyText(buildShareUrl(ip, sharePath));
 	};
 
+	const openInboxSettings = () => {
+		setInboxPassword("");
+		setClearPassword(false);
+		setSettingsOpen(true);
+	};
+
+	const handleInboxSwitch = async (
+		checked: boolean,
+		e: React.MouseEvent<HTMLButtonElement> | React.KeyboardEvent<HTMLButtonElement>
+	) => {
+		if (checked) {
+			if (!inboxStatus?.hasStorage) {
+				e.preventDefault();
+				openInboxSettings();
+				return;
+			}
+			const res = await localFiles.inboxEnable();
+			if (res.code === 200) {
+				await refreshInboxStatus();
+			} else {
+				if (res.code === 400) openInboxSettings();
+				message.error(res.message || "开启失败");
+			}
+			return;
+		}
+		const res = await localFiles.inboxDisable();
+		if (res.code === 200) {
+			setInboxEntries([]);
+			await refreshInboxStatus();
+		} else {
+			message.error(res.message || "关闭失败");
+		}
+	};
+
+	const handleInboxSettingsSubmit = async () => {
+		const storagePath = inboxStoragePath.trim();
+		if (!storagePath) {
+			message.warning("请选择存储目录");
+			return;
+		}
+		const body: {storagePath: string; password?: string; clearPassword?: boolean} = {storagePath};
+		if (clearPassword) {
+			body.clearPassword = true;
+		} else if (inboxPassword) {
+			body.password = inboxPassword;
+		}
+		const res = await localFiles.inboxSettings(body);
+		if (res.code === 200) {
+			message.success("已保存");
+			setSettingsOpen(false);
+			setInboxPassword("");
+			setClearPassword(false);
+			await refreshInboxStatus();
+		} else {
+			message.error(res.message || "保存失败");
+		}
+	};
+
+	const copyReceiveUrl = () => {
+		void copyText(buildShareUrl(lanAddresses[0] || "localhost", "/lan-receive"));
+	};
+
+	const handleInboxReveal = async (row: InboxEntry) => {
+		const res = await localFiles.inboxReveal({name: row.type === "dir" ? row.name : undefined});
+		if (res.code !== 200) {
+			message.error(res.message || "无法打开");
+		}
+	};
+
+	const handleInboxRemoteAction = async (row: InboxEntry) => {
+		if (row.type === "file") {
+			window.open(localFiles.inboxDownloadUrl(row.name));
+			return;
+		}
+		if (zippingNames[row.name]) return;
+		setZippingNames((prev) => ({...prev, [row.name]: true}));
+		try {
+			const res = await localFiles.inboxZip({name: row.name});
+			if (!pageAliveRef.current) return;
+			if (res.code !== 200 || !res.result?.jobId) {
+				message.error(res.message || "创建打包任务失败");
+				return;
+			}
+			const jobId = res.result.jobId;
+			for (;;) {
+				await new Promise((r) => setTimeout(r, ZIP_POLL_MS));
+				if (!pageAliveRef.current) return;
+				const st = await getZipJob(jobId);
+				if (!pageAliveRef.current) return;
+				if (st.code !== 200 || !st.result) {
+					message.error(st.message || "查询打包状态失败");
+					return;
+				}
+				if (st.result.status === "ready") {
+					window.location.href = zipJobFileUrl(jobId);
+					return;
+				}
+				if (st.result.status === "error") {
+					message.error(st.result.error || "打包失败");
+					return;
+				}
+			}
+		} catch (err) {
+			if (!pageAliveRef.current) return;
+			message.error(err instanceof Error ? err.message : "打包失败");
+		} finally {
+			if (pageAliveRef.current) {
+				setZippingNames((prev) => {
+					const next = {...prev};
+					delete next[row.name];
+					return next;
+				});
+			}
+		}
+	};
+
 	return (
 		<div className="page-container">
 			<Flex vertical gap="middle">
@@ -256,6 +461,76 @@ export default function LanShareConfigPage() {
 					<Title level={3} style={{margin: 0}}>
 						局域网共享
 					</Title>
+				</Flex>
+
+				<Flex vertical gap="small">
+					<Title level={4} style={{margin: 0}}>
+						接收文件
+					</Title>
+					<Flex align="center" gap="small" wrap>
+						<Switch
+							checked={Boolean(inboxStatus?.enabled)}
+							onChange={(checked, e) => void handleInboxSwitch(checked, e)}
+						/>
+						<Button icon={<SettingOutlined />} onClick={openInboxSettings}>
+							设置
+						</Button>
+						<Button icon={<CopyOutlined />} onClick={copyReceiveUrl}>
+							复制上传地址
+						</Button>
+					</Flex>
+					{inboxStatus?.enabled ? (
+						<Table
+							className="lan-inbox-table"
+							rowKey="name"
+							size="small"
+							loading={inboxListLoading}
+							dataSource={inboxEntries}
+							pagination={false}
+							scroll={{y: 360}}
+							locale={{emptyText: "暂无文件"}}
+							columns={[
+								{title: "名称", dataIndex: "name", ellipsis: true},
+								{
+									title: "类型",
+									dataIndex: "type",
+									width: 80,
+									render: (type: InboxEntry["type"]) => (type === "dir" ? "文件夹" : "文件")
+								},
+								{
+									title: "大小",
+									dataIndex: "size",
+									width: 100,
+									render: (size: number, row: InboxEntry) =>
+										row.type === "dir" ? "-" : formatInboxSize(size)
+								},
+								{
+									title: "mtime",
+									dataIndex: "mtime",
+									width: 180,
+									render: (mtime: string) => new Date(mtime).toLocaleString()
+								},
+								{
+									title: "操作",
+									width: 100,
+									render: (_: unknown, row: InboxEntry) =>
+										inboxStatus.isLocal ? (
+											<Button size="small" onClick={() => void handleInboxReveal(row)}>
+												查看
+											</Button>
+										) : (
+											<Button
+												size="small"
+												loading={Boolean(zippingNames[row.name])}
+												onClick={() => void handleInboxRemoteAction(row)}
+											>
+												下载
+											</Button>
+										)
+								}
+							]}
+						/>
+					) : null}
 				</Flex>
 
 				<Alert
@@ -470,7 +745,48 @@ export default function LanShareConfigPage() {
 			</Modal>
 
 			<Modal
-				title="选择访问目录"
+				title="接收设置"
+				open={settingsOpen}
+				onOk={() => void handleInboxSettingsSubmit()}
+				onCancel={() => setSettingsOpen(false)}
+				okText="保存"
+				destroyOnHidden
+			>
+				<Flex vertical gap="middle" style={{marginTop: 8}}>
+					<div>
+						<Text>存储目录</Text>
+						<Space.Compact style={{width: "100%", marginTop: 8}}>
+							<Input
+								value={inboxStoragePath}
+								onChange={(e) => setInboxStoragePath(e.target.value)}
+								placeholder="例如：U:\\Inbox"
+							/>
+							<Button icon={<FolderOpenOutlined />} onClick={openInboxPicker}>
+								选择目录
+							</Button>
+						</Space.Compact>
+					</div>
+					<div>
+						<Text>上传密码</Text>
+						<Input.Password
+							style={{marginTop: 8}}
+							value={inboxPassword}
+							onChange={(e) => setInboxPassword(e.target.value)}
+							placeholder="不修改则留空"
+							disabled={clearPassword}
+						/>
+					</div>
+					<Checkbox
+						checked={clearPassword}
+						onChange={(e) => setClearPassword(e.target.checked)}
+					>
+						清除密码
+					</Checkbox>
+				</Flex>
+			</Modal>
+
+			<Modal
+				title={pickerMode === "inbox" ? "选择存储目录" : "选择访问目录"}
 				open={pickerOpen}
 				onCancel={() => {
 					setPickerOpen(false);

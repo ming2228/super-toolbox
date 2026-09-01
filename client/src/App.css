@@ -278,6 +278,10 @@ body {
   flex-direction: column;
 }
 
+.lan-inbox-table {
+  max-height: 360px;
+}
+
 .cos-actions {
   display: flex;
   gap: 10px;
