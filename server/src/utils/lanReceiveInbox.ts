@@ -5,6 +5,9 @@ import {spawn} from "child_process";
 import {loadConfigFile, saveConfigFileMutate} from "./configStore.js";
 import {listLanIpv4Addresses} from "./localFilesStore.js";
 import type {LocalFilesInbox} from "../types/config.js";
+import {reservedDestBasenames} from "./lanReceiveInboxChunks.js";
+
+export const INBOX_CHUNKS_DIR = ".inbox-chunks";
 
 export type InboxPublicStatus = {
 	enabled: boolean;
@@ -274,19 +277,22 @@ export function uniqueFileName(dir: string, fileName: string): string {
 	const ext = parsed.ext;
 	let candidate = fileName;
 	let n = 0;
-	while (fs.existsSync(path.join(dir, candidate))) {
+	while (fs.existsSync(path.join(dir, candidate)) || reservedDestBasenames(dir).has(candidate)) {
 		n += 1;
 		candidate = `${stem} (${n})${ext}`;
 	}
 	return candidate;
 }
 
-export function resolveInboxWriteAbs(originalName: string, relativePath?: string): string {
+function inboxWriteAbs(originalName: string, relativePath?: string): string {
 	requireInboxEnabled();
 	const storagePath = requireInboxStoragePath();
 	const raw = (relativePath || originalName).replace(/\\/g, "/");
 	const segments = raw.split("/");
 	if (segments.some((s) => s === ".." || s === "." || s === "")) {
+		throw httpErr(400, "路径不合法");
+	}
+	if (segments[0] === INBOX_CHUNKS_DIR) {
 		throw httpErr(400, "路径不合法");
 	}
 	const fileName = segments[segments.length - 1];
@@ -300,6 +306,14 @@ export function resolveInboxWriteAbs(originalName: string, relativePath?: string
 	fs.mkdirSync(resolvedDir, {recursive: true});
 	const unique = uniqueFileName(resolvedDir, fileName);
 	return path.join(resolvedDir, unique);
+}
+
+export function resolveInboxWriteAbs(originalName: string, relativePath?: string): string {
+	return inboxWriteAbs(originalName, relativePath);
+}
+
+export function reserveInboxWriteAbs(originalName: string, relativePath?: string): string {
+	return inboxWriteAbs(originalName, relativePath);
 }
 
 export function resolveInboxRootChild(name: string, kind: "file" | "dir" | "any"): string {
@@ -337,7 +351,7 @@ export function listInboxRoot(): InboxListEntry[] {
 	}
 	const rows: InboxListEntry[] = [];
 	for (const name of names) {
-		if (name === "." || name === "..") continue;
+		if (name === "." || name === ".." || name === INBOX_CHUNKS_DIR) continue;
 		const full = path.join(storagePath, name);
 		let st: fs.Stats;
 		try {

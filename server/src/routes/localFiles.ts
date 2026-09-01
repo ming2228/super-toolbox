@@ -56,6 +56,13 @@ import {
 	saveInboxSettings,
 	verifyInboxPassword
 } from "../utils/lanReceiveInbox.js";
+import {
+	completeInboxChunkFile,
+	initInboxChunkFile,
+	purgeInboxChunkSessions,
+	sweepExpiredInboxChunks,
+	writeInboxChunk
+} from "../utils/lanReceiveInboxChunks.js";
 import type {TreeNode} from "../types/lanShare.js";
 
 const COVER_MAX_BYTES = 2 * 1024 * 1024;
@@ -474,11 +481,14 @@ function normalizeCoverMd5Param(raw: string): string {
 
 export async function localFilesRoutes(fastify: FastifyInstance) {
 	let zipSweepTimer: ReturnType<typeof setInterval> | undefined;
+	let inboxChunkSweepTimer: ReturnType<typeof setInterval> | undefined;
 	fastify.addHook("onReady", async () => {
 		zipSweepTimer = setInterval(() => sweepExpiredZipJobs(), 60_000);
+		inboxChunkSweepTimer = setInterval(() => sweepExpiredInboxChunks(), 60_000);
 	});
 	fastify.addHook("onClose", async () => {
 		if (zipSweepTimer) clearInterval(zipSweepTimer);
+		if (inboxChunkSweepTimer) clearInterval(inboxChunkSweepTimer);
 	});
 
 	fastify.get("/inbox/status", async (request) => {
@@ -526,7 +536,9 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 
 	fastify.post("/inbox/disable", async () => {
 		try {
-			return Result.ok(disableInbox());
+			const status = disableInbox();
+			purgeInboxChunkSessions();
+			return Result.ok(status);
 		} catch (err) {
 			return wrapError(err);
 		}
@@ -594,6 +606,51 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 				throw err;
 			}
 			return Result.ok({ok: true, name: path.basename(dest)});
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/upload-init", async (request) => {
+		try {
+			requireInboxEnabled();
+			requireInboxUploadAuth(inboxAuthHeader(request));
+			const body = (request.body || {}) as {relativePath?: string; size?: number; chunkSize?: number};
+			return Result.ok(
+				initInboxChunkFile({
+					relativePath: String(body.relativePath || ""),
+					size: Number(body.size),
+					chunkSize: Number(body.chunkSize)
+				})
+			);
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/upload-chunk", async (request) => {
+		try {
+			requireInboxEnabled();
+			requireInboxUploadAuth(inboxAuthHeader(request));
+			const mp = await request.file();
+			if (!mp) return Result.error(400, "缺少文件");
+			const fileId = inboxMultipartField(mp.fields, "fileId") || "";
+			const index = Number(inboxMultipartField(mp.fields, "index"));
+			const chunks: Buffer[] = [];
+			for await (const c of mp.file) chunks.push(c);
+			writeInboxChunk(fileId, index, Buffer.concat(chunks));
+			return Result.ok({ok: true});
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/upload-complete", async (request) => {
+		try {
+			requireInboxEnabled();
+			requireInboxUploadAuth(inboxAuthHeader(request));
+			const body = (request.body || {}) as {fileId?: string};
+			return Result.ok(completeInboxChunkFile(String(body.fileId || "")));
 		} catch (err) {
 			return wrapError(err);
 		}
