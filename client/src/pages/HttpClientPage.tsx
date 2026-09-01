@@ -65,6 +65,8 @@ import httpClient, {
 	type HttpZipPreviewItem
 } from "../http/httpClient.ts";
 import {AssertionEditor, OpsEditor} from "../components/httpClient/OpsPanel.tsx";
+import {VarHintInput} from "../components/httpClient/VarHintInput.tsx";
+import {mergeVarNames} from "../components/httpClient/varHint.ts";
 import {InheritPreview} from "../components/httpClient/InheritPreview.tsx";
 import {
 	buildInheritPreviewGroups,
@@ -360,12 +362,14 @@ function KvEditor({
 	items,
 	onChange,
 	generated = [],
-	disabled
+	disabled,
+	varNames
 }: {
 	items: HttpKvItem[];
 	onChange: (next: HttpKvItem[]) => void;
 	generated?: {key: string; value: string}[];
 	disabled?: boolean;
+	varNames: string[];
 }) {
 	const update = (index: number, patch: Partial<HttpKvItem>) => {
 		onChange(items.map((row, i) => (i === index ? {...row, ...patch} : row)));
@@ -389,17 +393,21 @@ function KvEditor({
 						disabled={disabled}
 						onChange={(e) => update(i, {enabled: e.target.checked})}
 					/>
-					<Input
+					<VarHintInput
 						placeholder="Key"
 						value={row.key}
 						disabled={disabled}
-						onChange={(e) => update(i, {key: e.target.value})}
+						varNames={varNames}
+						onChange={(key) => update(i, {key})}
+						style={{flex: 1}}
 					/>
-					<Input
+					<VarHintInput
 						placeholder="Value"
 						value={row.value}
 						disabled={disabled}
-						onChange={(e) => update(i, {value: e.target.value})}
+						varNames={varNames}
+						onChange={(value) => update(i, {value})}
+						style={{flex: 1}}
 					/>
 					<Button
 						type="text"
@@ -441,6 +449,8 @@ export default function HttpClientPage() {
 	const treeMenuRef = useRef<HTMLDivElement>(null);
 	const [draft, setDraft] = useState<EditorDraft | null>(null);
 	const [scopeDraft, setScopeDraft] = useState<ScopeDraft | null>(null);
+	const [envVarKeys, setEnvVarKeys] = useState<string[]>([]);
+	const [collectionVarKeys, setCollectionVarKeys] = useState<string[]>([]);
 	const [sending, setSending] = useState(false);
 	const sendAbortRef = useRef<AbortController | null>(null);
 	const [response, setResponse] = useState<HttpSendResult | null>(null);
@@ -563,6 +573,40 @@ export default function HttpClientPage() {
 	useEffect(() => {
 		void loadAll();
 	}, [loadAll]);
+
+	const hintCollectionId = draft?.collectionId ?? scopeDraft?.collectionId ?? selectedCollectionId ?? null;
+	const varNames = useMemo(() => mergeVarNames(envVarKeys, collectionVarKeys), [envVarKeys, collectionVarKeys]);
+
+	useEffect(() => {
+		void (async () => {
+			const res = await httpClient.listEnvVarMatrix();
+			if (res.code === 200 && res.result) {
+				setEnvVarKeys(res.result.keys);
+			} else {
+				showError(res, "加载变量失败");
+			}
+		})();
+	}, []);
+
+	useEffect(() => {
+		if (!hintCollectionId) {
+			setCollectionVarKeys([]);
+			return;
+		}
+		let cancelled = false;
+		void (async () => {
+			const res = await httpClient.listCollectionVars(hintCollectionId);
+			if (cancelled) return;
+			if (res.code === 200 && res.result) {
+				setCollectionVarKeys(res.result.map((v) => v.key));
+			} else {
+				showError(res, "加载集合变量失败");
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [hintCollectionId]);
 
 	useEffect(() => {
 		setMockPortDraft(null);
@@ -1752,6 +1796,11 @@ export default function HttpClientPage() {
 		[trees]
 	);
 
+	const pasteRequests =
+		(draft?.collectionId && trees[draft.collectionId]?.requests) ||
+		(scopeDraft && trees[scopeDraft.collectionId]?.requests) ||
+		[];
+
 	const scopeAncestors = useMemo(() => {
 		if (!scopeDraft || scopeDraft.kind !== "folder") return [];
 		const col = collections.find((c) => c.id === scopeDraft.collectionId);
@@ -2210,11 +2259,13 @@ export default function HttpClientPage() {
 										onChange={(v: HttpMethod) => patchDraft({method: v})}
 										options={HTTP_METHODS.map((m) => ({value: m, label: m}))}
 									/>
-									<Input
+									<VarHintInput
 										value={draft.url}
 										placeholder="URL"
 										disabled={Boolean(draft.caseId)}
-										onChange={(e) => patchDraft({url: e.target.value})}
+										varNames={varNames}
+										onChange={(url) => patchDraft({url})}
+										style={{flex: 1}}
 									/>
 									{sending ? (
 										<Popconfirm
@@ -2246,7 +2297,13 @@ export default function HttpClientPage() {
 										{
 											key: "params",
 											label: "Params",
-											children: <KvEditor items={draft.query} onChange={(query) => patchDraft({query})} />
+											children: (
+												<KvEditor
+													items={draft.query}
+													onChange={(query) => patchDraft({query})}
+													varNames={varNames}
+												/>
+											)
 										},
 										{
 											key: "headers",
@@ -2268,6 +2325,7 @@ export default function HttpClientPage() {
 															...inheritedMergedHeaders,
 															...draft.headers
 														])}
+														varNames={varNames}
 													/>
 												</>
 											)
@@ -2289,7 +2347,15 @@ export default function HttpClientPage() {
 															{value: "multipart", label: "multipart"}
 														]}
 													/>
-													{draft.bodyMode !== "none" && draft.bodyMode !== "multipart" ? (
+													{draft.bodyMode === "urlencoded" ? (
+														<VarHintInput
+															multiline
+															rows={8}
+															varNames={varNames}
+															value={draft.bodyText}
+															onChange={(bodyText) => patchDraft({bodyText})}
+														/>
+													) : draft.bodyMode === "json" || draft.bodyMode === "raw" ? (
 														<TextArea
 															rows={8}
 															value={draft.bodyText}
@@ -2329,26 +2395,30 @@ export default function HttpClientPage() {
 														]}
 													/>
 													{draft.authMode === "bearer" ? (
-														<Input
+														<VarHintInput
 															placeholder="Token"
 															value={draft.auth.token ?? ""}
-															onChange={(e) => patchDraft({auth: {...draft.auth, token: e.target.value}})}
+															varNames={varNames}
+															onChange={(token) => patchDraft({auth: {...draft.auth, token}})}
 														/>
 													) : null}
 													{draft.authMode === "basic" ? (
 														<>
-															<Input
+															<VarHintInput
 																placeholder="Username"
 																value={draft.auth.username ?? ""}
-																onChange={(e) =>
-																	patchDraft({auth: {...draft.auth, username: e.target.value}})
+																varNames={varNames}
+																onChange={(username) =>
+																	patchDraft({auth: {...draft.auth, username}})
 																}
 															/>
-															<Password
+															<VarHintInput
+																password
 																placeholder="Password"
 																value={draft.auth.password ?? ""}
-																onChange={(e) =>
-																	patchDraft({auth: {...draft.auth, password: e.target.value}})
+																varNames={varNames}
+																onChange={(password) =>
+																	patchDraft({auth: {...draft.auth, password}})
 																}
 															/>
 														</>
@@ -2374,6 +2444,8 @@ export default function HttpClientPage() {
 														ops={draft.preOps ?? []}
 														onChange={(preOps) => patchDraft({preOps})}
 														requests={allRequests}
+														varNames={varNames}
+														pasteRequests={pasteRequests}
 													/>
 												</>
 											)
@@ -2396,6 +2468,8 @@ export default function HttpClientPage() {
 														ops={draft.postOps ?? []}
 														onChange={(postOps) => patchDraft({postOps})}
 														requests={allRequests}
+														varNames={varNames}
+														pasteRequests={pasteRequests}
 													/>
 												</>
 											)
@@ -2407,6 +2481,7 @@ export default function HttpClientPage() {
 												<AssertionEditor
 													assertions={draft.assertions ?? []}
 													onChange={(assertions) => patchDraft({assertions})}
+													varNames={varNames}
 												/>
 											)
 										},
@@ -2434,6 +2509,8 @@ export default function HttpClientPage() {
 														ops={scopeDraft.preOps}
 														onChange={(preOps) => setScopeDraft({...scopeDraft, preOps})}
 														requests={allRequests}
+														varNames={varNames}
+														pasteRequests={pasteRequests}
 													/>
 												) : (
 													<>
@@ -2449,6 +2526,8 @@ export default function HttpClientPage() {
 															ops={scopeDraft.preOps}
 															onChange={(preOps) => setScopeDraft({...scopeDraft, preOps})}
 															requests={allRequests}
+															varNames={varNames}
+															pasteRequests={pasteRequests}
 														/>
 													</>
 												)
@@ -2463,6 +2542,8 @@ export default function HttpClientPage() {
 														ops={scopeDraft.postOps}
 														onChange={(postOps) => setScopeDraft({...scopeDraft, postOps})}
 														requests={allRequests}
+														varNames={varNames}
+														pasteRequests={pasteRequests}
 													/>
 												) : (
 													<>
@@ -2478,6 +2559,8 @@ export default function HttpClientPage() {
 															ops={scopeDraft.postOps}
 															onChange={(postOps) => setScopeDraft({...scopeDraft, postOps})}
 															requests={allRequests}
+															varNames={varNames}
+															pasteRequests={pasteRequests}
 														/>
 													</>
 												)
@@ -2490,6 +2573,7 @@ export default function HttpClientPage() {
 													<KvEditor
 														items={scopeDraft.headers}
 														onChange={(headers) => setScopeDraft({...scopeDraft, headers})}
+														varNames={varNames}
 													/>
 												) : (
 													<>
@@ -2505,6 +2589,7 @@ export default function HttpClientPage() {
 														<KvEditor
 															items={scopeDraft.headers}
 															onChange={(headers) => setScopeDraft({...scopeDraft, headers})}
+															varNames={varNames}
 														/>
 													</>
 												)
