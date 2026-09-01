@@ -334,7 +334,8 @@ body {
 }
 
 @media (max-width: 768px) {
-  .lan-receive-page .ant-btn {
+  .lan-receive-header .ant-btn,
+  .lan-receive-footer .ant-btn {
     min-height: 48px;
     font-size: 16px;
     padding: 0 20px;

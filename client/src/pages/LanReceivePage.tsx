@@ -324,6 +324,10 @@ export default function LanReceivePage() {
 				const done = new Set(item.doneChunks ?? []);
 				if (done.size < chunkCountForSize(item.file.size)) continue;
 				const res = await inboxUploadComplete(item.fileId, authToken());
+				if (res.code === 200) {
+					replaceQueue(queueRef.current.filter((row) => row.id !== item.id));
+					continue;
+				}
 				if (ac.signal.aborted || isCanceledMessage(res.message)) return "abort";
 				if (res.code === 401) {
 					clearLanReceiveToken();
@@ -335,11 +339,7 @@ export default function LanReceivePage() {
 					markDisabled();
 					return "403";
 				}
-				if (res.code !== 200) {
-					message.error(res.message || `上传失败：${item.relativePath}`);
-					continue;
-				}
-				replaceQueue(queueRef.current.filter((row) => row.id !== item.id));
+				message.error(res.message || `上传失败：${item.relativePath}`);
 			}
 			return "ok";
 		};
@@ -496,18 +496,18 @@ export default function LanReceivePage() {
 						},
 						authToken()
 					);
+					if (res.code === 200 && res.result) {
+						fileIds.set(item.id, res.result.fileId);
+						patchItem(item.id, {fileId: res.result.fileId});
+						return res.result.fileId;
+					}
 					if (stopped(res)) return undefined;
 					if (res.code === 401 || res.code === 403) {
 						noteAuth(res.code, res.message);
 						return undefined;
 					}
-					if (res.code !== 200 || !res.result) {
-						message.error(res.message || `上传失败：${item.relativePath}`);
-						return undefined;
-					}
-					fileIds.set(item.id, res.result.fileId);
-					patchItem(item.id, {fileId: res.result.fileId});
-					return res.result.fileId;
+					message.error(res.message || `上传失败：${item.relativePath}`);
+					return undefined;
 				})();
 				initWaiters.set(item.id, waiter);
 			}
@@ -549,18 +549,18 @@ export default function LanReceivePage() {
 			if (chunks.size < large.chunkCount) return;
 
 			const completeRes = await inboxUploadComplete(fileId, authToken());
+			if (completeRes.code === 200) {
+				replaceQueue(queueRef.current.filter((row) => row.id !== item.id));
+				bumpProgress(100);
+				return;
+			}
 			if (stopped(completeRes)) return;
 			if (completeRes.code === 401 || completeRes.code === 403) {
 				noteAuth(completeRes.code, completeRes.message);
 				return;
 			}
-			if (completeRes.code !== 200) {
-				skipKeys.add(workUnitKey(unit));
-				message.error(completeRes.message || `上传失败：${item.relativePath}`);
-				return;
-			}
-			replaceQueue(queueRef.current.filter((row) => row.id !== item.id));
-			bumpProgress(100);
+			skipKeys.add(workUnitKey(unit));
+			message.error(completeRes.message || `上传失败：${item.relativePath}`);
 		};
 
 		let active = 0;
@@ -611,16 +611,16 @@ export default function LanReceivePage() {
 			setPhase("idle");
 			return;
 		}
-		if (ac.signal.aborted) {
-			phaseRef.current = "paused";
-			setPhase("paused");
-			return;
-		}
 		const remainingRound = queueRef.current.some((q) => roundIds.has(q.id));
 		if (!remainingRound) {
 			message.success("上传完成");
 			phaseRef.current = "idle";
 			setPhase("idle");
+			return;
+		}
+		if (ac.signal.aborted) {
+			phaseRef.current = "paused";
+			setPhase("paused");
 			return;
 		}
 		phaseRef.current = "paused";
@@ -699,7 +699,7 @@ export default function LanReceivePage() {
 					</Flex>
 				) : showUpload ? (
 					<>
-						<div style={{flexShrink: 0}}>
+						<div className="lan-receive-header" style={{flexShrink: 0}}>
 							<Flex vertical gap="middle">
 								<div
 									className={`lan-receive-drop${dragOver ? " lan-receive-drop-active" : ""}`}
@@ -746,54 +746,56 @@ export default function LanReceivePage() {
 							</Flex>
 						</div>
 
-						<div ref={parentRef} className="lan-receive-list">
-							<div
-								style={{
-									height: `${rowVirtualizer.getTotalSize()}px`,
-									width: "100%",
-									position: "relative"
-								}}
-							>
-								{rowVirtualizer.getVirtualItems().map((virtualRow) => {
-									const item = queue[virtualRow.index];
-									if (!item) return null;
-									return (
-										<div
-											key={item.id}
-											className="lan-receive-row"
-											style={{
-												position: "absolute",
-												top: 0,
-												left: 0,
-												width: "100%",
-												height: `${virtualRow.size}px`,
-												transform: `translateY(${virtualRow.start}px)`
-											}}
-										>
-											<TruncatedTextPopover
-												placement="top"
-												text={item.relativePath}
-												className="lan-receive-row-name"
-											/>
-											<Button
-												type="text"
-												danger
-												icon={<DeleteOutlined />}
-												disabled={busy}
-												onClick={() =>
-													replaceQueue(queueRef.current.filter((row) => row.id !== item.id))
-												}
-											/>
-										</div>
-									);
-								})}
+						{queue.length > 0 ? (
+							<div ref={parentRef} className="lan-receive-list">
+								<div
+									style={{
+										height: `${rowVirtualizer.getTotalSize()}px`,
+										width: "100%",
+										position: "relative"
+									}}
+								>
+									{rowVirtualizer.getVirtualItems().map((virtualRow) => {
+										const item = queue[virtualRow.index];
+										if (!item) return null;
+										return (
+											<div
+												key={item.id}
+												className="lan-receive-row"
+												style={{
+													position: "absolute",
+													top: 0,
+													left: 0,
+													width: "100%",
+													height: `${virtualRow.size}px`,
+													transform: `translateY(${virtualRow.start}px)`
+												}}
+											>
+												<TruncatedTextPopover
+													placement="top"
+													text={item.relativePath}
+													className="lan-receive-row-name"
+												/>
+												<Button
+													type="text"
+													danger
+													icon={<DeleteOutlined />}
+													disabled={busy}
+													onClick={() =>
+														replaceQueue(queueRef.current.filter((row) => row.id !== item.id))
+													}
+												/>
+											</div>
+										);
+									})}
+								</div>
 							</div>
-						</div>
+						) : null}
 
-						<div style={{flexShrink: 0}}>
+						<div className="lan-receive-footer" style={{flexShrink: 0}}>
 							<Flex vertical gap="small">
-								{renderUploadActions()}
 								{progressText}
+								{renderUploadActions()}
 							</Flex>
 						</div>
 					</>
