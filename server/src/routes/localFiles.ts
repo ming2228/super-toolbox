@@ -63,6 +63,7 @@ import {
 	sweepExpiredInboxChunks,
 	writeInboxChunk
 } from "../utils/lanReceiveInboxChunks.js";
+import {extractInboxZipBuffer} from "../utils/lanReceiveInboxZip.js";
 import type {TreeNode} from "../types/lanShare.js";
 
 const COVER_MAX_BYTES = 2 * 1024 * 1024;
@@ -606,6 +607,23 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 				throw err;
 			}
 			return Result.ok({ok: true, name: path.basename(dest)});
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/upload-zip", async (request) => {
+		try {
+			requireInboxEnabled();
+			requireInboxUploadAuth(inboxAuthHeader(request));
+			const mp = await request.file();
+			if (!mp) {
+				return Result.error(400, "缺少文件");
+			}
+			const chunks: Buffer[] = [];
+			for await (const c of mp.file) chunks.push(c);
+			const {names} = await extractInboxZipBuffer(new Uint8Array(Buffer.concat(chunks)));
+			return Result.ok({ok: true, names});
 		} catch (err) {
 			return wrapError(err);
 		}
