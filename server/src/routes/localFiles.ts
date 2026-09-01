@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import {pipeline} from "node:stream/promises";
 import type {FastifyInstance, FastifyReply, FastifyRequest} from "fastify";
 import {Result} from "../entity/Result.js";
 import type {LocalFilesProjectInput} from "../types/config.js";
@@ -37,6 +38,21 @@ import {
 	markZipJobDownloading,
 	sweepExpiredZipJobs
 } from "../utils/lanShareZipJobs.js";
+import {
+	disableInbox,
+	enableInbox,
+	getInboxRecord,
+	heartbeatInboxToken,
+	inboxHasPassword,
+	isLocalClientIp,
+	issueInboxToken,
+	listInboxRoot,
+	requireInboxEnabled,
+	requireInboxUploadAuth,
+	resolveInboxWriteAbs,
+	saveInboxSettings,
+	verifyInboxPassword
+} from "../utils/lanReceiveInbox.js";
 import type {TreeNode} from "../types/lanShare.js";
 
 const COVER_MAX_BYTES = 2 * 1024 * 1024;
@@ -104,6 +120,30 @@ function parseRange(rangeHeader: string, size: number): {start: number; end: num
 function wrapError(err: unknown) {
 	const e = err as Error & {statusCode?: number};
 	return Result.error(e.statusCode || 500, e.message || "failed");
+}
+
+function inboxAuthHeader(request: FastifyRequest): string | undefined {
+	const h = request.headers.authorization;
+	return typeof h === "string" ? h : undefined;
+}
+
+function inboxBearerToken(header: string | undefined): string {
+	const raw = typeof header === "string" ? header.trim() : "";
+	const prefix = "Bearer ";
+	if (!raw.startsWith(prefix)) return "";
+	return raw.slice(prefix.length).trim();
+}
+
+function inboxMultipartField(
+	fields: Record<string, {type?: string; value?: unknown} | {type?: string; value?: unknown}[] | undefined> | undefined,
+	name: string
+): string | undefined {
+	if (!fields) return undefined;
+	const raw = fields[name];
+	const one = Array.isArray(raw) ? raw[0] : raw;
+	if (!one || one.type === "file") return undefined;
+	const v = typeof one.value === "string" ? one.value.trim() : "";
+	return v || undefined;
 }
 
 interface DirEntry {
@@ -436,6 +476,113 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 	});
 	fastify.addHook("onClose", async () => {
 		if (zipSweepTimer) clearInterval(zipSweepTimer);
+	});
+
+	fastify.get("/inbox/status", async (request) => {
+		try {
+			const rec = getInboxRecord();
+			return Result.ok({
+				enabled: rec.enabled,
+				hasStorage: Boolean(rec.storagePath.trim()),
+				hasPassword: inboxHasPassword(),
+				isLocal: isLocalClientIp(request.ip)
+			});
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/settings", async (request) => {
+		try {
+			const body = (request.body || {}) as {
+				storagePath?: string;
+				password?: string;
+				clearPassword?: boolean;
+			};
+			return Result.ok(
+				saveInboxSettings({
+					storagePath: typeof body.storagePath === "string" ? body.storagePath : "",
+					password: body.password,
+					clearPassword: body.clearPassword
+				})
+			);
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/enable", async () => {
+		try {
+			return Result.ok(enableInbox());
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/disable", async () => {
+		try {
+			return Result.ok(disableInbox());
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.get("/inbox/list", async () => {
+		try {
+			return Result.ok(listInboxRoot());
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/login", async (request) => {
+		try {
+			requireInboxEnabled();
+			if (!inboxHasPassword()) {
+				throw Object.assign(new Error("当前不需要密码"), {statusCode: 400});
+			}
+			const body = (request.body || {}) as {password?: string};
+			const password = typeof body.password === "string" ? body.password : "";
+			if (!verifyInboxPassword(password)) {
+				throw Object.assign(new Error("密码错误"), {statusCode: 400});
+			}
+			return Result.ok(issueInboxToken());
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/heartbeat", async (request) => {
+		try {
+			const header = inboxAuthHeader(request);
+			requireInboxUploadAuth(header);
+			return Result.ok(heartbeatInboxToken(inboxBearerToken(header)));
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/upload", async (request) => {
+		try {
+			requireInboxEnabled();
+			requireInboxUploadAuth(inboxAuthHeader(request));
+			const mp = await request.file();
+			if (!mp) {
+				return Result.error(400, "缺少文件");
+			}
+			const relativePath = inboxMultipartField(mp.fields, "relativePath");
+			let dest: string;
+			try {
+				dest = resolveInboxWriteAbs(mp.filename, relativePath);
+			} catch (err) {
+				mp.file.resume();
+				throw err;
+			}
+			await pipeline(mp.file, fs.createWriteStream(dest));
+			return Result.ok({ok: true, name: path.basename(dest)});
+		} catch (err) {
+			return wrapError(err);
+		}
 	});
 
 	fastify.get("/projects", async () => {
@@ -1120,7 +1267,8 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 				projectRoute === "meta" ||
 				projectRoute === "remux" ||
 				projectRoute === "zip-jobs" ||
-				projectRoute === "download"
+				projectRoute === "download" ||
+				projectRoute === "inbox"
 			) {
 				return fail(404, "Not Found");
 			}

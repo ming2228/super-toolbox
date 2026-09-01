@@ -1,0 +1,252 @@
+import {describe, it, beforeEach, afterEach} from "node:test";
+import assert from "node:assert/strict";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import Fastify from "fastify";
+import multipart from "@fastify/multipart";
+
+let tmp: string;
+let store: string;
+
+beforeEach(() => {
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-routes-"));
+	process.env.CONFIG_STORE_DIR = tmp;
+	store = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-store-"));
+});
+
+afterEach(() => {
+	delete process.env.CONFIG_STORE_DIR;
+	fs.rmSync(tmp, {recursive: true, force: true});
+	fs.rmSync(store, {recursive: true, force: true});
+});
+
+async function buildApp() {
+	const {localFilesRoutes} = await import("../src/routes/localFiles.js");
+	const app = Fastify();
+	await app.register(multipart);
+	await app.register(localFilesRoutes, {prefix: "/localFiles"});
+	return app;
+}
+
+function json(res: {body: string}) {
+	return JSON.parse(res.body) as {
+		code: number;
+		message?: string;
+		result?: Record<string, unknown> | unknown[] | null;
+	};
+}
+
+function filePayload(filename: string, body: string, relativePath?: string) {
+	const boundary = "----inbox";
+	const parts = [
+		`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: text/plain\r\n\r\n${body}\r\n`
+	];
+	if (relativePath) {
+		parts.unshift(
+			`--${boundary}\r\nContent-Disposition: form-data; name="relativePath"\r\n\r\n${relativePath}\r\n`
+		);
+	}
+	parts.push(`--${boundary}--\r\n`);
+	return {
+		headers: {"content-type": `multipart/form-data; boundary=${boundary}`},
+		payload: parts.join("")
+	};
+}
+
+describe("lanReceiveInbox routes", () => {
+	it("POST /enable without storage directory returns 400", async () => {
+		const app = await buildApp();
+		try {
+			const res = await app.inject({method: "POST", url: "/localFiles/inbox/enable"});
+			assert.equal(json(res).code, 400);
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("upload without password and list shows the file", async () => {
+		const app = await buildApp();
+		try {
+			const settings = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/settings",
+				payload: {storagePath: store}
+			});
+			assert.equal(json(settings).code, 200);
+
+			const enabled = await app.inject({method: "POST", url: "/localFiles/inbox/enable"});
+			assert.equal(json(enabled).code, 200);
+
+			const noNeed = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/login",
+				payload: {password: "x"}
+			});
+			assert.equal(json(noNeed).code, 400);
+			assert.equal(json(noNeed).message, "当前不需要密码");
+
+			const status = await app.inject({method: "GET", url: "/localFiles/inbox/status"});
+			const statusBody = json(status);
+			assert.equal(statusBody.code, 200);
+			assert.equal((statusBody.result as {enabled: boolean; hasStorage: boolean; isLocal: boolean}).enabled, true);
+			assert.equal((statusBody.result as {hasStorage: boolean}).hasStorage, true);
+			assert.equal((statusBody.result as {isLocal: boolean}).isLocal, true);
+
+			const up = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/upload",
+				...filePayload("a.txt", "hi")
+			});
+			assert.equal(json(up).code, 200);
+
+			const listed = await app.inject({method: "GET", url: "/localFiles/inbox/list"});
+			const listedBody = json(listed);
+			assert.equal(listedBody.code, 200);
+			const rows = listedBody.result as {name: string; type: string}[];
+			assert.equal(rows.some((r) => r.name === "a.txt" && r.type === "file"), true);
+			assert.equal(fs.readFileSync(path.join(store, "a.txt"), "utf8"), "hi");
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("password required: no token 401, wrong login 400, then upload 200", async () => {
+		const app = await buildApp();
+		try {
+			assert.equal(
+				json(
+					await app.inject({
+						method: "POST",
+						url: "/localFiles/inbox/settings",
+						payload: {storagePath: store, password: "secret"}
+					})
+				).code,
+				200
+			);
+			assert.equal(json(await app.inject({method: "POST", url: "/localFiles/inbox/enable"})).code, 200);
+
+			const noToken = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/upload",
+				...filePayload("b.txt", "x")
+			});
+			assert.equal(json(noToken).code, 401);
+
+			const wrong = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/login",
+				payload: {password: "nope"}
+			});
+			assert.equal(json(wrong).code, 400);
+			assert.equal(json(wrong).message, "密码错误");
+
+			const login = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/login",
+				payload: {password: "secret"}
+			});
+			const loginBody = json(login);
+			assert.equal(loginBody.code, 200);
+			const token = (loginBody.result as {token: string}).token;
+			assert.equal(typeof token, "string");
+
+			const form = filePayload("b.txt", "x");
+			const up = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/upload",
+				headers: {
+					...form.headers,
+					authorization: `Bearer ${token}`
+				},
+				payload: form.payload
+			});
+			assert.equal(json(up).code, 200);
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("disable then login and upload are 403", async () => {
+		const app = await buildApp();
+		try {
+			await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/settings",
+				payload: {storagePath: store, password: "secret"}
+			});
+			await app.inject({method: "POST", url: "/localFiles/inbox/enable"});
+			assert.equal(json(await app.inject({method: "POST", url: "/localFiles/inbox/disable"})).code, 200);
+
+			const login = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/login",
+				payload: {password: "secret"}
+			});
+			assert.equal(json(login).code, 403);
+
+			const up = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/upload",
+				...filePayload("c.txt", "z")
+			});
+			assert.equal(json(up).code, 403);
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("heartbeat with old token after password change is 401", async () => {
+		const app = await buildApp();
+		try {
+			await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/settings",
+				payload: {storagePath: store, password: "secret"}
+			});
+			await app.inject({method: "POST", url: "/localFiles/inbox/enable"});
+			const inbox = await import("../src/utils/lanReceiveInbox.js");
+			const {token} = inbox.issueInboxToken();
+
+			await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/settings",
+				payload: {storagePath: store, password: "other"}
+			});
+
+			const hb = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/heartbeat",
+				headers: {authorization: `Bearer ${token}`}
+			});
+			assert.equal(json(hb).code, 401);
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("heartbeat with valid token returns 200 and expiresAt", async () => {
+		const app = await buildApp();
+		try {
+			await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/settings",
+				payload: {storagePath: store, password: "secret"}
+			});
+			await app.inject({method: "POST", url: "/localFiles/inbox/enable"});
+			const inbox = await import("../src/utils/lanReceiveInbox.js");
+			const issued = inbox.issueInboxToken();
+
+			const hb = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/heartbeat",
+				headers: {authorization: `Bearer ${issued.token}`}
+			});
+			const body = json(hb);
+			assert.equal(body.code, 200);
+			assert.equal(typeof (body.result as {expiresAt: number}).expiresAt, "number");
+		} finally {
+			await app.close();
+		}
+	});
+});
