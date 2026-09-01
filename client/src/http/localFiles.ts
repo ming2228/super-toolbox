@@ -255,6 +255,7 @@ export type InboxStatus = {
 	enabled: boolean;
 	hasStorage: boolean;
 	hasPassword: boolean;
+	storagePath: string;
 	isLocal: boolean;
 };
 

@@ -339,6 +339,7 @@ export default function LanShareConfigPage() {
 	};
 
 	const openInboxSettings = () => {
+		setInboxStoragePath(inboxStatus?.storagePath?.trim() || "");
 		setInboxPassword("");
 		setClearPassword(false);
 		setSettingsOpen(true);
@@ -373,7 +374,10 @@ export default function LanShareConfigPage() {
 	};
 
 	const handleInboxSettingsSubmit = async () => {
-		const storagePath = inboxStoragePath.trim();
+		let storagePath = inboxStoragePath.trim();
+		if (!storagePath && inboxStatus?.hasStorage && inboxStatus.storagePath?.trim()) {
+			storagePath = inboxStatus.storagePath.trim();
+		}
 		if (!storagePath) {
 			message.warning("请选择存储目录");
 			return;

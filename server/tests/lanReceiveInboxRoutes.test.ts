@@ -92,6 +92,7 @@ describe("lanReceiveInbox routes", () => {
 			assert.equal((statusBody.result as {enabled: boolean; hasStorage: boolean; isLocal: boolean}).enabled, true);
 			assert.equal((statusBody.result as {hasStorage: boolean}).hasStorage, true);
 			assert.equal((statusBody.result as {isLocal: boolean}).isLocal, true);
+			assert.equal((statusBody.result as {storagePath: string}).storagePath, path.resolve(store));
 
 			const up = await app.inject({
 				method: "POST",

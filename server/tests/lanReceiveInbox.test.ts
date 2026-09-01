@@ -27,12 +27,14 @@ describe("lanReceiveInbox config", () => {
 
 	it("save settings then enable; clearPassword bumps rev", async () => {
 		const m = await import("../src/utils/lanReceiveInbox.js");
-		m.saveInboxSettings({storagePath: store, password: "secret"});
+		const saved = m.saveInboxSettings({storagePath: store, password: "secret"});
+		assert.equal(saved.storagePath, path.resolve(store));
 		const a = m.getInboxRecord();
 		assert.equal(a.passwordHash.length > 0, true);
 		assert.equal(m.verifyInboxPassword("secret"), true);
-		m.enableInbox();
+		const enabled = m.enableInbox();
 		assert.equal(m.getInboxRecord().enabled, true);
+		assert.equal(enabled.storagePath, path.resolve(store));
 		const rev1 = m.getInboxRecord().rev;
 		m.saveInboxSettings({storagePath: store, clearPassword: true});
 		assert.equal(m.inboxHasPassword(), false);

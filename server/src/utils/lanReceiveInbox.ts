@@ -10,6 +10,7 @@ export type InboxPublicStatus = {
 	enabled: boolean;
 	hasStorage: boolean;
 	hasPassword: boolean;
+	storagePath: string;
 };
 
 function httpErr(statusCode: number, message: string): Error {
@@ -55,10 +56,12 @@ function ensureInbox(cfg: {localFiles?: {projects: unknown[]; inbox?: LocalFiles
 }
 
 function publicStatus(inbox: LocalFilesInbox): InboxPublicStatus {
+	const storagePath = inbox.storagePath?.trim() ? String(inbox.storagePath) : "";
 	return {
 		enabled: Boolean(inbox.enabled),
-		hasStorage: Boolean(inbox.storagePath?.trim()),
-		hasPassword: Boolean(inbox.passwordHash?.trim())
+		hasStorage: Boolean(storagePath),
+		hasPassword: Boolean(inbox.passwordHash?.trim()),
+		storagePath
 	};
 }
 
@@ -98,7 +101,7 @@ export function saveInboxSettings(input: {
 	const password = typeof input.password === "string" ? input.password : undefined;
 	const bumpRev = clearPassword || (password !== undefined && password.length > 0);
 
-	let status: InboxPublicStatus = {enabled: false, hasStorage: false, hasPassword: false};
+	let status: InboxPublicStatus = {enabled: false, hasStorage: false, hasPassword: false, storagePath: ""};
 	saveConfigFileMutate((cfg) => {
 		const inbox = ensureInbox(cfg);
 		inbox.storagePath = storagePath;
@@ -124,7 +127,7 @@ export function enableInbox(): InboxPublicStatus {
 		throw httpErr(400, "请先设置存储目录");
 	}
 	normalizeStoragePath(current.storagePath);
-	let status: InboxPublicStatus = {enabled: false, hasStorage: false, hasPassword: false};
+	let status: InboxPublicStatus = {enabled: false, hasStorage: false, hasPassword: false, storagePath: ""};
 	saveConfigFileMutate((cfg) => {
 		const inbox = ensureInbox(cfg);
 		inbox.enabled = true;
@@ -134,7 +137,7 @@ export function enableInbox(): InboxPublicStatus {
 }
 
 export function disableInbox(): InboxPublicStatus {
-	let status: InboxPublicStatus = {enabled: false, hasStorage: false, hasPassword: false};
+	let status: InboxPublicStatus = {enabled: false, hasStorage: false, hasPassword: false, storagePath: ""};
 	saveConfigFileMutate((cfg) => {
 		const inbox = ensureInbox(cfg);
 		inbox.enabled = false;

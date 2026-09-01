@@ -484,10 +484,12 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 	fastify.get("/inbox/status", async (request) => {
 		try {
 			const rec = getInboxRecord();
+			const storagePath = rec.storagePath.trim() ? rec.storagePath : "";
 			return Result.ok({
 				enabled: rec.enabled,
-				hasStorage: Boolean(rec.storagePath.trim()),
+				hasStorage: Boolean(storagePath),
 				hasPassword: inboxHasPassword(),
+				storagePath,
 				isLocal: isLocalClientIp(request.ip)
 			});
 		} catch (err) {
