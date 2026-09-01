@@ -7,6 +7,7 @@ import './index.css'
 import './App.css'
 import AppLayout from './layout/AppLayout'
 import LanShareBrowsePage from './pages/LanShareBrowsePage'
+import LanReceivePage from './pages/LanReceivePage'
 import GlobalVaultHandler from './components/GlobalVaultHandler'
 import {preventBrowserSaveShortcut} from './utils/preventBrowserSave'
 
@@ -27,6 +28,7 @@ createRoot(document.getElementById('root')!).render(
         <GlobalVaultHandler />
         <BrowserRouter>
           <Routes>
+            <Route path="/lan-receive" element={<LanReceivePage />} />
             <Route path="/share/:project/*" element={<LanShareBrowsePage />} />
             <Route path="/share/:project" element={<LanShareBrowsePage />} />
             <Route path="*" element={<AppLayout />} />

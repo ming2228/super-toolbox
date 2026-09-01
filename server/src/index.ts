@@ -111,7 +111,8 @@ if (fs.existsSync(clientDist)) {
 		"/document-viewer",
 		"/quick-sql",
 		"/http-client",
-		"/vault"
+		"/vault",
+		"/lan-receive"
 	]);
 	const API_PREFIXES = [
 		"/json",

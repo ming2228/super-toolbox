@@ -282,6 +282,40 @@ body {
   max-height: 360px;
 }
 
+.lan-receive-page {
+  width: 100%;
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: 24px 28px;
+}
+
+.lan-receive-drop {
+  border: 2px dashed #434343;
+  border-radius: 8px;
+  padding: 32px 16px;
+  text-align: center;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.lan-receive-drop-active {
+  border-color: #1677ff;
+}
+
+@media (max-width: 768px) {
+  .lan-receive-page .ant-btn {
+    min-height: 48px;
+    font-size: 16px;
+    padding: 0 20px;
+  }
+
+  .lan-receive-folder-picker {
+    display: none;
+  }
+}
+
 .cos-actions {
   display: flex;
   gap: 10px;
