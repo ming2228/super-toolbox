@@ -106,8 +106,38 @@ describe("lanReceiveInbox zip extract", () => {
 				headers: form.headers,
 				payload: form.payload
 			});
-			assert.equal(json(up).code, 200);
+			const body = json(up);
+			assert.equal(body.code, 200);
+			assert.ok(
+				Array.isArray(body.result) === false &&
+					body.result &&
+					Array.isArray((body.result as {names?: unknown}).names) &&
+					((body.result as {names: string[]}).names).includes("dir/a.txt")
+			);
 			assert.equal(fs.readFileSync(path.join(store, "dir", "a.txt"), "utf8"), "hi");
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("rolls back prior entries when a later zip path is illegal", async () => {
+		const app = await buildApp();
+		try {
+			await enableStore(app);
+			const bytes = await makeZip([
+				{name: "dir/a.txt", text: "hi"},
+				{name: "../x.txt", text: "nope"}
+			]);
+			const form = zipPayload("mixed.zip", bytes);
+			const up = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/upload-zip",
+				headers: form.headers,
+				payload: form.payload
+			});
+			assert.equal(json(up).code, 400);
+			assert.equal(fs.existsSync(path.join(store, "dir", "a.txt")), false);
+			assert.equal(storeHasFileNamed(store, "x.txt"), false);
 		} finally {
 			await app.close();
 		}

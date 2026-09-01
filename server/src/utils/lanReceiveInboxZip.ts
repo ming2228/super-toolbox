@@ -46,9 +46,9 @@ export async function extractInboxZipBuffer(bytes: Uint8Array): Promise<{names: 
 			const filename = entry.filename.replace(/\\/g, "/");
 			const dest = resolveInboxWriteAbs(path.basename(filename), filename);
 			touchedDirs.push(path.dirname(dest));
+			written.push(dest);
 			const data = await entry.getData(new Uint8ArrayWriter());
 			fs.writeFileSync(dest, Buffer.from(data));
-			written.push(dest);
 			names.push(path.relative(storagePath, dest).split(path.sep).join("/"));
 		}
 		return {names};
