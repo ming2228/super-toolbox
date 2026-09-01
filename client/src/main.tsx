@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom'
 import { App, ConfigProvider, theme } from 'antd'
 import 'antd/dist/reset.css'
 import './index.css'
@@ -28,7 +28,8 @@ createRoot(document.getElementById('root')!).render(
         <GlobalVaultHandler />
         <BrowserRouter>
           <Routes>
-            <Route path="/lan-receive" element={<LanReceivePage />} />
+            <Route path="/lan-upload" element={<LanReceivePage />} />
+            <Route path="/lan-receive" element={<Navigate to="/lan-upload" replace />} />
             <Route path="/share/:project/*" element={<LanShareBrowsePage />} />
             <Route path="/share/:project" element={<LanShareBrowsePage />} />
             <Route path="*" element={<AppLayout />} />

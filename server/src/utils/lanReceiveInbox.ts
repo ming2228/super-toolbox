@@ -94,6 +94,15 @@ export function getInboxRecord(): {
 	};
 }
 
+export function getInboxSettings(): {storagePath: string; password: string} {
+	const cfg = loadConfigFile();
+	const inbox = ensureInbox(cfg);
+	return {
+		storagePath: inbox.storagePath?.trim() ? String(inbox.storagePath) : "",
+		password: typeof inbox.password === "string" ? inbox.password : ""
+	};
+}
+
 export function saveInboxSettings(input: {
 	storagePath: string;
 	password?: string;
@@ -102,7 +111,11 @@ export function saveInboxSettings(input: {
 	const storagePath = normalizeStoragePath(input.storagePath);
 	const clearPassword = Boolean(input.clearPassword);
 	const password = typeof input.password === "string" ? input.password : undefined;
-	const bumpRev = clearPassword || (password !== undefined && password.length > 0);
+	const currentHash = getInboxRecord().passwordHash;
+	const samePassword = Boolean(
+		password && password.length > 0 && currentHash.trim() && verifyPassword(password, currentHash)
+	);
+	const bumpRev = clearPassword || (password !== undefined && password.length > 0 && !samePassword);
 
 	let status: InboxPublicStatus = {enabled: false, hasStorage: false, hasPassword: false, storagePath: ""};
 	saveConfigFileMutate((cfg) => {
@@ -110,8 +123,12 @@ export function saveInboxSettings(input: {
 		inbox.storagePath = storagePath;
 		if (clearPassword) {
 			inbox.passwordHash = "";
+			inbox.password = "";
 		} else if (password !== undefined && password.length > 0) {
-			inbox.passwordHash = hashPassword(password);
+			inbox.password = password;
+			if (!samePassword) {
+				inbox.passwordHash = hashPassword(password);
+			}
 		}
 		if (bumpRev) {
 			inbox.rev = (typeof inbox.rev === "number" ? inbox.rev : 0) + 1;
@@ -259,15 +276,18 @@ export type InboxListEntry = {
 	mtime: string;
 };
 
-export function isLocalClientIp(ip: string): boolean {
+export function isLoopbackProxyAddress(ip: string): boolean {
 	const normalized = ip.startsWith("::ffff:") ? ip.slice("::ffff:".length) : ip;
-	if (
+	return (
 		normalized === "127.0.0.1" ||
 		normalized === "::1" ||
 		normalized === "0:0:0:0:0:0:0:1"
-	) {
-		return true;
-	}
+	);
+}
+
+export function isLocalClientIp(ip: string): boolean {
+	const normalized = ip.startsWith("::ffff:") ? ip.slice("::ffff:".length) : ip;
+	if (isLoopbackProxyAddress(normalized)) return true;
 	return listLanIpv4Addresses().includes(normalized);
 }
 
@@ -338,6 +358,14 @@ export function resolveInboxRootChild(name: string, kind: "file" | "dir" | "any"
 		throw httpErr(404, "目录不存在");
 	}
 	return abs;
+}
+
+export function deleteInboxRootChild(name: string): void {
+	if (name === INBOX_CHUNKS_DIR) {
+		throw httpErr(400, "路径不合法");
+	}
+	const abs = resolveInboxRootChild(name, "any");
+	fs.rmSync(abs, {recursive: true});
 }
 
 export function listInboxRoot(): InboxListEntry[] {

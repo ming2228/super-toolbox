@@ -20,6 +20,7 @@ import {dataShareRoutes} from "./routes/dataShare.js";
 import {httpClientRoutes} from "./routes/httpClient.js";
 import {ensureSqliteDir} from "./utils/sqlitePath.js";
 import {ensureVaultDb} from "./utils/vaultDb.js";
+import {isLoopbackProxyAddress} from "./utils/lanReceiveInbox.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -31,6 +32,7 @@ const MAX_BODY_BYTES = 1024 * 1024 * 1024; // 1GB，Fastify 没有「不限制�
 
 const fastify = Fastify({
 	bodyLimit: MAX_BODY_BYTES,
+	trustProxy: isLoopbackProxyAddress,
 	logger: {
 		transport: {
 			target: "pino-pretty",
@@ -112,7 +114,8 @@ if (fs.existsSync(clientDist)) {
 		"/quick-sql",
 		"/http-client",
 		"/vault",
-		"/lan-receive"
+		"/lan-receive",
+		"/lan-upload"
 	]);
 	const API_PREFIXES = [
 		"/json",

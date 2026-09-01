@@ -8,7 +8,12 @@ export default function GlobalVaultHandler() {
 
 	useEffect(() => {
 		setVaultUnlockHandler(() => {
-			if (window.location.pathname === "/lan-receive") return;
+			if (
+				window.location.pathname === "/lan-upload" ||
+				window.location.pathname === "/lan-receive"
+			) {
+				return;
+			}
 			setUnlockOpen(true);
 		});
 	}, []);

@@ -27,6 +27,7 @@ export function apiProxy(target = "http://localhost:3000") {
 	return {
 		target,
 		changeOrigin: true,
+		xfwd: true,
 		bypass(req: IncomingMessage) {
 			const url = (req.url ?? "").split("?")[0];
 			if (isBrowserPageNavigation(req) && SPA_HTML_ROUTES.has(url)) {

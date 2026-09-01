@@ -42,6 +42,7 @@ import {
 	disableInbox,
 	enableInbox,
 	getInboxRecord,
+	getInboxSettings,
 	heartbeatInboxToken,
 	inboxHasPassword,
 	isLocalClientIp,
@@ -53,6 +54,7 @@ import {
 	resolveInboxRootChild,
 	resolveInboxWriteAbs,
 	revealInboxAbs,
+	deleteInboxRootChild,
 	saveInboxSettings,
 	verifyInboxPassword
 } from "../utils/lanReceiveInbox.js";
@@ -126,6 +128,12 @@ function parseRange(rangeHeader: string, size: number): {start: number; end: num
 	}
 	end = Math.min(end, size - 1);
 	return {start, end};
+}
+
+function requireLocalClient(request: {ip: string}) {
+	if (!isLocalClientIp(request.ip)) {
+		throw Object.assign(new Error("仅本机可操作"), {statusCode: 403});
+	}
 }
 
 function wrapError(err: unknown) {
@@ -508,8 +516,18 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 		}
 	});
 
+	fastify.get("/inbox/settings", async (request) => {
+		try {
+			requireLocalClient(request);
+			return Result.ok(getInboxSettings());
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
 	fastify.post("/inbox/settings", async (request) => {
 		try {
+			requireLocalClient(request);
 			const body = (request.body || {}) as {
 				storagePath?: string;
 				password?: string;
@@ -527,16 +545,18 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.post("/inbox/enable", async () => {
+	fastify.post("/inbox/enable", async (request) => {
 		try {
+			requireLocalClient(request);
 			return Result.ok(enableInbox());
 		} catch (err) {
 			return wrapError(err);
 		}
 	});
 
-	fastify.post("/inbox/disable", async () => {
+	fastify.post("/inbox/disable", async (request) => {
 		try {
+			requireLocalClient(request);
 			const status = disableInbox();
 			purgeInboxChunkSessions();
 			return Result.ok(status);
@@ -714,6 +734,23 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 			const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : undefined;
 			const abs = revealInboxAbs(name);
 			openInboxPath(abs);
+			return Result.ok({ok: true});
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
+	fastify.post("/inbox/delete", async (request) => {
+		try {
+			if (!isLocalClientIp(request.ip)) {
+				throw Object.assign(new Error("仅本机可删除"), {statusCode: 403});
+			}
+			const body = (request.body || {}) as {name?: string};
+			const name = typeof body.name === "string" ? body.name.trim() : "";
+			if (!name) {
+				throw Object.assign(new Error("路径不合法"), {statusCode: 400});
+			}
+			deleteInboxRootChild(name);
 			return Result.ok({ok: true});
 		} catch (err) {
 			return wrapError(err);

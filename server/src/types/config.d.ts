@@ -36,6 +36,7 @@ export interface LocalFilesProjectInput {
 export interface LocalFilesInbox {
 	enabled?: boolean;
 	storagePath?: string;
+	password?: string;
 	passwordHash?: string;
 	rev?: number;
 	tokenSecret?: string;

@@ -23,7 +23,8 @@ afterEach(() => {
 
 async function buildApp() {
 	const {localFilesRoutes} = await import("../src/routes/localFiles.js");
-	const app = Fastify();
+	const {isLoopbackProxyAddress} = await import("../src/utils/lanReceiveInbox.js");
+	const app = Fastify({trustProxy: isLoopbackProxyAddress});
 	await app.register(multipart);
 	await app.register(localFilesRoutes, {prefix: "/localFiles"});
 	return app;
@@ -93,6 +94,7 @@ describe("lanReceiveInbox routes", () => {
 			assert.equal((statusBody.result as {hasStorage: boolean}).hasStorage, true);
 			assert.equal((statusBody.result as {isLocal: boolean}).isLocal, true);
 			assert.equal((statusBody.result as {storagePath: string}).storagePath, path.resolve(store));
+			assert.equal("password" in (statusBody.result as object), false);
 
 			const up = await app.inject({
 				method: "POST",
@@ -107,6 +109,31 @@ describe("lanReceiveInbox routes", () => {
 			const rows = listedBody.result as {name: string; type: string}[];
 			assert.equal(rows.some((r) => r.name === "a.txt" && r.type === "file"), true);
 			assert.equal(fs.readFileSync(path.join(store, "a.txt"), "utf8"), "hi");
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("GET /inbox/settings echoes saved password", async () => {
+		const app = await buildApp();
+		try {
+			assert.equal(
+				json(
+					await app.inject({
+						method: "POST",
+						url: "/localFiles/inbox/settings",
+						payload: {storagePath: store, password: "secret"}
+					})
+				).code,
+				200
+			);
+			const got = json(await app.inject({method: "GET", url: "/localFiles/inbox/settings"}));
+			assert.equal(got.code, 200);
+			assert.equal((got.result as {password: string; storagePath: string}).password, "secret");
+			assert.equal((got.result as {storagePath: string}).storagePath, path.resolve(store));
+			const status = json(await app.inject({method: "GET", url: "/localFiles/inbox/status"}));
+			assert.equal("password" in (status.result as object), false);
+			assert.equal((status.result as {hasPassword: boolean}).hasPassword, true);
 		} finally {
 			await app.close();
 		}
@@ -314,6 +341,100 @@ describe("lanReceiveInbox routes", () => {
 			});
 			assert.equal(dl.statusCode, 200);
 			assert.equal(dl.body, "hi");
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("proxied lan client is not treated as local", async () => {
+		const app = await buildApp();
+		try {
+			const res = await app.inject({
+				method: "GET",
+				url: "/localFiles/inbox/status",
+				remoteAddress: "127.0.0.1",
+				headers: {"x-forwarded-for": "192.0.2.8"}
+			});
+			assert.equal((json(res).result as {isLocal: boolean}).isLocal, false);
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("lan client cannot change inbox settings or toggle receive", async () => {
+		const app = await buildApp();
+		try {
+			const settings = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/settings",
+				remoteAddress: "192.0.2.8",
+				payload: {storagePath: store}
+			});
+			assert.equal(json(settings).code, 403);
+
+			const enable = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/enable",
+				remoteAddress: "192.0.2.8"
+			});
+			assert.equal(json(enable).code, 403);
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("spoofed loopback header from lan is not trusted", async () => {
+		const app = await buildApp();
+		try {
+			const res = await app.inject({
+				method: "GET",
+				url: "/localFiles/inbox/status",
+				remoteAddress: "192.0.2.8",
+				headers: {"x-forwarded-for": "127.0.0.1"}
+			});
+			assert.equal((json(res).result as {isLocal: boolean}).isLocal, false);
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("local delete removes file; remote delete is 403", async () => {
+		const app = await buildApp();
+		try {
+			await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/settings",
+				payload: {storagePath: store}
+			});
+			await app.inject({method: "POST", url: "/localFiles/inbox/enable"});
+			fs.writeFileSync(path.join(store, "a.txt"), "hi");
+			fs.mkdirSync(path.join(store, "d"));
+			fs.writeFileSync(path.join(store, "d", "inner.txt"), "y");
+
+			const remote = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/delete",
+				remoteAddress: "8.8.8.8",
+				payload: {name: "a.txt"}
+			});
+			assert.equal(json(remote).code, 403);
+			assert.equal(fs.existsSync(path.join(store, "a.txt")), true);
+
+			const local = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/delete",
+				payload: {name: "a.txt"}
+			});
+			assert.equal(json(local).code, 200);
+			assert.equal(fs.existsSync(path.join(store, "a.txt")), false);
+
+			const dirDel = await app.inject({
+				method: "POST",
+				url: "/localFiles/inbox/delete",
+				payload: {name: "d"}
+			});
+			assert.equal(json(dirDel).code, 200);
+			assert.equal(fs.existsSync(path.join(store, "d")), false);
 		} finally {
 			await app.close();
 		}

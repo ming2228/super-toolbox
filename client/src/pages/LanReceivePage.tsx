@@ -23,6 +23,18 @@ import {
 	workUnitKey,
 	type InboxWorkUnit
 } from "../utils/inboxUploadScheduler.ts";
+import {
+	INBOX_QUEUE_STATUS_LABEL,
+	failUnfinishedRoundItems,
+	inboxUploadButtonDisabled,
+	inboxUploadButtonLabel,
+	markInboxQueueStatus,
+	resetFailedForRetry,
+	unfinishedRoundCount,
+	uploadableQueueItems,
+	type InboxQueueStatus,
+	type InboxUploadPhase
+} from "../utils/inboxUploadQueue.ts";
 import {buildInboxZipBlob} from "../utils/inboxUploadZip.ts";
 import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
 
@@ -30,12 +42,13 @@ const {Title, Text} = Typography;
 
 const HEARTBEAT_MS = 30_000;
 
-type UploadPhase = "idle" | "uploading" | "stopping" | "paused";
+type UploadPhase = InboxUploadPhase;
 
 type QueueItem = {
 	id: number;
 	file: File;
 	relativePath: string;
+	status: InboxQueueStatus;
 	fileId?: string;
 	doneChunks?: number[];
 };
@@ -236,7 +249,8 @@ export default function LanReceivePage() {
 			...items.map((item) => ({
 				id: nextIdRef.current++,
 				file: item.file,
-				relativePath: item.relativePath
+				relativePath: item.relativePath,
+				status: "pending" as const
 			}))
 		]);
 	};
@@ -308,7 +322,7 @@ export default function LanReceivePage() {
 
 	const runUpload = async () => {
 		if (phaseRef.current !== "idle" && phaseRef.current !== "paused") return;
-		if (queueRef.current.length === 0) return;
+		if (uploadableQueueItems(queueRef.current).length === 0) return;
 
 		const authToken = () => readLanReceiveToken()?.token;
 
@@ -320,7 +334,9 @@ export default function LanReceivePage() {
 		const clearDeadChunkSession = (id: number) => {
 			replaceQueue(
 				queueRef.current.map((row) =>
-					row.id === id ? {id: row.id, file: row.file, relativePath: row.relativePath} : row
+					row.id === id
+						? {id: row.id, file: row.file, relativePath: row.relativePath, status: row.status}
+						: row
 				)
 			);
 		};
@@ -328,12 +344,12 @@ export default function LanReceivePage() {
 		const tryCompletePending = async (): Promise<"ok" | "401" | "403" | "abort"> => {
 			for (const item of [...queueRef.current]) {
 				if (ac.signal.aborted) return "abort";
-				if (!item.fileId) continue;
+				if (item.status === "uploaded" || !item.fileId) continue;
 				const done = new Set(item.doneChunks ?? []);
 				if (done.size < chunkCountForSize(item.file.size)) continue;
 				const res = await inboxUploadComplete(item.fileId, authToken());
 				if (res.code === 200) {
-					replaceQueue(queueRef.current.filter((row) => row.id !== item.id));
+					replaceQueue(markInboxQueueStatus(queueRef.current, [item.id], "uploaded"));
 					continue;
 				}
 				if (ac.signal.aborted || isCanceledMessage(res.message)) return "abort";
@@ -372,7 +388,8 @@ export default function LanReceivePage() {
 			return;
 		}
 
-		const snapshot = queueRef.current;
+		replaceQueue(resetFailedForRetry(queueRef.current));
+		const snapshot = uploadableQueueItems(queueRef.current);
 		if (snapshot.length === 0) {
 			abortRef.current = null;
 			message.success("上传完成");
@@ -434,7 +451,7 @@ export default function LanReceivePage() {
 		};
 
 		const bumpProgress = (percent?: number) => {
-			const remaining = queueRef.current.filter((q) => roundIds.has(q.id)).length;
+			const remaining = unfinishedRoundCount(queueRef.current, roundIds);
 			setUploadIndex(roundIds.size - remaining);
 			if (percent !== undefined) setUploadPercent(percent);
 		};
@@ -445,7 +462,12 @@ export default function LanReceivePage() {
 					if (row.id !== id) return row;
 					const next = {...row, ...patch};
 					if (!next.fileId) {
-						return {id: next.id, file: next.file, relativePath: next.relativePath};
+						return {
+							id: next.id,
+							file: next.file,
+							relativePath: next.relativePath,
+							status: next.status
+						};
 					}
 					return next;
 				})
@@ -462,6 +484,7 @@ export default function LanReceivePage() {
 					const item = queueRef.current.find((q) => q.id === id);
 					if (!item) {
 						failedZips.add(batch.id);
+						replaceQueue(markInboxQueueStatus(queueRef.current, batch.itemIds, "failed"));
 						return;
 					}
 					entries.push({file: item.file, relativePath: item.relativePath});
@@ -480,16 +503,17 @@ export default function LanReceivePage() {
 					}
 					if (res.code !== 200) {
 						failedZips.add(batch.id);
+						replaceQueue(markInboxQueueStatus(queueRef.current, batch.itemIds, "failed"));
 						message.error(res.message || "上传失败");
 						return;
 					}
 					doneZips.add(batch.id);
-					const idSet = new Set(batch.itemIds);
-					replaceQueue(queueRef.current.filter((row) => !idSet.has(row.id)));
+					replaceQueue(markInboxQueueStatus(queueRef.current, batch.itemIds, "uploaded"));
 					bumpProgress(100);
 				} catch (err) {
 					if (stopped() || isCanceledError(err)) return;
 					failedZips.add(batch.id);
+					replaceQueue(markInboxQueueStatus(queueRef.current, batch.itemIds, "failed"));
 					message.error(err instanceof Error ? err.message : "打包失败");
 				}
 				return;
@@ -526,6 +550,7 @@ export default function LanReceivePage() {
 						noteAuth(res.code, res.message);
 						return undefined;
 					}
+					replaceQueue(markInboxQueueStatus(queueRef.current, [item.id], "failed"));
 					message.error(res.message || `上传失败：${item.relativePath}`);
 					return undefined;
 				})();
@@ -556,6 +581,7 @@ export default function LanReceivePage() {
 			}
 			if (res.code !== 200) {
 				skipKeys.add(workUnitKey(unit));
+				replaceQueue(markInboxQueueStatus(queueRef.current, [item.id], "failed"));
 				message.error(res.message || `上传失败：${item.relativePath}`);
 				return;
 			}
@@ -573,7 +599,7 @@ export default function LanReceivePage() {
 
 			const completeRes = await inboxUploadComplete(fileId, authToken());
 			if (completeRes.code === 200) {
-				replaceQueue(queueRef.current.filter((row) => row.id !== item.id));
+				replaceQueue(markInboxQueueStatus(queueRef.current, [item.id], "uploaded"));
 				bumpProgress(100);
 				return;
 			}
@@ -586,6 +612,7 @@ export default function LanReceivePage() {
 				clearDeadChunkSession(item.id);
 			}
 			skipKeys.add(workUnitKey(unit));
+			replaceQueue(markInboxQueueStatus(queueRef.current, [item.id], "failed"));
 			message.error(completeRes.message || `上传失败：${item.relativePath}`);
 		};
 
@@ -607,7 +634,15 @@ export default function LanReceivePage() {
 					.catch((err) => {
 						if (stopped() || isCanceledError(err)) return;
 						skipKeys.add(key);
-						if (unit.kind === "zip") failedZips.add(unit.batchId);
+						if (unit.kind === "zip") {
+							failedZips.add(unit.batchId);
+							const batch = plan.zips.find((z) => z.id === unit.batchId);
+							if (batch) {
+								replaceQueue(markInboxQueueStatus(queueRef.current, batch.itemIds, "failed"));
+							}
+						} else {
+							replaceQueue(markInboxQueueStatus(queueRef.current, [unit.itemId], "failed"));
+						}
 						message.error(err instanceof Error ? err.message : "上传失败");
 					})
 					.finally(() => {
@@ -637,35 +672,30 @@ export default function LanReceivePage() {
 			setPhase("idle");
 			return;
 		}
-		const remainingRound = queueRef.current.some((q) => roundIds.has(q.id));
-		if (!remainingRound) {
-			message.success("上传完成");
-			phaseRef.current = "idle";
-			setPhase("idle");
-			return;
-		}
 		if (ac.signal.aborted) {
 			phaseRef.current = "paused";
 			setPhase("paused");
 			return;
 		}
-		phaseRef.current = "paused";
-		setPhase("paused");
+		if (unfinishedRoundCount(queueRef.current, roundIds) === 0) {
+			message.success("上传完成");
+			phaseRef.current = "idle";
+			setPhase("idle");
+			return;
+		}
+		replaceQueue(failUnfinishedRoundItems(queueRef.current, roundIds));
+		phaseRef.current = "idle";
+		setPhase("idle");
 	};
 
 	const renderUploadActions = () => {
-		if (phase === "idle") {
-			return (
-				<Button type="primary" disabled={queue.length === 0} onClick={() => void runUpload()}>
-					开始上传
-				</Button>
-			);
-		}
+		const label = inboxUploadButtonLabel(phase, queue);
+		const disabled = inboxUploadButtonDisabled(phase, queue);
 		if (phase === "uploading") {
 			return (
 				<Flex gap="small">
 					<Button type="primary" disabled>
-						上传中
+						{label}
 					</Button>
 					<Button onClick={stopUpload}>停止上传</Button>
 				</Flex>
@@ -675,7 +705,7 @@ export default function LanReceivePage() {
 			return (
 				<Flex gap="small">
 					<Button type="primary" disabled>
-						上传中
+						{label}
 					</Button>
 					<Button disabled loading>
 						停止上传
@@ -684,8 +714,8 @@ export default function LanReceivePage() {
 			);
 		}
 		return (
-			<Button type="primary" disabled={queue.length === 0} onClick={() => void runUpload()}>
-				继续上传
+			<Button type="primary" disabled={disabled} onClick={() => void runUpload()}>
+				{label}
 			</Button>
 		);
 	};
@@ -702,7 +732,7 @@ export default function LanReceivePage() {
 		<div className="lan-receive-page">
 			<Flex vertical gap="middle" className="lan-receive-shell">
 				<Title level={3} style={{margin: 0, flexShrink: 0}}>
-					接收文件
+					上传文件
 				</Title>
 				{loading && !status ? (
 					<Flex justify="center" style={{padding: 48}}>
@@ -726,50 +756,47 @@ export default function LanReceivePage() {
 				) : showUpload ? (
 					<>
 						<div className="lan-receive-header" style={{flexShrink: 0}}>
-							<Flex vertical gap="middle">
-								<div
-									className={`lan-receive-drop${dragOver ? " lan-receive-drop-active" : ""}`}
-									onDragOver={(e) => {
-										e.preventDefault();
-										setDragOver(true);
+							<div
+								className={`lan-receive-drop${dragOver ? " lan-receive-drop-active" : ""}`}
+								onDragOver={(e) => {
+									e.preventDefault();
+									setDragOver(true);
+								}}
+								onDragLeave={() => setDragOver(false)}
+								onDrop={(e) => void handleDrop(e)}
+							>
+								<InboxOutlined style={{fontSize: 36, marginBottom: 8}} />
+								<Text>拖拽文件或文件夹到此处</Text>
+								<Flex gap="small" wrap justify="center" style={{marginTop: 16}}>
+									<Button icon={<UploadOutlined />} onClick={() => fileInputRef.current?.click()}>
+										选择文件
+									</Button>
+									<Button
+										className="lan-receive-folder-picker"
+										icon={<FolderOpenOutlined />}
+										onClick={() => dirInputRef.current?.click()}
+									>
+										选择文件夹
+									</Button>
+								</Flex>
+								<input
+									ref={fileInputRef}
+									type="file"
+									multiple
+									style={{display: "none"}}
+									onChange={handleFileChange}
+								/>
+								<input
+									ref={(el) => {
+										dirInputRef.current = el;
+										if (el) el.setAttribute("webkitdirectory", "");
 									}}
-									onDragLeave={() => setDragOver(false)}
-									onDrop={(e) => void handleDrop(e)}
-								>
-									<InboxOutlined style={{fontSize: 36, marginBottom: 8}} />
-									<Text>拖拽文件或文件夹到此处</Text>
-									<Flex gap="small" wrap justify="center" style={{marginTop: 16}}>
-										<Button icon={<UploadOutlined />} onClick={() => fileInputRef.current?.click()}>
-											选择文件
-										</Button>
-										<Button
-											className="lan-receive-folder-picker"
-											icon={<FolderOpenOutlined />}
-											onClick={() => dirInputRef.current?.click()}
-										>
-											选择文件夹
-										</Button>
-									</Flex>
-									<input
-										ref={fileInputRef}
-										type="file"
-										multiple
-										style={{display: "none"}}
-										onChange={handleFileChange}
-									/>
-									<input
-										ref={(el) => {
-											dirInputRef.current = el;
-											if (el) el.setAttribute("webkitdirectory", "");
-										}}
-										type="file"
-										multiple
-										style={{display: "none"}}
-										onChange={handleFileChange}
-									/>
-								</div>
-								{renderUploadActions()}
-							</Flex>
+									type="file"
+									multiple
+									style={{display: "none"}}
+									onChange={handleFileChange}
+								/>
+							</div>
 						</div>
 
 						{queue.length > 0 ? (
@@ -802,6 +829,18 @@ export default function LanReceivePage() {
 													text={item.relativePath}
 													className="lan-receive-row-name"
 												/>
+												<Text
+													type={
+														item.status === "failed"
+															? "danger"
+															: item.status === "uploaded"
+																? "success"
+																: "secondary"
+													}
+													className="lan-receive-row-status"
+												>
+													{INBOX_QUEUE_STATUS_LABEL[item.status]}
+												</Text>
 												<Button
 													type="text"
 													danger

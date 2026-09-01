@@ -272,6 +272,10 @@ export function inboxStatus() {
 	return defaultInstance.get<InboxStatus>(INBOX_BASE + "/status");
 }
 
+export function getInboxSettings() {
+	return defaultInstance.get<{storagePath: string; password: string}>(INBOX_BASE + "/settings");
+}
+
 export function inboxSettings(body: {storagePath: string; password?: string; clearPassword?: boolean}) {
 	return defaultInstance.post(INBOX_BASE + "/settings", body);
 }
@@ -374,6 +378,10 @@ export function inboxReveal(body: {name?: string}) {
 	return defaultInstance.post<{ok: true}>(INBOX_BASE + "/reveal", body);
 }
 
+export function inboxDelete(body: {name: string}) {
+	return defaultInstance.post<{ok: true}>(INBOX_BASE + "/delete", body);
+}
+
 export function inboxZip(body: {name: string}) {
 	return defaultInstance.post<ZipJobPublic>(INBOX_BASE + "/zip", body);
 }
@@ -408,6 +416,7 @@ export default {
 	zipJobFileUrl,
 	sharePagePath,
 	inboxStatus,
+	getInboxSettings,
 	inboxSettings,
 	inboxEnable,
 	inboxDisable,
@@ -420,6 +429,7 @@ export default {
 	inboxUploadChunk,
 	inboxUploadComplete,
 	inboxReveal,
+	inboxDelete,
 	inboxZip,
 	inboxDownloadUrl
 };

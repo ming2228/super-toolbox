@@ -32,6 +32,7 @@ describe("keepAlivePaths", () => {
 		assert.equal(isKeepAlivePath("/vault"), false);
 		assert.equal(isKeepAlivePath("/share/demo"), false);
 		assert.equal(isKeepAlivePath("/lan-receive"), false);
+		assert.equal(isKeepAlivePath("/lan-upload"), false);
 		assert.equal(isKeepAlivePath("/"), false);
 		assert.equal(isKeepAlivePath("/redis/extra"), false);
 	});
@@ -51,5 +52,6 @@ describe("keepAlivePaths", () => {
 		assert.equal(normalizeLastRoute("/vault"), "/json-tools");
 		assert.equal(normalizeLastRoute("/share/x"), "/json-tools");
 		assert.equal(normalizeLastRoute("/lan-receive"), "/json-tools");
+		assert.equal(normalizeLastRoute("/lan-upload"), "/json-tools");
 	});
 });

@@ -26,6 +26,7 @@ import {
 	FolderOutlined,
 	LinkOutlined,
 	PlusOutlined,
+	ReloadOutlined,
 	SettingOutlined,
 	UpOutlined
 } from "@ant-design/icons";
@@ -39,6 +40,7 @@ import localFiles, {
 	sharePagePath,
 	zipJobFileUrl
 } from "../http/localFiles.ts";
+import {copyToClipboard, startBrowserDownload} from "../utils/utils.ts";
 
 function buildShareUrl(host: string, sharePath: string): string {
 	const {protocol, port} = window.location;
@@ -89,8 +91,11 @@ export default function LanShareConfigPage() {
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [inboxStoragePath, setInboxStoragePath] = useState("");
 	const [inboxPassword, setInboxPassword] = useState("");
+	const [inboxPasswordLoaded, setInboxPasswordLoaded] = useState("");
 	const [clearPassword, setClearPassword] = useState(false);
 	const [zippingNames, setZippingNames] = useState<Record<string, boolean>>({});
+	const [deletingNames, setDeletingNames] = useState<Record<string, boolean>>({});
+	const [inboxRefreshing, setInboxRefreshing] = useState(false);
 	const pageAliveRef = useRef(true);
 
 	const load = useCallback(async () => {
@@ -304,7 +309,7 @@ export default function LanShareConfigPage() {
 
 	const copyText = async (text: string) => {
 		try {
-			await navigator.clipboard.writeText(text);
+			await copyToClipboard(text);
 			message.success("已复制");
 			setCopyPopoverKey(null);
 		} catch {
@@ -338,10 +343,26 @@ export default function LanShareConfigPage() {
 		await copyText(buildShareUrl(ip, sharePath));
 	};
 
-	const openInboxSettings = () => {
-		setInboxStoragePath(inboxStatus?.storagePath?.trim() || "");
-		setInboxPassword("");
+	const copyReceiveUrl = () => {
+		void copyLanLink("/lan-upload");
+	};
+
+	const openInboxSettings = async () => {
 		setClearPassword(false);
+		let storagePath = inboxStatus?.storagePath?.trim() || "";
+		let password = "";
+		try {
+			const res = await localFiles.getInboxSettings();
+			if (res.code === 200 && res.result) {
+				storagePath = res.result.storagePath?.trim() || storagePath;
+				password = res.result.password || "";
+			}
+		} catch {
+			// 回填失败则目录用当前状态，密码留空
+		}
+		setInboxStoragePath(storagePath);
+		setInboxPassword(password);
+		setInboxPasswordLoaded(password);
 		setSettingsOpen(true);
 	};
 
@@ -352,14 +373,14 @@ export default function LanShareConfigPage() {
 		if (checked) {
 			if (!inboxStatus?.hasStorage) {
 				e.preventDefault();
-				openInboxSettings();
+				void openInboxSettings();
 				return;
 			}
 			const res = await localFiles.inboxEnable();
 			if (res.code === 200) {
 				await refreshInboxStatus();
 			} else {
-				if (res.code === 400) openInboxSettings();
+				if (res.code === 400) void openInboxSettings();
 				message.error(res.message || "开启失败");
 			}
 			return;
@@ -385,7 +406,7 @@ export default function LanShareConfigPage() {
 		const body: {storagePath: string; password?: string; clearPassword?: boolean} = {storagePath};
 		if (clearPassword) {
 			body.clearPassword = true;
-		} else if (inboxPassword) {
+		} else if (inboxPassword && inboxPassword !== inboxPasswordLoaded) {
 			body.password = inboxPassword;
 		}
 		const res = await localFiles.inboxSettings(body);
@@ -400,8 +421,32 @@ export default function LanShareConfigPage() {
 		}
 	};
 
-	const copyReceiveUrl = () => {
-		void copyText(buildShareUrl(lanAddresses[0] || "localhost", "/lan-receive"));
+	const handleInboxRefresh = async () => {
+		setInboxRefreshing(true);
+		setInboxListLoading(true);
+		try {
+			const inboxRes = await localFiles.inboxStatus();
+			if (inboxRes.code !== 200 || !inboxRes.result) {
+				message.error(inboxRes.message || "刷新失败");
+				return;
+			}
+			setInboxStatus(inboxRes.result);
+			if (!inboxRes.result.enabled) {
+				setInboxEntries([]);
+				return;
+			}
+			const listRes = await localFiles.inboxList();
+			if (listRes.code === 200 && listRes.result) {
+				setInboxEntries(listRes.result);
+			} else {
+				message.error(listRes.message || "刷新失败");
+			}
+		} catch {
+			message.error("刷新失败");
+		} finally {
+			setInboxRefreshing(false);
+			setInboxListLoading(false);
+		}
 	};
 
 	const handleInboxReveal = async (row: InboxEntry) => {
@@ -411,9 +456,35 @@ export default function LanShareConfigPage() {
 		}
 	};
 
+	const handleInboxDelete = async (row: InboxEntry) => {
+		if (deletingNames[row.name]) return;
+		setDeletingNames((prev) => ({...prev, [row.name]: true}));
+		try {
+			const res = await localFiles.inboxDelete({name: row.name});
+			if (!pageAliveRef.current) return;
+			if (res.code === 200) {
+				setInboxEntries((prev) => prev.filter((item) => item.name !== row.name));
+				message.success("已删除");
+			} else {
+				message.error(res.message || "删除失败");
+			}
+		} catch (err) {
+			if (!pageAliveRef.current) return;
+			message.error(err instanceof Error ? err.message : "删除失败");
+		} finally {
+			if (pageAliveRef.current) {
+				setDeletingNames((prev) => {
+					const next = {...prev};
+					delete next[row.name];
+					return next;
+				});
+			}
+		}
+	};
+
 	const handleInboxRemoteAction = async (row: InboxEntry) => {
 		if (row.type === "file") {
-			window.open(localFiles.inboxDownloadUrl(row.name));
+			startBrowserDownload(localFiles.inboxDownloadUrl(row.name), row.name);
 			return;
 		}
 		if (zippingNames[row.name]) return;
@@ -436,7 +507,7 @@ export default function LanShareConfigPage() {
 					return;
 				}
 				if (st.result.status === "ready") {
-					window.location.href = zipJobFileUrl(jobId);
+					startBrowserDownload(zipJobFileUrl(jobId), `${row.name}.zip`);
 					return;
 				}
 				if (st.result.status === "error") {
@@ -472,15 +543,26 @@ export default function LanShareConfigPage() {
 						接收文件
 					</Title>
 					<Flex align="center" gap="small" wrap>
-						<Switch
-							checked={Boolean(inboxStatus?.enabled)}
-							onChange={(checked, e) => void handleInboxSwitch(checked, e)}
-						/>
-						<Button icon={<SettingOutlined />} onClick={openInboxSettings}>
-							设置
-						</Button>
-						<Button icon={<CopyOutlined />} onClick={copyReceiveUrl}>
-							复制上传地址
+						{inboxStatus?.isLocal ? (
+							<>
+								<Switch
+									checked={Boolean(inboxStatus.enabled)}
+									onChange={(checked, e) => void handleInboxSwitch(checked, e)}
+								/>
+								<Button icon={<SettingOutlined />} onClick={() => void openInboxSettings()}>
+									设置
+								</Button>
+								<Button icon={<CopyOutlined />} onClick={copyReceiveUrl}>
+									复制上传地址
+								</Button>
+							</>
+						) : null}
+						<Button
+							icon={<ReloadOutlined />}
+							loading={inboxRefreshing}
+							onClick={() => void handleInboxRefresh()}
+						>
+							刷新
 						</Button>
 					</Flex>
 					{inboxStatus?.enabled ? (
@@ -516,12 +598,23 @@ export default function LanShareConfigPage() {
 								},
 								{
 									title: "操作",
-									width: 100,
+									width: 160,
 									render: (_: unknown, row: InboxEntry) =>
 										inboxStatus.isLocal ? (
-											<Button size="small" onClick={() => void handleInboxReveal(row)}>
-												查看
-											</Button>
+											<Space size="small">
+												<Button size="small" onClick={() => void handleInboxReveal(row)}>
+													查看
+												</Button>
+												<Popconfirm
+													title={row.type === "dir" ? "确定删除该文件夹？" : "确定删除该文件？"}
+													onConfirm={() => void handleInboxDelete(row)}
+													disabled={Boolean(deletingNames[row.name])}
+												>
+													<Button size="small" danger loading={Boolean(deletingNames[row.name])}>
+														删除
+													</Button>
+												</Popconfirm>
+											</Space>
 										) : (
 											<Button
 												size="small"
@@ -776,9 +869,20 @@ export default function LanShareConfigPage() {
 							style={{marginTop: 8}}
 							value={inboxPassword}
 							onChange={(e) => setInboxPassword(e.target.value)}
-							placeholder="不修改则留空"
+							placeholder={
+								inboxPasswordLoaded
+									? "不修改则留空"
+									: inboxStatus?.hasPassword
+										? "已设置，重新填写后可回显"
+										: "可选"
+							}
 							disabled={clearPassword}
 						/>
+						{inboxStatus?.hasPassword && !inboxPasswordLoaded && !clearPassword ? (
+							<Text type="secondary" style={{display: "block", marginTop: 8}}>
+								已设置密码，旧值无法还原，重新保存一次后即可回显
+							</Text>
+						) : null}
 					</div>
 					<Checkbox
 						checked={clearPassword}

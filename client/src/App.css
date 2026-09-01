@@ -317,6 +317,13 @@ body {
   flex: 1;
   min-width: 0;
 }
+.lan-receive-row-status {
+  flex-shrink: 0;
+  width: 5em;
+  text-align: right;
+  font-size: 12px;
+  white-space: nowrap;
+}
 
 .lan-receive-drop {
   border: 2px dashed #434343;

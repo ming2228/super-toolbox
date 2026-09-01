@@ -43,6 +43,20 @@ describe("lanReceiveInbox config", () => {
 		m.saveInboxSettings({storagePath: store});
 		assert.equal(m.getInboxRecord().rev, rev2);
 	});
+
+	it("settings echo saved password; same password does not bump rev", async () => {
+		const m = await import("../src/utils/lanReceiveInbox.js");
+		const saved = m.saveInboxSettings({storagePath: store, password: "secret"});
+		assert.equal(saved.hasPassword, true);
+		assert.equal("password" in saved, false);
+		assert.equal(m.getInboxSettings().password, "secret");
+		assert.equal(m.getInboxSettings().storagePath, path.resolve(store));
+		const rev1 = m.getInboxRecord().rev;
+		m.saveInboxSettings({storagePath: store, password: "secret"});
+		assert.equal(m.getInboxRecord().rev, rev1);
+		m.saveInboxSettings({storagePath: store, clearPassword: true});
+		assert.equal(m.getInboxSettings().password, "");
+	});
 });
 
 describe("lanReceiveInbox token", () => {
@@ -130,6 +144,10 @@ describe("lanReceiveInbox paths", () => {
 		assert.equal(m.isLocalClientIp("127.0.0.1"), true);
 		assert.equal(m.isLocalClientIp("::ffff:127.0.0.1"), true);
 		assert.equal(m.isLocalClientIp("8.8.8.8"), false);
+		assert.equal(m.isLocalClientIp("192.0.2.8"), false);
+		assert.equal(m.isLoopbackProxyAddress("127.0.0.1"), true);
+		assert.equal(m.isLoopbackProxyAddress("::ffff:127.0.0.1"), true);
+		assert.equal(m.isLoopbackProxyAddress("192.0.2.8"), false);
 	});
 
 	it("revealInboxAbs opens storage or child dir", async () => {
@@ -140,5 +158,26 @@ describe("lanReceiveInbox paths", () => {
 		assert.equal(m.revealInboxAbs(), path.resolve(store));
 		assert.equal(m.revealInboxAbs("d"), path.resolve(store, "d"));
 		assert.throws(() => m.revealInboxAbs("missing"), (e: Error & {statusCode?: number}) => (e.statusCode ?? 0) >= 400);
+	});
+
+	it("deletes root file and directory; rejects traversal", async () => {
+		const m = await import("../src/utils/lanReceiveInbox.js");
+		m.saveInboxSettings({storagePath: store});
+		m.enableInbox();
+		fs.writeFileSync(path.join(store, "f.txt"), "x");
+		fs.mkdirSync(path.join(store, "d"));
+		fs.writeFileSync(path.join(store, "d", "inner.txt"), "y");
+		m.deleteInboxRootChild("f.txt");
+		assert.equal(fs.existsSync(path.join(store, "f.txt")), false);
+		m.deleteInboxRootChild("d");
+		assert.equal(fs.existsSync(path.join(store, "d")), false);
+		assert.throws(
+			() => m.deleteInboxRootChild(".."),
+			(e: Error & {statusCode?: number}) => e.statusCode === 400
+		);
+		assert.throws(
+			() => m.deleteInboxRootChild("missing.txt"),
+			(e: Error & {statusCode?: number}) => e.statusCode === 404
+		);
 	});
 });
