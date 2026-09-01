@@ -3,8 +3,15 @@ export type OpenTemplate = {from: number; prefix: string};
 export function findOpenTemplate(text: string, cursor: number): OpenTemplate | null {
 	const from = text.lastIndexOf("{{", Math.max(0, cursor));
 	if (from < 0) return null;
+	if (cursor < from + 2) return null;
 	const inner = text.slice(from + 2, cursor);
 	if (inner.includes("}}")) return null;
+	const after = text.slice(cursor);
+	const closeRel = after.indexOf("}}");
+	if (closeRel >= 0 && !after.slice(0, closeRel).includes("{{") && closeRel > 0) {
+		// Closer exists after cursor with leftover name text — template already closed.
+		return null;
+	}
 	return {from, prefix: inner};
 }
 

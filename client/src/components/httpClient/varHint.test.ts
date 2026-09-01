@@ -15,6 +15,12 @@ describe("findOpenTemplate", () => {
 		assert.equal(findOpenTemplate("hello", 5), null);
 		assert.equal(findOpenTemplate("{{a}} rest", 10), null);
 	});
+
+	it("ignores caret inside or on braces of a closed {{token}}", () => {
+		assert.equal(findOpenTemplate("{{token}}", 4), null);
+		assert.equal(findOpenTemplate("{{token}}", 0), null);
+		assert.equal(findOpenTemplate("{{token}}", 9), null);
+	});
 });
 
 describe("applyVarHint", () => {
@@ -25,6 +31,14 @@ describe("applyVarHint", () => {
 
 	it("does not duplicate }}", () => {
 		assert.deepEqual(applyVarHint("{{tok}}", 5, "token"), {text: "{{token}}", cursor: 9});
+	});
+
+	it("does not rewrite a closed template when caret is inside the name", () => {
+		assert.equal(applyVarHint("{{token}}", 4, "timeout"), null);
+	});
+
+	it("returns null when there is no open template", () => {
+		assert.equal(applyVarHint("hello", 5, "x"), null);
 	});
 });
 
