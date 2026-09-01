@@ -1,12 +1,14 @@
-import {Button, ConfigProvider, Dropdown, Flex, Input, InputNumber, Select, Typography} from "antd";
+import {Button, ConfigProvider, Dropdown, Flex, Input, InputNumber, Select, Typography, message} from "antd";
 import {
 	ArrowDownOutlined,
 	ArrowUpOutlined,
 	CodeOutlined,
+	CopyOutlined,
 	DeleteOutlined,
 	FilterOutlined,
 	PlusOutlined,
-	PrinterOutlined
+	PrinterOutlined,
+	SnippetsOutlined
 } from "@ant-design/icons";
 import type {
 	HttpAssertion,
@@ -19,6 +21,7 @@ import type {
 	HttpPrint,
 	HttpRequestSummary
 } from "../../http/httpClient.ts";
+import {encodeOpsClipboard, parseOpsClipboard, validatePastedOps} from "./opsClipboard.ts";
 
 const {TextArea} = Input;
 
@@ -28,6 +31,7 @@ type Props = {
 	requests: HttpRequestSummary[];
 	phase: "pre" | "post";
 	readOnly?: boolean;
+	pasteRequests?: HttpRequestSummary[];
 };
 
 const OP_OPTIONS = [
@@ -529,7 +533,35 @@ function OpRow({
 	);
 }
 
-export function OpsEditor({ops, onChange, requests, phase, readOnly}: Props) {
+export function OpsEditor({ops, onChange, requests, phase, readOnly, pasteRequests}: Props) {
+	const pasteSource = pasteRequests ?? requests;
+
+	const copyOp = async (op: HttpOp) => {
+		try {
+			await navigator.clipboard.writeText(encodeOpsClipboard([op]));
+			message.success("已复制步骤");
+		} catch {
+			message.error("无法写入剪贴板");
+		}
+	};
+
+	const pasteOps = async () => {
+		let text: string;
+		try {
+			text = await navigator.clipboard.readText();
+		} catch {
+			message.error("无法读取剪贴板，请允许浏览器权限");
+			return;
+		}
+		try {
+			const next = parseOpsClipboard(text);
+			validatePastedOps(next, {phase, requests: pasteSource});
+			onChange([...ops, ...next]);
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "粘贴失败");
+		}
+	};
+
 	const add = (type: HttpOp["type"]) => onChange([...ops, emptyOp(type, phase)]);
 	const move = (index: number, dir: -1 | 1) => {
 		const nextIndex = index + dir;
@@ -595,6 +627,13 @@ export function OpsEditor({ops, onChange, requests, phase, readOnly}: Props) {
 							/>
 							<Button
 								type="text"
+								icon={<CopyOutlined />}
+								title="复制步骤"
+								aria-label="复制步骤"
+								onClick={() => void copyOp(op)}
+							/>
+							<Button
+								type="text"
 								icon={<DeleteOutlined />}
 								onClick={() => onChange(ops.filter((_, idx) => idx !== i))}
 							/>
@@ -617,6 +656,9 @@ export function OpsEditor({ops, onChange, requests, phase, readOnly}: Props) {
 							添加步骤
 						</Button>
 					</Dropdown>
+					<Button type="dashed" icon={<SnippetsOutlined />} onClick={() => void pasteOps()}>
+						粘贴
+					</Button>
 					<Button type="dashed" icon={<FilterOutlined />} onClick={() => add("if")}>
 						添加判断
 					</Button>
