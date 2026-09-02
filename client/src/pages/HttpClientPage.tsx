@@ -67,6 +67,8 @@ import httpClient, {
 import {AssertionEditor, OpsEditor} from "../components/httpClient/OpsPanel.tsx";
 import {JsonBodyEditor} from "../components/httpClient/JsonBodyEditor.tsx";
 import {KvTable} from "../components/httpClient/KvTable.tsx";
+import {FormItemsEditor} from "../components/httpClient/FormItemsEditor.tsx";
+import {formItemsAfterBodyModeChange} from "../components/httpClient/formItems.ts";
 import {VarHintInput} from "../components/httpClient/VarHintInput.tsx";
 import {mergeVarNames} from "../components/httpClient/varHint.ts";
 import {
@@ -417,7 +419,7 @@ export default function HttpClientPage() {
 	const sendAbortRef = useRef<AbortController | null>(null);
 	const [response, setResponse] = useState<HttpSendResult | null>(null);
 	const [responseTabsKey, setResponseTabsKey] = useState(0);
-	const [multipartFiles, setMultipartFiles] = useState<{field: string; file: File}[]>([]);
+	const [multipartFiles, setMultipartFiles] = useState<Record<string, File>>({});
 	const [nameModal, setNameModal] = useState<NameModal | null>(null);
 	const [nameSubmitting, setNameSubmitting] = useState(false);
 	const [nameForm] = Form.useForm<NameFormValues>();
@@ -803,7 +805,7 @@ export default function HttpClientPage() {
 			setSelectedCollectionId(res.result.collectionId);
 			setSelectedFolderId(res.result.folderId);
 			setResponse(null);
-			setMultipartFiles([]);
+			setMultipartFiles({});
 		} else {
 			showError(res, "加载请求失败");
 		}
@@ -831,7 +833,7 @@ export default function HttpClientPage() {
 		setSelectedCollectionId(reqRes.result.collectionId);
 		setSelectedFolderId(reqRes.result.folderId);
 		setResponse(null);
-		setMultipartFiles([]);
+		setMultipartFiles({});
 	};
 
 	const openHistoryItem = (log: HttpSendLog) => {
@@ -850,7 +852,7 @@ export default function HttpClientPage() {
 		setDraft(next);
 		setScopeDraft(null);
 		setResponse(null);
-		setMultipartFiles([]);
+		setMultipartFiles({});
 	};
 
 	const patchDraft = (patch: Partial<EditorDraft>) => {
@@ -1187,7 +1189,29 @@ export default function HttpClientPage() {
 			// Persist skip lists (and other draft/scope fields) before send; /send does not write skips.
 			await flushDraft();
 			await flushScope();
-			const files = draft.bodyMode === "multipart" ? multipartFiles : undefined;
+			const formItems = draft.formItems ?? [];
+			const files =
+				draft.bodyMode === "multipart"
+					? formItems
+							.filter((item) => item.kind === "file" && item.enabled !== false)
+							.flatMap((item) => {
+								const file = multipartFiles[item.id];
+								return file ? [{id: item.id, file}] : [];
+							})
+					: undefined;
+			if (draft.bodyMode === "multipart") {
+				const missing = formItems.find(
+					(item) =>
+						item.kind === "file" &&
+						item.enabled !== false &&
+						item.key.trim() &&
+						!multipartFiles[item.id]
+				);
+				if (missing) {
+					message.error(`form-data 字段 ${missing.key} 未选择文件`);
+					return;
+				}
+			}
 			const res = await httpClient.send(payload, files, ac.signal);
 			if (ac.signal.aborted) {
 				message.info("已终止请求");
@@ -2361,7 +2385,16 @@ export default function HttpClientPage() {
 													<Select
 														value={draft.bodyMode}
 														style={{width: 160, marginBottom: 8}}
-														onChange={(v: HttpBodyMode) => patchDraft({bodyMode: v})}
+														onChange={(v: HttpBodyMode) => {
+															if (v === "urlencoded" || v === "multipart") {
+																patchDraft({
+																	bodyMode: v,
+																	formItems: formItemsAfterBodyModeChange(v, draft.formItems ?? [])
+																});
+																return;
+															}
+															patchDraft({bodyMode: v});
+														}}
 														options={[
 															{value: "none", label: "none"},
 															{value: "json", label: "json"},
@@ -2370,30 +2403,26 @@ export default function HttpClientPage() {
 															{value: "multipart", label: "multipart"}
 														]}
 													/>
-													{draft.bodyMode === "urlencoded" ? (
-														<VarHintInput
-															multiline
-															rows={8}
+													{draft.bodyMode === "urlencoded" || draft.bodyMode === "multipart" ? (
+														<FormItemsEditor
+															items={draft.formItems ?? []}
+															onChange={(formItems) => patchDraft({formItems})}
 															varNames={varNames}
-															value={draft.bodyText}
-															onChange={(bodyText) => patchDraft({bodyText})}
+															showKind={draft.bodyMode === "multipart"}
+															files={multipartFiles}
+															onPickFile={(id, file) => {
+																setMultipartFiles((prev) => {
+																	if (!file) {
+																		const next = {...prev};
+																		delete next[id];
+																		return next;
+																	}
+																	return {...prev, [id]: file};
+																});
+															}}
 														/>
 													) : draft.bodyMode === "json" || draft.bodyMode === "raw" ? (
 														<JsonBodyEditor value={draft.bodyText} onChange={(bodyText) => patchDraft({bodyText})} varNames={varNames} />
-													) : null}
-													{draft.bodyMode === "multipart" ? (
-														<Upload
-															multiple
-															beforeUpload={(file) => {
-																setMultipartFiles((prev) => [...prev, {field: file.name, file}]);
-																return false;
-															}}
-															onRemove={(file) => {
-																setMultipartFiles((prev) => prev.filter((f) => f.file.name !== file.name));
-															}}
-														>
-															<Button icon={<UploadOutlined />}>选择文件</Button>
-														</Upload>
 													) : null}
 												</>
 											)

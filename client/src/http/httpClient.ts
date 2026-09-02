@@ -492,13 +492,13 @@ function deleteCollectionVar(id: string, key: string) {
 	);
 }
 
-function send(payload: HttpSendPayload, files?: {field: string; file: File}[], signal?: AbortSignal) {
+function send(payload: HttpSendPayload, files?: {id: string; file: File}[], signal?: AbortSignal) {
 	const config = {timeout: 0 as const, signal};
 	if (files && files.length > 0) {
 		const fd = new FormData();
 		fd.append("payload", JSON.stringify(payload));
 		for (const item of files) {
-			fd.append(item.field, item.file, item.file.name);
+			fd.append(`__file_${item.id}`, item.file, item.file.name);
 		}
 		return defaultInstance.post<HttpSendResult>(BASE + "/send", fd, config);
 	}
