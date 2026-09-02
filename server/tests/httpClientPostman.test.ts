@@ -396,4 +396,55 @@ describe("httpClientPostman", () => {
 		assert.equal(req.formItems?.find((f) => f.key === "file")?.kind, "file");
 		assert.equal(req.formItems?.find((f) => f.key === "note")?.value, "hi");
 	});
+
+	it("portable import persists non-empty stable formItems ids", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {postmanDecode} = await import("../src/utils/httpClientCodecPostman.js");
+		const {writePortableBundle} = await import("../src/utils/httpClientPortable.js");
+		ensureVaultDb();
+		const bundle = postmanDecode([
+			{
+				filename: "a.postman_collection.json",
+				text: JSON.stringify({
+					info: {
+						name: "upload",
+						schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+					},
+					item: [
+						{
+							name: "up",
+							request: {
+								method: "POST",
+								url: "http://x/up",
+								body: {
+									mode: "formdata",
+									formdata: [
+										{key: "file", type: "file", src: "a.png"},
+										{key: "note", type: "text", value: "hi"}
+									]
+								}
+							}
+						}
+					]
+				})
+			}
+		]);
+		writePortableBundle(bundle, [{kind: "collection", name: "upload", action: "create"}]);
+		const imported = s.listCollections().find((c) => c.name === "upload");
+		assert.ok(imported);
+		const summary = s.listRequestSummaries(imported.id)[0];
+		assert.ok(summary);
+		const first = s.getRequest(summary.id);
+		assert.ok(first.formItems.length >= 2);
+		for (const item of first.formItems) {
+			assert.ok(item.id && String(item.id).trim(), `expected non-empty formItem id for key=${item.key}`);
+		}
+		const ids = first.formItems.map((f) => f.id);
+		const second = s.getRequest(summary.id);
+		assert.deepEqual(
+			second.formItems.map((f) => f.id),
+			ids
+		);
+	});
 });

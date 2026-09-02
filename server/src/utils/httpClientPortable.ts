@@ -34,6 +34,7 @@ import {
 	type HttpOp,
 	type HttpRequest
 } from "./httpClientStore.js";
+import {nextSnowflakeId} from "./snowflake.js";
 import {getVaultDb, unixNow} from "./vaultDb.js";
 
 export type PortableVar = {key: string; value: string; isSecret: boolean};
@@ -155,7 +156,7 @@ function toPortableFormItems(
 
 function hydratePortableFormItems(items: PortableFormItem[] | undefined): HttpFormItem[] {
 	return (items ?? []).map((item) => ({
-		id: item.id && String(item.id).trim() ? String(item.id) : "",
+		id: item.id && String(item.id).trim() ? String(item.id) : nextSnowflakeId(),
 		key: item.key,
 		value: item.value,
 		enabled: item.enabled,
