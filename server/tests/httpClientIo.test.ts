@@ -166,6 +166,49 @@ describe("httpClientIo openapi", () => {
 		assert.equal(col.requests[0]!.url, "api.example.com/v1/pets");
 		assert.match(col.requests[0]!.url, /api\.example\.com/);
 	});
+
+	it("looksLikeOpenApi rejects gateway login json", async () => {
+		const {looksLikeOpenApi} = await import("../src/utils/httpClientCodecOpenapi.js");
+		assert.equal(
+			looksLikeOpenApi({success: false, message: "登录已过期", code: 40001, result: null}),
+			false
+		);
+		assert.equal(looksLikeOpenApi({swagger: "2.0", paths: {"/a": {get: {}}}}), true);
+	});
+
+	it("url import drops swagger2 basePath when it differs from the public context", async () => {
+		const {parseOpenApiOrSwagger} = await import("../src/utils/httpClientCodecOpenapi.js");
+		const col = parseOpenApiOrSwagger(
+			{
+				swagger: "2.0",
+				info: {title: "oa"},
+				host: "127.0.0.1",
+				basePath: "/oa-boot",
+				paths: {"/add": {get: {summary: "add"}}}
+			},
+			{includeSwaggerHost: false, publicContextPath: "/oa-test-boot"}
+		);
+		assert.equal(col.requests[0]!.url, "/add");
+	});
+
+	it("openapi path parameters become path[] and stay in the url", async () => {
+		const {parseOpenApiOrSwagger} = await import("../src/utils/httpClientCodecOpenapi.js");
+		const col = parseOpenApiOrSwagger({
+			openapi: "3.0.3",
+			info: {title: "oa"},
+			paths: {
+				"/oa/{id}": {
+					get: {
+						parameters: [{name: "id", in: "path", example: "1"}],
+						responses: {"200": {description: "ok"}}
+					}
+				}
+			}
+		});
+		assert.equal(col.requests[0]!.url, "/oa/{id}");
+		assert.equal(col.requests[0]!.path?.[0]?.key, "id");
+		assert.equal(col.requests[0]!.path?.[0]?.value, "1");
+	});
 });
 
 describe("httpClientIo apifox", () => {
@@ -257,6 +300,56 @@ describe("httpClientIo spring boot", () => {
 			assert.equal(vars.find((v) => v.key === "baseUrl")?.value, origin);
 			const reqs = s.listRequestSummaries(col.id);
 			assert.equal(reqs[0].url, "{{baseUrl}}/ping");
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
+
+	it("spring boot skips v3 login json and uses v2 api-docs", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const http = await import("node:http");
+		ensureVaultDb();
+		const server = http.createServer((req, res) => {
+			const path = String(req.url ?? "").split("?")[0];
+			if (path === "/oa-test-boot/v3/api-docs") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(
+					JSON.stringify({
+						success: false,
+						message: "很抱歉，登录已过期，请重新登录!",
+						code: 40001,
+						result: null
+					})
+				);
+				return;
+			}
+			if (path === "/oa-test-boot/v2/api-docs") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(
+					JSON.stringify({
+						swagger: "2.0",
+						info: {title: "Jeecg-Boot"},
+						host: "127.0.0.1",
+						basePath: "/oa-boot",
+						paths: {"/company/add": {get: {summary: "add"}}}
+					})
+				);
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, resolve));
+		const {port} = server.address() as {port: number};
+		const origin = `http://127.0.0.1:${port}/oa-test-boot`;
+		try {
+			const {importFromUrl} = await import("../src/utils/httpClientIo.js");
+			await importFromUrl(origin, [{kind: "collection", name: "Jeecg-Boot", action: "create"}]);
+			const col = s.listCollections()[0];
+			assert.equal(col.name, "Jeecg-Boot");
+			const reqs = s.listRequestSummaries(col.id);
+			assert.equal(reqs[0].url, "{{baseUrl}}/company/add");
 		} finally {
 			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
 		}

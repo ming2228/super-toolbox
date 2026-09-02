@@ -30,6 +30,7 @@ import {
 	type HttpAuthMode,
 	type HttpBodyMode,
 	type HttpFolder,
+	type HttpFormItem,
 	type HttpOp,
 	type HttpRequest
 } from "./httpClientStore.js";
@@ -37,11 +38,20 @@ import {getVaultDb, unixNow} from "./vaultDb.js";
 
 export type PortableVar = {key: string; value: string; isSecret: boolean};
 export type PortableKv = {key: string; value: string; enabled?: boolean};
+export type PortableFormItem = {
+	id?: string;
+	key: string;
+	value: string;
+	enabled?: boolean;
+	kind: "text" | "file";
+};
 
 export type PortableCase = {
 	name: string;
+	path?: PortableKv[];
 	query: PortableKv[];
 	headers: PortableKv[];
+	formItems?: PortableFormItem[];
 	bodyMode: string;
 	bodyText: string;
 	authMode: string;
@@ -57,8 +67,10 @@ export type PortableRequest = {
 	name: string;
 	method: string;
 	url: string;
+	path?: PortableKv[];
 	query: PortableKv[];
 	headers: PortableKv[];
+	formItems?: PortableFormItem[];
 	bodyMode: string;
 	bodyText: string;
 	authMode: string;
@@ -129,12 +141,36 @@ function requireEnvironment(id: string) {
 	return env;
 }
 
+function toPortableFormItems(
+	items: {id?: string; key: string; value: string; enabled?: boolean; kind: "text" | "file"}[]
+): PortableFormItem[] {
+	return items.map((item) => ({
+		id: item.id,
+		key: item.key,
+		value: item.value,
+		enabled: item.enabled,
+		kind: item.kind
+	}));
+}
+
+function hydratePortableFormItems(items: PortableFormItem[] | undefined): HttpFormItem[] {
+	return (items ?? []).map((item) => ({
+		id: item.id && String(item.id).trim() ? String(item.id) : "",
+		key: item.key,
+		value: item.value,
+		enabled: item.enabled,
+		kind: item.kind === "file" ? "file" : "text"
+	}));
+}
+
 function toPortableCase(caseId: string): PortableCase {
 	const cse = getRequestCase(caseId);
 	return {
 		name: cse.name,
+		path: cse.path,
 		query: cse.query,
 		headers: cse.headers,
+		formItems: toPortableFormItems(cse.formItems),
 		bodyMode: cse.bodyMode,
 		bodyText: cse.bodyText,
 		authMode: cse.authMode,
@@ -152,8 +188,10 @@ function toPortableRequest(req: HttpRequest, caseIds: string[]): PortableRequest
 		name: req.name,
 		method: req.method,
 		url: req.url,
+		path: req.path,
 		query: req.query,
 		headers: req.headers,
+		formItems: toPortableFormItems(req.formItems),
 		bodyMode: req.bodyMode,
 		bodyText: req.bodyText,
 		authMode: req.authMode,
@@ -297,8 +335,10 @@ function insertPortableRequest(
 		name: req.name,
 		method: req.method,
 		url: req.url,
+		path: req.path,
 		query: req.query,
 		headers: req.headers,
+		formItems: hydratePortableFormItems(req.formItems),
 		bodyMode: req.bodyMode as HttpBodyMode,
 		bodyText: req.bodyText,
 		authMode: req.authMode as HttpAuthMode,
@@ -323,8 +363,10 @@ function insertPortableRequest(
 				createRequestCase({
 					requestId: created.id,
 					name: cse.name,
+					path: cse.path,
 					query: cse.query,
 					headers: cse.headers,
+					formItems: hydratePortableFormItems(cse.formItems),
 					bodyMode: cse.bodyMode as HttpBodyMode,
 					bodyText: cse.bodyText,
 					authMode: cse.authMode as HttpAuthMode,

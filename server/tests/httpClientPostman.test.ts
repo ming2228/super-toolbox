@@ -361,4 +361,39 @@ describe("httpClientPostman", () => {
 				e.statusCode === 400 && e.message === "不支持的平台"
 		);
 	});
+
+	it("postman formdata file items become formItems kind file", async () => {
+		const {postmanDecode} = await import("../src/utils/httpClientCodecPostman.js");
+		const bundle = postmanDecode([
+			{
+				filename: "a.postman_collection.json",
+				text: JSON.stringify({
+					info: {
+						name: "c",
+						schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+					},
+					item: [
+						{
+							name: "up",
+							request: {
+								method: "POST",
+								url: "http://x/up",
+								body: {
+									mode: "formdata",
+									formdata: [
+										{key: "file", type: "file", src: "a.png"},
+										{key: "note", type: "text", value: "hi"}
+									]
+								}
+							}
+						}
+					]
+				})
+			}
+		]);
+		const req = bundle.collections[0]!.requests[0]!;
+		assert.equal(req.bodyMode, "multipart");
+		assert.equal(req.formItems?.find((f) => f.key === "file")?.kind, "file");
+		assert.equal(req.formItems?.find((f) => f.key === "note")?.value, "hi");
+	});
 });

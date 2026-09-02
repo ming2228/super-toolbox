@@ -4,6 +4,7 @@ import type {
 	PortableBundle,
 	PortableCollection,
 	PortableFolder,
+	PortableFormItem,
 	PortableKv,
 	PortableRequest
 } from "./httpClientPortable.js";
@@ -220,10 +221,17 @@ function ensureFolderPath(
 	return cursor;
 }
 
-function swagger2ToOas3(doc: OasDoc, opts?: {includeHost?: boolean}): OasDoc {
+export function looksLikeOpenApi(doc: unknown): boolean {
+	if (!doc || typeof doc !== "object" || Array.isArray(doc)) return false;
+	const oas = doc as OasDoc;
+	return oas.openapi != null || oas.swagger != null || (oas.paths != null && typeof oas.paths === "object");
+}
+
+function swagger2ToOas3(doc: OasDoc, opts?: {includeHost?: boolean; includeBasePath?: boolean}): OasDoc {
 	const host =
 		opts?.includeHost === false ? "" : String(doc.host ?? "").trim().replace(/\/$/, "");
-	const basePath = String(doc.basePath ?? "").replace(/\/$/, "");
+	const basePath =
+		opts?.includeBasePath === false ? "" : String(doc.basePath ?? "").replace(/\/$/, "");
 	const prefix = `${host}${basePath}`;
 	const consumes = Array.isArray(doc.consumes) ? doc.consumes : ["application/json"];
 	const paths: Record<string, OasPathItem> = {};
@@ -301,6 +309,62 @@ function swagger2ToOas3(doc: OasDoc, opts?: {includeHost?: boolean}): OasDoc {
 	};
 }
 
+function formItemsFromSchema(properties: Record<string, unknown> | undefined): PortableFormItem[] {
+	if (!properties || typeof properties !== "object") return [];
+	return Object.entries(properties).map(([key, raw]) => {
+		const prop =
+			raw && typeof raw === "object" && !Array.isArray(raw)
+				? (raw as {type?: string; format?: string; example?: unknown; default?: unknown})
+				: {};
+		const kind = prop.format === "binary" || prop.type === "file" ? "file" : "text";
+		const value =
+			kind === "file"
+				? ""
+				: prop.example !== undefined
+					? String(prop.example)
+					: prop.default !== undefined
+						? String(prop.default)
+						: "";
+		return {key, value, enabled: true, kind};
+	});
+}
+
+function resolveBodyFromRequest(
+	body: OasRequestBody | undefined
+): {
+	bodyMode: string;
+	bodyText: string;
+	formItems?: PortableFormItem[];
+} {
+	const content = body?.content;
+	if (!content) return {bodyMode: "none", bodyText: ""};
+	const multipart = content["multipart/form-data"];
+	if (multipart) {
+		return {
+			bodyMode: "multipart",
+			bodyText: "",
+			formItems: formItemsFromSchema(multipart.schema?.properties)
+		};
+	}
+	const urlencoded = content["application/x-www-form-urlencoded"];
+	if (urlencoded) {
+		return {
+			bodyMode: "urlencoded",
+			bodyText: "",
+			formItems: formItemsFromSchema(urlencoded.schema?.properties).map((item) => ({
+				...item,
+				kind: "text" as const
+			}))
+		};
+	}
+	const hasJsonBody = Boolean(content["application/json"]);
+	const hasBody = Object.keys(content).length > 0;
+	return {
+		bodyMode: hasJsonBody ? "json" : hasBody ? "raw" : "none",
+		bodyText: hasBody ? requestBodyExample(body) : ""
+	};
+}
+
 function operationToRequest(
 	method: string,
 	path: string,
@@ -312,15 +376,14 @@ function operationToRequest(
 	const params = [...pathParams, ...(op.parameters ?? [])];
 	const query: PortableKv[] = [];
 	const headers: PortableKv[] = [];
+	const pathKv: PortableKv[] = [];
 	for (const p of params) {
 		const kv = {key: String(p.name ?? ""), value: paramExample(p), enabled: true};
 		if (p.in === "query") query.push(kv);
 		else if (p.in === "header") headers.push(kv);
+		else if (p.in === "path") pathKv.push(kv);
 	}
-	const hasJsonBody = Boolean(op.requestBody?.content?.["application/json"]);
-	const hasBody = Boolean(op.requestBody?.content && Object.keys(op.requestBody.content).length);
-	const bodyMode = hasJsonBody ? "json" : hasBody ? "raw" : "none";
-	const bodyText = hasBody ? requestBodyExample(op.requestBody) : "";
+	const body = resolveBodyFromRequest(op.requestBody);
 	const auth = resolveAuth(op.security, docSecurity, schemes);
 	const name =
 		String(op.summary ?? "").trim() ||
@@ -330,10 +393,12 @@ function operationToRequest(
 		name,
 		method: method.toUpperCase(),
 		url: path,
+		path: pathKv,
 		query,
 		headers,
-		bodyMode,
-		bodyText,
+		...(body.formItems ? {formItems: body.formItems} : {}),
+		bodyMode: body.bodyMode,
+		bodyText: body.bodyText,
 		authMode: auth.authMode,
 		auth: auth.auth,
 		description: "",
@@ -343,19 +408,24 @@ function operationToRequest(
 
 export function parseOpenApiOrSwagger(
 	doc: unknown,
-	opts?: {preferApifoxFolder?: boolean; includeSwaggerHost?: boolean}
+	opts?: {preferApifoxFolder?: boolean; includeSwaggerHost?: boolean; publicContextPath?: string}
 ): PortableCollection {
-	if (!doc || typeof doc !== "object") {
+	if (!looksLikeOpenApi(doc)) {
 		throw httpIoError(400, "不是 OpenAPI 格式");
 	}
 	let oas = doc as OasDoc;
-	const hasMarker = oas.openapi != null || oas.swagger != null;
-	const hasPaths = oas.paths != null && typeof oas.paths === "object";
-	if (!hasPaths && !hasMarker) {
-		throw httpIoError(400, "不是 OpenAPI 格式");
-	}
 	if (String(oas.swagger) === "2.0") {
-		oas = swagger2ToOas3(oas, {includeHost: opts?.includeSwaggerHost !== false});
+		const specBase = String(oas.basePath ?? "").replace(/\/$/, "");
+		const publicCtx = String(opts?.publicContextPath ?? "").replace(/\/$/, "");
+		const includeBasePath =
+			opts?.includeSwaggerHost !== false ||
+			!publicCtx ||
+			specBase === publicCtx ||
+			specBase.startsWith(`${publicCtx}/`);
+		oas = swagger2ToOas3(oas, {
+			includeHost: opts?.includeSwaggerHost !== false,
+			includeBasePath
+		});
 	}
 	const title = String(oas.info?.title ?? "").trim() || "imported";
 	const schemes = oas.components?.securitySchemes ?? {};
