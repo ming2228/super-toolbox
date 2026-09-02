@@ -1,4 +1,4 @@
-import {useRef, useState, type ChangeEvent, type CSSProperties, type SyntheticEvent} from "react";
+import {useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent, type SyntheticEvent} from "react";
 import {Input} from "antd";
 import type {InputProps, InputRef} from "antd";
 import type {TextAreaRef} from "antd/es/input/TextArea";
@@ -28,43 +28,102 @@ export function VarHintInput({
 	const inputRef = useRef<InputRef>(null);
 	const areaRef = useRef<TextAreaRef>(null);
 	const [open, setOpen] = useState<{left: number; top: number; names: string[]} | null>(null);
+	const [active, setActive] = useState(0);
+	const activeBtnRef = useRef<HTMLButtonElement | null>(null);
+	const openNamesRef = useRef<string[]>([]);
 
 	const getAreaEl = (): HTMLTextAreaElement | null =>
 		areaRef.current?.resizableTextArea?.textArea ?? null;
 
+	const nativeInput = (): HTMLInputElement | HTMLTextAreaElement | null =>
+		multiline ? getAreaEl() : (inputRef.current?.input ?? null);
+
+	const closeHint = () => {
+		openNamesRef.current = [];
+		setOpen(null);
+	};
+
 	const refresh = (text: string, cursor: number) => {
 		const match = findOpenTemplate(text, cursor);
 		if (!match || varNames.length === 0) {
-			setOpen(null);
+			closeHint();
 			return;
 		}
 		const names = filterVarNames(varNames, match.prefix);
 		if (names.length === 0) {
-			setOpen(null);
+			closeHint();
 			return;
 		}
-		setOpen({left: 0, top: 28, names});
+		const unchanged =
+			openNamesRef.current.length === names.length &&
+			openNamesRef.current.every((n, i) => n === names[i]);
+		if (!unchanged) {
+			openNamesRef.current = names;
+			setActive(0);
+			setOpen({left: 0, top: 28, names});
+			return;
+		}
+		setOpen((prev) => prev ?? {left: 0, top: 28, names});
 	};
 
+	useEffect(() => {
+		if (!open) return;
+		refresh(value, nativeInput()?.selectionStart ?? value.length);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- only re-filter when the name list changes
+	}, [varNames]);
+
+	useEffect(() => {
+		activeBtnRef.current?.scrollIntoView({block: "nearest"});
+	}, [active, open]);
+
 	const pick = (name: string) => {
-		const el = multiline ? getAreaEl() : inputRef.current?.input;
+		const el = nativeInput();
 		const cursor = el?.selectionStart ?? value.length;
 		const next = applyVarHint(value, cursor, name);
 		if (!next) return;
 		onChange(next.text);
-		setOpen(null);
+		closeHint();
 		requestAnimationFrame(() => {
-			const node = multiline ? getAreaEl() : inputRef.current?.input;
+			const node = nativeInput();
 			node?.setSelectionRange(next.cursor, next.cursor);
 			node?.focus();
 		});
 	};
 
+	const onKeyDown = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+		if (!open || e.nativeEvent.isComposing) return;
+		if (e.key === "ArrowDown") {
+			e.preventDefault();
+			setActive((i) => (i + 1) % open.names.length);
+			return;
+		}
+		if (e.key === "ArrowUp") {
+			e.preventDefault();
+			setActive((i) => (i - 1 + open.names.length) % open.names.length);
+			return;
+		}
+		if (e.key === "Enter" || e.key === "Tab") {
+			e.preventDefault();
+			pick(open.names[active] ?? open.names[0]);
+			return;
+		}
+		if (e.key === "Escape") {
+			e.preventDefault();
+			closeHint();
+		}
+	};
+
 	const list = open ? (
 		<ul className="http-client-var-hint-list" style={{position: "absolute", zIndex: 20, left: 0, top: open.top}}>
-			{open.names.map((n) => (
+			{open.names.map((n, i) => (
 				<li key={n}>
-					<button type="button" onMouseDown={(e) => { e.preventDefault(); pick(n); }}>
+					<button
+						ref={i === active ? activeBtnRef : undefined}
+						type="button"
+						className={i === active ? "is-active" : undefined}
+						onMouseEnter={() => setActive(i)}
+						onMouseDown={(e) => { e.preventDefault(); pick(n); }}
+					>
 						{n}
 					</button>
 				</li>
@@ -91,7 +150,8 @@ export function VarHintInput({
 					style={rest.style}
 					onChange={(e) => onVal(e.target.value, e.target.selectionStart ?? e.target.value.length)}
 					onSelect={(e) => refresh(value, e.currentTarget.selectionStart ?? 0)}
-					onBlur={() => setOpen(null)}
+					onKeyDown={onKeyDown}
+					onBlur={closeHint}
 				/>
 				{list}
 			</div>
@@ -107,7 +167,8 @@ export function VarHintInput({
 			onVal(e.target.value, e.target.selectionStart ?? e.target.value.length),
 		onSelect: (e: SyntheticEvent<HTMLInputElement>) =>
 			refresh(value, e.currentTarget.selectionStart ?? 0),
-		onBlur: () => setOpen(null),
+		onKeyDown,
+		onBlur: closeHint,
 	};
 
 	if (password) {

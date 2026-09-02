@@ -22,7 +22,12 @@ import type {
 	HttpPrint,
 	HttpRequestSummary
 } from "../../http/httpClient.ts";
-import {encodeOpsClipboard, parseOpsClipboard, validatePastedOps} from "./opsClipboard.ts";
+import {
+	encodeOpsClipboard,
+	parseOpsClipboard,
+	resolvePastedSendRequests,
+	validatePastedOps
+} from "./opsClipboard.ts";
 import {VarHintInput} from "./VarHintInput.tsx";
 
 const {TextArea} = Input;
@@ -580,7 +585,7 @@ export function OpsEditor({ops, onChange, requests, phase, readOnly, pasteReques
 
 	const copyOp = async (op: HttpOp) => {
 		try {
-			await navigator.clipboard.writeText(encodeOpsClipboard([op]));
+			await navigator.clipboard.writeText(encodeOpsClipboard([op], requests));
 			message.success("已复制步骤");
 		} catch {
 			message.error("无法写入剪贴板");
@@ -596,9 +601,13 @@ export function OpsEditor({ops, onChange, requests, phase, readOnly, pasteReques
 			return;
 		}
 		try {
-			const next = parseOpsClipboard(text);
-			validatePastedOps(next, {phase, requests: pasteSource});
-			onChange([...ops, ...next]);
+			const parsed = parseOpsClipboard(text);
+			const resolved = resolvePastedSendRequests(parsed.ops, parsed.sendRefs, requests, pasteSource);
+			validatePastedOps(resolved.ops, {phase, requests});
+			onChange([...ops, ...resolved.ops]);
+			if (resolved.unbound.length) {
+				message.warning(`已粘贴。未匹配到请求：${resolved.unbound.join("、")}，请重新选择`);
+			}
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "粘贴失败");
 		}

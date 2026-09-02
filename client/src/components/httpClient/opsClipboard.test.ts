@@ -4,6 +4,7 @@ import type {HttpOp, HttpRequestSummary} from "../../http/httpClient.ts";
 import {
 	encodeOpsClipboard,
 	parseOpsClipboard,
+	resolvePastedSendRequests,
 	validatePastedOps,
 	OPS_CLIPBOARD_ERRORS
 } from "./opsClipboard.ts";
@@ -19,6 +20,17 @@ const requests: HttpRequestSummary[] = [
 	}
 ];
 
+const otherCollection: HttpRequestSummary[] = [
+	{
+		id: "r2",
+		name: "login",
+		method: "POST",
+		folderId: null,
+		url: "/login",
+		cases: [{id: "c2", name: "ok"}]
+	}
+];
+
 const waitOp: HttpOp = {type: "wait", ms: 200, when: {source: "var", key: "ready", op: "eq", value: "1"}};
 const sendOk: HttpOp = {type: "sendRequest", requestId: "r1", caseId: "c1"};
 const sendNoCase: HttpOp = {type: "sendRequest", requestId: "r1", caseId: null};
@@ -26,7 +38,23 @@ const sendNoCase: HttpOp = {type: "sendRequest", requestId: "r1", caseId: null};
 describe("opsClipboard", () => {
 	it("round-trips one op including when", () => {
 		const text = encodeOpsClipboard([waitOp]);
-		assert.deepEqual(parseOpsClipboard(text), [waitOp]);
+		assert.deepEqual(parseOpsClipboard(text).ops, [waitOp]);
+	});
+
+	it("embeds sendRequest refs for remapping", () => {
+		const parsed = parseOpsClipboard(encodeOpsClipboard([sendOk], requests));
+		assert.deepEqual(parsed.ops, [sendOk]);
+		assert.deepEqual(parsed.sendRefs.r1, {
+			name: "login",
+			method: "POST",
+			url: "/login",
+			cases: {c1: "ok"}
+		});
+	});
+
+	it("still parses v1 clipboard without sendRefs", () => {
+		const text = JSON.stringify({v: 1, kind: "http-client-ops", ops: [sendOk]});
+		assert.deepEqual(parseOpsClipboard(text), {ops: [sendOk], sendRefs: {}});
 	});
 
 	it("rejects bad envelope", () => {
@@ -49,18 +77,46 @@ describe("opsClipboard", () => {
 		);
 	});
 
-	it("rejects sendRequest missing from collection or empty id", () => {
-		assert.throws(
-			() => validatePastedOps([{type: "sendRequest", requestId: "missing"}], {phase: "pre", requests}),
-			(e: Error) => e.message === OPS_CLIPBOARD_ERRORS.missingRequest
+	it("remaps sendRequest onto a same-named request in the target collection", () => {
+		const {ops, unbound} = resolvePastedSendRequests(
+			[sendOk],
+			{r1: {name: "login", method: "POST", url: "/login", cases: {c1: "ok"}}},
+			[...requests, ...otherCollection],
+			otherCollection
 		);
-		assert.throws(
-			() => validatePastedOps([{type: "sendRequest", requestId: ""}], {phase: "pre", requests}),
-			(e: Error) => e.message === OPS_CLIPBOARD_ERRORS.missingRequest
-		);
+		assert.deepEqual(unbound, []);
+		assert.deepEqual(ops, [{type: "sendRequest", requestId: "r2", caseId: "c2"}]);
 	});
 
-	it("rejects case that does not belong to the request", () => {
+	it("keeps the original requestId when it still exists and the target has no name match", () => {
+		const emptyTarget: HttpRequestSummary[] = [];
+		const {ops, unbound} = resolvePastedSendRequests(
+			[sendNoCase],
+			{},
+			requests,
+			emptyTarget
+		);
+		assert.deepEqual(unbound, []);
+		assert.deepEqual(ops, [sendNoCase]);
+	});
+
+	it("clears requestId instead of failing when nothing matches", () => {
+		const {ops, unbound} = resolvePastedSendRequests(
+			[{type: "sendRequest", requestId: "351247227055771648", caseId: null, extracts: []}],
+			{},
+			requests,
+			otherCollection
+		);
+		assert.deepEqual(unbound, ["351247227055771648"]);
+		assert.equal((ops[0] as {requestId: string}).requestId, "");
+	});
+
+	it("allows unbound sendRequest after resolve", () => {
+		validatePastedOps([{type: "sendRequest", requestId: ""}], {phase: "pre", requests});
+		validatePastedOps([{type: "sendRequest", requestId: "missing"}], {phase: "pre", requests});
+	});
+
+	it("rejects case that does not belong to the resolved request", () => {
 		assert.throws(
 			() => validatePastedOps([{type: "sendRequest", requestId: "r1", caseId: "nope"}], {phase: "pre", requests}),
 			(e: Error) => e.message === OPS_CLIPBOARD_ERRORS.badCase

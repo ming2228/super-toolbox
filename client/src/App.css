@@ -1612,9 +1612,6 @@ body {
 .http-client-response-tabs.ant-tabs {
 	flex: 1;
 	min-height: 0;
-	height: 100%;
-	display: flex;
-	flex-direction: column;
 	overflow: hidden;
 }
 
@@ -1622,28 +1619,48 @@ body {
 	flex-shrink: 0;
 }
 
-.http-client-response-tabs .ant-tabs-content-holder,
-.http-client-response-tabs .ant-tabs-content,
-.http-client-response-tabs .ant-tabs-tabpane {
-	flex: 1;
+.http-client-response-tabs .ant-tabs-body-holder,
+.http-client-response-tabs .ant-tabs-body,
+.http-client-response-tabs .ant-tabs-content-holder {
+	flex: 1 1 auto;
 	min-height: 0;
-}
-
-.http-client-response-tabs .ant-tabs-content,
-.http-client-response-tabs .ant-tabs-tabpane {
-	height: 100%;
+	overflow: hidden;
 	display: flex;
 	flex-direction: column;
 }
 
-.http-client-response-tabs .ant-tabs-tabpane {
+.http-client-response-tabs .ant-tabs-content:not(.ant-tabs-content-hidden),
+.http-client-response-tabs .ant-tabs-tabpane-active {
+	flex: 1;
+	min-height: 0;
+	height: 100%;
+	display: flex;
+	flex-direction: column;
 	overflow: hidden;
+}
+
+.http-client-response-tabs .ant-tabs-content-hidden,
+.http-client-response-tabs .ant-tabs-tabpane-hidden {
+	display: none;
 }
 
 .http-client-response-pane {
 	flex: 1;
 	min-height: 0;
 	height: 100%;
+	overflow: auto;
+}
+
+.http-client-response-pane-body {
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+}
+
+.http-client-response-pane-body .http-client-code-block,
+.http-client-response-pane-body .http-client-json-viewer {
+	flex: 1;
+	min-height: 0;
 	overflow: auto;
 }
 
@@ -1676,7 +1693,7 @@ body {
 }
 
 .http-client-json-viewer {
-	min-height: 240px;
+	min-height: 0;
 	height: 100%;
 	display: flex;
 	flex-direction: column;
@@ -1685,6 +1702,7 @@ body {
 .http-client-json-viewer .json-editor-container {
 	flex: 1;
 	min-height: 0;
+	overflow: hidden;
 }
 
 .http-client-json-viewer .jse-context-menu-button,
@@ -1715,6 +1733,7 @@ body {
 	padding: 4px 10px;
 	cursor: pointer;
 }
+.http-client-var-hint-list button.is-active,
 .http-client-var-hint-list button:hover {
 	background: #1677ff;
 }
