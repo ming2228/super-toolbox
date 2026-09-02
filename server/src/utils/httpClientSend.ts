@@ -1,10 +1,12 @@
 import {applyStoredCookies, storeSetCookie} from "./httpClientCookie.js";
 import {runAssertions, resolveOps, runOps, type OpsRuntime} from "./httpClientOps.js";
-import {interpolateTemplates, resolveMergedVars} from "./httpClientVars.js";
+import {applyPathParams} from "./httpClientUrlParams.js";
+import {interpolateTemplates, referencedEnvVarNames, resolveMergedVars} from "./httpClientVars.js";
 import type {PmResponse, PmSendRequestFn} from "./httpClientScript.js";
 import {resolveRequestInherit} from "./httpClientInherit.js";
 import {
 	appendSendLog,
+	getActiveEnvironmentId,
 	getRequest,
 	getRequestCase,
 	putEnvVar,
@@ -17,6 +19,7 @@ import type {
 	HttpAuth,
 	HttpAuthMode,
 	HttpBodyMode,
+	HttpFormItem,
 	HttpKvItem,
 	HttpMethod,
 	HttpOp
@@ -30,15 +33,17 @@ export type HttpSendInput = {
 	environmentId: string | null;
 	method: string;
 	url: string;
+	path?: HttpKvItem[];
 	query: {key: string; value: string; enabled?: boolean}[];
 	headers: {key: string; value: string; enabled?: boolean}[];
+	formItems?: HttpFormItem[];
 	bodyMode: HttpBodyMode;
 	bodyText: string;
 	authMode: HttpAuthMode;
 	auth: {token?: string; username?: string; password?: string};
 	timeoutMs?: number;
 	signal?: AbortSignal;
-	files?: {field: string; filename: string; bytes: Buffer; contentType: string}[];
+	files?: {formItemId: string; filename: string; bytes: Buffer; contentType: string}[];
 	preScript?: string;
 	postScript?: string;
 	preOps?: HttpOp[];
@@ -165,26 +170,45 @@ function buildRequestBody(
 	if (method === "HEAD") return undefined;
 	if (input.bodyMode === "none") return undefined;
 	if (input.bodyMode === "multipart") {
+		const formItems = input.formItems ?? [];
 		const files = input.files ?? [];
-		let total = Buffer.byteLength(interpolateTemplates(input.bodyText, vars), "utf8");
-		for (const f of files) {
-			total += f.bytes.length;
-		}
-		if (total > MAX_BODY_BYTES) {
-			throw httpError(400, "请求体超过 1GB 限制");
-		}
+		let total = 0;
 		const form = new FormData();
-		for (const f of files) {
-			const blob = new Blob([new Uint8Array(f.bytes)], {type: f.contentType});
-			form.append(f.field, blob, f.filename);
+		for (const item of formItems) {
+			if (!isEnabled(item)) continue;
+			if (item.kind === "file") {
+				const file = files.find((f) => f.formItemId === item.id);
+				if (!file) throw httpError(400, `form-data 字段 ${item.key} 未选择文件`);
+				total += file.bytes.length;
+				if (total > MAX_BODY_BYTES) throw httpError(400, "请求体超过 1GB 限制");
+				const blob = new Blob([new Uint8Array(file.bytes)], {type: file.contentType});
+				form.append(item.key, blob, file.filename);
+			} else {
+				const value = interpolateTemplates(item.value, vars);
+				total += Buffer.byteLength(value, "utf8");
+				if (total > MAX_BODY_BYTES) throw httpError(400, "请求体超过 1GB 限制");
+				form.append(item.key, value);
+			}
 		}
 		return form;
+	}
+	if (input.bodyMode === "urlencoded") {
+		if (!headers.has("content-type")) {
+			headers.set("content-type", "application/x-www-form-urlencoded");
+		}
+		const params = new URLSearchParams();
+		for (const item of input.formItems ?? []) {
+			if (!isEnabled(item)) continue;
+			if (item.kind === "file") {
+				throw httpError(400, `urlencoded 不支持文件字段 ${item.key}`);
+			}
+			params.append(item.key, interpolateTemplates(item.value, vars));
+		}
+		return capUtf8(params.toString());
 	}
 	const text = capUtf8(interpolateTemplates(input.bodyText, vars));
 	if (input.bodyMode === "json" && !headers.has("content-type")) {
 		headers.set("content-type", "application/json");
-	} else if (input.bodyMode === "urlencoded" && !headers.has("content-type")) {
-		headers.set("content-type", "application/x-www-form-urlencoded");
 	}
 	return text;
 }
@@ -195,7 +219,7 @@ function actualBodyText(body: BodyInit | undefined, input: HttpSendInput): strin
 	if (input.bodyMode === "multipart") {
 		const files = input.files ?? [];
 		if (!files.length) return "[multipart]";
-		return files.map((f) => `${f.field}=${f.filename} (${f.bytes.length} bytes)`).join("\n");
+		return files.map((f) => `${f.formItemId}=${f.filename} (${f.bytes.length} bytes)`).join("\n");
 	}
 	return "[binary]";
 }
@@ -398,8 +422,10 @@ export function inputFromSaved(
 			environmentId,
 			method: req.method,
 			url: req.url,
+			path: cse.path,
 			query: cse.query,
 			headers: inherited.headers,
+			formItems: cse.formItems,
 			bodyMode: cse.bodyMode,
 			bodyText: cse.bodyText,
 			authMode: cse.authMode,
@@ -417,8 +443,10 @@ export function inputFromSaved(
 		environmentId,
 		method: req.method,
 		url: req.url,
+		path: req.path,
 		query: req.query,
 		headers: inherited.headers,
+		formItems: req.formItems,
 		bodyMode: req.bodyMode,
 		bodyText: req.bodyText,
 		authMode: req.authMode,
@@ -441,7 +469,35 @@ function mergeCollectionVars(collectionId: string, environmentId: string | null,
 	}
 }
 
+function sendTemplateTexts(input: HttpSendInput): string[] {
+	return [
+		input.url,
+		input.bodyText,
+		input.auth.token ?? "",
+		input.auth.username ?? "",
+		input.auth.password ?? "",
+		...(input.path ?? []).flatMap((p) => [p.key, p.value]),
+		...input.query.flatMap((q) => [q.key, q.value]),
+		...input.headers.flatMap((h) => [h.key, h.value]),
+		...(input.formItems ?? []).flatMap((f) => [f.key, f.value]),
+		JSON.stringify(input.preOps ?? []),
+		JSON.stringify(input.postOps ?? []),
+		input.preScript ?? "",
+		input.postScript ?? ""
+	];
+}
+
 export async function sendHttp(input: HttpSendInput, chain?: ChainState): Promise<HttpSendResult> {
+	const environmentId = input.environmentId || getActiveEnvironmentId();
+	if (environmentId !== input.environmentId) {
+		input = {...input, environmentId};
+	}
+	if (!input.environmentId) {
+		const used = referencedEnvVarNames(input.collectionId, sendTemplateTexts(input));
+		if (used.length) {
+			throw httpError(400, `未选择环境，但请求引用了环境变量 ${used.join("、")}`);
+		}
+	}
 	const vars = chain?.vars ?? resolveMergedVars(input.collectionId, input.environmentId);
 	const envKeys =
 		chain?.envKeys ??
@@ -573,6 +629,11 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 	if (state.depth === 0) state.nestedPhase = "post";
 
 	urlStr = interpolateTemplates(urlStr, state.vars);
+	const pathRows = (input.path ?? []).map((p) => ({
+		...p,
+		value: interpolateTemplates(p.value, state.vars)
+	}));
+	urlStr = applyPathParams(urlStr, pathRows);
 	const target = parseHttpUrl(urlStr);
 	for (const q of input.query) {
 		if (!isEnabled(q)) continue;

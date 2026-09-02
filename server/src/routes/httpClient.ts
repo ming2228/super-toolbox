@@ -120,8 +120,9 @@ async function readSendInput(request: FastifyRequest): Promise<{
 		const files: NonNullable<HttpSendInput["files"]> = [];
 		for await (const part of request.parts()) {
 			if (part.type === "file") {
+				if (!part.fieldname.startsWith("__file_")) continue;
 				files.push({
-					field: part.fieldname,
+					formItemId: part.fieldname.slice("__file_".length),
 					filename: part.filename || "file",
 					bytes: await part.toBuffer(),
 					contentType: part.mimetype || "application/octet-stream"

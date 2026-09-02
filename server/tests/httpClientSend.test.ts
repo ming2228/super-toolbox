@@ -103,9 +103,10 @@ describe("httpClientSend", () => {
 						url: "http://127.0.0.1:1/",
 						method: "POST",
 						bodyMode: "multipart",
+						formItems: [{id: "f1", key: "f", value: "", enabled: true, kind: "file"}],
 						files: [
 							{
-								field: "f",
+								formItemId: "f1",
 								filename: "big.bin",
 								bytes: {length: 1024 * 1024 * 1024 + 1} as Buffer,
 								contentType: "application/octet-stream"
@@ -114,6 +115,77 @@ describe("httpClientSend", () => {
 					})
 				),
 			(e: Error & {statusCode?: number}) => e.statusCode === 400 && /1GB|请求体/.test(e.message)
+		);
+	});
+
+	it("replaces path placeholders and sends query from the table", async () => {
+		const {port, close} = await listen((req, res) => {
+			res.writeHead(200);
+			res.end(req.url ?? "");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/oa/{id}`,
+					path: [{key: "id", value: "9", enabled: true}],
+					query: [{key: "x", value: "1", enabled: true}]
+				})
+			);
+			assert.equal(r.body, "/oa/9?x=1");
+			assert.match(r.actualRequest.url, /\/oa\/9\?x=1$/);
+		} finally {
+			await close();
+		}
+	});
+
+	it("multipart uses form item key not the filename", async () => {
+		const {port, close} = await listen(async (req, res) => {
+			const chunks: Buffer[] = [];
+			for await (const c of req) chunks.push(c as Buffer);
+			res.writeHead(200);
+			res.end(Buffer.concat(chunks).toString("utf8"));
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/upload`,
+					method: "POST",
+					bodyMode: "multipart",
+					formItems: [{id: "f1", key: "file", value: "", enabled: true, kind: "file"}],
+					files: [
+						{
+							formItemId: "f1",
+							filename: "photo.jpg",
+							bytes: Buffer.from("abc"),
+							contentType: "image/jpeg"
+						}
+					]
+				})
+			);
+			assert.match(r.body, /name="file"/);
+			assert.match(r.body, /filename="photo.jpg"/);
+			assert.equal(/\bname="photo\.jpg"/.test(r.body), false);
+		} finally {
+			await close();
+		}
+	});
+
+	it("rejects multipart file row without bytes", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(
+			() =>
+				sendHttp(
+					base({
+						url: "http://127.0.0.1:9/x",
+						method: "POST",
+						bodyMode: "multipart",
+						formItems: [{id: "f1", key: "file", value: "", enabled: true, kind: "file"}]
+					})
+				),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && e.message === "form-data 字段 file 未选择文件"
 		);
 	});
 
@@ -250,6 +322,24 @@ describe("httpClientSend", () => {
 		} finally {
 			await close();
 		}
+	});
+
+	it("rejects send without environment when collection var references an env var", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const env = s.createEnvironment("test");
+		s.putEnvVar({environmentId: env.id, key: "oaBaseUrl", value: "https://oa.example"});
+		s.putCollectionVar({
+			collectionId: colId,
+			key: "baseUrl",
+			value: "{{oaBaseUrl}}",
+			isSecret: false
+		});
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(
+			() => sendHttp(base({url: "{{baseUrl}}/hi", environmentId: null})),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && /未选择环境/.test(e.message) && /oaBaseUrl/.test(e.message)
+		);
 	});
 
 	it("aborts in-flight request when signal aborts", async () => {
