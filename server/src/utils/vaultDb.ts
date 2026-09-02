@@ -220,6 +220,8 @@ function initSchema(database: Database.Database): void {
 			assertions_json TEXT NOT NULL DEFAULT '[]',
 			inherit_pre INTEGER NOT NULL DEFAULT 1,
 			inherit_post INTEGER NOT NULL DEFAULT 1,
+			path_json TEXT NOT NULL DEFAULT '[]',
+			form_items_json TEXT NOT NULL DEFAULT '[]',
 			update_at INTEGER NOT NULL
 		);
 		CREATE TABLE IF NOT EXISTS http_request_case (
@@ -241,6 +243,8 @@ function initSchema(database: Database.Database): void {
 			assertions_json TEXT NOT NULL,
 			pre_script TEXT NOT NULL,
 			post_script TEXT NOT NULL,
+			path_json TEXT NOT NULL DEFAULT '[]',
+			form_items_json TEXT NOT NULL DEFAULT '[]',
 			update_at INTEGER NOT NULL
 		);
 		CREATE TABLE IF NOT EXISTS http_environment (
@@ -330,6 +334,10 @@ function migrateHttpRequestOpsColumns(database: Database.Database): void {
 	migrateHttpInheritSkipLists(database);
 	migrateHttpCaseMethodUrl(database);
 	addColumnIfMissing(database, "http_send_log", "snapshot_json", "TEXT");
+	addColumnIfMissing(database, "http_request", "path_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_request", "form_items_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_request_case", "path_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_request_case", "form_items_json", `TEXT NOT NULL DEFAULT '[]'`);
 }
 
 function walkFolderAncestors(

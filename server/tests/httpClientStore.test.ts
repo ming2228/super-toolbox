@@ -287,4 +287,29 @@ describe("httpClientStore", () => {
 		assert.equal(aligned.method, "GET");
 		assert.equal(aligned.url, "http://127.0.0.1/req");
 	});
+
+	it("persists path and formItems on request and case", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		ensureVaultDb();
+		const col = s.createCollection("oa");
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "upload",
+			method: "POST",
+			url: "{{baseUrl}}/oa/{id}",
+			path: [{key: "id", value: "1", enabled: true}],
+			formItems: [{id: "f1", key: "file", value: "", enabled: true, kind: "file"}]
+		});
+		assert.equal(s.getRequest(req.id).path[0]?.key, "id");
+		assert.equal(s.getRequest(req.id).formItems[0]?.kind, "file");
+		const cse = s.createRequestCase({requestId: req.id, name: "c1"});
+		s.updateRequestCase(cse.id, {
+			path: [{key: "id", value: "2", enabled: true}],
+			formItems: [{id: "f2", key: "file", value: "", enabled: true, kind: "file"}]
+		});
+		assert.equal(s.getRequestCase(cse.id).path[0]?.value, "2");
+		assert.equal(s.getRequestCase(cse.id).formItems[0]?.key, "file");
+	});
 });

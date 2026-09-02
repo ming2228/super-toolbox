@@ -6,6 +6,14 @@ export type HttpAuthMode = "none" | "bearer" | "basic";
 
 export type HttpKvItem = {key: string; value: string; enabled?: boolean};
 
+export type HttpFormItem = {
+	id: string;
+	key: string;
+	value: string;
+	enabled?: boolean;
+	kind: "text" | "file";
+};
+
 export type HttpAuth = {token?: string; username?: string; password?: string};
 
 export type HttpCollection = {
@@ -128,8 +136,10 @@ export type HttpRequest = {
 	name: string;
 	method: HttpMethod;
 	url: string;
+	path: HttpKvItem[];
 	query: HttpKvItem[];
 	headers: HttpKvItem[];
+	formItems: HttpFormItem[];
 	bodyMode: HttpBodyMode;
 	bodyText: string;
 	authMode: HttpAuthMode;
@@ -157,8 +167,10 @@ export type HttpRequestCase = {
 	sortOrder: number;
 	method: HttpMethod;
 	url: string;
+	path: HttpKvItem[];
 	query: HttpKvItem[];
 	headers: HttpKvItem[];
+	formItems: HttpFormItem[];
 	bodyMode: HttpBodyMode;
 	bodyText: string;
 	authMode: HttpAuthMode;
@@ -177,8 +189,10 @@ export type HttpRequestCaseCreate = {
 	name: string;
 	method?: string;
 	url?: string;
+	path?: HttpKvItem[];
 	query?: HttpKvItem[];
 	headers?: HttpKvItem[];
+	formItems?: HttpFormItem[];
 	bodyMode?: HttpBodyMode;
 	bodyText?: string;
 	authMode?: HttpAuthMode;
@@ -199,8 +213,10 @@ export type HttpRequestCreate = {
 	name: string;
 	method: string;
 	url: string;
+	path?: HttpKvItem[];
 	query?: HttpKvItem[];
 	headers?: HttpKvItem[];
+	formItems?: HttpFormItem[];
 	bodyMode?: HttpBodyMode;
 	bodyText?: string;
 	authMode?: HttpAuthMode;

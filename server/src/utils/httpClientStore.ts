@@ -18,6 +18,7 @@ import {
 	type HttpFolder,
 	type HttpFolderPatch,
 	type HttpKvItem,
+	type HttpFormItem,
 	type HttpMethod,
 	type HttpRequest,
 	type HttpRequestCase,
@@ -46,6 +47,7 @@ export {
 	type HttpEnvVarPut,
 	type HttpFolder,
 	type HttpKvItem,
+	type HttpFormItem,
 	type HttpMethod,
 	type HttpRequest,
 	type HttpRequestCase,
@@ -107,8 +109,10 @@ type RequestRow = {
 	name: string;
 	method: string;
 	url: string;
+	path_json: string;
 	query_json: string;
 	headers_json: string;
+	form_items_json: string;
 	body_mode: string;
 	body_text: string;
 	auth_mode: string;
@@ -138,8 +142,10 @@ type CaseRow = {
 	sort_order: number;
 	method: string;
 	url: string;
+	path_json: string;
 	query_json: string;
 	headers_json: string;
+	form_items_json: string;
 	body_mode: string;
 	body_text: string;
 	auth_mode: string;
@@ -283,6 +289,26 @@ function hydrateAssertions(raw: string | null | undefined): HttpAssertion[] {
 	return parseJson<HttpAssertion[]>(raw ?? "[]", []);
 }
 
+function hydrateFormItems(raw: string | null | undefined): HttpFormItem[] {
+	const parsed = parseJson<Partial<HttpFormItem>[]>(raw ?? "[]", []);
+	return parsed.map((item) => ({
+		id: item.id && String(item.id).trim() ? String(item.id) : nextSnowflakeId(),
+		key: item.key ?? "",
+		value: item.value ?? "",
+		enabled: item.enabled,
+		kind: item.kind === "file" ? "file" : "text"
+	}));
+}
+
+function serializeFormItems(items: HttpFormItem[]): string {
+	return JSON.stringify(
+		items.map((item) => ({
+			...item,
+			value: item.kind === "file" ? "" : item.value
+		}))
+	);
+}
+
 function requestRowToPublic(row: RequestRow): HttpRequest {
 	return {
 		id: row.id,
@@ -291,8 +317,10 @@ function requestRowToPublic(row: RequestRow): HttpRequest {
 		name: row.name,
 		method: row.method as HttpMethod,
 		url: row.url,
+		path: parseJson<HttpKvItem[]>(row.path_json, []),
 		query: parseJson<HttpKvItem[]>(row.query_json, []),
 		headers: parseJson<HttpKvItem[]>(row.headers_json, []),
+		formItems: hydrateFormItems(row.form_items_json),
 		bodyMode: row.body_mode as HttpBodyMode,
 		bodyText: row.body_text,
 		authMode: row.auth_mode as HttpAuthMode,
@@ -322,8 +350,10 @@ function caseRowToPublic(row: CaseRow): HttpRequestCase {
 		sortOrder: row.sort_order,
 		method: row.method as HttpMethod,
 		url: row.url,
+		path: parseJson<HttpKvItem[]>(row.path_json, []),
 		query: parseJson<HttpKvItem[]>(row.query_json, []),
 		headers: parseJson<HttpKvItem[]>(row.headers_json, []),
+		formItems: hydrateFormItems(row.form_items_json),
 		bodyMode: row.body_mode as HttpBodyMode,
 		bodyText: row.body_text,
 		authMode: row.auth_mode as HttpAuthMode,
@@ -811,10 +841,10 @@ export function createRequest(input: HttpRequestCreate & {skipDefaultCase?: bool
 		.prepare(
 			`INSERT INTO http_request (
 				id, collection_id, folder_id, name, method, url,
-				query_json, headers_json, body_mode, body_text, auth_mode, auth_json,
+				path_json, query_json, headers_json, form_items_json, body_mode, body_text, auth_mode, auth_json,
 				pre_script, post_script, description, example_status, example_headers, example_body,
 				timeout_ms, pre_ops_json, post_ops_json, assertions_json, inherit_pre, inherit_post, update_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			id,
@@ -823,8 +853,10 @@ export function createRequest(input: HttpRequestCreate & {skipDefaultCase?: bool
 			name,
 			method,
 			input.url ?? "",
+			JSON.stringify(input.path ?? []),
 			JSON.stringify(input.query ?? []),
 			JSON.stringify(input.headers ?? []),
+			serializeFormItems(input.formItems ?? []),
 			bodyMode,
 			input.bodyText ?? "",
 			authMode,
@@ -854,8 +886,10 @@ function insertDefaultCase(requestId: string): void {
 		name: "默认用例",
 		method: req.method,
 		url: req.url,
+		pathJson: req.path_json ?? "[]",
 		queryJson: req.query_json,
 		headersJson: req.headers_json,
+		formItemsJson: req.form_items_json ?? "[]",
 		bodyMode: req.body_mode,
 		bodyText: req.body_text,
 		authMode: req.auth_mode,
@@ -874,8 +908,10 @@ function insertCaseRow(input: {
 	name: string;
 	method: string;
 	url: string;
+	pathJson: string;
 	queryJson: string;
 	headersJson: string;
+	formItemsJson: string;
 	bodyMode: string;
 	bodyText: string;
 	authMode: string;
@@ -894,10 +930,10 @@ function insertCaseRow(input: {
 		.prepare(
 			`INSERT INTO http_request_case (
 				id, request_id, name, sort_order, method, url,
-				query_json, headers_json, body_mode, body_text, auth_mode, auth_json,
+				path_json, query_json, headers_json, form_items_json, body_mode, body_text, auth_mode, auth_json,
 				timeout_ms, pre_ops_json, post_ops_json, assertions_json,
 				pre_script, post_script, update_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			id,
@@ -906,8 +942,10 @@ function insertCaseRow(input: {
 			sortOrder,
 			input.method,
 			input.url,
+			input.pathJson,
 			input.queryJson,
 			input.headersJson,
+			input.formItemsJson,
 			input.bodyMode,
 			input.bodyText,
 			input.authMode,
@@ -931,8 +969,12 @@ export function createRequestCase(input: HttpRequestCaseCreate): HttpRequestCase
 		name,
 		method: input.method ? assertMethod(input.method) : req.method,
 		url: input.url !== undefined ? input.url : req.url,
+		pathJson: JSON.stringify(input.path ?? parseJson(req.path_json, [])),
 		queryJson: JSON.stringify(input.query ?? parseJson(req.query_json, [])),
 		headersJson: JSON.stringify(input.headers ?? parseJson(req.headers_json, [])),
+		formItemsJson: serializeFormItems(
+			input.formItems ?? hydrateFormItems(req.form_items_json)
+		),
 		bodyMode: input.bodyMode ? assertBodyMode(input.bodyMode) : req.body_mode,
 		bodyText: input.bodyText !== undefined ? input.bodyText : req.body_text,
 		authMode: input.authMode ? assertAuthMode(input.authMode) : req.auth_mode,
@@ -956,9 +998,14 @@ export function updateRequestCase(id: string, patch: HttpRequestCasePatch): Http
 	const nextName = patch.name !== undefined ? normalizeName(patch.name) : existing.name;
 	const nextMethod = existing.method;
 	const nextUrl = existing.url;
+	const nextPath = patch.path !== undefined ? JSON.stringify(patch.path) : existing.path_json;
 	const nextQuery = patch.query !== undefined ? JSON.stringify(patch.query) : existing.query_json;
 	const nextHeaders =
 		patch.headers !== undefined ? JSON.stringify(patch.headers) : existing.headers_json;
+	const nextFormItems =
+		patch.formItems !== undefined
+			? serializeFormItems(patch.formItems)
+			: existing.form_items_json;
 	const nextBodyMode =
 		patch.bodyMode !== undefined ? assertBodyMode(patch.bodyMode) : existing.body_mode;
 	const nextBodyText = patch.bodyText !== undefined ? patch.bodyText : existing.body_text;
@@ -987,7 +1034,7 @@ export function updateRequestCase(id: string, patch: HttpRequestCasePatch): Http
 	getVaultDb()
 		.prepare(
 			`UPDATE http_request_case SET
-				name = ?, method = ?, url = ?, query_json = ?, headers_json = ?,
+				name = ?, method = ?, url = ?, path_json = ?, query_json = ?, headers_json = ?, form_items_json = ?,
 				body_mode = ?, body_text = ?, auth_mode = ?, auth_json = ?, timeout_ms = ?,
 				pre_ops_json = ?, post_ops_json = ?, assertions_json = ?,
 				pre_script = ?, post_script = ?, update_at = ?
@@ -997,8 +1044,10 @@ export function updateRequestCase(id: string, patch: HttpRequestCasePatch): Http
 			nextName,
 			nextMethod,
 			nextUrl,
+			nextPath,
 			nextQuery,
 			nextHeaders,
+			nextFormItems,
 			nextBodyMode,
 			nextBodyText,
 			nextAuthMode,
@@ -1033,9 +1082,14 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 	}
 	const nextMethod = patch.method !== undefined ? assertMethod(patch.method) : existing.method;
 	const nextUrl = patch.url !== undefined ? patch.url : existing.url;
+	const nextPath = patch.path !== undefined ? JSON.stringify(patch.path) : existing.path_json;
 	const nextQuery = patch.query !== undefined ? JSON.stringify(patch.query) : existing.query_json;
 	const nextHeaders =
 		patch.headers !== undefined ? JSON.stringify(patch.headers) : existing.headers_json;
+	const nextFormItems =
+		patch.formItems !== undefined
+			? serializeFormItems(patch.formItems)
+			: existing.form_items_json;
 	const nextBodyMode =
 		patch.bodyMode !== undefined ? assertBodyMode(patch.bodyMode) : existing.body_mode;
 	const nextBodyText = patch.bodyText !== undefined ? patch.bodyText : existing.body_text;
@@ -1088,7 +1142,7 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 		.prepare(
 			`UPDATE http_request SET
 				name = ?, folder_id = ?, method = ?, url = ?,
-				query_json = ?, headers_json = ?, body_mode = ?, body_text = ?,
+				path_json = ?, query_json = ?, headers_json = ?, form_items_json = ?, body_mode = ?, body_text = ?,
 				auth_mode = ?, auth_json = ?, pre_script = ?, post_script = ?,
 				description = ?, example_status = ?, example_headers = ?, example_body = ?,
 				timeout_ms = ?, pre_ops_json = ?, post_ops_json = ?, assertions_json = ?,
@@ -1101,8 +1155,10 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 			nextFolderId,
 			nextMethod,
 			nextUrl,
+			nextPath,
 			nextQuery,
 			nextHeaders,
+			nextFormItems,
 			nextBodyMode,
 			nextBodyText,
 			nextAuthMode,
