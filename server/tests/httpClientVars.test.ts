@@ -81,6 +81,73 @@ describe("httpClientVars", () => {
 		);
 	});
 
+	it("collection var can reference env default without selecting an environment", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveMergedVars, interpolateTemplates} = await import(
+			"../src/utils/httpClientVars.js"
+		);
+		ensureVaultDb();
+		const col = s.createCollection("oa");
+		s.createEnvironment("test");
+		s.replaceEnvVarMatrix([
+			{
+				key: "oaBaseUrl",
+				defaultValue: "https://oa.example",
+				values: {}
+			}
+		]);
+		s.putCollectionVar({
+			collectionId: col.id,
+			key: "baseUrl",
+			value: "{{oaBaseUrl}}",
+			isSecret: false
+		});
+		assert.equal(
+			interpolateTemplates("{{baseUrl}}/ping", resolveMergedVars(col.id, null)),
+			"https://oa.example/ping"
+		);
+	});
+
+	it("tells the user to pick an environment when a collection var references an env-only key", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {resolveMergedVars} = await import("../src/utils/httpClientVars.js");
+		ensureVaultDb();
+		const col = s.createCollection("oa");
+		const env = s.createEnvironment("test");
+		s.putEnvVar({environmentId: env.id, key: "oaBaseUrl", value: "https://oa.example"});
+		s.putCollectionVar({
+			collectionId: col.id,
+			key: "baseUrl",
+			value: "{{oaBaseUrl}}",
+			isSecret: false
+		});
+		assert.throws(
+			() => resolveMergedVars(col.id, null),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && /oaBaseUrl/.test(e.message) && /选择环境/.test(e.message)
+		);
+	});
+
+	it("referencedEnvVarNames follows collection vars into env keys", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {referencedEnvVarNames} = await import("../src/utils/httpClientVars.js");
+		ensureVaultDb();
+		const col = s.createCollection("oa");
+		const env = s.createEnvironment("test");
+		s.putEnvVar({environmentId: env.id, key: "oaBaseUrl", value: "https://oa.example"});
+		s.putCollectionVar({
+			collectionId: col.id,
+			key: "baseUrl",
+			value: "{{oaBaseUrl}}",
+			isSecret: false
+		});
+		assert.deepEqual(referencedEnvVarNames(col.id, ["{{baseUrl}}/ping"]), ["oaBaseUrl"]);
+		assert.deepEqual(referencedEnvVarNames(col.id, ["https://x/ping"]), []);
+	});
+
 	it("environment vars do not resolve collection var names", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const s = await import("../src/utils/httpClientStore.js");

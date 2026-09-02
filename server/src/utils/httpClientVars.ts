@@ -1,5 +1,6 @@
 import {
 	decryptStoredVar,
+	listEnvVarKeys,
 	readCollectionVarRecords,
 	readEnvVarDefaults,
 	readEnvVarRecords
@@ -25,7 +26,15 @@ function expandTemplates(input: string, layers: Record<string, string>[], stack:
 			}
 		}
 		if (from < 0) {
-			throw httpError(400, `未定义的变量 ${name}`);
+			let extra = "";
+			try {
+				if (listEnvVarKeys().includes(name)) {
+					extra = "。这是环境变量，请先在顶部选择环境";
+				}
+			} catch {
+				/* vault / db unavailable during lookup */
+			}
+			throw httpError(400, `未定义的变量 ${name}${extra}`);
 		}
 		if (stack.includes(name)) {
 			throw httpError(400, `变量循环引用 ${[...stack, name].join(" -> ")}`);
@@ -48,11 +57,12 @@ export function resolveMergedVars(
 	environmentId: string | null
 ): Record<string, string> {
 	const envRaw: Record<string, string> = {};
-	if (environmentId != null && environmentId !== "") {
-		const defaults = readEnvVarDefaults();
-		for (const [key, value] of Object.entries(defaults)) {
-			envRaw[key] = value;
-		}
+	const defaults = readEnvVarDefaults();
+	const hasEnv = environmentId != null && environmentId !== "";
+	for (const [key, value] of Object.entries(defaults)) {
+		if (hasEnv || value !== "") envRaw[key] = value;
+	}
+	if (hasEnv) {
 		for (const row of readEnvVarRecords(environmentId)) {
 			const value = decryptStoredVar(row);
 			if (value !== "") envRaw[row.key] = value;
@@ -66,6 +76,39 @@ export function resolveMergedVars(
 	}
 	const colExpanded = expandMap(colRaw, envExpanded);
 	return {...envExpanded, ...colExpanded};
+}
+
+export function listTemplateNames(text: string): string[] {
+	if (!text) return [];
+	const names: string[] = [];
+	const re = new RegExp(TEMPLATE_RE.source, TEMPLATE_RE.flags);
+	let match: RegExpExecArray | null;
+	while ((match = re.exec(text))) {
+		const name = String(match[1] ?? "").trim();
+		if (name) names.push(name);
+	}
+	return names;
+}
+
+/** Env var names reached from request texts via collection var indirection. */
+export function referencedEnvVarNames(collectionId: string, texts: string[]): string[] {
+	const envKeys = new Set(listEnvVarKeys());
+	const colRaw: Record<string, string> = {};
+	for (const row of readCollectionVarRecords(collectionId)) {
+		colRaw[row.key] = decryptStoredVar(row);
+	}
+	const seen = new Set<string>();
+	const envUsed = new Set<string>();
+	const queue = texts.flatMap((text) => listTemplateNames(text));
+	while (queue.length) {
+		const name = queue.pop()!;
+		if (seen.has(name)) continue;
+		seen.add(name);
+		if (envKeys.has(name)) envUsed.add(name);
+		const colVal = colRaw[name];
+		if (colVal != null) queue.push(...listTemplateNames(colVal));
+	}
+	return [...envUsed].sort();
 }
 
 export function interpolateTemplates(input: string, vars: Record<string, string>): string {

@@ -1,4 +1,4 @@
-import {parseOpenApiOrSwagger} from "./httpClientCodecOpenapi.js";
+import {looksLikeOpenApi, parseOpenApiOrSwagger} from "./httpClientCodecOpenapi.js";
 import {
 	writePortableBundle,
 	replaceCollectionTree,
@@ -78,7 +78,8 @@ async function tryFetchApiDocs(docsUrl: string, auth?: SwaggerFetchAuth | null):
 		} catch {
 			return {kind: "miss"};
 		}
-		return isJsonObject(body) ? {kind: "ok", body} : {kind: "miss"};
+		if (!isJsonObject(body) || !looksLikeOpenApi(body)) return {kind: "miss"};
+		return {kind: "ok", body};
 	} catch (err) {
 		const name = (err as {name?: string})?.name;
 		if (name === "AbortError" || name === "TimeoutError") throw err;
@@ -143,7 +144,10 @@ function rewriteFolderUrls(folder: PortableFolder, origin: string): void {
 }
 
 export function bundleFromSwagger(doc: unknown, origin: string, auth?: SwaggerFetchAuth | null): PortableBundle {
-	const col = parseOpenApiOrSwagger(doc, {includeSwaggerHost: false});
+	const col = parseOpenApiOrSwagger(doc, {
+		includeSwaggerHost: false,
+		publicContextPath: originContextPath(origin)
+	});
 	col.variables = [{key: "baseUrl", value: origin, isSecret: false}];
 	col.swaggerSourceUrl = origin;
 	const normalized = normalizeSwaggerAuth(auth);
