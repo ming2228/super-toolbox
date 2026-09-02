@@ -1,6 +1,6 @@
 import {applyStoredCookies, storeSetCookie} from "./httpClientCookie.js";
 import {runAssertions, resolveOps, runOps, type OpsRuntime} from "./httpClientOps.js";
-import {applyPathParams} from "./httpClientUrlParams.js";
+import {applyPathParams, splitUrlQuery} from "./httpClientUrlParams.js";
 import {interpolateTemplates, referencedEnvVarNames, resolveMergedVars} from "./httpClientVars.js";
 import type {PmResponse, PmSendRequestFn} from "./httpClientScript.js";
 import {resolveRequestInherit} from "./httpClientInherit.js";
@@ -633,8 +633,10 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 		...p,
 		value: interpolateTemplates(p.value, state.vars)
 	}));
-	urlStr = applyPathParams(urlStr, pathRows);
+	const {pathUrl} = splitUrlQuery(urlStr);
+	urlStr = applyPathParams(pathUrl, pathRows);
 	const target = parseHttpUrl(urlStr);
+	target.search = "";
 	for (const q of input.query) {
 		if (!isEnabled(q)) continue;
 		target.searchParams.append(interpolateTemplates(q.key, state.vars), interpolateTemplates(q.value, state.vars));
@@ -760,6 +762,16 @@ export function snapshotFromLogOrThrow(snapshot: HttpSendSnapshot | null): HttpS
 	return snapshot;
 }
 
+function formItemsFromUrlEncodedBody(text: string): HttpFormItem[] {
+	if (!text) return [];
+	const params = new URLSearchParams(text);
+	const out: HttpFormItem[] = [];
+	for (const [key, value] of params.entries()) {
+		out.push({id: `snap-${out.length}`, key, value, enabled: true, kind: "text"});
+	}
+	return out;
+}
+
 export async function sendSnapshot(
 	snap: HttpSendSnapshot,
 	environmentId: string | null,
@@ -773,13 +785,16 @@ export async function sendSnapshot(
 			value,
 			enabled: true
 		}));
+	const formItems = snap.bodyMode === "urlencoded" ? formItemsFromUrlEncodedBody(snap.body) : [];
+	const {pathUrl, query} = splitUrlQuery(snap.url);
 	return sendHttp({
 		collectionId: snap.collectionId,
 		environmentId,
 		method: snap.method as HttpMethod,
-		url: snap.url,
-		query: [],
+		url: pathUrl,
+		query,
 		headers,
+		formItems,
 		bodyMode: snap.bodyMode === "multipart" ? "none" : snap.bodyMode,
 		bodyText: snap.body,
 		authMode: "none",

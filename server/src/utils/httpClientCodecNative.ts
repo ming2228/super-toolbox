@@ -5,6 +5,7 @@ import type {
 	PortableCollection,
 	PortableEnvironment,
 	PortableFolder,
+	PortableFormItem,
 	PortableKv,
 	PortableRequest,
 	PortableVar
@@ -23,6 +24,7 @@ type PostmanKv = {
 	disabled?: boolean;
 	enabled?: boolean;
 	type?: string;
+	src?: string | string[];
 	isSecret?: boolean;
 };
 type PostmanUrl = string | {raw?: string; query?: PostmanKv[]};
@@ -49,7 +51,9 @@ type PostmanItem = {
 		body?: PostmanBody;
 		auth?: PostmanAuth;
 		description?: string;
+		path?: PortableKv[];
 	};
+	path?: PortableKv[];
 	event?: PostmanEvent[];
 	id?: string;
 	header?: PostmanKv[];
@@ -167,9 +171,19 @@ function requestToPostman(req: PortableRequest): PostmanItem {
 	} else if (req.bodyMode === "raw") {
 		body = {mode: "raw", raw: req.bodyText};
 	} else if (req.bodyMode === "urlencoded") {
-		body = {mode: "urlencoded", urlencoded: parseUrlEncoded(req.bodyText)};
+		const urlencoded =
+			req.formItems && req.formItems.length
+				? req.formItems
+						.filter((f) => f.kind !== "file")
+						.map((f) => ({
+							key: f.key,
+							value: f.value,
+							disabled: f.enabled === false
+						}))
+				: parseUrlEncoded(req.bodyText);
+		body = {mode: "urlencoded", urlencoded};
 	} else if (req.bodyMode === "multipart") {
-		body = {mode: "formdata", formdata: []};
+		body = {mode: "formdata", formdata: formItemsToPostman(req.formItems)};
 	}
 	let auth: PostmanAuth | undefined;
 	if (req.authMode === "bearer") {
@@ -205,13 +219,15 @@ function requestToPostman(req: PortableRequest): PostmanItem {
 	return {
 		name: req.name,
 		id: req.native?.id,
+		...(req.path?.length ? {path: req.path} : {}),
 		request: {
 			method: req.method,
 			url,
 			header: kvToPostman(req.headers),
 			...(body ? {body} : {}),
 			...(auth ? {auth} : {}),
-			...(req.description ? {description: req.description} : {})
+			...(req.description ? {description: req.description} : {}),
+			...(req.path?.length ? {path: req.path} : {})
 		},
 		skipInheritPre: req.native?.skipInheritPre ?? [],
 		skipInheritPost: req.native?.skipInheritPost ?? [],
@@ -315,7 +331,30 @@ function parseAuth(auth: PostmanAuth | undefined): {
 	return {authMode: "none", auth: {}};
 }
 
-function parseBody(body: PostmanBody | undefined): {bodyMode: string; bodyText: string} {
+function formItemsToPostman(items: PortableFormItem[] | undefined): PostmanKv[] {
+	return (items ?? []).map((item) => {
+		if (item.kind === "file") {
+			return {
+				key: item.key,
+				type: "file",
+				src: item.value || undefined,
+				disabled: item.enabled === false
+			};
+		}
+		return {
+			key: item.key,
+			type: "text",
+			value: item.value,
+			disabled: item.enabled === false
+		};
+	});
+}
+
+function parseBody(body: PostmanBody | undefined): {
+	bodyMode: string;
+	bodyText: string;
+	formItems?: PortableFormItem[];
+} {
 	if (!body?.mode || body.mode === "none") return {bodyMode: "none", bodyText: ""};
 	if (body.mode === "raw") {
 		const lang = body.options?.raw?.language;
@@ -325,9 +364,30 @@ function parseBody(body: PostmanBody | undefined): {bodyMode: string; bodyText: 
 		};
 	}
 	if (body.mode === "urlencoded") {
-		return {bodyMode: "urlencoded", bodyText: serializeUrlEncoded(body.urlencoded)};
+		const formItems: PortableFormItem[] = (body.urlencoded ?? []).map((item) => ({
+			key: String(item.key ?? ""),
+			value: String(item.value ?? ""),
+			enabled: item.disabled !== true,
+			kind: "text" as const
+		}));
+		return {
+			bodyMode: "urlencoded",
+			bodyText: serializeUrlEncoded(body.urlencoded),
+			formItems
+		};
 	}
-	if (body.mode === "formdata") return {bodyMode: "multipart", bodyText: ""};
+	if (body.mode === "formdata") {
+		const formItems: PortableFormItem[] = (body.formdata ?? []).map((item) => {
+			const kind = item.type === "file" ? ("file" as const) : ("text" as const);
+			return {
+				key: String(item.key ?? ""),
+				value: kind === "file" ? "" : String(item.value ?? ""),
+				enabled: item.disabled !== true,
+				kind
+			};
+		});
+		return {bodyMode: "multipart", bodyText: "", formItems};
+	}
 	return {bodyMode: "raw", bodyText: String(body.raw ?? "")};
 }
 
@@ -365,12 +425,15 @@ function postmanItemToRequest(item: PostmanItem, ancestorIds: string[]): Portabl
 	const body = parseBody(req.body);
 	const preScript = eventScript(item.event, "prerequest");
 	const postScript = eventScript(item.event, "test");
+	const path = Array.isArray(item.path) ? item.path : Array.isArray(req.path) ? req.path : undefined;
 	return {
 		name: String(item.name ?? "").trim() || "untitled",
 		method: req.method ?? "GET",
 		url: url.raw,
+		...(path?.length ? {path} : {}),
 		query: url.query,
 		headers: postmanToKv(req.header),
+		...(body.formItems ? {formItems: body.formItems} : {}),
 		bodyMode: body.bodyMode,
 		bodyText: body.bodyText,
 		authMode: auth.authMode,

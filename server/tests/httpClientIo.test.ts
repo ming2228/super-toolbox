@@ -209,6 +209,56 @@ describe("httpClientIo openapi", () => {
 		assert.equal(col.requests[0]!.path?.[0]?.key, "id");
 		assert.equal(col.requests[0]!.path?.[0]?.value, "1");
 	});
+
+	it("swagger2 formData file becomes multipart formItems", async () => {
+		const {parseOpenApiOrSwagger} = await import("../src/utils/httpClientCodecOpenapi.js");
+		const col = parseOpenApiOrSwagger({
+			swagger: "2.0",
+			info: {title: "oa", version: "1.0.0"},
+			consumes: ["multipart/form-data"],
+			paths: {
+				"/upload": {
+					post: {
+						summary: "up",
+						parameters: [{name: "file", in: "formData", type: "file", required: true}],
+						responses: {"200": {description: "ok"}}
+					}
+				}
+			}
+		});
+		const uploaded = col.requests[0]!;
+		assert.equal(uploaded.bodyMode, "multipart");
+		assert.equal(uploaded.formItems?.find((f) => f.key === "file")?.kind, "file");
+	});
+
+	it("swagger2 text-only formData becomes urlencoded formItems", async () => {
+		const {parseOpenApiOrSwagger} = await import("../src/utils/httpClientCodecOpenapi.js");
+		const col = parseOpenApiOrSwagger({
+			swagger: "2.0",
+			info: {title: "oa", version: "1.0.0"},
+			paths: {
+				"/form": {
+					post: {
+						summary: "form",
+						parameters: [
+							{name: "a", in: "formData", type: "string", default: "1"},
+							{name: "b", in: "formData", type: "string"}
+						],
+						responses: {"200": {description: "ok"}}
+					}
+				}
+			}
+		});
+		const form = col.requests[0]!;
+		assert.equal(form.bodyMode, "urlencoded");
+		assert.deepEqual(
+			(form.formItems ?? []).map((f) => ({key: f.key, kind: f.kind, value: f.value})),
+			[
+				{key: "a", kind: "text", value: "1"},
+				{key: "b", kind: "text", value: ""}
+			]
+		);
+	});
 });
 
 describe("httpClientIo apifox", () => {

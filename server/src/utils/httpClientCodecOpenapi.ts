@@ -127,9 +127,10 @@ function mergeQuery(a: PortableKv[], b: PortableKv[]): PortableKv[] {
 	return out;
 }
 
-function paramExample(p: OasParameter): string {
+function paramExample(p: OasParameter & {default?: unknown}): string {
 	if (p.example !== undefined) return String(p.example);
 	if (p.schema?.default !== undefined) return String(p.schema.default);
+	if (p.default !== undefined) return String(p.default);
 	return "";
 }
 
@@ -250,9 +251,13 @@ function swagger2ToOas3(doc: OasDoc, opts?: {includeHost?: boolean; includeBaseP
 			};
 			const parameters: OasParameter[] = [];
 			let requestBody: OasRequestBody | undefined;
+			const formProperties: Record<string, {type?: string; format?: string; example?: unknown; default?: unknown}> =
+				{};
+			let hasFormFile = false;
+			const opConsumes = Array.isArray(op.consumes) ? op.consumes : consumes;
 			for (const p of op.parameters ?? []) {
 				if (p.in === "body") {
-					const ctype = (op.consumes ?? consumes)[0] ?? "application/json";
+					const ctype = opConsumes[0] ?? "application/json";
 					requestBody = {
 						content: {
 							[ctype]: {
@@ -262,17 +267,36 @@ function swagger2ToOas3(doc: OasDoc, opts?: {includeHost?: boolean; includeBaseP
 						}
 					};
 				} else if (p.in === "formData") {
-					const ctype = "application/x-www-form-urlencoded";
-					requestBody = {
-						content: {
-							[ctype]: {
-								schema: {example: {[String(p.name ?? "")]: paramExample(p)}}
-							}
-						}
-					};
+					const name = String(p.name ?? "");
+					if (!name) continue;
+					const isFile = String(p.type ?? "") === "file";
+					if (isFile) hasFormFile = true;
+					const example = paramExample(p);
+					formProperties[name] = isFile
+						? {type: "file", format: "binary"}
+						: {
+								type: String(p.type ?? "string"),
+								...(example ? {example} : {}),
+								...((p as {default?: unknown}).default !== undefined
+									? {default: (p as {default?: unknown}).default}
+									: {})
+							};
 				} else {
 					parameters.push(p);
 				}
+			}
+			if (Object.keys(formProperties).length) {
+				const useMultipart =
+					hasFormFile ||
+					opConsumes.some((c) => String(c).toLowerCase().includes("multipart/form-data"));
+				const ctype = useMultipart ? "multipart/form-data" : "application/x-www-form-urlencoded";
+				requestBody = {
+					content: {
+						[ctype]: {
+							schema: {type: "object", properties: formProperties}
+						}
+					}
+				};
 			}
 			outItem[key.toLowerCase()] = {
 				summary: op.summary,

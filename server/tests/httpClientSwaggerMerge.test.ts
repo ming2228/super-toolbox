@@ -22,6 +22,8 @@ function req(partial: Partial<PortableRequest> & Pick<PortableRequest, "method" 
 		authMode: partial.authMode ?? "none",
 		auth: partial.auth ?? {},
 		description: partial.description ?? "",
+		path: partial.path,
+		formItems: partial.formItems,
 		native: partial.native,
 		bodyParamKeys: partial.bodyParamKeys
 	};
@@ -179,6 +181,113 @@ describe("mergeSwaggerCollection", () => {
 		assert.deepEqual(cse?.headers, [{key: "X-Case", value: "1"}]);
 		assert.deepEqual(cse?.preOps, [{type: "wait", ms: 5}]);
 		assert.deepEqual(cse?.assertions, [{type: "status", op: "eq", value: 201}]);
+	});
+
+	it("preserves path and formItems on a matched request and case", () => {
+		const existing: PortableCollection = {
+			name: "demo",
+			headers: [],
+			variables: [],
+			folders: [],
+			requests: [
+				req({
+					name: "up",
+					method: "POST",
+					url: "{{baseUrl}}/oa/{id}",
+					path: [
+						{key: "id", value: "keep-id", enabled: true},
+						{key: "gone", value: "x", enabled: true}
+					],
+					formItems: [
+						{key: "note", value: "hello", enabled: true, kind: "text"},
+						{key: "file", value: "should-drop", enabled: false, kind: "file"},
+						{key: "old", value: "x", enabled: true, kind: "text"}
+					],
+					bodyMode: "multipart",
+					native: {
+						preOps: [],
+						postOps: [],
+						assertions: [],
+						preScript: "",
+						postScript: "",
+						skipInheritPre: [],
+						skipInheritPost: [],
+						skipInheritHeaders: [],
+						cases: [
+							{
+								name: "用例A",
+								path: [{key: "id", value: "case-id", enabled: true}],
+								query: [],
+								headers: [],
+								formItems: [
+									{key: "note", value: "case-note", enabled: true, kind: "text"},
+									{key: "file", value: "case-file", enabled: false, kind: "file"}
+								],
+								bodyMode: "multipart",
+								bodyText: "",
+								authMode: "none",
+								auth: {},
+								preOps: [],
+								postOps: [],
+								assertions: [],
+								preScript: "",
+								postScript: ""
+							}
+						]
+					}
+				})
+			]
+		};
+		const incoming: PortableCollection = {
+			name: "demo",
+			headers: [],
+			variables: [],
+			folders: [],
+			requests: [
+				req({
+					name: "up v2",
+					method: "POST",
+					url: "{{baseUrl}}/oa/{id}",
+					path: [
+						{key: "id", value: "", enabled: true},
+						{key: "slug", value: "", enabled: true}
+					],
+					formItems: [
+						{key: "note", value: "", enabled: true, kind: "text"},
+						{key: "file", value: "", enabled: true, kind: "file"},
+						{key: "title", value: "new", enabled: true, kind: "text"}
+					],
+					bodyMode: "multipart"
+				})
+			]
+		};
+		const merged = mergeSwaggerCollection(existing, incoming);
+		const up = merged.requests[0]!;
+		assert.deepEqual(up.path, [
+			{key: "id", value: "keep-id", enabled: true},
+			{key: "slug", value: "", enabled: true}
+		]);
+		assert.deepEqual(
+			(up.formItems ?? []).map((f) => ({key: f.key, value: f.value, enabled: f.enabled, kind: f.kind})),
+			[
+				{key: "note", value: "hello", enabled: true, kind: "text"},
+				{key: "file", value: "", enabled: false, kind: "file"},
+				{key: "title", value: "new", enabled: true, kind: "text"}
+			]
+		);
+		const cse = up.native?.cases[0];
+		assert.deepEqual(cse?.path, [
+			{key: "id", value: "case-id", enabled: true},
+			{key: "slug", value: "", enabled: true}
+		]);
+		assert.deepEqual(
+			(cse?.formItems ?? []).map((f) => ({key: f.key, value: f.value, enabled: f.enabled, kind: f.kind})),
+			[
+				{key: "note", value: "case-note", enabled: true, kind: "text"},
+				{key: "file", value: "", enabled: false, kind: "file"},
+				{key: "title", value: "new", enabled: true, kind: "text"}
+			]
+		);
 	});
 
 	it("matches a request that moved folders and keeps unmatched local endpoints", () => {

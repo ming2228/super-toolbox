@@ -177,9 +177,16 @@ function mergeUrlIntoQuery(url: string, query: HttpKvItem[]): {url: string; quer
 	if (!url.includes("?")) return {url, query: query.length ? query : emptyKv()};
 	const {pathUrl, query: fromUrl} = splitUrlQuery(url);
 	const existing = query.filter((q) => q.key.trim());
+	const seen = new Set(existing.map((q) => q.key));
+	const merged = [...existing];
+	for (const item of fromUrl) {
+		if (!item.key.trim() || seen.has(item.key)) continue;
+		merged.push(item);
+		seen.add(item.key);
+	}
 	return {
 		url: pathUrl,
-		query: existing.length ? existing : fromUrl.length ? fromUrl : emptyKv()
+		query: merged.length ? merged : emptyKv()
 	};
 }
 

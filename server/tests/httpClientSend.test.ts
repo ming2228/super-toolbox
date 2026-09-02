@@ -139,6 +139,64 @@ describe("httpClientSend", () => {
 		}
 	});
 
+	it("strips leftover URL query and sends only the query table", async () => {
+		const {port, close} = await listen((req, res) => {
+			res.writeHead(200);
+			res.end(req.url ?? "");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/oa/{id}?a=1`,
+					path: [{key: "id", value: "9", enabled: true}],
+					query: [{key: "x", value: "2", enabled: true}]
+				})
+			);
+			assert.equal(r.body, "/oa/9?x=2");
+			const sent = new URL(r.actualRequest.url);
+			assert.equal(sent.searchParams.get("x"), "2");
+			assert.equal(sent.searchParams.has("a"), false);
+			assert.match(sent.pathname, /\/oa\/9$/);
+		} finally {
+			await close();
+		}
+	});
+
+	it("sendSnapshot urlencoded posts fields parsed from the logged body", async () => {
+		let received = "";
+		let contentType = "";
+		const {port, close} = await listen((req, res) => {
+			contentType = String(req.headers["content-type"] ?? "");
+			const chunks: Buffer[] = [];
+			req.on("data", (c: Buffer) => chunks.push(c));
+			req.on("end", () => {
+				received = Buffer.concat(chunks).toString("utf8");
+				res.end("ok");
+			});
+		});
+		try {
+			const {sendSnapshot} = await import("../src/utils/httpClientSend.js");
+			await sendSnapshot(
+				{
+					collectionId: colId,
+					method: "POST",
+					url: `http://127.0.0.1:${port}/form`,
+					headers: {"content-type": "application/x-www-form-urlencoded"},
+					body: "a=1&b=2",
+					bodyMode: "urlencoded"
+				},
+				null
+			);
+			const params = new URLSearchParams(received);
+			assert.equal(params.get("a"), "1");
+			assert.equal(params.get("b"), "2");
+			assert.match(contentType, /application\/x-www-form-urlencoded/i);
+		} finally {
+			await close();
+		}
+	});
+
 	it("multipart uses form item key not the filename", async () => {
 		const {port, close} = await listen(async (req, res) => {
 			const chunks: Buffer[] = [];

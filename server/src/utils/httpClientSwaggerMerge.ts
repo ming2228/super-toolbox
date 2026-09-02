@@ -2,6 +2,7 @@ import type {
 	PortableCase,
 	PortableCollection,
 	PortableFolder,
+	PortableFormItem,
 	PortableKv,
 	PortableRequest,
 	PortableVar
@@ -51,6 +52,48 @@ export function mergeKvBySpec(existing: PortableKv[], spec: PortableKv[]): Porta
 		} else {
 			out.push({
 				key,
+				value: item.value ?? "",
+				enabled: item.enabled ?? true
+			});
+		}
+	}
+	return out;
+}
+
+export function mergeFormItems(existing: PortableFormItem[], spec: PortableFormItem[]): PortableFormItem[] {
+	const existingByKey = new Map<string, PortableFormItem>();
+	for (const item of existing) {
+		const key = String(item.key ?? "").trim();
+		if (!key || existingByKey.has(key)) continue;
+		existingByKey.set(key, item);
+	}
+	const out: PortableFormItem[] = [];
+	for (const item of spec) {
+		const key = String(item.key ?? "").trim();
+		if (!key) continue;
+		const prev = existingByKey.get(key);
+		const kind = item.kind === "file" ? "file" : "text";
+		if (kind === "file") {
+			out.push({
+				...(prev?.id ? {id: prev.id} : item.id ? {id: item.id} : {}),
+				key,
+				kind: "file",
+				value: "",
+				enabled: prev?.enabled ?? item.enabled ?? true
+			});
+		} else if (prev) {
+			out.push({
+				...(prev.id ? {id: prev.id} : {}),
+				key,
+				kind: "text",
+				value: prev.value ?? "",
+				enabled: prev.enabled ?? item.enabled ?? true
+			});
+		} else {
+			out.push({
+				...(item.id ? {id: item.id} : {}),
+				key,
+				kind: "text",
 				value: item.value ?? "",
 				enabled: item.enabled ?? true
 			});
@@ -138,7 +181,9 @@ function mergeCase(existing: PortableCase, spec: PortableRequest): PortableCase 
 	);
 	return {
 		...existing,
+		path: mergeKvBySpec(existing.path ?? [], spec.path ?? []),
 		query: mergeKvBySpec(existing.query, spec.query),
+		formItems: mergeFormItems(existing.formItems ?? [], spec.formItems ?? []),
 		headers: mergeHeaders(existing.headers, spec.headers),
 		bodyMode: body.bodyMode,
 		bodyText: body.bodyText
@@ -151,7 +196,9 @@ function mergeRequest(existing: PortableRequest, spec: PortableRequest): Portabl
 	return {
 		...spec,
 		name: existing.name || spec.name,
+		path: mergeKvBySpec(existing.path ?? [], spec.path ?? []),
 		query: mergeKvBySpec(existing.query, spec.query),
+		formItems: mergeFormItems(existing.formItems ?? [], spec.formItems ?? []),
 		headers: mergeHeaders(existing.headers, spec.headers),
 		bodyMode: body.bodyMode,
 		bodyText: body.bodyText,
