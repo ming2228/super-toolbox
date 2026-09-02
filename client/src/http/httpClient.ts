@@ -8,6 +8,13 @@ export type HttpMethod = (typeof HTTP_METHODS)[number];
 export type HttpBodyMode = "none" | "json" | "raw" | "urlencoded" | "multipart";
 export type HttpAuthMode = "none" | "bearer" | "basic";
 export type HttpKvItem = {key: string; value: string; enabled?: boolean};
+export type HttpFormItem = {
+	id: string;
+	key: string;
+	value: string;
+	enabled?: boolean;
+	kind: "text" | "file";
+};
 export type HttpAuth = {token?: string; username?: string; password?: string};
 
 export type HttpCollection = {
@@ -130,8 +137,10 @@ export type HttpRequestCase = {
 	sortOrder: number;
 	method: HttpMethod;
 	url: string;
+	path: HttpKvItem[];
 	query: HttpKvItem[];
 	headers: HttpKvItem[];
+	formItems: HttpFormItem[];
 	bodyMode: HttpBodyMode;
 	bodyText: string;
 	authMode: HttpAuthMode;
@@ -152,8 +161,10 @@ export type HttpRequest = {
 	name: string;
 	method: HttpMethod;
 	url: string;
+	path: HttpKvItem[];
 	query: HttpKvItem[];
 	headers: HttpKvItem[];
+	formItems: HttpFormItem[];
 	bodyMode: HttpBodyMode;
 	bodyText: string;
 	authMode: HttpAuthMode;

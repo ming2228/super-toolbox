@@ -66,8 +66,14 @@ import httpClient, {
 } from "../http/httpClient.ts";
 import {AssertionEditor, OpsEditor} from "../components/httpClient/OpsPanel.tsx";
 import {JsonBodyEditor} from "../components/httpClient/JsonBodyEditor.tsx";
+import {KvTable} from "../components/httpClient/KvTable.tsx";
 import {VarHintInput} from "../components/httpClient/VarHintInput.tsx";
 import {mergeVarNames} from "../components/httpClient/varHint.ts";
+import {
+	displayUrl,
+	splitUrlQuery,
+	syncPathItems
+} from "../components/httpClient/requestUrlParams.ts";
 import {InheritPreview} from "../components/httpClient/InheritPreview.tsx";
 import {
 	buildInheritPreviewGroups,
@@ -161,10 +167,33 @@ function LocalLayerHeading({
 	);
 }
 
+function emptyKv(): HttpKvItem[] {
+	return [{key: "", value: "", enabled: true}];
+}
+
+function mergeUrlIntoQuery(url: string, query: HttpKvItem[]): {url: string; query: HttpKvItem[]} {
+	if (!url.includes("?")) return {url, query: query.length ? query : emptyKv()};
+	const {pathUrl, query: fromUrl} = splitUrlQuery(url);
+	const existing = query.filter((q) => q.key.trim());
+	return {
+		url: pathUrl,
+		query: existing.length ? existing : fromUrl.length ? fromUrl : emptyKv()
+	};
+}
+
 function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
+	const basePath = cse ? (cse.path ?? []) : (req.path ?? []);
+	const baseQuery = cse ? (cse.query ?? []) : (req.query ?? []);
+	const baseFormItems = cse ? (cse.formItems ?? []) : (req.formItems ?? []);
+	const {url, query} = mergeUrlIntoQuery(req.url, baseQuery);
+	const path = syncPathItems(url, basePath);
 	if (!cse) {
 		return {
 			...req,
+			url,
+			path,
+			query,
+			formItems: baseFormItems,
 			preOps: req.preOps ?? [],
 			postOps: req.postOps ?? [],
 			assertions: req.assertions ?? [],
@@ -177,7 +206,10 @@ function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
 	return {
 		...req,
 		name: cse.name,
-		query: cse.query,
+		url,
+		path,
+		query,
+		formItems: baseFormItems,
 		headers: cse.headers,
 		bodyMode: cse.bodyMode,
 		bodyText: cse.bodyText,
@@ -210,8 +242,10 @@ function persistKey(d: EditorDraft): string {
 		name: d.name,
 		method: d.method,
 		url: d.url,
+		path: d.path ?? [],
 		query: d.query,
 		headers: d.headers,
+		formItems: d.formItems ?? [],
 		bodyMode: d.bodyMode,
 		bodyText: d.bodyText,
 		authMode: d.authMode,
@@ -241,10 +275,6 @@ function showError(res: {message?: string; vaultLocked?: boolean}, fallback: str
 	message.error(res.message || fallback);
 }
 
-function emptyKv(): HttpKvItem[] {
-	return [{key: "", value: "", enabled: true}];
-}
-
 function headersRecordToKv(headers: Record<string, string>): HttpKvItem[] {
 	const items = Object.entries(headers).map(([key, value]) => ({key, value, enabled: true}));
 	return items.length > 0 ? items : emptyKv();
@@ -260,15 +290,18 @@ function kvToHeadersRecord(items: HttpKvItem[]): Record<string, string> {
 }
 
 function snapshotToDraft(snap: HttpSendSnapshot): EditorDraft {
+	const {url, query} = mergeUrlIntoQuery(snap.url, emptyKv());
 	return {
 		id: "",
 		collectionId: snap.collectionId,
 		folderId: null,
 		name: "历史快照",
 		method: (HTTP_METHODS.includes(snap.method as HttpMethod) ? snap.method : "GET") as HttpMethod,
-		url: snap.url,
-		query: emptyKv(),
+		url,
+		path: syncPathItems(url, []),
+		query,
 		headers: headersRecordToKv(snap.headers),
+		formItems: [],
 		bodyMode: snap.bodyMode === "multipart" ? "none" : snap.bodyMode,
 		bodyText: snap.body,
 		authMode: "none",
@@ -357,78 +390,6 @@ function buildParentFolderOptions(folders: HttpFolder[], collectionName: string)
 	};
 	const rootLabel = `${collectionName}（根目录）`;
 	return [{value: PARENT_ROOT, label: rootLabel, name: rootLabel, depth: 0}, ...build(null, 1, "")];
-}
-
-function KvEditor({
-	items,
-	onChange,
-	generated = [],
-	disabled,
-	varNames
-}: {
-	items: HttpKvItem[];
-	onChange: (next: HttpKvItem[]) => void;
-	generated?: {key: string; value: string}[];
-	disabled?: boolean;
-	varNames: string[];
-}) {
-	const update = (index: number, patch: Partial<HttpKvItem>) => {
-		onChange(items.map((row, i) => (i === index ? {...row, ...patch} : row)));
-	};
-	return (
-		<div>
-			{generated.map((row) => (
-				<Flex key={`generated-${row.key}`} gap={8} align="center" style={{marginBottom: 8}}>
-					<Checkbox checked disabled />
-					<Input placeholder="Key" value={row.key} disabled />
-					<Input placeholder="Value" value={row.value} disabled />
-					<Text type="secondary" style={{flexShrink: 0}}>
-						自动
-					</Text>
-				</Flex>
-			))}
-			{items.map((row, i) => (
-				<Flex key={i} gap={8} align="center" style={{marginBottom: 8}}>
-					<Checkbox
-						checked={row.enabled !== false}
-						disabled={disabled}
-						onChange={(e) => update(i, {enabled: e.target.checked})}
-					/>
-					<VarHintInput
-						placeholder="Key"
-						value={row.key}
-						disabled={disabled}
-						varNames={varNames}
-						onChange={(key) => update(i, {key})}
-						style={{flex: 1}}
-					/>
-					<VarHintInput
-						placeholder="Value"
-						value={row.value}
-						disabled={disabled}
-						varNames={varNames}
-						onChange={(value) => update(i, {value})}
-						style={{flex: 1}}
-					/>
-					<Button
-						type="text"
-						icon={<DeleteOutlined />}
-						disabled={disabled}
-						onClick={() => onChange(items.filter((_, idx) => idx !== i))}
-					/>
-				</Flex>
-			))}
-			<Button
-				type="dashed"
-				block
-				icon={<PlusOutlined />}
-				disabled={disabled}
-				onClick={() => onChange([...items, ...emptyKv()])}
-			>
-				添加
-			</Button>
-		</div>
-	);
 }
 
 export default function HttpClientPage() {
@@ -559,7 +520,14 @@ export default function HttpClientPage() {
 		}
 		setCollections(colRes.result);
 		setEnvironments(envRes.result.environments);
-		setActiveEnvId(envRes.result.activeId);
+		const activeId = envRes.result.activeId;
+		if (!activeId && envRes.result.environments.length === 1) {
+			const onlyId = envRes.result.environments[0]!.id;
+			setActiveEnvId(onlyId);
+			void httpClient.setActiveEnvironment(onlyId);
+		} else {
+			setActiveEnvId(activeId);
+		}
 		const nextTrees: Record<string, CollectionTree> = {};
 		await Promise.all(
 			colRes.result.map(async (col) => {
@@ -578,16 +546,31 @@ export default function HttpClientPage() {
 	const hintCollectionId = draft?.collectionId ?? scopeDraft?.collectionId ?? selectedCollectionId ?? null;
 	const varNames = useMemo(() => mergeVarNames(envVarKeys, collectionVarKeys), [envVarKeys, collectionVarKeys]);
 
-	useEffect(() => {
-		void (async () => {
-			const res = await httpClient.listEnvVarMatrix();
-			if (res.code === 200 && res.result) {
-				setEnvVarKeys(res.result.keys);
-			} else {
-				showError(res, "加载变量失败");
-			}
-		})();
+	const refreshEnvVarKeys = useCallback(async () => {
+		const res = await httpClient.listEnvVarMatrix();
+		if (res.code === 200 && res.result) {
+			setEnvVarKeys(res.result.keys);
+		} else {
+			showError(res, "加载变量失败");
+		}
 	}, []);
+
+	const refreshCollectionVarKeys = useCallback(async (collectionId: string | null) => {
+		if (!collectionId) {
+			setCollectionVarKeys([]);
+			return;
+		}
+		const res = await httpClient.listCollectionVars(collectionId);
+		if (res.code === 200 && res.result) {
+			setCollectionVarKeys(res.result.map((v) => v.key));
+		} else {
+			showError(res, "加载集合变量失败");
+		}
+	}, []);
+
+	useEffect(() => {
+		void refreshEnvVarKeys();
+	}, [refreshEnvVarKeys]);
 
 	useEffect(() => {
 		if (!hintCollectionId) {
@@ -654,8 +637,10 @@ export default function HttpClientPage() {
 		if (key === lastSavedRef.current) return;
 		const patch = {
 			name: d.name,
+			path: d.path ?? [],
 			query: d.query,
 			headers: d.headers,
+			formItems: d.formItems ?? [],
 			bodyMode: d.bodyMode,
 			bodyText: d.bodyText,
 			authMode: d.authMode,
@@ -913,6 +898,9 @@ export default function HttpClientPage() {
 			setSelectedRequestId(null);
 			setSelectedCaseId(null);
 			setSelectedHistoryId(null);
+			sendAbortRef.current?.abort();
+			setSending(false);
+			setResponse(null);
 		} else if (kind === "folder") {
 			void flushDraft();
 			void flushScope();
@@ -941,6 +929,9 @@ export default function HttpClientPage() {
 				setSelectedRequestId(null);
 				setSelectedCaseId(null);
 				setSelectedHistoryId(null);
+				sendAbortRef.current?.abort();
+				setSending(false);
+				setResponse(null);
 			}
 		} else if (kind === "case") {
 			if (id === selectedCaseId) return;
@@ -1138,8 +1129,10 @@ export default function HttpClientPage() {
 			name: draft.name,
 			method: draft.method,
 			url: draft.url,
+			path: draft.path ?? [],
 			query: draft.query,
 			headers: draft.headers,
+			formItems: draft.formItems ?? [],
 			bodyMode: draft.bodyMode,
 			bodyText: draft.bodyText,
 			authMode: draft.authMode,
@@ -1423,6 +1416,8 @@ export default function HttpClientPage() {
 		if (res.code === 200) {
 			message.success("变量已保存");
 			setEnvModalOpen(false);
+			setEnvVarKeys([...new Set(matrixRows.map((r) => r.key.trim()).filter(Boolean))]);
+			void refreshEnvVarKeys();
 		} else {
 			showError(res, "保存变量失败");
 		}
@@ -1515,7 +1510,12 @@ export default function HttpClientPage() {
 		);
 		if (res.code === 200) {
 			message.success("集合设置已保存");
+			const savedId = settingsCollectionId;
 			closeCollectionSettings();
+			if (savedId === hintCollectionId) {
+				setCollectionVarKeys(colVarRows.filter((r) => r.key.trim()).map((r) => r.key.trim()));
+			}
+			void refreshCollectionVarKeys(hintCollectionId);
 		} else {
 			showError(res, "保存集合变量失败");
 		}
@@ -1682,6 +1682,7 @@ export default function HttpClientPage() {
 			setCreateEnvOpen(false);
 			await handleEnvChange(res.result.id);
 			await loadAll();
+			void refreshEnvVarKeys();
 			message.success("已创建环境");
 		} else {
 			showError(res, "创建环境失败");
@@ -2261,11 +2262,18 @@ export default function HttpClientPage() {
 										options={HTTP_METHODS.map((m) => ({value: m, label: m}))}
 									/>
 									<VarHintInput
-										value={draft.url}
+										value={displayUrl(draft.url, draft.query)}
 										placeholder="URL"
 										disabled={Boolean(draft.caseId)}
 										varNames={varNames}
-										onChange={(url) => patchDraft({url})}
+										onChange={(text) => {
+											const {pathUrl, query} = splitUrlQuery(text);
+											patchDraft({
+												url: pathUrl,
+												query,
+												path: syncPathItems(pathUrl, draft.path ?? [])
+											});
+										}}
 										style={{flex: 1}}
 									/>
 									{sending ? (
@@ -2299,11 +2307,25 @@ export default function HttpClientPage() {
 											key: "params",
 											label: "Params",
 											children: (
-												<KvEditor
-													items={draft.query}
-													onChange={(query) => patchDraft({query})}
-													varNames={varNames}
-												/>
+												<>
+													<Text strong style={{display: "block", marginBottom: 8}}>
+														Query
+													</Text>
+													<KvTable
+														items={draft.query}
+														onChange={(query) => patchDraft({query})}
+														varNames={varNames}
+													/>
+													<Text strong style={{display: "block", margin: "16px 0 8px"}}>
+														Path
+													</Text>
+													<KvTable
+														items={draft.path ?? []}
+														onChange={(path) => patchDraft({path})}
+														varNames={varNames}
+														keyReadOnly
+													/>
+												</>
 											)
 										},
 										{
@@ -2319,7 +2341,7 @@ export default function HttpClientPage() {
 														requests={allRequests}
 													/>
 													<LocalLayerHeading kind="headers" groups={previewGroupsFor("headers")} />
-													<KvEditor
+													<KvTable
 														items={draft.headers}
 														onChange={(headers) => patchDraft({headers})}
 														generated={generatedContentTypeHeader(draft.bodyMode, [
@@ -2567,7 +2589,7 @@ export default function HttpClientPage() {
 											label: "Headers",
 											children:
 												scopeDraft.kind === "collection" ? (
-													<KvEditor
+													<KvTable
 														items={scopeDraft.headers}
 														onChange={(headers) => setScopeDraft({...scopeDraft, headers})}
 														varNames={varNames}
@@ -2583,7 +2605,7 @@ export default function HttpClientPage() {
 															requests={allRequests}
 														/>
 														<LocalLayerHeading kind="headers" groups={previewGroupsFor("headers")} />
-														<KvEditor
+														<KvTable
 															items={scopeDraft.headers}
 															onChange={(headers) => setScopeDraft({...scopeDraft, headers})}
 															varNames={varNames}
@@ -2598,6 +2620,7 @@ export default function HttpClientPage() {
 							<Empty description="选择集合、文件夹或请求" />
 						)}
 					</div>
+					{draft ? (
 					<div className="http-client-response">
 						{response ? (
 							<>
@@ -2625,7 +2648,7 @@ export default function HttpClientPage() {
 											key: "body",
 											label: "Body",
 											children: (
-												<div className="http-client-response-pane">
+												<div className="http-client-response-pane http-client-response-pane-body">
 													<ResponseBodyView body={response.body} />
 												</div>
 											)
@@ -2720,6 +2743,7 @@ export default function HttpClientPage() {
 							<Empty description="响应" />
 						)}
 					</div>
+					) : null}
 				</div>
 			</Flex>
 
