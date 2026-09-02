@@ -584,13 +584,14 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 			);
 		}
 		if (typeof obj.url !== "string") throw httpError(400, "pm.sendRequest 缺少 url");
+		const {pathUrl, query} = splitUrlQuery(obj.url);
 		return wrapPm(
 			await sendNested({
 				collectionId: input.collectionId,
 				environmentId: input.environmentId,
 				method: String(obj.method || "GET"),
-				url: obj.url,
-				query: [],
+				url: pathUrl,
+				query,
 				headers: headersFromUnknown(obj.headers ?? obj.header),
 				bodyMode: (typeof obj.bodyMode === "string" ? obj.bodyMode : obj.body ? "raw" : "none") as HttpBodyMode,
 				bodyText: obj.body != null ? String(obj.body) : "",

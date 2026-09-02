@@ -275,6 +275,31 @@ describe("httpClientOps send pipeline", () => {
 		}
 	});
 
+	it("await pm.sendRequest raw keeps query string from url", async () => {
+		let seenUrl = "";
+		const {port, close} = await listen((req, res) => {
+			if (req.url?.startsWith("/nested")) seenUrl = req.url ?? "";
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const nestedUrl = `http://127.0.0.1:${port}/nested?a=1`;
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/main`,
+					preScript: `
+						await pm.sendRequest({method: "GET", url: ${JSON.stringify(nestedUrl)}});
+					`
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.match(seenUrl, /\?a=1/);
+		} finally {
+			await close();
+		}
+	});
+
 	it("chained saved request shares temp vars; cycle is rejected", async () => {
 		const s = await import("../src/utils/httpClientStore.js");
 		const {port, close} = await listen((req, res) => {

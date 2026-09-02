@@ -300,6 +300,16 @@ function kvToHeadersRecord(items: HttpKvItem[]): Record<string, string> {
 
 function snapshotToDraft(snap: HttpSendSnapshot): EditorDraft {
 	const {url, query} = mergeUrlIntoQuery(snap.url, emptyKv());
+	const formItems =
+		snap.bodyMode === "urlencoded" && snap.body
+			? [...new URLSearchParams(snap.body).entries()].map(([key, value]) => ({
+					id: crypto.randomUUID(),
+					key,
+					value,
+					enabled: true,
+					kind: "text" as const
+				}))
+			: [];
 	return {
 		id: "",
 		collectionId: snap.collectionId,
@@ -310,7 +320,7 @@ function snapshotToDraft(snap: HttpSendSnapshot): EditorDraft {
 		path: syncPathItems(url, []),
 		query,
 		headers: headersRecordToKv(snap.headers),
-		formItems: [],
+		formItems,
 		bodyMode: snap.bodyMode === "multipart" ? "none" : snap.bodyMode,
 		bodyText: snap.body,
 		authMode: "none",
@@ -1165,7 +1175,7 @@ export default function HttpClientPage() {
 				const snapshot: HttpSendSnapshot = {
 					collectionId: draft.collectionId,
 					method: draft.method,
-					url: draft.url,
+					url: displayUrl(draft.url, draft.query),
 					headers: kvToHeadersRecord(draft.headers),
 					body: draft.bodyText,
 					bodyMode: draft.bodyMode === "multipart" ? "none" : draft.bodyMode
