@@ -4,6 +4,16 @@ export function setCurrentId(id: string, available: string[]): string {
 	return available.includes(id) ? id : (available[0] ?? "");
 }
 
+/** Drop stale preview/crop-drag and bump apply generation when current image or source changes. */
+export function invalidateOnImageSwitch(applyGen: number): {
+	applyGen: number;
+	preview: null;
+	draftCrop: null;
+	cropDrag: null;
+} {
+	return {applyGen: applyGen + 1, preview: null, draftCrop: null, cropDrag: null};
+}
+
 export function scaleOpsForPreview(ops: ImageOps, scale: number): ImageOps {
 	if (scale === 1) return ops;
 	const crop = ops.crop

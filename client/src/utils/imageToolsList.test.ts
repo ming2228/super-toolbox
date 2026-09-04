@@ -1,7 +1,7 @@
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
 import {createDefaultImageOps} from "./imageToolsTypes.ts";
-import {cropRectFromDrag, scaleOpsForPreview, setCurrentId} from "./imageToolsList.ts";
+import {cropRectFromDrag, invalidateOnImageSwitch, scaleOpsForPreview, setCurrentId} from "./imageToolsList.ts";
 
 describe("setCurrentId", () => {
 	it("switches to an existing id without dropping other ids", () => {
@@ -15,6 +15,17 @@ describe("setCurrentId", () => {
 	it("falls back to the first id when the requested id is missing", () => {
 		assert.equal(setCurrentId("z", ["a", "b"]), "a");
 		assert.equal(setCurrentId("z", []), "");
+	});
+});
+
+describe("invalidateOnImageSwitch", () => {
+	it("bumps apply generation and clears preview plus crop-drag", () => {
+		const next = invalidateOnImageSwitch(3);
+		assert.equal(next.applyGen, 4);
+		assert.equal(next.preview, null);
+		assert.equal(next.draftCrop, null);
+		assert.equal(next.cropDrag, null);
+		assert.equal(invalidateOnImageSwitch(next.applyGen).applyGen, 5);
 	});
 });
 

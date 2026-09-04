@@ -18,7 +18,7 @@ import {createImageComputeScheduler, type ApplyImageOpsFn} from "../utils/imageT
 import {createWasmApply, createWorkerApply} from "../utils/imageToolsRuntime.ts";
 import {decodeImageFile} from "../utils/imageToolsDecode.ts";
 import {startBrowserDownload} from "../utils/utils.ts";
-import {cropRectFromDrag, scaleOpsForPreview, setCurrentId} from "../utils/imageToolsList.ts";
+import {cropRectFromDrag, invalidateOnImageSwitch, scaleOpsForPreview, setCurrentId} from "../utils/imageToolsList.ts";
 
 type ImageToolItem = {
 	id: string;
@@ -201,6 +201,14 @@ export default function ImageToolsPage() {
 		setItems((prev) => [...prev, ...added]);
 		if (lastOk) setCurrentIdState(lastOk);
 	}, []);
+
+	useEffect(() => {
+		const next = invalidateOnImageSwitch(applyGenRef.current);
+		applyGenRef.current = next.applyGen;
+		setPreview(next.preview);
+		setDraftCrop(next.draftCrop);
+		dragRef.current = next.cropDrag;
+	}, [currentId, current?.source]);
 
 	useEffect(() => {
 		if (!current || current.decodeError || !current.source) {
