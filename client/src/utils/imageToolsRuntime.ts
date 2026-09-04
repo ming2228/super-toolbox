@@ -44,6 +44,12 @@ export function createWorkerApply(): ApplyImageOpsFn {
 		});
 	};
 
+	worker.onerror = () => {
+		const err = new Error("image worker failed");
+		for (const waiter of pending.values()) waiter.reject(err);
+		pending.clear();
+	};
+
 	return (src, ops) => {
 		const id = String(++seq);
 		return new Promise((resolve, reject) => {

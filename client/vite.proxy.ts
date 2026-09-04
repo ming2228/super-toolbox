@@ -10,6 +10,7 @@ const SPA_HTML_ROUTES = new Set([
 	"/db-migrate",
 	"/lan-share",
 	"/tencent-cos",
+	"/image-tools",
 	"/document-viewer",
 	"/vault",
 	"/quick-sql",
