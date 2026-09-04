@@ -1,7 +1,14 @@
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
 import {createDefaultImageOps} from "./imageToolsTypes.ts";
-import {cropRectFromDrag, invalidateOnImageSwitch, scaleOpsForPreview, setCurrentId} from "./imageToolsList.ts";
+import {
+	cachedDownscaleForPreview,
+	cropRectFromDrag,
+	invalidateOnImageSwitch,
+	scaleOpsForPreview,
+	setCurrentId
+} from "./imageToolsList.ts";
+import type {PixelBuffer} from "./imageToolsTypes.ts";
 
 describe("setCurrentId", () => {
 	it("switches to an existing id without dropping other ids", () => {
@@ -47,5 +54,35 @@ describe("scaleOpsForPreview", () => {
 		assert.deepEqual(scaled.resize, {mode: "pixels", width: 100, height: 50});
 		assert.equal(ops.crop.width, 40);
 		assert.equal(scaleOpsForPreview(ops, 1).crop?.width, 40);
+	});
+});
+
+function rgbaBuffer(width: number, height: number, fill = 9): PixelBuffer {
+	const data = new Uint8ClampedArray(width * height * 4);
+	data.fill(fill);
+	return {data, width, height};
+}
+
+describe("cachedDownscaleForPreview", () => {
+	it("reuses the same downscaled buffer for the same id and source identity", () => {
+		const cache = new Map();
+		const src = rgbaBuffer(4, 2, 11);
+		const first = cachedDownscaleForPreview(cache, "a", src, 2);
+		const second = cachedDownscaleForPreview(cache, "a", src, 2);
+		assert.equal(first.scale, 0.5);
+		assert.equal(first.buffer.width, 2);
+		assert.equal(first.buffer.height, 1);
+		assert.equal(second.buffer, first.buffer);
+		assert.equal(second.scale, first.scale);
+	});
+
+	it("recomputes when the source identity for an id changes", () => {
+		const cache = new Map();
+		const src1 = rgbaBuffer(4, 2, 11);
+		const src2 = rgbaBuffer(4, 2, 22);
+		const first = cachedDownscaleForPreview(cache, "a", src1, 2);
+		const second = cachedDownscaleForPreview(cache, "a", src2, 2);
+		assert.notEqual(second.buffer, first.buffer);
+		assert.equal(second.buffer.data[0], 22);
 	});
 });

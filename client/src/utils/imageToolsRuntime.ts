@@ -9,24 +9,46 @@ import type {
 type WasmPipelineMod = {
 	default?: (input?: unknown) => Promise<unknown> | unknown;
 	apply_ops: (
-		data: Uint8ClampedArray,
+		data: Uint8Array,
 		width: number,
 		height: number,
 		opsJson: string
 	) => {data: Uint8Array; width: number; height: number};
 };
 
+export type ImageToolsWorkerPort = {
+	postMessage: (message: unknown, transfer?: Transferable[]) => void;
+	terminate?: () => void;
+	onmessage: ((ev: MessageEvent<ImageToolsWorkerResult | ImageToolsWorkerError>) => void) | null;
+	onerror: ((ev: Event) => void) | null;
+};
+
 function transferCopy(bytes: Uint8ClampedArray): ArrayBuffer {
 	return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
-export function createWorkerApply(): ApplyImageOpsFn {
-	const worker = new Worker(new URL("../workers/imageTools.worker.ts", import.meta.url), {type: "module"});
+function defaultImageToolsWorker(): ImageToolsWorkerPort {
+	return new Worker(new URL("../workers/imageTools.worker.ts", import.meta.url), {type: "module"});
+}
+
+export function createWorkerApply(worker: ImageToolsWorkerPort = defaultImageToolsWorker()): ApplyImageOpsFn {
 	const pending = new Map<
 		string,
 		{resolve: (value: PixelBuffer) => void; reject: (reason: Error) => void}
 	>();
 	let seq = 0;
+	let dead = false;
+
+	const fail = () => new Error("image worker failed");
+
+	const markDead = () => {
+		if (dead) return;
+		dead = true;
+		const err = fail();
+		for (const waiter of pending.values()) waiter.reject(err);
+		pending.clear();
+		worker.terminate?.();
+	};
 
 	worker.onmessage = (ev: MessageEvent<ImageToolsWorkerResult | ImageToolsWorkerError>) => {
 		const msg = ev.data;
@@ -45,12 +67,11 @@ export function createWorkerApply(): ApplyImageOpsFn {
 	};
 
 	worker.onerror = () => {
-		const err = new Error("image worker failed");
-		for (const waiter of pending.values()) waiter.reject(err);
-		pending.clear();
+		markDead();
 	};
 
 	return (src, ops) => {
+		if (dead) return Promise.reject(fail());
 		const id = String(++seq);
 		return new Promise((resolve, reject) => {
 			pending.set(id, {resolve, reject});
@@ -75,7 +96,7 @@ export async function createWasmApply(): Promise<ApplyImageOpsFn | undefined> {
 		if (typeof mod.default === "function") await mod.default();
 		if (typeof mod.apply_ops !== "function") return undefined;
 		return (src, ops) => {
-			const res = mod.apply_ops(src.data, src.width, src.height, JSON.stringify(ops));
+			const res = mod.apply_ops(new Uint8Array(src.data), src.width, src.height, JSON.stringify(ops));
 			return {
 				data: new Uint8ClampedArray(res.data),
 				width: res.width,

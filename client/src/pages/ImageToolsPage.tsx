@@ -18,7 +18,14 @@ import {createImageComputeScheduler, type ApplyImageOpsFn} from "../utils/imageT
 import {createWasmApply, createWorkerApply} from "../utils/imageToolsRuntime.ts";
 import {decodeImageFile} from "../utils/imageToolsDecode.ts";
 import {startBrowserDownload} from "../utils/utils.ts";
-import {cropRectFromDrag, invalidateOnImageSwitch, scaleOpsForPreview, setCurrentId} from "../utils/imageToolsList.ts";
+import {
+	cachedDownscaleForPreview,
+	cropRectFromDrag,
+	invalidateOnImageSwitch,
+	scaleOpsForPreview,
+	setCurrentId,
+	type PreviewDownscaleCache
+} from "../utils/imageToolsList.ts";
 
 type ImageToolItem = {
 	id: string;
@@ -35,28 +42,6 @@ const PREVIEW_MAX_EDGE = 1600;
 const APPLY_DEBOUNCE_MS = 120;
 const ACCEPT =
 	"image/jpeg,image/png,image/webp,image/gif,image/bmp,image/tiff,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff";
-
-function downscaleForPreview(src: PixelBuffer, maxEdge: number): {buffer: PixelBuffer; scale: number} {
-	const edge = Math.max(src.width, src.height);
-	if (edge <= maxEdge || src.width < 1 || src.height < 1) return {buffer: src, scale: 1};
-	const scale = maxEdge / edge;
-	const w = Math.max(1, Math.round(src.width * scale));
-	const h = Math.max(1, Math.round(src.height * scale));
-	const dst: PixelBuffer = {data: new Uint8ClampedArray(w * h * 4), width: w, height: h};
-	for (let y = 0; y < h; y++) {
-		const sy = Math.min(src.height - 1, Math.floor((y * src.height) / h));
-		for (let x = 0; x < w; x++) {
-			const sx = Math.min(src.width - 1, Math.floor((x * src.width) / w));
-			const si = (sy * src.width + sx) * 4;
-			const di = (y * w + x) * 4;
-			dst.data[di] = src.data[si];
-			dst.data[di + 1] = src.data[si + 1];
-			dst.data[di + 2] = src.data[si + 2];
-			dst.data[di + 3] = src.data[si + 3];
-		}
-	}
-	return {buffer: dst, scale};
-}
 
 function previewOps(ops: ImageOps, cropActive: boolean): ImageOps {
 	if (!cropActive) return ops;
@@ -138,6 +123,7 @@ export default function ImageToolsPage() {
 	>(null);
 	const fitKeyRef = useRef("");
 	const bitmapRef = useRef<ImageBitmap | null>(null);
+	const previewScaleCacheRef = useRef<PreviewDownscaleCache>(new Map());
 	const draftCropRef = useRef(draftCrop);
 	draftCropRef.current = draftCrop;
 
@@ -228,7 +214,9 @@ export default function ImageToolsPage() {
 				const apply = schedulerRef.current;
 				if (!apply) return;
 				try {
-					const prepared = crop ? {buffer: source, scale: 1} : downscaleForPreview(source, PREVIEW_MAX_EDGE);
+					const prepared = crop
+						? {buffer: source, scale: 1}
+						: cachedDownscaleForPreview(previewScaleCacheRef.current, current.id, source, PREVIEW_MAX_EDGE);
 					const result = await apply.apply(prepared.buffer, scaleOpsForPreview(previewOps(ops, crop), prepared.scale));
 					if (gen !== applyGenRef.current) return;
 					setPreview(result);
