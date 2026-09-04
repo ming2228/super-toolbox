@@ -2,6 +2,7 @@ export const KEEP_ALIVE_PATHS = [
 	"/json-tools",
 	"/json-editor",
 	"/tencent-cos",
+	"/image-tools",
 	"/iconfont",
 	"/redis",
 	"/code-convert",

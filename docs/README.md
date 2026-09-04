@@ -43,6 +43,7 @@ npm start
 | 字符串工具 | `/json-tools` | `/json` | JSON 格式化（缩进 `0` 为压缩）、Base64、Unix 时间戳 |
 | JSON 编辑器 | `/json-editor` | `/jsonEditor` | 树/文本双模式；文件存 `.sqlite/app-store.db`（`json_edit`） |
 | 腾讯 COS | `/tencent-cos` | `/tencentCos` | 多账号；Secret 存 Vault；按连接浏览桶/对象；自定义域名按桶配置 |
+| 图片处理 | `/image-tools` | （无 API） | 本地图片裁剪/变换/调色/导出 |
 | SVG → Iconfont | `/iconfont` | `/iconfont` | SVG 批量转字体包；文字 → path SVG（opentype.js） |
 | Redis 管理 | `/redis` | `/redis` | 多连接；凭据 Vault 加密；Key 树与五类数据结构编辑 |
 | 代码转换 | `/code-convert` | `/codeConvert` | Java 源码 → TypeScript `.d.ts` |

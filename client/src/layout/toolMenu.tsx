@@ -8,6 +8,7 @@ import {
 	EditOutlined,
 	FileTextOutlined,
 	FontSizeOutlined,
+	PictureOutlined,
 	ShareAltOutlined,
 	SwapOutlined,
 } from "@ant-design/icons";
@@ -24,6 +25,7 @@ export const TOOL_MENU_ITEMS: ToolMenuItem[] = [
 	{path: "/json-tools", title: "字符串工具", icon: CodeOutlined},
 	{path: "/json-editor", title: "JSON 编辑器", icon: EditOutlined},
 	{path: "/tencent-cos", title: "腾讯 COS", icon: CloudOutlined},
+	{path: "/image-tools", title: "图片处理", icon: PictureOutlined},
 	{path: "/iconfont", title: "SVG → Iconfont", icon: FontSizeOutlined},
 	{path: "/redis", title: "Redis 管理", icon: DatabaseOutlined},
 	{path: "/code-convert", title: "代码转换", icon: SwapOutlined},

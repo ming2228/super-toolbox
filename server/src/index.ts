@@ -105,6 +105,7 @@ if (fs.existsSync(clientDist)) {
 		"/json-tools",
 		"/json-editor",
 		"/tencent-cos",
+		"/image-tools",
 		"/iconfont",
 		"/redis",
 		"/code-convert",
