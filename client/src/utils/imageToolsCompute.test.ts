@@ -57,4 +57,16 @@ describe("createImageComputeScheduler", () => {
 		});
 		await assert.rejects(() => s.apply(src, ops), /k/);
 	});
+
+	it("throws image compute unavailable when worker is missing", async () => {
+		const wasmFails = createImageComputeScheduler({
+			wasmApply: async () => {
+				throw new Error("wasm down");
+			}
+		});
+		await assert.rejects(() => wasmFails.apply(src, ops), /image compute unavailable/);
+
+		const noBackends = createImageComputeScheduler({});
+		await assert.rejects(() => noBackends.apply(src, ops), /image compute unavailable/);
+	});
 });
