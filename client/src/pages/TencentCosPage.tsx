@@ -48,6 +48,8 @@ import {
 	matteHexFromPicker,
 	type ImageConvertConfig
 } from "../utils/cosImageConvert.ts";
+import {buildCosUploadExportResults} from "../utils/cosUploadExport.ts";
+import {downloadJsonFile} from "../utils/jsonFile.ts";
 
 const ITEM_HEIGHT = 56;
 const ITEM_GAP = 10;
@@ -250,6 +252,7 @@ export default function TencentCosPage() {
 	const convertSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const [uploadFiles, setUploadFiles] = useState<UploadFileItem[]>([]);
 	const [uploading, setUploading] = useState(false);
+	const [uploadAttempted, setUploadAttempted] = useState(false);
 	// 默认域名类型-名称
 	const DomainNameMap = Object.freeze({
 		REST: "默认域名",
@@ -547,6 +550,7 @@ export default function TencentCosPage() {
 			setUploadWithSignature(false);
 			setUploadExpireValue(30);
 			setUploadExpireUnit("minutes");
+			setUploadAttempted(false);
 			setUploadModalVisible(true);
 
 			try {
@@ -591,6 +595,7 @@ export default function TencentCosPage() {
 		setUploadModalVisible(false);
 		setUploadFiles([]);
 		setUploadDomains([]);
+		setUploadAttempted(false);
 		closeConvertPreview();
 	};
 
@@ -776,6 +781,7 @@ export default function TencentCosPage() {
 		const pendingFiles = uploadFiles.filter(f => f.status === "pending");
 		if (pendingFiles.length === 0 || !activeId) return;
 
+		setUploadAttempted(true);
 		setUploading(true);
 
 		for (const item of pendingFiles) {
@@ -896,6 +902,15 @@ export default function TencentCosPage() {
 			return "开始上传";
 		}
 		return "继续上传";
+	};
+
+	const downloadUploadResults = () => {
+		const rows = buildCosUploadExportResults(uploadFiles.map(item => ({
+			fileName: item.file.name,
+			status: item.status,
+			url: item.url
+		})));
+		downloadJsonFile("cos-upload-results.json", JSON.stringify(rows, null, 2));
 	};
 
 	// 删除文件
@@ -1490,7 +1505,12 @@ export default function TencentCosPage() {
 						disabled={uploadFiles.filter(f => f.status === "pending").length === 0}
 					>
 						{getUploadButtonText()}
-					</Button>
+					</Button>,
+					...(uploadAttempted ? [
+						<Button key="download" onClick={downloadUploadResults}>
+							下载结果
+						</Button>
+					] : [])
 				]}
 			>
 				{/* 拖拽区域 */}
