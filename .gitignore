@@ -12,8 +12,8 @@ server/src/assets/fonts/*.woff2
 server/data/
 .sqlite/
 temp/
-dump.rdb
-erl_crash.dump
+*.rdb
+*.dump
 .worktrees/
 client/logs/
 *.log

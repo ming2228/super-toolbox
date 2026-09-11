@@ -7,8 +7,8 @@ import {
 	createFolder,
 	createRequest,
 	createRequestCase,
-	clearCollectionTree,
 	decryptStoredVar,
+	deleteRequest,
 	getCollection,
 	getRequest,
 	getRequestCase,
@@ -26,13 +26,15 @@ import {
 	updateCollection,
 	updateFolder,
 	updateRequest,
+	updateRequestCase,
 	type HttpAssertion,
 	type HttpAuthMode,
 	type HttpBodyMode,
 	type HttpFolder,
 	type HttpFormItem,
 	type HttpOp,
-	type HttpRequest
+	type HttpRequest,
+	type HttpRequestCase
 } from "./httpClientStore.js";
 import {nextSnowflakeId} from "./snowflake.js";
 import {getVaultDb, unixNow} from "./vaultDb.js";
@@ -48,6 +50,7 @@ export type PortableFormItem = {
 };
 
 export type PortableCase = {
+	id?: string;
 	name: string;
 	path?: PortableKv[];
 	query: PortableKv[];
@@ -167,6 +170,7 @@ function hydratePortableFormItems(items: PortableFormItem[] | undefined): HttpFo
 function toPortableCase(caseId: string): PortableCase {
 	const cse = getRequestCase(caseId);
 	return {
+		id: cse.id,
 		name: cse.name,
 		path: cse.path,
 		query: cse.query,
@@ -323,12 +327,61 @@ function writeEnvironmentVars(environmentId: string, variables: PortableVar[]): 
 	syncEnvVarSchema();
 }
 
+function requestInCollection(id: string | undefined, collectionId: string): HttpRequest | null {
+	if (!id) return null;
+	try {
+		const req = getRequest(id);
+		return req.collectionId === collectionId ? req : null;
+	} catch {
+		return null;
+	}
+}
+
+function caseOnRequest(id: string | undefined, requestId: string): HttpRequestCase | null {
+	if (!id) return null;
+	try {
+		const cse = getRequestCase(id);
+		return cse.requestId === requestId ? cse : null;
+	} catch {
+		return null;
+	}
+}
+
+function casePatch(cse: PortableCase) {
+	return {
+		name: cse.name,
+		path: cse.path,
+		query: cse.query,
+		headers: cse.headers,
+		formItems: hydratePortableFormItems(cse.formItems),
+		bodyMode: cse.bodyMode as HttpBodyMode,
+		bodyText: cse.bodyText,
+		authMode: cse.authMode as HttpAuthMode,
+		auth: cse.auth,
+		preOps: cse.preOps as HttpOp[],
+		postOps: cse.postOps as HttpOp[],
+		assertions: cse.assertions as HttpAssertion[],
+		preScript: cse.preScript,
+		postScript: cse.postScript
+	};
+}
+
+function syncPortableCases(requestId: string, cases: PortableCase[]): void {
+	for (const cse of cases) {
+		if (caseOnRequest(cse.id, requestId)) {
+			updateRequestCase(cse.id!, casePatch(cse));
+		} else {
+			createRequestCase({requestId, ...casePatch(cse)});
+		}
+	}
+}
+
 function insertPortableRequest(
 	collectionId: string,
 	folderId: string | null,
 	req: PortableRequest,
 	idMap: Map<string, string>
-): void {
+): string {
 	const native = req.native;
 	const created = createRequest({
 		collectionId,
@@ -359,28 +412,20 @@ function insertPortableRequest(
 			skipInheritPost: remapSkipIds(native.skipInheritPost, idMap),
 			skipInheritHeaders: remapSkipIds(native.skipInheritHeaders, idMap)
 		});
-		if (native.cases?.length) {
-			for (const cse of native.cases) {
-				createRequestCase({
-					requestId: created.id,
-					name: cse.name,
-					path: cse.path,
-					query: cse.query,
-					headers: cse.headers,
-					formItems: hydratePortableFormItems(cse.formItems),
-					bodyMode: cse.bodyMode as HttpBodyMode,
-					bodyText: cse.bodyText,
-					authMode: cse.authMode as HttpAuthMode,
-					auth: cse.auth,
-					preOps: cse.preOps as HttpOp[],
-					postOps: cse.postOps as HttpOp[],
-					assertions: cse.assertions as HttpAssertion[],
-					preScript: cse.preScript,
-					postScript: cse.postScript
-				});
-			}
-		}
+		syncPortableCases(created.id, native.cases ?? []);
 	}
+	return created.id;
+}
+
+function folderPatch(folder: PortableFolder, idMap: Map<string, string>) {
+	return {
+		headers: folder.headers,
+		preOps: (folder.native?.preOps ?? []) as HttpOp[],
+		postOps: (folder.native?.postOps ?? []) as HttpOp[],
+		skipInheritPre: remapSkipIds(folder.native?.skipInheritPre, idMap),
+		skipInheritPost: remapSkipIds(folder.native?.skipInheritPost, idMap),
+		skipInheritHeaders: remapSkipIds(folder.native?.skipInheritHeaders, idMap)
+	};
 }
 
 function insertPortableFolder(
@@ -391,15 +436,80 @@ function insertPortableFolder(
 ): void {
 	const created = createFolder({collectionId, parentId, name: folder.name});
 	if (folder.native?.id) idMap.set(folder.native.id, created.id);
-	updateFolder(created.id, {
-		headers: folder.headers,
-		preOps: (folder.native?.preOps ?? []) as HttpOp[],
-		postOps: (folder.native?.postOps ?? []) as HttpOp[],
-		skipInheritPre: remapSkipIds(folder.native?.skipInheritPre, idMap),
-		skipInheritPost: remapSkipIds(folder.native?.skipInheritPost, idMap),
-		skipInheritHeaders: remapSkipIds(folder.native?.skipInheritHeaders, idMap)
-	});
+	updateFolder(created.id, folderPatch(folder, idMap));
 	insertPortableChildren(collectionId, created.id, folder.folders, folder.requests, idMap);
+}
+
+function requestPatch(req: PortableRequest, folderId: string | null, idMap: Map<string, string>) {
+	const native = req.native;
+	return {
+		folderId,
+		name: req.name,
+		method: req.method,
+		url: req.url,
+		path: req.path,
+		query: req.query,
+		headers: req.headers,
+		formItems: hydratePortableFormItems(req.formItems),
+		bodyMode: req.bodyMode as HttpBodyMode,
+		bodyText: req.bodyText,
+		authMode: req.authMode as HttpAuthMode,
+		auth: req.auth,
+		description: req.description,
+		preScript: native?.preScript || "",
+		postScript: native?.postScript || "",
+		preOps: (native?.preOps ?? []) as HttpOp[],
+		postOps: (native?.postOps ?? []) as HttpOp[],
+		assertions: (native?.assertions ?? []) as HttpAssertion[],
+		skipInheritPre: remapSkipIds(native?.skipInheritPre, idMap),
+		skipInheritPost: remapSkipIds(native?.skipInheritPost, idMap),
+		skipInheritHeaders: remapSkipIds(native?.skipInheritHeaders, idMap)
+	};
+}
+
+function syncPortableRequest(
+	collectionId: string,
+	folderId: string | null,
+	req: PortableRequest,
+	seenRequestIds: Set<string>
+): void {
+	const existing = requestInCollection(req.native?.id, collectionId);
+	if (existing) {
+		updateRequest(existing.id, requestPatch(req, folderId, new Map()));
+		syncPortableCases(existing.id, req.native?.cases ?? []);
+		seenRequestIds.add(existing.id);
+		return;
+	}
+	seenRequestIds.add(insertPortableRequest(collectionId, folderId, req, new Map()));
+}
+
+function syncPortableFolder(
+	collectionId: string,
+	parentId: string | null,
+	folder: PortableFolder,
+	seenRequestIds: Set<string>
+): void {
+	const existing = listFolders(collectionId).find((f) => f.parentId === parentId && f.name === folder.name);
+	const folderId = existing
+		? existing.id
+		: createFolder({collectionId, parentId, name: folder.name}).id;
+	updateFolder(folderId, folderPatch(folder, new Map()));
+	syncPortableChildren(collectionId, folderId, folder.folders, folder.requests, seenRequestIds);
+}
+
+function syncPortableChildren(
+	collectionId: string,
+	parentId: string | null,
+	folders: PortableFolder[],
+	requests: PortableRequest[],
+	seenRequestIds: Set<string>
+): void {
+	for (const folder of folders) {
+		syncPortableFolder(collectionId, parentId, folder, seenRequestIds);
+	}
+	for (const req of requests) {
+		syncPortableRequest(collectionId, parentId, req, seenRequestIds);
+	}
 }
 
 function insertPortableChildren(
@@ -457,9 +567,17 @@ function insertPortableCollection(col: PortableCollection, writeName: string): v
 }
 
 export function replaceCollectionTree(collectionId: string, col: PortableCollection): void {
-	clearCollectionTree(collectionId);
-	insertPortableChildren(collectionId, null, col.folders, col.requests, new Map());
-	writeCollectionVars(collectionId, col.variables);
+	const apply = () => {
+		const seenRequestIds = new Set<string>();
+		syncPortableChildren(collectionId, null, col.folders, col.requests, seenRequestIds);
+		for (const summary of listRequestSummaries(collectionId)) {
+			if (!seenRequestIds.has(summary.id)) deleteRequest(summary.id);
+		}
+		writeCollectionVars(collectionId, col.variables);
+	};
+	const db = getVaultDb();
+	if (db.inTransaction) apply();
+	else db.transaction(apply)();
 }
 
 function insertPortableEnvironment(env: PortableEnvironment, writeName: string): void {

@@ -588,9 +588,12 @@ describe("httpClientIo spring boot", () => {
 			paths = {"/keep": {get: {summary: "keep"}}};
 			const preview = await previewSwaggerPrune(col.id);
 			assert.deepEqual(preview.map((p) => p.url).sort(), ["{{baseUrl}}/local", "{{baseUrl}}/ping"]);
+			const keepId = s.listRequestSummaries(col.id).find((r) => r.url === "{{baseUrl}}/keep")!.id;
 			const result = await pruneSwaggerOrphans(col.id);
 			assert.equal(result.deleted, 2);
-			assert.deepEqual(s.listRequestSummaries(col.id).map((r) => r.url), ["{{baseUrl}}/keep"]);
+			const after = s.listRequestSummaries(col.id);
+			assert.deepEqual(after.map((r) => r.url), ["{{baseUrl}}/keep"]);
+			assert.equal(after[0]!.id, keepId);
 		} finally {
 			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
 		}
@@ -639,7 +642,7 @@ describe("httpClientIo spring boot", () => {
 				postOps: [{type: "print", message: "done"}],
 				assertions: [{type: "status", op: "eq", value: 200}]
 			});
-			s.createRequestCase({
+			const caseId = s.createRequestCase({
 				requestId: reqId,
 				name: "用例A",
 				query: [
@@ -649,7 +652,7 @@ describe("httpClientIo spring boot", () => {
 				headers: [{key: "X-Case", value: "1", enabled: true}],
 				preOps: [{type: "wait", ms: 5}],
 				assertions: [{type: "status", op: "eq", value: 201}]
-			});
+			}).id;
 			paths = {
 				"/echo": {
 					get: {
@@ -663,6 +666,7 @@ describe("httpClientIo spring boot", () => {
 			};
 			await refreshFromUrl(col.id);
 			const afterId = s.listRequestSummaries(col.id)[0]!.id;
+			assert.equal(afterId, reqId);
 			const after = s.getRequest(afterId);
 			assert.deepEqual(
 				after.query.map((q) => ({key: q.key, value: q.value})),
@@ -675,7 +679,8 @@ describe("httpClientIo spring boot", () => {
 			assert.deepEqual(after.preOps, [{type: "wait", ms: 10}]);
 			assert.deepEqual(after.postOps, [{type: "print", message: "done"}]);
 			assert.deepEqual(after.assertions, [{type: "status", op: "eq", value: 200}]);
-			const cse = s.getRequestCase(s.listRequestSummaries(col.id)[0]!.cases[0]!.id);
+			const cse = s.getRequestCase(caseId);
+			assert.equal(cse.id, caseId);
 			assert.equal(cse.name, "用例A");
 			assert.deepEqual(
 				cse.query.map((q) => ({key: q.key, value: q.value})),
@@ -735,7 +740,8 @@ describe("httpClientIo spring boot", () => {
 			});
 			paths = {"/item": body({a: {type: "string"}, c: {type: "string"}})};
 			await refreshFromUrl(col.id);
-			const after = s.getRequest(s.listRequestSummaries(col.id)[0]!.id);
+			assert.equal(s.listRequestSummaries(col.id)[0]!.id, reqId);
+			const after = s.getRequest(reqId);
 			assert.equal(after.bodyMode, "json");
 			assert.deepEqual(JSON.parse(after.bodyText), {a: "keep", c: ""});
 		} finally {
@@ -743,6 +749,61 @@ describe("httpClientIo spring boot", () => {
 		}
 	});
 
+
+	it("refreshFromUrl keeps folder ops, collection sendRequest, and ids when tags move", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const http = await import("node:http");
+		ensureVaultDb();
+		let paths: Record<string, unknown> = {
+			"/echo": {get: {summary: "echo", tags: ["old"]}}
+		};
+		const server = http.createServer((req, res) => {
+			if (req.url === "/v3/api-docs") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify({openapi: "3.0.3", info: {title: "move"}, paths}));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, resolve));
+		const {port} = server.address() as {port: number};
+		const origin = `http://127.0.0.1:${port}`;
+		try {
+			const {importFromUrl, refreshFromUrl} = await import("../src/utils/httpClientIo.js");
+			await importFromUrl(origin, [{kind: "collection", name: "move", action: "create"}]);
+			const col = s.listCollections()[0]!;
+			const folder = s.listFolders(col.id).find((f) => f.name === "old")!;
+			s.updateFolder(folder.id, {
+				preOps: [{type: "wait", ms: 7}],
+				postOps: [{type: "print", message: "folder"}]
+			});
+			const reqId = s.listRequestSummaries(col.id)[0]!.id;
+			s.updateCollection(col.id, {
+				preOps: [{type: "sendRequest", requestId: reqId}]
+			});
+			paths = {
+				"/echo": {get: {summary: "echo", tags: ["new"]}},
+				"/fresh": {get: {summary: "fresh", tags: ["new"]}}
+			};
+			await refreshFromUrl(col.id);
+			assert.equal(s.getCollection(col.id).id, col.id);
+			assert.deepEqual(s.getCollection(col.id).preOps, [{type: "sendRequest", requestId: reqId}]);
+			const afterReq = s.getRequest(reqId);
+			assert.equal(afterReq.url, "{{baseUrl}}/echo");
+			const newFolder = s.listFolders(col.id).find((f) => f.name === "new")!;
+			assert.equal(afterReq.folderId, newFolder.id);
+			const oldFolder = s.listFolders(col.id).find((f) => f.name === "old")!;
+			assert.deepEqual(oldFolder.preOps, [{type: "wait", ms: 7}]);
+			assert.deepEqual(oldFolder.postOps, [{type: "print", message: "folder"}]);
+			const urls = s.listRequestSummaries(col.id).map((r) => r.url).sort();
+			assert.deepEqual(urls, ["{{baseUrl}}/echo", "{{baseUrl}}/fresh"]);
+			assert.ok(s.listRequestSummaries(col.id).some((r) => r.url === "{{baseUrl}}/fresh" && r.id !== reqId));
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+		}
+	});
 
 	it("refreshFromUrl rejects a collection without swagger source", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
@@ -876,7 +937,7 @@ describe("httpClient import overwrite", () => {
 			postOps: [{type: "print", message: "done"}],
 			assertions: [{type: "status", op: "eq", value: 200}]
 		});
-		s.createRequestCase({
+		const caseId = s.createRequestCase({
 			requestId: created.id,
 			name: "用例A",
 			query: [
@@ -886,7 +947,7 @@ describe("httpClient import overwrite", () => {
 			headers: [{key: "X-Case", value: "1", enabled: true}],
 			preOps: [{type: "wait", ms: 5}],
 			assertions: [{type: "status", op: "eq", value: 201}]
-		});
+		}).id;
 		writePortableBundle(
 			{
 				collections: [
@@ -919,7 +980,7 @@ describe("httpClient import overwrite", () => {
 			[{kind: "collection", name: "shop", action: "overwrite"}]
 		);
 		assert.equal(s.listCollections()[0]!.id, col.id);
-		const after = s.getRequest(s.listRequestSummaries(col.id)[0]!.id);
+		const after = s.getRequest(created.id);
 		assert.deepEqual(
 			after.query.map((q) => ({key: q.key, value: q.value})),
 			[
@@ -931,9 +992,7 @@ describe("httpClient import overwrite", () => {
 		assert.deepEqual(after.preOps, [{type: "wait", ms: 10}]);
 		assert.deepEqual(after.postOps, [{type: "print", message: "done"}]);
 		assert.deepEqual(after.assertions, [{type: "status", op: "eq", value: 200}]);
-		const cse = s.getRequestCase(
-			s.listRequestSummaries(col.id)[0]!.cases.find((c) => c.name === "用例A")!.id
-		);
+		const cse = s.getRequestCase(caseId);
 		assert.deepEqual(
 			cse.query.map((q) => ({key: q.key, value: q.value})),
 			[

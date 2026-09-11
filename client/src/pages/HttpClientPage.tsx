@@ -1120,14 +1120,14 @@ export default function HttpClientPage() {
 				showError(res, "更新文档失败");
 				return;
 			}
-			if (selectedCollectionId === collectionId) {
-				setSelectedRequestId(null);
-				setSelectedCaseId(null);
-				setSelectedFolderId(null);
-				setDraft(null);
-			}
 			message.success("文档已更新");
 			await loadAll();
+			if (selectedCollectionId !== collectionId) return;
+			if (selectedCaseId) {
+				await openCase(selectedCaseId);
+				return;
+			}
+			if (selectedRequestId) await openRequest(selectedRequestId);
 		} catch {
 			hide();
 			message.error("更新文档失败");

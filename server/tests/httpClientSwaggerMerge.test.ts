@@ -126,6 +126,7 @@ describe("mergeSwaggerCollection", () => {
 						skipInheritHeaders: [],
 						cases: [
 							{
+								id: "case-keep-1",
 								name: "用例A",
 								query: [
 									{key: "q", value: "case-q"},
@@ -173,6 +174,7 @@ describe("mergeSwaggerCollection", () => {
 		assert.deepEqual(ping.native?.postOps, [{type: "print", message: "done"}]);
 		assert.deepEqual(ping.native?.assertions, [{type: "status", op: "eq", value: 200}]);
 		const cse = ping.native?.cases[0];
+		assert.equal(cse?.id, "case-keep-1");
 		assert.equal(cse?.name, "用例A");
 		assert.deepEqual(cse?.query, [
 			{key: "q", value: "case-q", enabled: true},

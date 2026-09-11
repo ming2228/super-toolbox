@@ -38,6 +38,26 @@ describe("httpClientStore", () => {
 		assert.equal(got.authMode, "none");
 	});
 
+	it("collectionToPortable includes request and case ids", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {collectionToPortable} = await import("../src/utils/httpClientPortable.js");
+		ensureVaultDb();
+		const col = s.createCollection("portable-ids");
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "echo",
+			method: "GET",
+			url: "{{baseUrl}}/echo"
+		});
+		const cse = s.createRequestCase({requestId: req.id, name: "用例A"});
+		const portable = collectionToPortable(col.id);
+		assert.equal(portable.native?.id, col.id);
+		assert.equal(portable.requests[0]?.native?.id, req.id);
+		assert.equal(portable.requests[0]?.native?.cases.find((c) => c.name === "用例A")?.id, cse.id);
+	});
+
 	it("rejects duplicate collection names", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const s = await import("../src/utils/httpClientStore.js");
