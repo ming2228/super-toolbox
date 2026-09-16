@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
 	assertMemoryKeysLimit,
 	attachScanTreeLeafMeta,
+	foldMemoryUsagePipeline,
 	foldTypeTtlPipeline,
 	MEMORY_KEYS_MAX
 } from "../src/utils/redisKeyMeta.js";
@@ -47,6 +48,30 @@ describe("foldTypeTtlPipeline", () => {
 	it("null exec result marks all none", () => {
 		const map = foldTypeTtlPipeline(["k1"], null);
 		assert.deepEqual(map.get("k1"), {keyType: "none", ttl: -2});
+	});
+});
+
+describe("foldMemoryUsagePipeline", () => {
+	it("maps bytes and treats per-key failure as null", () => {
+		const items = foldMemoryUsagePipeline(
+			["k1", "k2", "k3"],
+			[
+				[null, 128],
+				[new Error("denied"), null],
+				[null, "not-a-number"]
+			]
+		);
+		assert.deepEqual(items, [
+			{key: "k1", bytes: 128},
+			{key: "k2", bytes: null},
+			{key: "k3", bytes: null}
+		]);
+	});
+	it("null exec result marks all bytes null", () => {
+		assert.deepEqual(foldMemoryUsagePipeline(["k1", "k2"], null), [
+			{key: "k1", bytes: null},
+			{key: "k2", bytes: null}
+		]);
 	});
 });
 

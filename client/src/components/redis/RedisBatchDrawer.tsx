@@ -17,8 +17,10 @@ import {MinusCircleOutlined, PlusOutlined} from "@ant-design/icons";
 import type {RedisBatchWrite} from "../../utils/redisBatchValidate.ts";
 import {validateRedisBatchRequest} from "../../utils/redisBatchValidate.ts";
 import {
+	countMismatchesForTarget,
 	mapMismatchesToForceItems,
 	mergeRedisBatchDeletes,
+	omitBlankRedisBatchWriteRows,
 	parseRedisBatchWriteRows
 } from "../../utils/redisBatchForm.ts";
 import {collectLeafRedisKeysFromChecked} from "../../utils/redisTreeUi.ts";
@@ -51,6 +53,10 @@ interface Props {
 	checkedKeys: Key[];
 	defaultConnectionId?: string;
 	withVaultUnlock?: (action: () => void | Promise<void>) => Promise<boolean>;
+	onDone?: (payload: {
+		results?: RedisTool.RedisBatchTargetResult[];
+		forceResults?: RedisTool.RedisBatchForceResult["results"];
+	}) => void;
 }
 
 function dbSelectOptions(selected: number): {value: number; label: string}[] {
@@ -71,7 +77,8 @@ export default function RedisBatchDrawer({
 	selectedDbPreferences,
 	checkedKeys,
 	defaultConnectionId,
-	withVaultUnlock
+	withVaultUnlock,
+	onDone
 }: Props) {
 	const writeIdRef = useRef(1);
 	const lastWritesRef = useRef<RedisBatchWrite[]>([]);
@@ -154,6 +161,7 @@ export default function RedisBatchDrawer({
 				setResults(res.result.results);
 				setMismatches(res.result.mismatches);
 				setForceResults([]);
+				onDone?.({results: res.result.results});
 				if (res.result.mismatches.length > 0) setMismatchOpen(true);
 			} finally {
 				setRunning(false);
@@ -163,12 +171,14 @@ export default function RedisBatchDrawer({
 
 	const handleExecute = () => {
 		const parsed = parseRedisBatchWriteRows(
-			writeRows.map((row) => ({
-				key: row.key,
-				type: row.type,
-				value: row.value,
-				...(row.ttl !== undefined ? {ttl: row.ttl} : {})
-			}))
+			omitBlankRedisBatchWriteRows(
+				writeRows.map((row) => ({
+					key: row.key,
+					type: row.type,
+					value: row.value,
+					...(row.ttl !== undefined ? {ttl: row.ttl} : {})
+				}))
+			)
 		);
 		if (!parsed.ok) {
 			message.error("写入值必须是合法 JSON");
@@ -203,6 +213,7 @@ export default function RedisBatchDrawer({
 				}
 				setForceResults(res.result.results);
 				setMismatchOpen(false);
+				onDone?.({forceResults: res.result.results});
 			} finally {
 				setForceLoading(false);
 			}
@@ -381,7 +392,7 @@ export default function RedisBatchDrawer({
 										<Text>
 											{connections.find((c) => c.id === row.connectionId)?.name ?? row.connectionId}
 											{" "}
-											DB {row.db}：删除 {row.deleted.length} / 写入 {row.written.length}
+											DB {row.db}：删除 {row.deleted.length} / 写入 {row.written.length} / 冲突跳过 {countMismatchesForTarget(mismatches, row.connectionId, row.db)}
 										</Text>
 										{row.errors.length > 0 && (
 											<ul style={{margin: "4px 0 0", paddingLeft: 20}}>

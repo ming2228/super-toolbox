@@ -144,7 +144,7 @@ export async function testEphemeralConnection(input: {
 
 export {normalizeScanPattern} from "./redisPattern.js";
 import {normalizeScanPattern} from "./redisPattern.js";
-import {assertMemoryKeysLimit} from "./redisKeyMeta.js";
+import {assertMemoryKeysLimit, foldMemoryUsagePipeline} from "./redisKeyMeta.js";
 
 export async function scanKeys(connectionId: string, pattern = "*", cursor = "0", count = 50): Promise<ScanResult> {
 	const client = await getClient(connectionId);
@@ -478,18 +478,18 @@ export interface KeysMemoryResult {
 
 export async function getKeysMemory(connectionId: string, keys: string[]): Promise<KeysMemoryResult> {
 	assertMemoryKeysLimit(keys);
+	if (keys.length === 0) return {items: []};
 	const client = await getClient(connectionId);
-	const items: KeysMemoryItem[] = [];
+	const pipeline = client.pipeline();
 	for (const key of keys) {
-		try {
-			const usage = await client.call("MEMORY", "USAGE", key);
-			const n = Number(usage);
-			items.push({key, bytes: usage == null || !Number.isFinite(n) ? null : n});
-		} catch {
-			items.push({key, bytes: null});
-		}
+		pipeline.call("MEMORY", "USAGE", key);
 	}
-	return {items};
+	try {
+		const rows = await pipeline.exec();
+		return {items: foldMemoryUsagePipeline(keys, rows)};
+	} catch {
+		return {items: keys.map((key) => ({key, bytes: null}))};
+	}
 }
 
 import {

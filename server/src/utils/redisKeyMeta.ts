@@ -44,6 +44,20 @@ export function foldTypeTtlPipeline(
 	return map;
 }
 
+export function foldMemoryUsagePipeline(
+	keys: string[],
+	rows: ([Error | null, unknown] | null)[] | null
+): {key: string; bytes: number | null}[] {
+	return keys.map((key, i) => {
+		const row = rows?.[i];
+		if (!isOkPipelineRow(row) || row[1] == null) {
+			return {key, bytes: null};
+		}
+		const n = Number(row[1]);
+		return {key, bytes: Number.isFinite(n) ? n : null};
+	});
+}
+
 export function assertMemoryKeysLimit(keys: string[]): void {
 	if (keys.length > MEMORY_KEYS_MAX) {
 		throw Object.assign(new Error("单次最多 50 个 key"), {statusCode: 400});

@@ -1,8 +1,10 @@
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
 import {
+	countMismatchesForTarget,
 	mapMismatchesToForceItems,
 	mergeRedisBatchDeletes,
+	omitBlankRedisBatchWriteRows,
 	parseRedisBatchWriteRows
 } from "./redisBatchForm.ts";
 
@@ -26,6 +28,60 @@ describe("parseRedisBatchWriteRows", () => {
 	it("fails illegal json", () => {
 		const res = parseRedisBatchWriteRows([{key: "h", type: "hash", value: "{"}]);
 		assert.equal(res.ok, false);
+	});
+	it("omits blank rows before parse so leftover 增行 does not fail JSON", () => {
+		const res = parseRedisBatchWriteRows([
+			{key: "", type: "hash", value: ""},
+			{key: "k", type: "string", value: "v"}
+		]);
+		assert.equal(res.ok, true);
+		if (res.ok) {
+			assert.equal(res.writes.length, 1);
+			assert.equal(res.writes[0].key, "k");
+		}
+	});
+	it("all-blank rows parse as empty writes", () => {
+		const res = parseRedisBatchWriteRows([{key: "", type: "string", value: ""}]);
+		assert.equal(res.ok, true);
+		if (res.ok) assert.deepEqual(res.writes, []);
+	});
+	it("still parses remaining non-blank rows and fails illegal json", () => {
+		const res = parseRedisBatchWriteRows([
+			{key: "", type: "string", value: ""},
+			{key: "h", type: "hash", value: "{"}
+		]);
+		assert.equal(res.ok, false);
+	});
+});
+
+describe("omitBlankRedisBatchWriteRows", () => {
+	it("drops rows with empty key, empty value, and no ttl", () => {
+		assert.deepEqual(
+			omitBlankRedisBatchWriteRows([
+				{key: "", type: "string", value: ""},
+				{key: "  ", type: "hash", value: "  "},
+				{key: "k", type: "string", value: ""},
+				{key: "", type: "string", value: "", ttl: 10}
+			]),
+			[
+				{key: "k", type: "string", value: ""},
+				{key: "", type: "string", value: "", ttl: 10}
+			]
+		);
+	});
+});
+
+describe("countMismatchesForTarget", () => {
+	it("counts mismatches for that connectionId+db only", () => {
+		const mismatches = [
+			{connectionId: "c1", db: 0, key: "a", expectedType: "string" as const, actualType: "hash"},
+			{connectionId: "c1", db: 0, key: "b", expectedType: "string" as const, actualType: "list"},
+			{connectionId: "c1", db: 1, key: "c", expectedType: "string" as const, actualType: "set"},
+			{connectionId: "c2", db: 0, key: "d", expectedType: "string" as const, actualType: "zset"}
+		];
+		assert.equal(countMismatchesForTarget(mismatches, "c1", 0), 2);
+		assert.equal(countMismatchesForTarget(mismatches, "c1", 1), 1);
+		assert.equal(countMismatchesForTarget(mismatches, "c2", 1), 0);
 	});
 });
 

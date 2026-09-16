@@ -9,6 +9,22 @@ export type RedisBatchWriteRowInput = {
 	ttl?: number;
 };
 
+export function isBlankRedisBatchWriteRow(row: RedisBatchWriteRowInput): boolean {
+	return !row.key.trim() && !row.value.trim() && row.ttl === undefined;
+}
+
+export function omitBlankRedisBatchWriteRows(rows: RedisBatchWriteRowInput[]): RedisBatchWriteRowInput[] {
+	return rows.filter((row) => !isBlankRedisBatchWriteRow(row));
+}
+
+export function countMismatchesForTarget(
+	mismatches: RedisTool.RedisBatchMismatch[],
+	connectionId: string,
+	db: number
+): number {
+	return mismatches.filter((m) => m.connectionId === connectionId && m.db === db).length;
+}
+
 export function mergeRedisBatchDeletes(existing: string[], incoming: string[]): string[] {
 	const seen = new Set<string>();
 	const out: string[] = [];
@@ -24,7 +40,7 @@ export function parseRedisBatchWriteRows(
 	rows: RedisBatchWriteRowInput[]
 ): {ok: true; writes: RedisBatchWrite[]} | {ok: false} {
 	const writes: RedisBatchWrite[] = [];
-	for (const row of rows) {
+	for (const row of omitBlankRedisBatchWriteRows(rows)) {
 		let value: unknown = row.value;
 		if (JSON_WRITE_TYPES.has(row.type)) {
 			try {

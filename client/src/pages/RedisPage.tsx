@@ -290,6 +290,7 @@ export default function RedisPage() {
 	const [infoOpen, setInfoOpen] = useState(false);
 	const [batchOpen, setBatchOpen] = useState(false);
 	const overviewReqRef = useRef(0);
+	const overviewActiveIdRef = useRef("");
 	const activeConnectionScope = activeId ? `${activeId}::db:${selectedDb}` : "";
 	const activeConnectionScopeRef = useRef(activeConnectionScope);
 	activeConnectionScopeRef.current = activeConnectionScope;
@@ -792,6 +793,8 @@ export default function RedisPage() {
 	useEffect(() => {
 		if (loading) return;
 		if (!activeId) {
+			overviewReqRef.current += 1;
+			overviewActiveIdRef.current = "";
 			setOverview(null);
 			setCheckedKeys([]);
 			setMemoryByKey({});
@@ -799,6 +802,11 @@ export default function RedisPage() {
 			return;
 		}
 		if (dbScopeConnectionId !== activeId) return;
+		if (overviewActiveIdRef.current !== activeId) {
+			overviewReqRef.current += 1;
+			overviewActiveIdRef.current = activeId;
+			setOverview(null);
+		}
 		if (!unlockInProgressRef.current && needsVaultUnlock(vaultStatus)) {
 			if (promptedConnRef.current !== activeId) {
 				promptedConnRef.current = activeId;
@@ -994,10 +1002,11 @@ export default function RedisPage() {
 			const target = res.result?.results?.[0];
 			const deleted = target?.deleted ?? [];
 			const errors = target?.errors ?? [];
-			if (errors.length > 0 && deleted.length === 0) {
-				message.error(errors[0]?.message || res.message);
-				return;
+			if (errors.length > 0) {
+				const joined = errors.map((e) => e.message).filter(Boolean).join("；");
+				message.error(joined || errors[0]?.message || res.message);
 			}
+			if (deleted.length === 0) return;
 			setTreeData((prev) => {
 				const next = removeLeafKeysFromTree(prev, deleted);
 				treeDataRef.current = next;
@@ -1015,9 +1024,54 @@ export default function RedisPage() {
 				setKeyExpired(false);
 			}
 			void loadOverview(activeId);
-			message.success(`已删除 ${deleted.length} 个 Key`);
+			if (errors.length === 0) {
+				message.success(`已删除 ${deleted.length} 个 Key`);
+			}
 		});
 	}, [activeId, selectedDb, checkedKeys, selectedKey, withVaultUnlock, loadOverview]);
+
+	const handleBatchDrawerDone = useCallback((payload: {
+		results?: RedisTool.RedisBatchTargetResult[];
+		forceResults?: RedisTool.RedisBatchForceResult["results"];
+	}) => {
+		if (!activeId) return;
+		const matchedResults = (payload.results ?? []).filter(
+			(row) => row.connectionId === activeId && row.db === selectedDb
+		);
+		const matchedForce = (payload.forceResults ?? []).filter(
+			(row) => row.connectionId === activeId && row.db === selectedDb
+		);
+		if (matchedResults.length === 0 && matchedForce.length === 0) return;
+		const deleted = matchedResults.flatMap((row) => row.deleted);
+		const written = [
+			...matchedResults.flatMap((row) => row.written),
+			...matchedForce.filter((row) => row.ok).map((row) => row.key)
+		];
+		if (deleted.length > 0) {
+			setTreeData((prev) => {
+				const next = removeLeafKeysFromTree(prev, deleted);
+				treeDataRef.current = next;
+				return next;
+			});
+			setCheckedKeys((prev) =>
+				prev.filter((k) => {
+					const s = String(k);
+					return !isLeafTreeKey(s) || !deleted.includes(redisKeyFromLeafNodeKey(s));
+				})
+			);
+			setMemoryByKey((prev) => {
+				const next = {...prev};
+				for (const key of deleted) delete next[key];
+				return next;
+			});
+		}
+		if (selectedKey && (deleted.includes(selectedKey) || written.includes(selectedKey))) {
+			setSelectedKey("");
+			setKeyDetail(null);
+			setKeyExpired(false);
+		}
+		void loadOverview(activeId);
+	}, [activeId, selectedDb, selectedKey, loadOverview]);
 
 	const saveString = async (value: string) => {
 		if (!activeId || !selectedKey || !keyDetail) return;
@@ -1419,6 +1473,7 @@ export default function RedisPage() {
 				checkedKeys={checkedKeys}
 				defaultConnectionId={activeId}
 				withVaultUnlock={withVaultUnlock}
+				onDone={handleBatchDrawerDone}
 			/>
 
 			<VaultUnlockModal
