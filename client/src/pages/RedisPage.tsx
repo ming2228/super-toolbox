@@ -56,6 +56,7 @@ import ListEditor from "../components/redis/ListEditor.tsx";
 import SetEditor from "../components/redis/SetEditor.tsx";
 import ZSetEditor from "../components/redis/ZSetEditor.tsx";
 import RedisServerInfoDrawer from "../components/redis/RedisServerInfoDrawer.tsx";
+import RedisBatchDrawer from "../components/redis/RedisBatchDrawer.tsx";
 import {buildDbSelectOptions} from "../utils/redisOverview.ts";
 import {chunkKeys, formatMemoryBytes, formatRedisTtl} from "../utils/redisMetaFormat.ts";
 
@@ -287,6 +288,7 @@ export default function RedisPage() {
 	const [overview, setOverview] = useState<RedisTool.Overview | null>(null);
 	const [overviewLoading, setOverviewLoading] = useState(false);
 	const [infoOpen, setInfoOpen] = useState(false);
+	const [batchOpen, setBatchOpen] = useState(false);
 	const overviewReqRef = useRef(0);
 	const activeConnectionScope = activeId ? `${activeId}::db:${selectedDb}` : "";
 	const activeConnectionScopeRef = useRef(activeConnectionScope);
@@ -1170,6 +1172,15 @@ export default function RedisPage() {
 							</Button>
 						</Popconfirm>
 						<Button
+							onClick={() => {
+								void withVaultUnlock(async () => {
+									setBatchOpen(true);
+								});
+							}}
+						>
+							批量操作
+						</Button>
+						<Button
 							icon={
 								<img
 									src={contractUpDownIcon}
@@ -1398,6 +1409,16 @@ export default function RedisPage() {
 					if (!activeId) return;
 					void withVaultUnlock(() => loadOverview(activeId));
 				}}
+			/>
+
+			<RedisBatchDrawer
+				open={batchOpen}
+				onClose={() => setBatchOpen(false)}
+				connections={connections}
+				selectedDbPreferences={selectedDbPreferences}
+				checkedKeys={checkedKeys}
+				defaultConnectionId={activeId}
+				withVaultUnlock={withVaultUnlock}
 			/>
 
 			<VaultUnlockModal

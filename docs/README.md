@@ -45,7 +45,7 @@ npm start
 | 腾讯 COS | `/tencent-cos` | `/tencentCos` | 多账号；Secret 存 Vault；按连接浏览桶/对象；自定义域名按桶配置 |
 | 图片处理 | `/image-tools` | （无 API） | 本地图片裁剪/变换/调色/导出 |
 | SVG → Iconfont | `/iconfont` | `/iconfont` | SVG 批量转字体包；文字 → path SVG（opentype.js） |
-| Redis 管理 | `/redis` | `/redis` | 多连接；凭据 Vault 加密；Key 树与五类数据结构编辑 |
+| Redis 管理 | `/redis` | `/redis` | 多连接；凭据 Vault 加密；Key 树（类型/TTL/体积）；DB 带 key 数；服务信息；五类编辑；同库多选删除；跨连接批量删写 |
 | 代码转换 | `/code-convert` | `/codeConvert` | Java 源码 → TypeScript `.d.ts` |
 | 数据库迁移 | `/db-migrate` | `/dbMigrate` | MySQL 架构/数据迁移，后台任务与进度；迁数据支持可选自定义 SELECT（校验后内部分页；写入按目标表列交集过滤） |
 | 局域网共享 | `/lan-share`、`/share/:project/*` | `/localFiles` | 本地目录挂路由，浏览与媒体播放元数据 |

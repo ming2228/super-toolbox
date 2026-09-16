@@ -172,8 +172,8 @@ function runBatch(body: RedisTool.RedisBatchRequest) {
 	return defaultInstance.post<RedisTool.RedisBatchResponse>(BASE_URL + "/batch", body);
 }
 
-function forceBatch(items: RedisTool.RedisBatchForceItem[]) {
-	return defaultInstance.post<RedisTool.RedisBatchForceResult>(BASE_URL + "/batch/force", {items});
+function forceBatch(body: {items: RedisTool.RedisBatchForceItem[]}) {
+	return defaultInstance.post<RedisTool.RedisBatchForceResult>(BASE_URL + "/batch/force", body);
 }
 
 export default {

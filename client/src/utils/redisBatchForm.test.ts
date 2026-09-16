@@ -1,0 +1,50 @@
+import {describe, it} from "node:test";
+import assert from "node:assert/strict";
+import {
+	mapMismatchesToForceItems,
+	mergeRedisBatchDeletes,
+	parseRedisBatchWriteRows
+} from "./redisBatchForm.ts";
+
+describe("mergeRedisBatchDeletes", () => {
+	it("merges and dedupes preserving order", () => {
+		assert.deepEqual(mergeRedisBatchDeletes(["a", "b"], ["b", "c"]), ["a", "b", "c"]);
+	});
+});
+
+describe("parseRedisBatchWriteRows", () => {
+	it("keeps string values as text", () => {
+		const res = parseRedisBatchWriteRows([{key: "k", type: "string", value: "hello"}]);
+		assert.equal(res.ok, true);
+		if (res.ok) assert.equal(res.writes[0].value, "hello");
+	});
+	it("parses json types", () => {
+		const res = parseRedisBatchWriteRows([{key: "h", type: "hash", value: '{"a":"1"}'}]);
+		assert.equal(res.ok, true);
+		if (res.ok) assert.deepEqual(res.writes[0].value, {a: "1"});
+	});
+	it("fails illegal json", () => {
+		const res = parseRedisBatchWriteRows([{key: "h", type: "hash", value: "{"}]);
+		assert.equal(res.ok, false);
+	});
+});
+
+describe("mapMismatchesToForceItems", () => {
+	it("uses mismatch connectionId+db and write by key", () => {
+		const writes = [{key: "k", type: "string" as const, value: "v"}];
+		const items = mapMismatchesToForceItems(
+			[
+				{connectionId: "c1", db: 0, key: "k", expectedType: "string", actualType: "hash"},
+				{connectionId: "c2", db: 1, key: "k", expectedType: "string", actualType: "list"}
+			],
+			writes
+		);
+		assert.equal(items.length, 2);
+		assert.equal(items[0].connectionId, "c1");
+		assert.equal(items[0].db, 0);
+		assert.equal(items[1].connectionId, "c2");
+		assert.equal(items[1].db, 1);
+		assert.equal(items[0].write, writes[0]);
+		assert.equal(items[1].write, writes[0]);
+	});
+});
