@@ -22,6 +22,7 @@ import {
 import {
 	DeleteOutlined,
 	EditOutlined,
+	InfoCircleOutlined,
 	LockFilled,
 	PlusOutlined,
 	ReloadOutlined,
@@ -286,11 +287,14 @@ export default function RedisPage() {
 	const dbSaveInFlightRef = useRef(false);
 	const [dbScopeConnectionId, setDbScopeConnectionId] = useState("");
 	const [overview, setOverview] = useState<RedisTool.Overview | null>(null);
-	const [overviewLoading, setOverviewLoading] = useState(false);
 	const [infoOpen, setInfoOpen] = useState(false);
+	const [infoConnectionId, setInfoConnectionId] = useState("");
+	const [infoOverview, setInfoOverview] = useState<RedisTool.Overview | null>(null);
+	const [infoOverviewLoading, setInfoOverviewLoading] = useState(false);
 	const [batchOpen, setBatchOpen] = useState(false);
 	const overviewReqRef = useRef(0);
 	const overviewActiveIdRef = useRef("");
+	const infoOverviewReqRef = useRef(0);
 	const activeConnectionScope = activeId ? `${activeId}::db:${selectedDb}` : "";
 	const activeConnectionScopeRef = useRef(activeConnectionScope);
 	activeConnectionScopeRef.current = activeConnectionScope;
@@ -445,20 +449,42 @@ export default function RedisPage() {
 			return;
 		}
 		const reqId = ++overviewReqRef.current;
-		setOverviewLoading(true);
+		const res = await redis.getOverview(connectionId);
+		if (reqId !== overviewReqRef.current) return;
+		if (res.code !== 200 || !res.result) {
+			message.error(res.message);
+			setOverview(null);
+			return;
+		}
+		setOverview(res.result);
+	}, []);
+
+	const loadInfoOverview = useCallback(async (connectionId: string) => {
+		if (!connectionId) {
+			setInfoOverview(null);
+			return;
+		}
+		const reqId = ++infoOverviewReqRef.current;
+		setInfoOverviewLoading(true);
 		try {
 			const res = await redis.getOverview(connectionId);
-			if (reqId !== overviewReqRef.current) return;
+			if (reqId !== infoOverviewReqRef.current) return;
 			if (res.code !== 200 || !res.result) {
 				message.error(res.message);
-				setOverview(null);
+				setInfoOverview(null);
 				return;
 			}
-			setOverview(res.result);
+			setInfoOverview(res.result);
 		} finally {
-			if (reqId === overviewReqRef.current) setOverviewLoading(false);
+			if (reqId === infoOverviewReqRef.current) setInfoOverviewLoading(false);
 		}
 	}, []);
+
+	const openServerInfo = (connectionId: string) => {
+		setInfoConnectionId(connectionId);
+		setInfoOpen(true);
+		void withVaultUnlock(() => loadInfoOverview(connectionId));
+	};
 
 	useEffect(() => {
 		if (!activeId || dbScopeConnectionId === activeId) return;
@@ -1133,6 +1159,14 @@ export default function RedisPage() {
 									<div className="redis-conn-item-head">
 										<Text strong ellipsis className="redis-conn-item-name">{item.name}</Text>
 										<Space size={0} onClick={(e) => e.stopPropagation()}>
+											<Button
+												type="text"
+												size="small"
+												icon={<InfoCircleOutlined />}
+												title="服务信息"
+												aria-label={`服务信息 ${item.name}`}
+												onClick={() => openServerInfo(item.id)}
+											/>
 											<Button type="text" size="small" icon={<EditOutlined />} onClick={() => openConnModal(item)} />
 											<Popconfirm title="删除连接?" onConfirm={() => removeConnection(item.id)}>
 												<Button type="text" size="small" danger icon={<DeleteOutlined />} />
@@ -1165,7 +1199,6 @@ export default function RedisPage() {
 							onChange={handleSelectedDbChange}
 							style={{minWidth: 128}}
 						/>
-						<Button disabled={!activeId} onClick={() => setInfoOpen(true)}>服务信息</Button>
 						<Input
 							allowClear
 							placeholder="过滤 key，留空显示全部"
@@ -1457,11 +1490,12 @@ export default function RedisPage() {
 			<RedisServerInfoDrawer
 				open={infoOpen}
 				onClose={() => setInfoOpen(false)}
-				overview={overview}
-				loading={overviewLoading}
+				overview={infoOverview}
+				loading={infoOverviewLoading}
+				connectionName={connections.find((c) => c.id === infoConnectionId)?.name}
 				onRefresh={() => {
-					if (!activeId) return;
-					void withVaultUnlock(() => loadOverview(activeId));
+					if (!infoConnectionId) return;
+					void withVaultUnlock(() => loadInfoOverview(infoConnectionId));
 				}}
 			/>
 

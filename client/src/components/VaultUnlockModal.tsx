@@ -10,6 +10,9 @@ const idleUnitOptions = [
 	{value: "hours" as const, label: "小时"},
 ];
 
+const defaultIdleTimeout = 8;
+const defaultIdleUnit: VaultIdleUnit = "hours";
+
 export type VaultUnlockModalProps = {
 	open: boolean;
 	onCancel: () => void;
@@ -39,7 +42,7 @@ export default function VaultUnlockModal({open, onCancel, onUnlocked}: VaultUnlo
 
 	useEffect(() => {
 		if (!open) return;
-		form.setFieldsValue({idleTimeout: 30, idleUnit: "minutes"});
+		form.setFieldsValue({idleTimeout: defaultIdleTimeout, idleUnit: defaultIdleUnit});
 		void refreshStatus();
 	}, [open, form]);
 
@@ -127,7 +130,7 @@ export default function VaultUnlockModal({open, onCancel, onUnlocked}: VaultUnlo
 			<Form
 				form={form}
 				layout="vertical"
-				initialValues={{idleTimeout: 30, idleUnit: "minutes"}}
+				initialValues={{idleTimeout: defaultIdleTimeout, idleUnit: defaultIdleUnit}}
 				onFinish={() => void handleUnlock()}
 			>
 				{status?.keyHint ? (

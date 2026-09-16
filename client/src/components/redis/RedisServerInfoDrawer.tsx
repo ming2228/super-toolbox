@@ -35,12 +35,20 @@ interface Props {
 	overview: RedisTool.Overview | null;
 	loading: boolean;
 	onRefresh: () => void;
+	connectionName?: string;
 }
 
-export default function RedisServerInfoDrawer({open, onClose, overview, loading, onRefresh}: Props) {
+export default function RedisServerInfoDrawer({
+	open,
+	onClose,
+	overview,
+	loading,
+	onRefresh,
+	connectionName
+}: Props) {
 	return (
 		<Drawer
-			title="服务信息"
+			title={connectionName ? `服务信息 · ${connectionName}` : "服务信息"}
 			open={open}
 			onClose={onClose}
 			width={420}
