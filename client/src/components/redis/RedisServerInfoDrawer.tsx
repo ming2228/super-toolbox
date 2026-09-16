@@ -59,7 +59,9 @@ export default function RedisServerInfoDrawer({open, onClose, overview, loading,
 					<Descriptions.Item label="端口">{dash(overview?.tcpPort)}</Descriptions.Item>
 					<Descriptions.Item label="内存已用">{formatUsedMemory(overview?.usedMemory ?? null)}</Descriptions.Item>
 					<Descriptions.Item label="峰值">{formatUsedMemory(overview?.usedMemoryPeak ?? null)}</Descriptions.Item>
-					<Descriptions.Item label="上限">{formatMaxMemory(overview?.maxMemory ?? null)}</Descriptions.Item>
+					<Descriptions.Item label="上限">
+						{overview != null ? formatMaxMemory(overview.maxMemory ?? null) : EMPTY}
+					</Descriptions.Item>
 					<Descriptions.Item label="碎片率">{dash(overview?.fragmentationRatio)}</Descriptions.Item>
 					<Descriptions.Item label="客户端">{dash(overview?.connectedClients)}</Descriptions.Item>
 					<Descriptions.Item label="每秒命令">{dash(overview?.opsPerSec)}</Descriptions.Item>
