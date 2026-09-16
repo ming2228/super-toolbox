@@ -248,6 +248,10 @@ body {
   padding: 0 !important;
 }
 
+.redis-server-info-dl {
+  margin-bottom: 16px;
+}
+
 /* 首页：顶栏固定，工具网格区内滚动 */
 .home-page {
   height: 100%;

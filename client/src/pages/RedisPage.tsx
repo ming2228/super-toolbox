@@ -51,6 +51,8 @@ import HashEditor from "../components/redis/HashEditor.tsx";
 import ListEditor from "../components/redis/ListEditor.tsx";
 import SetEditor from "../components/redis/SetEditor.tsx";
 import ZSetEditor from "../components/redis/ZSetEditor.tsx";
+import RedisServerInfoDrawer from "../components/redis/RedisServerInfoDrawer.tsx";
+import {buildDbSelectOptions} from "../utils/redisOverview.ts";
 
 const {Title, Text} = Typography;
 
@@ -196,6 +198,10 @@ export default function RedisPage() {
 	const [dbSaving, setDbSaving] = useState(false);
 	const dbSaveInFlightRef = useRef(false);
 	const [dbScopeConnectionId, setDbScopeConnectionId] = useState("");
+	const [overview, setOverview] = useState<RedisTool.Overview | null>(null);
+	const [overviewLoading, setOverviewLoading] = useState(false);
+	const [infoOpen, setInfoOpen] = useState(false);
+	const overviewReqRef = useRef(0);
 	const activeConnectionScope = activeId ? `${activeId}::db:${selectedDb}` : "";
 	const [filterInput, setFilterInput] = useState("");
 	const [filterLocked, setFilterLocked] = useState(false);
@@ -337,6 +343,27 @@ export default function RedisPage() {
 			setDbSaving(false);
 		}
 	}, [activeId, selectedDb, selectedDbPreferences]);
+
+	const loadOverview = useCallback(async (connectionId: string) => {
+		if (!connectionId) {
+			setOverview(null);
+			return;
+		}
+		const reqId = ++overviewReqRef.current;
+		setOverviewLoading(true);
+		try {
+			const res = await redis.getOverview(connectionId);
+			if (reqId !== overviewReqRef.current) return;
+			if (res.code !== 200 || !res.result) {
+				message.error(res.message);
+				setOverview(null);
+				return;
+			}
+			setOverview(res.result);
+		} finally {
+			if (reqId === overviewReqRef.current) setOverviewLoading(false);
+		}
+	}, []);
 
 	useEffect(() => {
 		if (!activeId || dbScopeConnectionId === activeId) return;
@@ -621,7 +648,12 @@ export default function RedisPage() {
 	);
 
 	useEffect(() => {
-		if (loading || !activeId || dbScopeConnectionId !== activeId) return;
+		if (loading) return;
+		if (!activeId) {
+			setOverview(null);
+			return;
+		}
+		if (dbScopeConnectionId !== activeId) return;
 		if (!unlockInProgressRef.current && needsVaultUnlock(vaultStatus)) {
 			if (promptedConnRef.current !== activeId) {
 				promptedConnRef.current = activeId;
@@ -643,6 +675,7 @@ export default function RedisPage() {
 		setRootMeta({cursor: "0", hasMore: false});
 		setExpandedKeys([]);
 		reloadRootTree(filterLocked ? filterInputRef.current : "");
+		void loadOverview(activeId);
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- 仅连接切换/解锁后自动加载
 	}, [activeId, selectedDb, dbScopeConnectionId, loading, vaultStatus?.userKeyEnabled, vaultStatus?.unlocked]);
 
@@ -885,14 +918,14 @@ export default function RedisPage() {
 				>
 					<Flex gap={8} align="center" style={{marginBottom: 8}}>
 						<Text type="secondary">DB</Text>
-						<InputNumber
-							min={0}
-							precision={0}
+						<Select
+							options={buildDbSelectOptions(overview ?? {databases: null, keyspace: []}, selectedDb)}
 							value={selectedDb}
 							disabled={!activeId || dbSaving}
 							onChange={handleSelectedDbChange}
-							style={{width: 88}}
+							style={{minWidth: 128}}
 						/>
+						<Button disabled={!activeId} onClick={() => setInfoOpen(true)}>服务信息</Button>
 						<Input
 							allowClear
 							placeholder="过滤 key，留空显示全部"
@@ -1153,6 +1186,17 @@ export default function RedisPage() {
 					)}
 				</Card>
 			</Flex>
+
+			<RedisServerInfoDrawer
+				open={infoOpen}
+				onClose={() => setInfoOpen(false)}
+				overview={overview}
+				loading={overviewLoading}
+				onRefresh={() => {
+					if (!activeId) return;
+					void withVaultUnlock(() => loadOverview(activeId));
+				}}
+			/>
 
 			<VaultUnlockModal
 				open={vaultUnlockOpen}
