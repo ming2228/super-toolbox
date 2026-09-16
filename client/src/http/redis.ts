@@ -168,6 +168,14 @@ function deleteZSetMember(connectionId: string, body: { key: string; member: str
 	);
 }
 
+function runBatch(body: RedisTool.RedisBatchRequest) {
+	return defaultInstance.post<RedisTool.RedisBatchResponse>(BASE_URL + "/batch", body);
+}
+
+function forceBatch(items: RedisTool.RedisBatchForceItem[]) {
+	return defaultInstance.post<RedisTool.RedisBatchForceResult>(BASE_URL + "/batch/force", {items});
+}
+
 export default {
 	getConfigStatus,
 	listConnections,
@@ -194,5 +202,7 @@ export default {
 	addSetMember,
 	deleteSetMember,
 	upsertZSetMember,
-	deleteZSetMember
+	deleteZSetMember,
+	runBatch,
+	forceBatch
 };

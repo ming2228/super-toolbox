@@ -78,4 +78,48 @@ declare namespace RedisTool {
 		| { key: string; type: "list"; ttl: number; value: string[] }
 		| { key: string; type: "set"; ttl: number; value: string[] }
 		| { key: string; type: "zset"; ttl: number; value: { member: string; score: number }[] };
+
+	interface RedisBatchWrite {
+		key: string;
+		type: KeyType;
+		value: unknown;
+		ttl?: number;
+	}
+
+	interface RedisBatchRequest {
+		targets: {connectionId: string; db: number}[];
+		deletes: string[];
+		writes: RedisBatchWrite[];
+	}
+
+	interface RedisBatchMismatch {
+		connectionId: string;
+		db: number;
+		key: string;
+		expectedType: KeyType;
+		actualType: string;
+	}
+
+	interface RedisBatchTargetResult {
+		connectionId: string;
+		db: number;
+		deleted: string[];
+		written: string[];
+		errors: {key: string; message: string}[];
+	}
+
+	interface RedisBatchResponse {
+		results: RedisBatchTargetResult[];
+		mismatches: RedisBatchMismatch[];
+	}
+
+	interface RedisBatchForceItem {
+		connectionId: string;
+		db: number;
+		write: RedisBatchWrite;
+	}
+
+	interface RedisBatchForceResult {
+		results: {connectionId: string; db: number; key: string; ok: boolean; message?: string}[];
+	}
 }

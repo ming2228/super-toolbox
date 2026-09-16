@@ -491,3 +491,32 @@ export async function getKeysMemory(connectionId: string, keys: string[]): Promi
 	}
 	return {items};
 }
+
+import {
+	executeRedisBatch,
+	forceRedisBatchWrites,
+	type BatchRedisClient,
+	type RedisBatchRequest,
+	type RedisBatchWrite
+} from "./redisBatch.js";
+
+export type {
+	RedisBatchMismatch,
+	RedisBatchRequest,
+	RedisBatchResponse,
+	RedisBatchTargetResult,
+	RedisBatchWrite,
+	RedisBatchWriteType
+} from "./redisBatch.js";
+
+function batchClient(scope: string): Promise<BatchRedisClient> {
+	return getClient(scope) as unknown as Promise<BatchRedisClient>;
+}
+
+export function executeBatch(body: RedisBatchRequest) {
+	return executeRedisBatch(batchClient, body);
+}
+
+export function forceBatch(items: {connectionId: string; db: number; write: RedisBatchWrite}[]) {
+	return forceRedisBatchWrites(batchClient, items);
+}

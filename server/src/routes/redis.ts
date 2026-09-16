@@ -302,4 +302,24 @@ export async function redisRoutes(fastify: FastifyInstance) {
 			return handleError(e);
 		}
 	});
+
+	fastify.post("/batch", async (request) => {
+		try {
+			vaultGate();
+			return Result.ok(await redisService.executeBatch(request.body as redisService.RedisBatchRequest));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+	fastify.post("/batch/force", async (request) => {
+		try {
+			vaultGate();
+			const {items} = request.body as {
+				items: {connectionId: string; db: number; write: redisService.RedisBatchWrite}[];
+			};
+			return Result.ok(await redisService.forceBatch(items));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
 }
