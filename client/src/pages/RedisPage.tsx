@@ -186,14 +186,15 @@ function decorateTreeTitles(
 		const key = String(n.key);
 		if (isLeafTreeKey(key)) {
 			const redisKey = redisKeyFromLeafNodeKey(key);
+			const keyType = redisLeafKeyType(n);
 			return {
 				...n,
 				title: (
 					<RedisKeyLabel
 						value={redisKey}
-						keyType={redisLeafKeyType(n)}
+						keyType={keyType}
 						ttl={redisLeafTtl(n)}
-						memory={opts.memoryByKey[redisKey]}
+						memory={keyType === "none" ? null : opts.memoryByKey[redisKey]}
 					/>
 				)
 			};
@@ -988,24 +989,31 @@ export default function RedisPage() {
 				message.error(res.message);
 				return;
 			}
+			const target = res.result?.results?.[0];
+			const deleted = target?.deleted ?? [];
+			const errors = target?.errors ?? [];
+			if (errors.length > 0 && deleted.length === 0) {
+				message.error(errors[0]?.message || res.message);
+				return;
+			}
 			setTreeData((prev) => {
-				const next = removeLeafKeysFromTree(prev, keys);
+				const next = removeLeafKeysFromTree(prev, deleted);
 				treeDataRef.current = next;
 				return next;
 			});
 			setCheckedKeys([]);
 			setMemoryByKey((prev) => {
 				const next = {...prev};
-				for (const key of keys) delete next[key];
+				for (const key of deleted) delete next[key];
 				return next;
 			});
-			if (selectedKey && keys.includes(selectedKey)) {
+			if (selectedKey && deleted.includes(selectedKey)) {
 				setSelectedKey("");
 				setKeyDetail(null);
 				setKeyExpired(false);
 			}
 			void loadOverview(activeId);
-			message.success(`已删除 ${keys.length} 个 Key`);
+			message.success(`已删除 ${deleted.length} 个 Key`);
 		});
 	}, [activeId, selectedDb, checkedKeys, selectedKey, withVaultUnlock, loadOverview]);
 
