@@ -117,6 +117,17 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
+	fastify.post("/connections/:id/keys/memory", async (request) => {
+		try {
+			vaultGate();
+			const {id} = request.params as {id: string};
+			const {keys} = request.body as {keys: string[]};
+			return Result.ok(await redisService.getKeysMemory(id, keys));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
 	fastify.get("/connections/:id/keys/detail", async (request) => {
 		try {
 			vaultGate();

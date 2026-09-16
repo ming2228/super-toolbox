@@ -35,7 +35,7 @@ declare namespace RedisTool {
 
 	type ScanTreeNode =
 		| {type: "folder"; name: string}
-		| {type: "leaf"; key: string};
+		| {type: "leaf"; key: string; keyType: string; ttl: number};
 
 	interface ScanTreeResult {
 		nodes: ScanTreeNode[];

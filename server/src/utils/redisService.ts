@@ -144,6 +144,7 @@ export async function testEphemeralConnection(input: {
 
 export {normalizeScanPattern} from "./redisPattern.js";
 import {normalizeScanPattern} from "./redisPattern.js";
+import {assertMemoryKeysLimit} from "./redisKeyMeta.js";
 
 export async function scanKeys(connectionId: string, pattern = "*", cursor = "0", count = 50): Promise<ScanResult> {
 	const client = await getClient(connectionId);
@@ -464,4 +465,29 @@ import {
 
 export function scanKeyTree(connectionId: string, body: ScanTreeRequest): Promise<ScanTreeResponse> {
 	return scanKeyTreeImpl(getClient, connectionId, body);
+}
+
+export interface KeysMemoryItem {
+	key: string;
+	bytes: number | null;
+}
+
+export interface KeysMemoryResult {
+	items: KeysMemoryItem[];
+}
+
+export async function getKeysMemory(connectionId: string, keys: string[]): Promise<KeysMemoryResult> {
+	assertMemoryKeysLimit(keys);
+	const client = await getClient(connectionId);
+	const items: KeysMemoryItem[] = [];
+	for (const key of keys) {
+		try {
+			const usage = await client.call("MEMORY", "USAGE", key);
+			const n = Number(usage);
+			items.push({key, bytes: usage == null || !Number.isFinite(n) ? null : n});
+		} catch {
+			items.push({key, bytes: null});
+		}
+	}
+	return {items};
 }

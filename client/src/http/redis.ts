@@ -56,6 +56,13 @@ function scanKeyTree(
 	);
 }
 
+function getKeysMemory(scope: string, body: {keys: string[]}) {
+	return defaultInstance.post<{items: {key: string; bytes: number | null}[]}>(
+		BASE_URL + "/connections/" + scope + "/keys/memory",
+		body
+	);
+}
+
 function getKeyDetail(connectionId: string, key: string) {
 	return defaultInstance.get<RedisTool.KeyDetail>(
 		BASE_URL + "/connections/" + connectionId + "/keys/detail",
@@ -172,6 +179,7 @@ export default {
 	getOverview,
 	scanKeys,
 	scanKeyTree,
+	getKeysMemory,
 	getKeyDetail,
 	getKeyTtl,
 	createKey,

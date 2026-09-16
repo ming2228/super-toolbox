@@ -1,11 +1,12 @@
 import {normalizeScanPattern} from "./redisPattern.js";
 import {getBaseRedisConnectionId} from "./redisConnectionScope.js";
 import {getRedisAccountForConnect} from "./redisAccountStore.js";
+import {attachScanTreeLeafMeta, foldTypeTtlPipeline} from "./redisKeyMeta.js";
 import type Redis from "ioredis";
 
 export type ScanTreeNode =
 	| {type: "folder"; name: string}
-	| {type: "leaf"; key: string};
+	| {type: "leaf"; key: string; keyType?: string; ttl?: number};
 
 export interface ScanTreePageResult {
 	nodes: ScanTreeNode[];
@@ -197,6 +198,27 @@ export function aggregateKeysToTreePage(
 	};
 }
 
+async function attachLeafTypeTtl(
+	getClient: (connectionId: string) => Promise<Redis>,
+	connectionId: string,
+	nodes: ScanTreeNode[]
+): Promise<ScanTreeNode[]> {
+	const leafKeys = nodes
+		.filter((n): n is Extract<ScanTreeNode, {type: "leaf"}> => n.type === "leaf")
+		.map((n) => n.key);
+	if (!leafKeys.length) {
+		return attachScanTreeLeafMeta(nodes, new Map());
+	}
+	const client = await getClient(connectionId);
+	const p = client.pipeline();
+	for (const k of leafKeys) {
+		p.type(k);
+		p.ttl(k);
+	}
+	const rows = await p.exec();
+	return attachScanTreeLeafMeta(nodes, foldTypeTtlPipeline(leafKeys, rows));
+}
+
 export async function scanKeyTree(
 	getClient: (connectionId: string) => Promise<Redis>,
 	connectionId: string,
@@ -224,7 +246,7 @@ export async function scanKeyTree(
 			builder.addKey(key);
 			if (builder.isFull()) {
 				return {
-					nodes: builder.build().nodes,
+					nodes: await attachLeafTypeTtl(getClient, connectionId, builder.build().nodes),
 					cursor,
 					hasMore: cursor !== "0"
 				};
@@ -235,7 +257,7 @@ export async function scanKeyTree(
 	}
 
 	return {
-		nodes: builder.build().nodes,
+		nodes: await attachLeafTypeTtl(getClient, connectionId, builder.build().nodes),
 		cursor: "0",
 		hasMore: false
 	};
