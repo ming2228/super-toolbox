@@ -35,12 +35,16 @@ import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
 import {
 	LOAD_MORE_KEY_PREFIX,
 	collectFolderKeysInTree,
+	collectLeafRedisKeysFromChecked,
 	folderNodeKey,
 	getExpandedDescendantFolderKeys,
 	isDescendantFolderNodeKey,
+	isLeafTreeKey,
 	pruneExpandedKeysAfterSubtreeReload,
 	mergeAppendTreeChildren,
 	parseFolderNodeKey,
+	redisKeyFromLeafNodeKey,
+	removeLeafKeysFromTree,
 	rootLoadMoreKey,
 	scanNodesToDataNodes,
 	updateNodeChildren
@@ -53,6 +57,7 @@ import SetEditor from "../components/redis/SetEditor.tsx";
 import ZSetEditor from "../components/redis/ZSetEditor.tsx";
 import RedisServerInfoDrawer from "../components/redis/RedisServerInfoDrawer.tsx";
 import {buildDbSelectOptions} from "../utils/redisOverview.ts";
+import {chunkKeys, formatMemoryBytes, formatRedisTtl} from "../utils/redisMetaFormat.ts";
 
 const {Title, Text} = Typography;
 
@@ -67,6 +72,47 @@ function keyIsUnderFolder(key: string, folderPath: string[], delimiter: string):
 }
 
 type TreeMeta = {cursor: string; hasMore: boolean};
+
+type RedisLeafNode = DataNode & {keyType?: string; ttl?: number};
+
+const REDIS_KEY_TYPE_TAG_COLOR: Record<string, string> = {
+	string: "blue",
+	hash: "purple",
+	list: "cyan",
+	set: "green",
+	zset: "gold",
+	none: "red"
+};
+
+function redisLeafKeyType(node: DataNode): string | undefined {
+	return (node as RedisLeafNode).keyType;
+}
+
+function redisLeafTtl(node: DataNode): number | undefined {
+	return (node as RedisLeafNode).ttl;
+}
+
+function leafKeysNeedingMemory(nodes: DataNode[]): string[] {
+	const keys: string[] = [];
+	for (const node of nodes) {
+		const nodeKey = String(node.key);
+		if (!isLeafTreeKey(nodeKey)) continue;
+		if (redisLeafKeyType(node) === "none") continue;
+		keys.push(redisKeyFromLeafNodeKey(nodeKey));
+	}
+	return keys;
+}
+
+function checkedLeafKeysFromTreeEvent(
+	checked: Key[] | {checked?: Key[]},
+	info?: {checked?: unknown}
+): Key[] {
+	if (Array.isArray(info?.checked)) {
+		return info.checked.filter((k) => isLeafTreeKey(String(k)));
+	}
+	const raw = Array.isArray(checked) ? checked : (checked.checked ?? []);
+	return raw.filter((k) => isLeafTreeKey(String(k)));
+}
 
 function RedisFolderTitle({
 	name,
@@ -131,14 +177,26 @@ function decorateTreeTitles(
 	opts: {
 		refreshingFolderKey: string | null;
 		deletingFolderKey: string | null;
+		memoryByKey: Record<string, number | null>;
 		onRefreshFolder: (nodeKey: string) => void;
 		onDeleteFolder: (nodeKey: string) => void;
 	}
 ): DataNode[] {
 	return nodes.map((n) => {
 		const key = String(n.key);
-		if (key.startsWith("leaf:")) {
-			return {...n, title: <RedisKeyLabel value={key.slice(5)} />};
+		if (isLeafTreeKey(key)) {
+			const redisKey = redisKeyFromLeafNodeKey(key);
+			return {
+				...n,
+				title: (
+					<RedisKeyLabel
+						value={redisKey}
+						keyType={redisLeafKeyType(n)}
+						ttl={redisLeafTtl(n)}
+						memory={opts.memoryByKey[redisKey]}
+					/>
+				)
+			};
 		}
 		if (key.startsWith("folder:")) {
 			const parsed = parseFolderNodeKey(key);
@@ -163,13 +221,40 @@ function decorateTreeTitles(
 	});
 }
 
-function RedisKeyLabel({value}: {value: string}) {
+function RedisKeyLabel({
+	value,
+	keyType,
+	ttl,
+	memory
+}: {
+	value: string;
+	keyType?: string;
+	ttl?: number;
+	memory?: number | null;
+}) {
+	const memoryText =
+		memory === undefined ? "…" : memory === null ? null : formatMemoryBytes(memory);
 	return (
-		<TruncatedTextPopover
-			text={value}
-			className="redis-key-item-text"
-			contentClassName="redis-key-tooltip-content"
-		/>
+		<Flex align="center" gap={6} className="redis-key-item-meta">
+			{keyType !== undefined && (
+				<Tag color={REDIS_KEY_TYPE_TAG_COLOR[keyType]}>{keyType === "none" ? "过期" : keyType}</Tag>
+			)}
+			<TruncatedTextPopover
+				text={value}
+				className="redis-key-item-text"
+				contentClassName="redis-key-tooltip-content"
+			/>
+			{typeof ttl === "number" && (
+				<Text type="secondary" className="redis-key-item-meta__ttl">
+					{formatRedisTtl(ttl)}
+				</Text>
+			)}
+			{memoryText !== null && (
+				<Text type="secondary" className="redis-key-item-meta__mem">
+					{memoryText}
+				</Text>
+			)}
+		</Flex>
 	);
 }
 
@@ -203,6 +288,8 @@ export default function RedisPage() {
 	const [infoOpen, setInfoOpen] = useState(false);
 	const overviewReqRef = useRef(0);
 	const activeConnectionScope = activeId ? `${activeId}::db:${selectedDb}` : "";
+	const activeConnectionScopeRef = useRef(activeConnectionScope);
+	activeConnectionScopeRef.current = activeConnectionScope;
 	const [filterInput, setFilterInput] = useState("");
 	const [filterLocked, setFilterLocked] = useState(false);
 	const filterInputRef = useRef("");
@@ -216,6 +303,9 @@ export default function RedisPage() {
 	const [deletingFolderKey, setDeletingFolderKey] = useState<string | null>(null);
 	const treeMetaRef = useRef<Map<string, TreeMeta>>(new Map());
 	const treeDataRef = useRef<DataNode[]>([]);
+	const [checkedKeys, setCheckedKeys] = useState<Key[]>([]);
+	const [memoryByKey, setMemoryByKey] = useState<Record<string, number | null>>({});
+	const memoryEpochRef = useRef(0);
 	const [selectedKey, setSelectedKey] = useState("");
 	const [keyDetail, setKeyDetail] = useState<RedisTool.KeyDetail | null>(null);
 	const [detailLoading, setDetailLoading] = useState(false);
@@ -338,6 +428,7 @@ export default function RedisPage() {
 			setSelectedKey("");
 			setKeyDetail(null);
 			setKeyExpired(false);
+			setCheckedKeys([]);
 		} finally {
 			dbSaveInFlightRef.current = false;
 			setDbSaving(false);
@@ -436,6 +527,36 @@ export default function RedisPage() {
 		});
 	};
 
+	const loadKeysMemory = useCallback(async (scope: string, keys: string[], epoch: number) => {
+		if (keys.length === 0) return;
+		for (const chunk of chunkKeys(keys, 50)) {
+			if (epoch !== memoryEpochRef.current) return;
+			if (activeConnectionScopeRef.current !== scope) return;
+			const res = await redis.getKeysMemory(scope, {keys: chunk});
+			if (epoch !== memoryEpochRef.current) return;
+			if (activeConnectionScopeRef.current !== scope) return;
+			if (res.code !== 200 || !res.result) {
+				message.warning("无法获取 Key 体积");
+				setMemoryByKey((prev) => {
+					if (epoch !== memoryEpochRef.current) return prev;
+					const next = {...prev};
+					for (const key of chunk) next[key] = null;
+					return next;
+				});
+				continue;
+			}
+			const items = res.result.items;
+			setMemoryByKey((prev) => {
+				if (epoch !== memoryEpochRef.current) return prev;
+				const next = {...prev};
+				for (const item of items) {
+					next[item.key] = item.bytes;
+				}
+				return next;
+			});
+		}
+	}, []);
+
 	const fetchTreePage = useCallback(async (opts: {
 		prefixPath: string[];
 		cursor?: string;
@@ -445,10 +566,12 @@ export default function RedisPage() {
 	}) => {
 		if (!activeId) return;
 		const run = async () => {
+			const epoch = memoryEpochRef.current;
+			const scope = activeConnectionScope;
 			const isRoot = !opts.parentNodeKey;
 			if (isRoot) setTreeLoading(true);
 
-			const res = await redis.scanKeyTree(activeConnectionScope, {
+			const res = await redis.scanKeyTree(scope, {
 				filterPattern: opts.filterOverride ?? filterInput,
 				prefixPath: opts.prefixPath,
 				cursor: opts.cursor ?? "0",
@@ -456,6 +579,7 @@ export default function RedisPage() {
 			});
 
 			if (isRoot) setTreeLoading(false);
+			if (epoch !== memoryEpochRef.current) return;
 			if (res.code !== 200 || !res.result) {
 				message.error(res.message);
 				return;
@@ -497,13 +621,22 @@ export default function RedisPage() {
 				});
 				treeMetaRef.current.set(opts.parentNodeKey!, meta);
 			}
+
+			void loadKeysMemory(
+				scope,
+				leafKeysNeedingMemory(newChildren),
+				epoch
+			);
 		};
 		await withVaultUnlock(run);
-	}, [activeId, activeConnectionScope, filterInput, withVaultUnlock]);
+	}, [activeId, activeConnectionScope, filterInput, withVaultUnlock, loadKeysMemory]);
 
 	const reloadRootTree = useCallback((filterOverride?: string) => {
 		treeMetaRef.current.clear();
+		memoryEpochRef.current += 1;
 		setExpandedKeys([]);
+		setCheckedKeys([]);
+		setMemoryByKey({});
 		void fetchTreePage({
 			prefixPath: [],
 			cursor: "0",
@@ -641,16 +774,25 @@ export default function RedisPage() {
 			decorateTreeTitles(treeData, {
 				refreshingFolderKey,
 				deletingFolderKey,
+				memoryByKey,
 				onRefreshFolder: (nodeKey) => void reloadFolderChildren(nodeKey),
 				onDeleteFolder: (nodeKey) => void deleteFolder(nodeKey)
 			}),
-		[treeData, refreshingFolderKey, deletingFolderKey, reloadFolderChildren, deleteFolder]
+		[treeData, refreshingFolderKey, deletingFolderKey, memoryByKey, reloadFolderChildren, deleteFolder]
+	);
+
+	const checkedRedisKeys = useMemo(
+		() => collectLeafRedisKeysFromChecked(checkedKeys),
+		[checkedKeys]
 	);
 
 	useEffect(() => {
 		if (loading) return;
 		if (!activeId) {
 			setOverview(null);
+			setCheckedKeys([]);
+			setMemoryByKey({});
+			memoryEpochRef.current += 1;
 			return;
 		}
 		if (dbScopeConnectionId !== activeId) return;
@@ -833,6 +975,40 @@ export default function RedisPage() {
 		});
 	};
 
+	const deleteCheckedLeaves = useCallback(async () => {
+		const keys = collectLeafRedisKeysFromChecked(checkedKeys);
+		if (!activeId || keys.length === 0) return;
+		await withVaultUnlock(async () => {
+			const res = await redis.runBatch({
+				targets: [{connectionId: activeId, db: selectedDb}],
+				deletes: keys,
+				writes: []
+			});
+			if (res.code !== 200) {
+				message.error(res.message);
+				return;
+			}
+			setTreeData((prev) => {
+				const next = removeLeafKeysFromTree(prev, keys);
+				treeDataRef.current = next;
+				return next;
+			});
+			setCheckedKeys([]);
+			setMemoryByKey((prev) => {
+				const next = {...prev};
+				for (const key of keys) delete next[key];
+				return next;
+			});
+			if (selectedKey && keys.includes(selectedKey)) {
+				setSelectedKey("");
+				setKeyDetail(null);
+				setKeyExpired(false);
+			}
+			void loadOverview(activeId);
+			message.success(`已删除 ${keys.length} 个 Key`);
+		});
+	}, [activeId, selectedDb, checkedKeys, selectedKey, withVaultUnlock, loadOverview]);
+
 	const saveString = async (value: string) => {
 		if (!activeId || !selectedKey || !keyDetail) return;
 		await withVaultUnlock(async () => {
@@ -973,6 +1149,18 @@ export default function RedisPage() {
 						>
 							新建 Key
 						</Button>
+						<Popconfirm
+							title={`删除选中的 ${checkedRedisKeys.length} 个 Key？`}
+							description="此操作不可恢复"
+							okText="删除"
+							okButtonProps={{danger: true}}
+							disabled={checkedRedisKeys.length === 0}
+							onConfirm={() => void deleteCheckedLeaves()}
+						>
+							<Button danger disabled={checkedRedisKeys.length === 0}>
+								删除选中 ({checkedRedisKeys.length})
+							</Button>
+						</Popconfirm>
 						<Button
 							icon={
 								<img
@@ -994,6 +1182,12 @@ export default function RedisPage() {
 							className="redis-keys-tree"
 							treeData={displayTreeData}
 							blockNode
+							checkable
+							checkStrictly
+							checkedKeys={checkedKeys}
+							onCheck={(checked, info) => {
+								setCheckedKeys(checkedLeafKeysFromTreeEvent(checked, info));
+							}}
 							expandedKeys={expandedKeys}
 							onExpand={(keys, info) => {
 								setExpandedKeys(keys);

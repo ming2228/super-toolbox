@@ -231,6 +231,37 @@ body {
   min-width: 0;
 }
 
+.redis-keys-tree .ant-tree-title {
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.redis-key-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.redis-key-item-meta .ant-tag {
+  flex-shrink: 0;
+  margin-inline-end: 0;
+}
+
+.redis-key-item-meta .redis-key-item-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.redis-key-item-meta__ttl,
+.redis-key-item-meta__mem {
+  flex-shrink: 0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .redis-folder-title {
   width: 100%;
   min-width: 0;
