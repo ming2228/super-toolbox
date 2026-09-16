@@ -85,6 +85,16 @@ export async function redisRoutes(fastify: FastifyInstance) {
 		}
 	});
 
+	fastify.get("/connections/:id/overview", async (request) => {
+		try {
+			vaultGate();
+			const {id} = request.params as {id: string};
+			return Result.ok(await redisService.getOverview(id));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
 	fastify.post("/connections/:id/keys/scan", async (request) => {
 		try {
 			vaultGate();

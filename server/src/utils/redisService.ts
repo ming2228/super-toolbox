@@ -1,6 +1,7 @@
 import Redis from "ioredis";
 import {getRedisAccountForConnect} from "./redisAccountStore.js";
-import {parseRedisConnectionScope} from "./redisConnectionScope.js";
+import {getBaseRedisConnectionId, parseRedisConnectionScope} from "./redisConnectionScope.js";
+import {parseDatabasesConfig, parseRedisOverview, type RedisOverview} from "./redisInfoParse.js";
 
 const IDLE_MS = 5 * 60 * 1000;
 const COMMAND_TIMEOUT = 5000;
@@ -93,6 +94,23 @@ async function getClient(connectionId: string): Promise<Redis> {
 	pool.set(key, entry);
 	scheduleIdleDisconnect(key, entry);
 	return client;
+}
+
+export async function readRedisOverview(
+	client: {info: () => Promise<string>; config: (op: string, key: string) => Promise<unknown>}
+): Promise<RedisOverview> {
+	const info = await client.info();
+	let databases: number | null = null;
+	try {
+		databases = parseDatabasesConfig(await client.config("GET", "databases"));
+	} catch {
+		databases = null;
+	}
+	return parseRedisOverview(info, databases);
+}
+
+export async function getOverview(connectionId: string): Promise<RedisOverview> {
+	return readRedisOverview(await getClient(getBaseRedisConnectionId(connectionId)));
 }
 
 export async function testConnection(connectionId: string) {

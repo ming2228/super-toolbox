@@ -34,6 +34,11 @@ function testEphemeralConnection(data: RedisTool.ConnectionInput) {
 	return defaultInstance.post<{ ok: boolean }>(BASE_URL + "/connections/test", data);
 }
 
+function getOverview(connectionId: string) {
+	const id = connectionId.includes("::db:") ? connectionId.slice(0, connectionId.indexOf("::db:")) : connectionId;
+	return defaultInstance.get<RedisTool.Overview>(BASE_URL + "/connections/" + id + "/overview");
+}
+
 function scanKeys(connectionId: string, body: { pattern?: string; cursor?: string; count?: number }) {
 	return defaultInstance.post<RedisTool.ScanResult>(
 		BASE_URL + "/connections/" + connectionId + "/keys/scan",
@@ -164,6 +169,7 @@ export default {
 	deleteConnection,
 	testConnection,
 	testEphemeralConnection,
+	getOverview,
 	scanKeys,
 	scanKeyTree,
 	getKeyDetail,

@@ -49,6 +49,29 @@ declare namespace RedisTool {
 		ttl: number;
 	}
 
+	interface KeyspaceRow {
+		db: number;
+		keys: number;
+		expires: number;
+	}
+
+	interface Overview {
+		version: string | null;
+		role: string | null;
+		uptimeSec: number | null;
+		tcpPort: number | null;
+		usedMemory: number | null;
+		usedMemoryPeak: number | null;
+		maxMemory: number | null;
+		fragmentationRatio: number | null;
+		connectedClients: number | null;
+		opsPerSec: number | null;
+		keyspaceHits: number | null;
+		keyspaceMisses: number | null;
+		databases: number | null;
+		keyspace: KeyspaceRow[];
+	}
+
 	type KeyDetail =
 		| { key: string; type: "string"; ttl: number; value: string; encoding: "utf8" | "binary" }
 		| { key: string; type: "hash"; ttl: number; value: Record<string, string> }
