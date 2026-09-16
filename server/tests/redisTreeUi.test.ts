@@ -2,10 +2,14 @@ import {describe, it} from "node:test";
 import assert from "node:assert/strict";
 import type {DataNode} from "antd/es/tree";
 import {
+	collectLeafRedisKeysFromChecked,
 	getExpandedDescendantFolderKeys,
 	isDescendantFolderNodeKey,
 	isFolderEmptyAfterRefresh,
+	isLeafTreeKey,
 	pruneExpandedKeysAfterSubtreeReload,
+	removeLeafKeysFromTree,
+	scanNodesToDataNodes,
 	sortFolderNodeKeysByDepth
 } from "../../client/src/utils/redisTreeUi.ts";
 
@@ -93,4 +97,34 @@ describe("sortFolderNodeKeysByDepth", () => {
 			["folder:a", "folder:a/b", "folder:a/b/c"]
 		);
 	});
+});
+
+it("disables checkbox on folders and load more", () => {
+	const nodes = scanNodesToDataNodes(
+		[{type: "folder", name: "u"}, {type: "leaf", key: "u:1", keyType: "string", ttl: -1}],
+		[],
+		{hasMore: true, loadMoreKey: "load-more:root"}
+	);
+	assert.equal(nodes[0].disableCheckbox, true);
+	assert.equal(nodes[1].disableCheckbox, undefined);
+	assert.equal(nodes[2].disableCheckbox, true);
+	assert.equal(nodes[2].selectable, false);
+});
+
+it("removeLeafKeysFromTree drops matching leaves", () => {
+	const tree: DataNode[] = [
+		{key: "folder:u", children: [{key: "leaf:u:1", isLeaf: true}, {key: "leaf:u:2", isLeaf: true}]}
+	];
+	const next = removeLeafKeysFromTree(tree, ["u:1"]);
+	const kids = next[0].children as DataNode[];
+	assert.deepEqual(kids.map((c) => c.key), ["leaf:u:2"]);
+});
+
+it("collectLeafRedisKeysFromChecked ignores folders", () => {
+	assert.deepEqual(
+		collectLeafRedisKeysFromChecked(["leaf:a", "folder:u", "load-more:root"]),
+		["a"]
+	);
+	assert.equal(isLeafTreeKey("leaf:a"), true);
+	assert.equal(isLeafTreeKey("folder:u"), false);
 });

@@ -33,13 +33,16 @@ export function scanNodesToDataNodes(
 			return {
 				key: folderNodeKey(prefixPath, n.name),
 				title: n.name,
-				isLeaf: false
+				isLeaf: false,
+				disableCheckbox: true
 			};
 		}
 		return {
 			key: `leaf:${n.key}`,
 			title: n.key,
-			isLeaf: true
+			isLeaf: true,
+			...(n.keyType !== undefined ? {keyType: n.keyType} : {}),
+			...(n.ttl !== undefined ? {ttl: n.ttl} : {})
 		};
 	});
 	if (options.hasMore && options.loadMoreKey) {
@@ -47,10 +50,38 @@ export function scanNodesToDataNodes(
 			key: options.loadMoreKey,
 			title: "加载更多",
 			isLeaf: true,
-			selectable: false
+			selectable: false,
+			disableCheckbox: true
 		});
 	}
 	return children;
+}
+
+export function isLeafTreeKey(nodeKey: string): boolean {
+	return nodeKey.startsWith("leaf:");
+}
+
+export function redisKeyFromLeafNodeKey(nodeKey: string): string {
+	return nodeKey.slice(5);
+}
+
+export function removeLeafKeysFromTree(tree: DataNode[], redisKeys: string[]): DataNode[] {
+	const removeSet = new Set(redisKeys.map((k) => `leaf:${k}`));
+	const walk = (nodes: DataNode[]): DataNode[] =>
+		nodes
+			.filter((node) => !removeSet.has(String(node.key)))
+			.map((node) => {
+				if (!node.children) return node;
+				return {...node, children: walk(node.children as DataNode[])};
+			});
+	return walk(tree);
+}
+
+export function collectLeafRedisKeysFromChecked(checkedKeys: Key[]): string[] {
+	return checkedKeys
+		.map(String)
+		.filter(isLeafTreeKey)
+		.map(redisKeyFromLeafNodeKey);
 }
 
 /** 追加加载：去掉旧的「加载更多」再拼接 */
