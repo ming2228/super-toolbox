@@ -36,6 +36,13 @@ export function mergeRedisBatchDeletes(existing: string[], incoming: string[]): 
 	return out;
 }
 
+/** 输入框里已填写但未回车确认的 key，执行时仍应算进删除列表。 */
+export function commitRedisBatchDeleteDraft(deletes: string[], draft: string): string[] {
+	const key = draft.trim();
+	if (!key) return deletes;
+	return mergeRedisBatchDeletes(deletes, [key]);
+}
+
 export function parseRedisBatchWriteRows(
 	rows: RedisBatchWriteRowInput[]
 ): {ok: true; writes: RedisBatchWrite[]} | {ok: false} {

@@ -33,8 +33,7 @@ export function scanNodesToDataNodes(
 			return {
 				key: folderNodeKey(prefixPath, n.name),
 				title: n.name,
-				isLeaf: false,
-				disableCheckbox: true
+				isLeaf: false
 			};
 		}
 		return {
@@ -82,6 +81,23 @@ export function collectLeafRedisKeysFromChecked(checkedKeys: Key[]): string[] {
 		.map(String)
 		.filter(isLeafTreeKey)
 		.map(redisKeyFromLeafNodeKey);
+}
+
+/** 文件夹下当前已加载的叶子节点（不含尚未 SCAN 出来的 key） */
+export function collectLoadedDescendantLeafKeys(tree: DataNode[], folderKey: string): string[] {
+	const node = findTreeNode(tree, folderKey);
+	if (!node) return [];
+	const out: string[] = [];
+	const walk = (nodes: DataNode[] | undefined) => {
+		if (!nodes) return;
+		for (const child of nodes) {
+			const k = String(child.key);
+			if (isLeafTreeKey(k)) out.push(k);
+			else if (k.startsWith("folder:")) walk(child.children as DataNode[] | undefined);
+		}
+	};
+	walk(node.children as DataNode[] | undefined);
+	return out;
 }
 
 /** 追加加载：去掉旧的「加载更多」再拼接 */

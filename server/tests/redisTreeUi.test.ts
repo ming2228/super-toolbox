@@ -10,7 +10,8 @@ import {
 	pruneExpandedKeysAfterSubtreeReload,
 	removeLeafKeysFromTree,
 	scanNodesToDataNodes,
-	sortFolderNodeKeysByDepth
+	sortFolderNodeKeysByDepth,
+	collectLoadedDescendantLeafKeys
 } from "../../client/src/utils/redisTreeUi.ts";
 
 describe("isDescendantFolderNodeKey", () => {
@@ -99,13 +100,13 @@ describe("sortFolderNodeKeysByDepth", () => {
 	});
 });
 
-it("disables checkbox on folders and load more", () => {
+it("allows checkbox on folders, disables load more", () => {
 	const nodes = scanNodesToDataNodes(
 		[{type: "folder", name: "u"}, {type: "leaf", key: "u:1", keyType: "string", ttl: -1}],
 		[],
 		{hasMore: true, loadMoreKey: "load-more:root"}
 	);
-	assert.equal(nodes[0].disableCheckbox, true);
+	assert.equal(nodes[0].disableCheckbox, undefined);
 	assert.equal(nodes[1].disableCheckbox, undefined);
 	assert.equal(nodes[2].disableCheckbox, true);
 	assert.equal(nodes[2].selectable, false);
@@ -127,4 +128,22 @@ it("collectLeafRedisKeysFromChecked ignores folders", () => {
 	);
 	assert.equal(isLeafTreeKey("leaf:a"), true);
 	assert.equal(isLeafTreeKey("folder:u"), false);
+});
+
+it("collectLoadedDescendantLeafKeys walks loaded folder children", () => {
+	const tree: DataNode[] = [
+		{
+			key: "folder:u",
+			children: [
+				{key: "leaf:u:1", isLeaf: true},
+				{
+					key: "folder:u/a",
+					children: [{key: "leaf:u:a:2", isLeaf: true}]
+				},
+				{key: "load-more:folder:u"}
+			]
+		}
+	];
+	assert.deepEqual(collectLoadedDescendantLeafKeys(tree, "folder:u"), ["leaf:u:1", "leaf:u:a:2"]);
+	assert.deepEqual(collectLoadedDescendantLeafKeys(tree, "folder:missing"), []);
 });

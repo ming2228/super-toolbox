@@ -38,6 +38,7 @@ import dbMigrate, {
 } from "../http/dbMigrate.ts";
 import MysqlConnSelectModal from "../components/dbMigrate/MysqlConnSelectModal.tsx";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
+import {useVaultUnlockSync} from "../utils/useVaultUnlockSync.ts";
 
 const {Title, Text} = Typography;
 
@@ -755,6 +756,17 @@ export default function DbMigratePage() {
 	const [cancelling, setCancelling] = useState(false);
 	const lastLogIndexRef = useRef(-1);
 	const logBoxRef = useRef<HTMLDivElement>(null);
+
+	const handleVaultUnlocked = () => {
+		setVaultUnlockOpen(false);
+		const retry = pendingUnlockRetryRef.current;
+		pendingUnlockRetryRef.current = null;
+		if (retry) void retry();
+	};
+	useVaultUnlockSync({
+		setUnlockOpen: setVaultUnlockOpen,
+		onUnlocked: handleVaultUnlocked,
+	});
 
 	const updateSource = (next: MysqlServerConfig) => {
 		setSource(next);
@@ -1611,12 +1623,7 @@ export default function DbMigratePage() {
 					setVaultUnlockOpen(false);
 					pendingUnlockRetryRef.current = null;
 				}}
-				onUnlocked={() => {
-					setVaultUnlockOpen(false);
-					const retry = pendingUnlockRetryRef.current;
-					pendingUnlockRetryRef.current = null;
-					if (retry) void retry();
-				}}
+				onUnlocked={handleVaultUnlocked}
 			/>
 		</div>
 	);

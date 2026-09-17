@@ -10,6 +10,7 @@ import {
 	Space,
 	Table,
 	Tag,
+	Tooltip,
 	Typography,
 	message
 } from "antd";
@@ -21,7 +22,8 @@ import {
 	mapMismatchesToForceItems,
 	mergeRedisBatchDeletes,
 	omitBlankRedisBatchWriteRows,
-	parseRedisBatchWriteRows
+	parseRedisBatchWriteRows,
+	commitRedisBatchDeleteDraft
 } from "../../utils/redisBatchForm.ts";
 import {collectLeafRedisKeysFromChecked} from "../../utils/redisTreeUi.ts";
 import redis from "../../http/redis.ts";
@@ -111,6 +113,21 @@ export default function RedisBatchDrawer({
 		});
 	}, [open, connections, defaultConnectionId, selectedDbPreferences]);
 
+	useEffect(() => {
+		if (open) return;
+		setDeletes([]);
+		setDeleteDraft("");
+		setWriteRows([]);
+		writeIdRef.current = 1;
+		lastWritesRef.current = [];
+		setResults([]);
+		setMismatches([]);
+		setMismatchOpen(false);
+		setForceResults([]);
+	}, [open]);
+
+	const checkedLeafKeys = collectLeafRedisKeysFromChecked(checkedKeys);
+
 	const selectedConnectionIds = targets.map((t) => t.connectionId);
 
 	const setSelectedConnectionIds = (ids: string[]) => {
@@ -129,13 +146,17 @@ export default function RedisBatchDrawer({
 	};
 
 	const addCheckedDeletes = () => {
-		setDeletes((prev) => mergeRedisBatchDeletes(prev, collectLeafRedisKeysFromChecked(checkedKeys)));
+		if (checkedLeafKeys.length === 0) {
+			message.warning("请先在 Keys 树勾选要删除的 key");
+			return;
+		}
+		setDeletes((prev) => mergeRedisBatchDeletes(prev, checkedLeafKeys));
+		message.success(`已加入 ${checkedLeafKeys.length} 个 key`);
 	};
 
 	const addDeleteDraft = () => {
-		const key = deleteDraft.trim();
-		if (!key) return;
-		setDeletes((prev) => mergeRedisBatchDeletes(prev, [key]));
+		if (!deleteDraft.trim()) return;
+		setDeletes((prev) => commitRedisBatchDeleteDraft(prev, deleteDraft));
 		setDeleteDraft("");
 	};
 
@@ -170,6 +191,11 @@ export default function RedisBatchDrawer({
 	};
 
 	const handleExecute = () => {
+		const nextDeletes = commitRedisBatchDeleteDraft(deletes, deleteDraft);
+		if (nextDeletes !== deletes) {
+			setDeletes(nextDeletes);
+			setDeleteDraft("");
+		}
 		const parsed = parseRedisBatchWriteRows(
 			omitBlankRedisBatchWriteRows(
 				writeRows.map((row) => ({
@@ -186,7 +212,7 @@ export default function RedisBatchDrawer({
 		}
 		const body: RedisTool.RedisBatchRequest = {
 			targets,
-			deletes,
+			deletes: nextDeletes,
 			writes: parsed.writes
 		};
 		try {
@@ -285,13 +311,21 @@ export default function RedisBatchDrawer({
 						<Text strong>删除</Text>
 						<Flex gap={8} style={{marginTop: 8}} wrap="wrap">
 							<Input
-								placeholder="输入 key 后回车"
+								placeholder="输入要删除的 key"
 								value={deleteDraft}
 								onChange={(e) => setDeleteDraft(e.target.value)}
 								onPressEnter={addDeleteDraft}
 								style={{maxWidth: 280}}
 							/>
-							<Button onClick={addCheckedDeletes}>将当前树勾选加入删除列表</Button>
+							<Button onClick={addDeleteDraft}>添加到删除列表</Button>
+							<Tooltip title={checkedLeafKeys.length === 0 ? "请先在 Keys 树勾选 key，再打开批量操作" : `加入当前勾选的 ${checkedLeafKeys.length} 个 key`}>
+								<span>
+									<Button disabled={checkedLeafKeys.length === 0} onClick={addCheckedDeletes}>
+										将当前树勾选加入删除列表
+										{checkedLeafKeys.length > 0 ? ` (${checkedLeafKeys.length})` : ""}
+									</Button>
+								</span>
+							</Tooltip>
 						</Flex>
 						<Flex gap={8} wrap="wrap" style={{marginTop: 8}}>
 							{deletes.map((key) => (

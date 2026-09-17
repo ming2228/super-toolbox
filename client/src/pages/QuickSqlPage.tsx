@@ -11,6 +11,7 @@ import quickSql, {
 	type SqlValidateResult
 } from "../http/quickSql.ts";
 import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
+import {useVaultUnlockSync} from "../utils/useVaultUnlockSync.ts";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import ProjectList from "../components/quickSql/ProjectList.tsx";
 import CreateProjectModal from "../components/quickSql/CreateProjectModal.tsx";
@@ -278,6 +279,13 @@ export default function QuickSqlPage() {
 		pendingUnlockRetryRef.current = null;
 		if (retry) await retry();
 	}, []);
+
+	useVaultUnlockSync({
+		setUnlockOpen: setVaultUnlockOpen,
+		onUnlocked: () => {
+			void handleVaultUnlocked();
+		},
+	});
 
 	const handleDeleteProject = useCallback(async (id: string) => {
 		setDeletingId(id);

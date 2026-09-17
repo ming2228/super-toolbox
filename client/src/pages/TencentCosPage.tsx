@@ -38,6 +38,8 @@ import {useVirtualizer} from "@tanstack/react-virtual";
 import {tencentCos, vault} from "../http";
 import type {VaultStatus} from "../http/vault.ts";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
+import {needsVaultUnlock} from "../utils/vaultLocked.ts";
+import {useVaultUnlockSync} from "../utils/useVaultUnlockSync.ts";
 import {utils} from "../utils";
 import {
 	DEFAULT_IMAGE_CONVERT_CONFIG,
@@ -92,10 +94,6 @@ export default function TencentCosPage() {
 		customDomainJson?: string;
 	}>();
 
-	const needsVaultUnlock = useCallback((status: VaultStatus | null) => {
-		return !!status?.userKeyEnabled && !status.unlocked;
-	}, []);
-
 	const refreshVaultStatus = useCallback(async () => {
 		const res = await vault.getStatus();
 		if (res.code === 200 && res.result) {
@@ -104,6 +102,11 @@ export default function TencentCosPage() {
 		}
 		return null;
 	}, []);
+
+	useVaultUnlockSync({
+		setUnlockOpen: setVaultUnlockOpen,
+		refreshStatus: refreshVaultStatus,
+	});
 
 	const withVaultUnlock = useCallback(async (action: () => void | Promise<void>) => {
 		const status = vaultStatus ?? await refreshVaultStatus();
@@ -114,7 +117,7 @@ export default function TencentCosPage() {
 		}
 		await action();
 		return true;
-	}, [vaultStatus, refreshVaultStatus, needsVaultUnlock]);
+	}, [vaultStatus, refreshVaultStatus]);
 
 	const refreshConnections = useCallback(async () => {
 		const res = await tencentCos.listConnections();

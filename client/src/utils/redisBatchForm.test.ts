@@ -5,12 +5,26 @@ import {
 	mapMismatchesToForceItems,
 	mergeRedisBatchDeletes,
 	omitBlankRedisBatchWriteRows,
-	parseRedisBatchWriteRows
+	parseRedisBatchWriteRows,
+	commitRedisBatchDeleteDraft
 } from "./redisBatchForm.ts";
 
 describe("mergeRedisBatchDeletes", () => {
 	it("merges and dedupes preserving order", () => {
 		assert.deepEqual(mergeRedisBatchDeletes(["a", "b"], ["b", "c"]), ["a", "b", "c"]);
+	});
+});
+
+describe("commitRedisBatchDeleteDraft", () => {
+	it("includes a typed-but-unconfirmed key so execute does not treat deletes as empty", () => {
+		assert.deepEqual(commitRedisBatchDeleteDraft([], "common_blessing_list_new"), [
+			"common_blessing_list_new"
+		]);
+	});
+
+	it("trims draft and ignores empty draft", () => {
+		assert.deepEqual(commitRedisBatchDeleteDraft(["a"], "  b  "), ["a", "b"]);
+		assert.deepEqual(commitRedisBatchDeleteDraft(["a"], "   "), ["a"]);
 	});
 });
 

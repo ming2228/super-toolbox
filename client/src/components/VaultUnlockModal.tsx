@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState} from "react";
 import {Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Typography, message} from "antd";
+import type {InputRef} from "antd";
 import vault, {type VaultIdleUnit, type VaultStatus} from "../http/vault.ts";
 import {notifyVaultStatusChanged} from "../utils/vaultStatusSync.ts";
 
@@ -23,6 +24,7 @@ export default function VaultUnlockModal({open, onCancel, onUnlocked}: VaultUnlo
 	const [status, setStatus] = useState<VaultStatus | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 	const submittingRef = useRef(false);
+	const keyInputRef = useRef<InputRef>(null);
 	const [form] = Form.useForm<{
 		key: string;
 		idleTimeout: number;
@@ -126,6 +128,12 @@ export default function VaultUnlockModal({open, onCancel, onUnlocked}: VaultUnlo
 				</Button>,
 			]}
 			destroyOnHidden
+			afterOpenChange={visible => {
+				if (!visible) return;
+				requestAnimationFrame(() => {
+					keyInputRef.current?.focus();
+				});
+			}}
 		>
 			<Form
 				form={form}
@@ -139,7 +147,7 @@ export default function VaultUnlockModal({open, onCancel, onUnlocked}: VaultUnlo
 					</Text>
 				) : null}
 				<Form.Item name="key" label="密钥" rules={[{required: true, message: "请输入密钥"}]}>
-					<Input.Password onPressEnter={() => void handleUnlock()} />
+					<Input.Password ref={keyInputRef} autoFocus onPressEnter={() => void handleUnlock()} />
 				</Form.Item>
 				<Form.Item label="不活跃超时">
 					<Space.Compact style={{width: "100%"}}>

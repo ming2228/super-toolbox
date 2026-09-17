@@ -32,11 +32,14 @@ import type {DataNode} from "antd/es/tree";
 import redis from "../http/redis.ts";
 import vault, {type VaultStatus} from "../http/vault.ts";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
+import {needsVaultUnlock} from "../utils/vaultLocked.ts";
+import {useVaultUnlockSync} from "../utils/useVaultUnlockSync.ts";
 import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
 import {
 	LOAD_MORE_KEY_PREFIX,
 	collectFolderKeysInTree,
 	collectLeafRedisKeysFromChecked,
+	collectLoadedDescendantLeafKeys,
 	folderNodeKey,
 	getExpandedDescendantFolderKeys,
 	isDescendantFolderNodeKey,
@@ -105,15 +108,19 @@ function leafKeysNeedingMemory(nodes: DataNode[]): string[] {
 	return keys;
 }
 
-function checkedLeafKeysFromTreeEvent(
+function checkedKeysFromTreeEvent(
 	checked: Key[] | {checked?: Key[]},
 	info?: {checked?: unknown}
 ): Key[] {
-	if (Array.isArray(info?.checked)) {
-		return info.checked.filter((k) => isLeafTreeKey(String(k)));
-	}
-	const raw = Array.isArray(checked) ? checked : (checked.checked ?? []);
-	return raw.filter((k) => isLeafTreeKey(String(k)));
+	const raw = Array.isArray(info?.checked)
+		? info.checked
+		: Array.isArray(checked)
+			? checked
+			: (checked.checked ?? []);
+	return raw.filter((k) => {
+		const s = String(k);
+		return isLeafTreeKey(s) || s.startsWith("folder:");
+	});
 }
 
 function RedisFolderTitle({
@@ -333,10 +340,6 @@ export default function RedisPage() {
 	const [connForm] = Form.useForm<RedisTool.ConnectionInput>();
 	const [keyForm] = Form.useForm<{ key: string; type: RedisTool.KeyType; value: string; ttl?: number }>();
 
-	const needsVaultUnlock = useCallback((status: VaultStatus | null) => {
-		return !!status?.userKeyEnabled && !status.unlocked;
-	}, []);
-
 	const refreshVaultStatus = useCallback(async () => {
 		const res = await vault.getStatus();
 		if (res.code === 200 && res.result) {
@@ -345,6 +348,11 @@ export default function RedisPage() {
 		}
 		return null;
 	}, []);
+
+	useVaultUnlockSync({
+		setUnlockOpen: setVaultUnlockOpen,
+		refreshStatus: refreshVaultStatus,
+	});
 
 	const withVaultUnlock = useCallback(async (action: () => void | Promise<void>) => {
 		if (unlockInProgressRef.current) {
@@ -359,7 +367,7 @@ export default function RedisPage() {
 		}
 		await action();
 		return true;
-	}, [vaultStatus, refreshVaultStatus, needsVaultUnlock]);
+	}, [vaultStatus, refreshVaultStatus]);
 
 	const persistFilterPreference = useCallback((preference: {locked: boolean; value: string}) => {
 		filterPreferenceWriteRef.current = filterPreferenceWriteRef.current
@@ -1136,9 +1144,21 @@ export default function RedisPage() {
 					className="redis-panel-card redis-conn-card"
 					styles={{body: {display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden"}}}
 				>
-					<Button type="dashed" block icon={<PlusOutlined />} onClick={() => openConnModal()} style={{marginBottom: 8}}>
-						新建连接
-					</Button>
+					<Flex gap={8} style={{marginBottom: 8}}>
+						<Button type="dashed" icon={<PlusOutlined />} onClick={() => openConnModal()} style={{flex: 1}}>
+							新建连接
+						</Button>
+						<Button
+							style={{flex: 1}}
+							onClick={() => {
+								void withVaultUnlock(async () => {
+									setBatchOpen(true);
+								});
+							}}
+						>
+							批量操作
+						</Button>
+					</Flex>
 					<div className="redis-panel-scroll">
 					<List
 						size="small"
@@ -1259,13 +1279,10 @@ export default function RedisPage() {
 							</Button>
 						</Popconfirm>
 						<Button
-							onClick={() => {
-								void withVaultUnlock(async () => {
-									setBatchOpen(true);
-								});
-							}}
+							disabled={checkedKeys.length === 0}
+							onClick={() => setCheckedKeys([])}
 						>
-							批量操作
+							取消勾选
 						</Button>
 						<Button
 							icon={
@@ -1289,10 +1306,17 @@ export default function RedisPage() {
 							treeData={displayTreeData}
 							blockNode
 							checkable
-							checkStrictly
 							checkedKeys={checkedKeys}
 							onCheck={(checked, info) => {
-								setCheckedKeys(checkedLeafKeysFromTreeEvent(checked, info));
+								const nodeKey = String(info.node.key);
+								if (info.checked && parseFolderNodeKey(nodeKey)) {
+									const loaded = collectLoadedDescendantLeafKeys(treeDataRef.current, nodeKey);
+									if (loaded.length === 0) {
+										message.info("文件夹下还没有加载出 Key，请先展开后再勾选");
+										return;
+									}
+								}
+								setCheckedKeys(checkedKeysFromTreeEvent(checked, info));
 							}}
 							expandedKeys={expandedKeys}
 							onExpand={(keys, info) => {
