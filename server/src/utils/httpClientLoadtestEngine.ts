@@ -35,7 +35,7 @@ import {
 	readEnvVarRecords
 } from "./httpClientStore.js";
 import {applyPathParams, splitUrlQuery} from "./httpClientUrlParams.js";
-import {interpolateTemplates, resolveMergedVars} from "./httpClientVars.js";
+import {interpolateTemplates, resolveEnvVars, resolveMergedVars} from "./httpClientVars.js";
 
 export type {LoadtestSnapshot};
 
@@ -92,23 +92,77 @@ function stepCollectionId(step: HttpLoadtestStep): string | null {
 	}
 }
 
-function overlayStepVars(
+export function resolveStepTimeoutMs(
+	step: {kind: string; timeoutMs: number},
+	assembledTimeoutMs: number
+): number {
+	if (step.kind === "ref") return assembledTimeoutMs;
+	return step.timeoutMs || assembledTimeoutMs;
+}
+
+function collectionKeySet(collectionId: string | null): Set<string> {
+	if (!collectionId) return new Set();
+	try {
+		return new Set(readCollectionVarRecords(collectionId).map((r) => r.key));
+	} catch {
+		return new Set();
+	}
+}
+
+function mergeCollectionVarsInto(
 	vars: Record<string, string>,
-	tempKeys: Set<string>,
 	collectionId: string | null,
 	environmentId: string | null
 ): void {
 	if (!collectionId) return;
 	const merged = resolveMergedVars(collectionId, environmentId);
-	let colKeys = new Set<string>();
-	try {
-		colKeys = new Set(readCollectionVarRecords(collectionId).map((r) => r.key));
-	} catch {
-		colKeys = new Set();
-	}
 	for (const [key, value] of Object.entries(merged)) {
-		if (tempKeys.has(key)) continue;
-		if (colKeys.has(key) || !(key in vars)) vars[key] = value;
+		if (!(key in vars)) vars[key] = value;
+	}
+}
+
+function seedMissingEnvVars(
+	vars: Record<string, string>,
+	environmentId: string | null
+): void {
+	for (const [key, value] of Object.entries(resolveEnvVars(environmentId))) {
+		if (!(key in vars)) vars[key] = value;
+	}
+}
+
+function overlayStepVars(
+	vars: Record<string, string>,
+	tempKeys: Set<string>,
+	stickyColKeys: Set<string>,
+	prevColKeys: Set<string>,
+	collectionId: string | null,
+	environmentId: string | null
+): void {
+	for (const key of prevColKeys) {
+		if (tempKeys.has(key) || stickyColKeys.has(key)) continue;
+		delete vars[key];
+	}
+	prevColKeys.clear();
+	seedMissingEnvVars(vars, environmentId);
+	if (!collectionId) return;
+	const merged = resolveMergedVars(collectionId, environmentId);
+	for (const key of collectionKeySet(collectionId)) {
+		prevColKeys.add(key);
+		if (!(key in vars) && Object.prototype.hasOwnProperty.call(merged, key)) {
+			vars[key] = merged[key]!;
+		}
+	}
+}
+
+function rememberStickyColWrites(
+	before: Record<string, string>,
+	vars: Record<string, string>,
+	collectionKeys: Set<string>,
+	stickyColKeys: Set<string>
+): void {
+	for (const key of collectionKeys) {
+		if (!(key in vars)) continue;
+		if (!(key in before) || before[key] !== vars[key]) stickyColKeys.add(key);
 	}
 }
 
@@ -240,6 +294,8 @@ type EngineState = {
 	cookies: MemoryCookieJar;
 	sharedVars: Record<string, string>;
 	sharedTempKeys: Set<string>;
+	sharedStickyColKeys: Set<string>;
+	sharedPrevColKeys: Set<string>;
 	prepared: PreparedStep[];
 	stopRequested: boolean;
 	startMs: number;
@@ -300,19 +356,9 @@ function envKeySet(environmentId: string | null): Set<string> {
 	}
 }
 
-function collectionKeySet(collectionId: string | null): Set<string> {
-	if (!collectionId) return new Set();
-	try {
-		return new Set(readCollectionVarRecords(collectionId).map((r) => r.key));
-	} catch {
-		return new Set();
-	}
-}
-
 function makeSendSaved(
 	state: EngineState,
 	vars: Record<string, string>,
-	tempKeys: Set<string>,
 	cookies: MemoryCookieJar
 ): NonNullable<OpsRuntime["sendSaved"]> {
 	return async (requestId, caseId) => {
@@ -322,7 +368,7 @@ function makeSendSaved(
 		} catch {
 			collectionId = null;
 		}
-		overlayStepVars(vars, tempKeys, collectionId, state.environmentId);
+		mergeCollectionVarsInto(vars, collectionId, state.environmentId);
 		const input = inputFromSaved(requestId, caseId, state.environmentId);
 		const runtime = {
 			url: input.url,
@@ -369,7 +415,7 @@ function makeRuntime(
 		logs: [],
 		tests: [],
 		persistVars: false,
-		sendSaved: makeSendSaved(state, vars, tempKeys, cookies)
+		sendSaved: makeSendSaved(state, vars, cookies)
 	};
 }
 
@@ -379,14 +425,18 @@ async function runFrequencyOps(
 	frequency: LoadtestFrequency,
 	vars: Record<string, string>,
 	tempKeys: Set<string>,
+	stickyColKeys: Set<string>,
+	prevColKeys: Set<string>,
 	cookies: MemoryCookieJar
 ): Promise<{failed: boolean; runtime: OpsRuntime}> {
-	overlayStepVars(vars, tempKeys, prepared.collectionId, state.environmentId);
+	overlayStepVars(vars, tempKeys, stickyColKeys, prevColKeys, prepared.collectionId, state.environmentId);
+	const before = {...vars};
 	const input = inputForStep(prepared.step, state.environmentId);
 	const runtime = makeRuntime(state, prepared, vars, tempKeys, cookies, input);
 	const ops = enabledOps(prepared.chain, prepared.step.preOps, prepared.entries, frequency);
 	if (ops.length === 0) return {failed: false, runtime};
 	await runOps(ops, runtime);
+	rememberStickyColWrites(before, vars, runtime.collectionKeys, stickyColKeys);
 	return {failed: runtime.tests.some((t) => !t.passed), runtime};
 }
 
@@ -415,30 +465,58 @@ function clearCurrent(state: EngineState): void {
 	if (current === state) current = null;
 }
 
-async function failSetup(state: EngineState): Promise<LoadtestSnapshot> {
+async function failSetup(
+	state: EngineState,
+	sample?: {stepId: string; kind: LoadtestErrorKind; message: string}
+): Promise<LoadtestSnapshot> {
+	if (sample) {
+		state.metrics.pushSample(sample.stepId, sample.kind, sliceSample(sample.message));
+	}
 	persistReport(state, "setup_failed");
 	const snap = state.metrics.tick(Date.now(), 0);
 	clearCurrent(state);
 	return {...snap, running: false, completed: 0};
 }
 
+function setupAssertionSample(prepared: PreparedStep, runtime: OpsRuntime): {
+	stepId: string;
+	kind: LoadtestErrorKind;
+	message: string;
+} {
+	const body = runtime.lastResponse?.body ?? "";
+	const errMsg = runtime.tests.find((t) => !t.passed)?.error ?? "";
+	return {
+		stepId: prepared.step.id,
+		kind: "assertion",
+		message: body || errMsg || "assertion failed"
+	};
+}
+
 async function runOnceAll(state: EngineState): Promise<LoadtestSnapshot | null> {
 	const vars = state.sharedVars;
 	const tempKeys = state.sharedTempKeys;
+	const stickyColKeys = state.sharedStickyColKeys;
+	const prevColKeys = state.sharedPrevColKeys;
 	const cookies = state.cookies;
 	for (const prepared of state.prepared) {
 		try {
-			const {failed} = await runFrequencyOps(
+			const {failed, runtime} = await runFrequencyOps(
 				state,
 				prepared,
 				"once-all",
 				vars,
 				tempKeys,
+				stickyColKeys,
+				prevColKeys,
 				cookies
 			);
-			if (failed) return failSetup(state);
-		} catch {
-			return failSetup(state);
+			if (failed) return failSetup(state, setupAssertionSample(prepared, runtime));
+		} catch (err) {
+			return failSetup(state, {
+				stepId: prepared.step.id,
+				kind: networkKind(err),
+				message: errText(err)
+			});
 		}
 	}
 	return null;
@@ -449,6 +527,8 @@ async function runVu(state: EngineState): Promise<void> {
 	const cookies = state.cookies.clone();
 	const vars = {...state.sharedVars};
 	const tempKeys = new Set(state.sharedTempKeys);
+	const stickyColKeys = new Set(state.sharedStickyColKeys);
+	const prevColKeys = new Set(state.sharedPrevColKeys);
 	try {
 		for (const prepared of state.prepared) {
 			try {
@@ -458,6 +538,8 @@ async function runVu(state: EngineState): Promise<void> {
 					"once-vu",
 					vars,
 					tempKeys,
+					stickyColKeys,
+					prevColKeys,
 					cookies
 				);
 				if (failed) {
@@ -482,6 +564,8 @@ async function runVu(state: EngineState): Promise<void> {
 						"every-iter",
 						vars,
 						tempKeys,
+						stickyColKeys,
+						prevColKeys,
 						cookies
 					);
 					runtime = ran.runtime;
@@ -511,7 +595,7 @@ async function runVu(state: EngineState): Promise<void> {
 						method: assembled.method,
 						headers: assembled.headers,
 						body: assembled.body,
-						timeoutMs: prepared.step.timeoutMs || assembled.timeoutMs,
+						timeoutMs: resolveStepTimeoutMs(prepared.step, assembled.timeoutMs),
 						dispatch: state.dispatcher.dispatch,
 						cookies
 					});
@@ -610,8 +694,10 @@ export async function startLoadtest(opts: {
 		metrics,
 		dispatcher,
 		cookies: MemoryCookieJar.fromEnvironment(opts.environmentId),
-		sharedVars: {},
+		sharedVars: resolveEnvVars(opts.environmentId),
 		sharedTempKeys: new Set(),
+		sharedStickyColKeys: new Set(),
+		sharedPrevColKeys: new Set(),
 		prepared: prepareSteps(loadtest),
 		stopRequested: false,
 		startMs: Date.now(),

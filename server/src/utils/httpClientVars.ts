@@ -52,10 +52,7 @@ function expandMap(own: Record<string, string>, lower: Record<string, string> = 
 	return out;
 }
 
-export function resolveMergedVars(
-	collectionId: string,
-	environmentId: string | null
-): Record<string, string> {
+export function resolveEnvVars(environmentId: string | null): Record<string, string> {
 	const envRaw: Record<string, string> = {};
 	const defaults = readEnvVarDefaults();
 	const hasEnv = environmentId != null && environmentId !== "";
@@ -69,7 +66,14 @@ export function resolveMergedVars(
 			else if (!(row.key in envRaw)) envRaw[row.key] = "";
 		}
 	}
-	const envExpanded = expandMap(envRaw);
+	return expandMap(envRaw);
+}
+
+export function resolveMergedVars(
+	collectionId: string,
+	environmentId: string | null
+): Record<string, string> {
+	const envExpanded = resolveEnvVars(environmentId);
 	const colRaw: Record<string, string> = {};
 	for (const row of readCollectionVarRecords(collectionId)) {
 		colRaw[row.key] = decryptStoredVar(row);

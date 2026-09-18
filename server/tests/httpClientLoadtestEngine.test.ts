@@ -329,4 +329,134 @@ describe("httpClientLoadtestEngine", () => {
 			await close();
 		}
 	});
+
+	it("keeps once-all collection setVar for the main request URL", async () => {
+		const seen: string[] = [];
+		const {port, close} = await listen((req, res) => {
+			seen.push(req.url ?? "");
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			s.putCollectionVar({collectionId: col.id, key: "token", value: "from-store", isSecret: false});
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "ping",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/{{token}}`
+			});
+			const created = lt.createLoadtest({name: "col-setvar"});
+			const opId = "op-token";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 1,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [{id: opId, type: "setVar", scope: "collection", key: "token", value: "from-setup"}],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "once-all"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			assert.deepEqual(seen, ["/from-setup"]);
+		} finally {
+			await close();
+		}
+	});
+
+	it("resolveStepTimeoutMs prefers assembled timeout on ref steps", async () => {
+		const {resolveStepTimeoutMs} = await import("../src/utils/httpClientLoadtestEngine.js");
+		assert.equal(resolveStepTimeoutMs({kind: "ref", timeoutMs: 30000}, 1500), 1500);
+		assert.equal(resolveStepTimeoutMs({kind: "manual", timeoutMs: 8000}, 30000), 8000);
+		assert.equal(resolveStepTimeoutMs({kind: "manual", timeoutMs: 0}, 12000), 12000);
+	});
+
+	it("records a non-empty setup_failed sample for the once-all connect error", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const down = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "down",
+				method: "GET",
+				url: "http://127.0.0.1:1/"
+			});
+			const main = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "main",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "setup-sample"});
+			const opId = "op-down";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 4,
+				steps: [
+					{
+						kind: "ref",
+						requestId: main.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [{id: opId, type: "sendRequest", requestId: down.id}],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "once-all"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			const loadtest = lt.getLoadtest(created.id);
+			const stepId = loadtest.steps[0]!.id;
+			const report = lt.listReports(created.id)[0]!;
+			assert.equal(report.status, "setup_failed");
+			const samples = report.samples as Record<string, Partial<Record<string, string[]>>>;
+			const connect = samples[stepId]?.connect ?? [];
+			assert.ok(connect.length > 0, "expected a connect sample");
+			assert.ok(connect[0]!.length > 0, "expected non-empty sample text");
+		} finally {
+			await close();
+		}
+	});
 });
