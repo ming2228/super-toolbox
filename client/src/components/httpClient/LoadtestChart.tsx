@@ -1,5 +1,5 @@
 export function seriesToQps(series: {t: number; completed: number}[]): number[] {
-	return series.map((p, i) => (i === 0 ? 0 : p.completed - series[i - 1]!.completed));
+	return series.map((p) => p.completed);
 }
 export function polylinePoints(values: number[], width: number, height: number): string {
 	if (values.length === 0) return "";

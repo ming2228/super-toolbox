@@ -3,14 +3,13 @@ import assert from "node:assert/strict";
 import {seriesToQps, polylinePoints} from "./LoadtestChart.ts";
 
 describe("LoadtestChart helpers", () => {
-	it("derives per-second QPS from cumulative completed counts", () => {
+	it("maps per-bucket completed counts to QPS series", () => {
 		assert.deepEqual(
 			seriesToQps([
-				{t: 0, completed: 0},
 				{t: 1000, completed: 10},
-				{t: 2000, completed: 25}
+				{t: 2000, completed: 15}
 			]),
-			[0, 10, 15]
+			[10, 15]
 		);
 	});
 	it("maps QPS values into svg polyline points", () => {
