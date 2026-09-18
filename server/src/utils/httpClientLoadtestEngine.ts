@@ -1,0 +1,632 @@
+import {listPreOpChain, type PreOpChainItem} from "./httpClientInherit.js";
+import {runAssertions, runOps, type OpsRuntime} from "./httpClientOps.js";
+import {MemoryCookieJar} from "./httpClientLoadtestContext.js";
+import {
+	createKeepAliveDispatcher,
+	executeLiteHttp
+} from "./httpClientLoadtestHttp.js";
+import {
+	classifyMainError,
+	RunMetrics,
+	type LoadtestErrorKind,
+	type LoadtestSnapshot
+} from "./httpClientLoadtestMetrics.js";
+import {alignPreRun, enabledOps} from "./httpClientLoadtestPreRun.js";
+import {intendedVuCount, shouldStop, validateStart} from "./httpClientLoadtestSchedule.js";
+import {
+	getLoadtest,
+	insertReport,
+	type HttpLoadtest,
+	type HttpLoadtestStep
+} from "./httpClientLoadtestStore.js";
+import type {LoadtestFrequency} from "./httpClientLoadtestTypes.js";
+import {
+	applyAuth,
+	buildRequestBody,
+	inputFromSaved,
+	parseHttpUrl,
+	type HttpSendInput
+} from "./httpClientSend.js";
+import {
+	getRequest,
+	getRequestCase,
+	listEnvironments,
+	readCollectionVarRecords,
+	readEnvVarRecords
+} from "./httpClientStore.js";
+import {applyPathParams, splitUrlQuery} from "./httpClientUrlParams.js";
+import {interpolateTemplates, resolveMergedVars} from "./httpClientVars.js";
+
+export type {LoadtestSnapshot};
+
+const SAMPLE_BODY_CAP = 2048;
+const SPAWN_INTERVAL_MS = 200;
+
+function httpError(statusCode: number, message: string): Error {
+	return Object.assign(new Error(message), {statusCode});
+}
+
+function isEnabledKv(item: {key: string; enabled?: boolean}): boolean {
+	return item.enabled !== false && item.key !== "";
+}
+
+function sliceSample(text: string): string {
+	return text.length <= SAMPLE_BODY_CAP ? text : text.slice(0, SAMPLE_BODY_CAP);
+}
+
+function errText(err: unknown): string {
+	if (err instanceof Error) return err.message || String(err);
+	return String(err);
+}
+
+function isTimeoutErr(err: unknown): boolean {
+	if (!err || typeof err !== "object") return false;
+	const e = err as {name?: string; code?: string; statusCode?: number; cause?: unknown};
+	if (e.name === "AbortError" || e.name === "TimeoutError") return true;
+	if (e.code === "ABORT_ERR" || e.code === "UND_ERR_ABORTED") return true;
+	if (e.statusCode === 499) return true;
+	if (e.cause) return isTimeoutErr(e.cause);
+	return false;
+}
+
+function networkKind(err: unknown): "connect" | "timeout" {
+	return isTimeoutErr(err) ? "timeout" : "connect";
+}
+
+function stopAsNull(n: number | null | undefined): number | null {
+	if (n == null || n <= 0) return null;
+	return n;
+}
+
+function environmentName(environmentId: string | null): string | null {
+	if (!environmentId) return null;
+	return listEnvironments().find((e) => e.id === environmentId)?.name ?? null;
+}
+
+function stepCollectionId(step: HttpLoadtestStep): string | null {
+	if (step.kind !== "ref" || !step.requestId) return null;
+	try {
+		return getRequest(step.requestId).collectionId;
+	} catch {
+		return null;
+	}
+}
+
+function overlayStepVars(
+	vars: Record<string, string>,
+	tempKeys: Set<string>,
+	collectionId: string | null,
+	environmentId: string | null
+): void {
+	if (!collectionId) return;
+	const merged = resolveMergedVars(collectionId, environmentId);
+	let colKeys = new Set<string>();
+	try {
+		colKeys = new Set(readCollectionVarRecords(collectionId).map((r) => r.key));
+	} catch {
+		colKeys = new Set();
+	}
+	for (const [key, value] of Object.entries(merged)) {
+		if (tempKeys.has(key)) continue;
+		if (colKeys.has(key) || !(key in vars)) vars[key] = value;
+	}
+}
+
+function collectBrokenRefs(steps: HttpLoadtestStep[]): {brokenRefs: string[]; blankManualUrls: boolean} {
+	const brokenRefs: string[] = [];
+	let blankManualUrls = false;
+	for (const step of steps) {
+		if (step.kind === "manual") {
+			if (!step.url.trim()) blankManualUrls = true;
+			continue;
+		}
+		if (!step.requestId) {
+			brokenRefs.push("");
+			continue;
+		}
+		try {
+			getRequest(step.requestId);
+		} catch {
+			brokenRefs.push(step.requestId);
+		}
+		if (step.caseId) {
+			try {
+				getRequestCase(step.caseId);
+			} catch {
+				brokenRefs.push(step.caseId);
+			}
+		}
+	}
+	return {brokenRefs, blankManualUrls};
+}
+
+function inputForStep(step: HttpLoadtestStep, environmentId: string | null): HttpSendInput {
+	if (step.kind === "ref" && step.requestId) {
+		return inputFromSaved(step.requestId, step.caseId, environmentId);
+	}
+	return {
+		collectionId: stepCollectionId(step) ?? "",
+		environmentId,
+		method: String(step.method || "GET"),
+		url: step.url,
+		path: step.path,
+		query: step.query,
+		headers: step.headers,
+		formItems: step.formItems,
+		bodyMode: step.bodyMode,
+		bodyText: step.bodyText,
+		authMode: step.authMode,
+		auth: step.auth,
+		timeoutMs: step.timeoutMs,
+		assertions: step.assertions
+	};
+}
+
+function assembleLite(
+	input: HttpSendInput,
+	vars: Record<string, string>,
+	runtime: {url: string; headers: Record<string, string>; method: string}
+): {method: string; url: string; headers: Headers; body: BodyInit | undefined; timeoutMs: number} {
+	let method = (runtime.method || input.method || "GET").toUpperCase();
+	let urlStr = interpolateTemplates(runtime.url, vars);
+	const pathRows = (input.path ?? []).map((p) => ({
+		...p,
+		value: interpolateTemplates(p.value, vars)
+	}));
+	const {pathUrl} = splitUrlQuery(urlStr);
+	urlStr = applyPathParams(pathUrl, pathRows);
+	const target = parseHttpUrl(urlStr);
+	target.search = "";
+	for (const q of input.query ?? []) {
+		if (!isEnabledKv(q)) continue;
+		target.searchParams.append(interpolateTemplates(q.key, vars), interpolateTemplates(q.value, vars));
+	}
+	urlStr = target.toString();
+	const headers = new Headers();
+	for (const [key, value] of Object.entries(runtime.headers)) {
+		if (!key) continue;
+		headers.set(interpolateTemplates(key, vars), interpolateTemplates(value, vars));
+	}
+	applyAuth(headers, input.authMode, input.auth, vars);
+	const body = buildRequestBody(input, vars, headers, method);
+	return {method, url: urlStr, headers, body, timeoutMs: input.timeoutMs ?? 30000};
+}
+
+function headerMapFromInput(input: HttpSendInput): Record<string, string> {
+	const headerMap: Record<string, string> = {};
+	for (const h of input.headers ?? []) {
+		if (!isEnabledKv(h)) continue;
+		headerMap[h.key] = h.value;
+	}
+	return headerMap;
+}
+
+type PreparedStep = {
+	step: HttpLoadtestStep;
+	chain: PreOpChainItem[];
+	collectionId: string | null;
+	entries: HttpLoadtestStep["preRun"];
+};
+
+function prepareSteps(loadtest: HttpLoadtest): PreparedStep[] {
+	return loadtest.steps.map((step) => {
+		let chain: PreOpChainItem[] = [];
+		if (step.kind === "ref" && step.requestId) {
+			try {
+				chain = listPreOpChain(step.requestId, step.caseId);
+			} catch {
+				chain = [];
+			}
+		}
+		const aligned = alignPreRun(chain, step.preOps, step.preRun);
+		return {
+			step,
+			chain,
+			collectionId: stepCollectionId(step),
+			entries: aligned.entries
+		};
+	});
+}
+
+type EngineState = {
+	loadtest: HttpLoadtest;
+	configSnapshot: HttpLoadtest;
+	environmentId: string | null;
+	environmentName: string | null;
+	durationSeconds: number | null;
+	maxRequests: number | null;
+	metrics: RunMetrics;
+	dispatcher: ReturnType<typeof createKeepAliveDispatcher>;
+	cookies: MemoryCookieJar;
+	sharedVars: Record<string, string>;
+	sharedTempKeys: Set<string>;
+	prepared: PreparedStep[];
+	stopRequested: boolean;
+	startMs: number;
+	inFlight: number;
+	activeVus: number;
+	spawned: number;
+	completed: number;
+};
+
+let current: EngineState | null = null;
+
+export function isRunning(): boolean {
+	return current !== null;
+}
+
+export function requestStop(): void {
+	if (current) current.stopRequested = true;
+}
+
+export function getCurrentRun(): LoadtestSnapshot | null {
+	if (!current) return null;
+	const snap = current.metrics.tick(Date.now(), current.activeVus);
+	return {...snap, running: true};
+}
+
+function isRamping(state: EngineState, elapsedMs: number): boolean {
+	const {rampSeconds, vuTarget} = state.loadtest;
+	if (rampSeconds <= 0) return state.spawned < vuTarget && !state.stopRequested;
+	return elapsedMs < rampSeconds * 1000 && state.spawned < vuTarget;
+}
+
+function stopNow(state: EngineState): boolean {
+	const elapsedMs = Date.now() - state.startMs;
+	return shouldStop({
+		elapsedMs,
+		durationSeconds: state.durationSeconds,
+		completed: state.completed,
+		inFlight: state.inFlight,
+		maxRequests: state.maxRequests,
+		stopRequested: state.stopRequested,
+		activeVus: state.activeVus,
+		ramping: isRamping(state, elapsedMs)
+	});
+}
+
+function tryBeginMain(state: EngineState): boolean {
+	if (stopNow(state)) return false;
+	state.inFlight++;
+	return true;
+}
+
+function envKeySet(environmentId: string | null): Set<string> {
+	if (!environmentId) return new Set();
+	try {
+		return new Set(readEnvVarRecords(environmentId).map((r) => r.key));
+	} catch {
+		return new Set();
+	}
+}
+
+function collectionKeySet(collectionId: string | null): Set<string> {
+	if (!collectionId) return new Set();
+	try {
+		return new Set(readCollectionVarRecords(collectionId).map((r) => r.key));
+	} catch {
+		return new Set();
+	}
+}
+
+function makeSendSaved(
+	state: EngineState,
+	vars: Record<string, string>,
+	tempKeys: Set<string>,
+	cookies: MemoryCookieJar
+): NonNullable<OpsRuntime["sendSaved"]> {
+	return async (requestId, caseId) => {
+		let collectionId: string | null = null;
+		try {
+			collectionId = getRequest(requestId).collectionId;
+		} catch {
+			collectionId = null;
+		}
+		overlayStepVars(vars, tempKeys, collectionId, state.environmentId);
+		const input = inputFromSaved(requestId, caseId, state.environmentId);
+		const runtime = {
+			url: input.url,
+			headers: headerMapFromInput(input),
+			method: String(input.method || "GET")
+		};
+		const assembled = assembleLite(input, vars, runtime);
+		const result = await executeLiteHttp({
+			url: assembled.url,
+			method: assembled.method,
+			headers: assembled.headers,
+			body: assembled.body,
+			timeoutMs: assembled.timeoutMs,
+			dispatch: state.dispatcher.dispatch,
+			cookies
+		});
+		return {
+			status: result.status,
+			headers: result.headers,
+			body: result.body,
+			durationMs: result.durationMs
+		};
+	};
+}
+
+function makeRuntime(
+	state: EngineState,
+	prepared: PreparedStep,
+	vars: Record<string, string>,
+	tempKeys: Set<string>,
+	cookies: MemoryCookieJar,
+	input: HttpSendInput
+): OpsRuntime {
+	return {
+		vars,
+		url: input.url,
+		headers: headerMapFromInput(input),
+		method: String(input.method || "GET"),
+		collectionId: prepared.collectionId ?? "",
+		environmentId: state.environmentId,
+		envKeys: envKeySet(state.environmentId),
+		collectionKeys: collectionKeySet(prepared.collectionId),
+		tempKeys,
+		logs: [],
+		tests: [],
+		persistVars: false,
+		sendSaved: makeSendSaved(state, vars, tempKeys, cookies)
+	};
+}
+
+async function runFrequencyOps(
+	state: EngineState,
+	prepared: PreparedStep,
+	frequency: LoadtestFrequency,
+	vars: Record<string, string>,
+	tempKeys: Set<string>,
+	cookies: MemoryCookieJar
+): Promise<{failed: boolean; runtime: OpsRuntime}> {
+	overlayStepVars(vars, tempKeys, prepared.collectionId, state.environmentId);
+	const input = inputForStep(prepared.step, state.environmentId);
+	const runtime = makeRuntime(state, prepared, vars, tempKeys, cookies, input);
+	const ops = enabledOps(prepared.chain, prepared.step.preOps, prepared.entries, frequency);
+	if (ops.length === 0) return {failed: false, runtime};
+	await runOps(ops, runtime);
+	return {failed: runtime.tests.some((t) => !t.passed), runtime};
+}
+
+function persistReport(
+	state: EngineState,
+	status: "finished" | "stopped" | "setup_failed"
+): void {
+	const snap = state.metrics.tick(Date.now(), state.activeVus);
+	insertReport({
+		loadtestId: state.loadtest.id,
+		status,
+		environmentName: state.environmentName,
+		configSnapshot: state.configSnapshot,
+		summary: {...snap, running: false, completed: state.completed, failed: snap.failed},
+		series: snap.series,
+		samples: state.metrics.getSamples()
+	});
+}
+
+function clearCurrent(state: EngineState): void {
+	try {
+		state.dispatcher.close();
+	} catch {
+		/* already closed */
+	}
+	if (current === state) current = null;
+}
+
+async function failSetup(state: EngineState): Promise<LoadtestSnapshot> {
+	persistReport(state, "setup_failed");
+	const snap = state.metrics.tick(Date.now(), 0);
+	clearCurrent(state);
+	return {...snap, running: false, completed: 0};
+}
+
+async function runOnceAll(state: EngineState): Promise<LoadtestSnapshot | null> {
+	const vars = state.sharedVars;
+	const tempKeys = state.sharedTempKeys;
+	const cookies = state.cookies;
+	for (const prepared of state.prepared) {
+		try {
+			const {failed} = await runFrequencyOps(
+				state,
+				prepared,
+				"once-all",
+				vars,
+				tempKeys,
+				cookies
+			);
+			if (failed) return failSetup(state);
+		} catch {
+			return failSetup(state);
+		}
+	}
+	return null;
+}
+
+async function runVu(state: EngineState): Promise<void> {
+	state.activeVus++;
+	const cookies = state.cookies.clone();
+	const vars = {...state.sharedVars};
+	const tempKeys = new Set(state.sharedTempKeys);
+	try {
+		for (const prepared of state.prepared) {
+			try {
+				const {failed} = await runFrequencyOps(
+					state,
+					prepared,
+					"once-vu",
+					vars,
+					tempKeys,
+					cookies
+				);
+				if (failed) {
+					state.metrics.recordPreError();
+					return;
+				}
+			} catch {
+				state.metrics.recordPreError();
+				return;
+			}
+		}
+
+		while (!stopNow(state)) {
+			const iterStart = Date.now();
+			for (const prepared of state.prepared) {
+				if (stopNow(state)) break;
+				let runtime: OpsRuntime;
+				try {
+					const ran = await runFrequencyOps(
+						state,
+						prepared,
+						"every-iter",
+						vars,
+						tempKeys,
+						cookies
+					);
+					runtime = ran.runtime;
+					if (ran.failed) state.metrics.recordPreError();
+				} catch {
+					state.metrics.recordPreError();
+					const input = inputForStep(prepared.step, state.environmentId);
+					runtime = makeRuntime(state, prepared, vars, tempKeys, cookies, input);
+				}
+
+				if (!tryBeginMain(state)) break;
+				const input = inputForStep(prepared.step, state.environmentId);
+				const assertions = [...(input.assertions ?? []), ...prepared.step.assertions];
+				let error: LoadtestErrorKind | null = null;
+				let status = 0;
+				let durationMs = 0;
+				let sampleBody = "";
+				const mainStart = Date.now();
+				try {
+					const assembled = assembleLite(input, vars, {
+						url: runtime.url,
+						headers: runtime.headers,
+						method: runtime.method
+					});
+					const result = await executeLiteHttp({
+						url: assembled.url,
+						method: assembled.method,
+						headers: assembled.headers,
+						body: assembled.body,
+						timeoutMs: prepared.step.timeoutMs || assembled.timeoutMs,
+						dispatch: state.dispatcher.dispatch,
+						cookies
+					});
+					status = result.status;
+					durationMs = result.durationMs;
+					sampleBody = result.body;
+					runtime.lastResponse = {
+						status: result.status,
+						headers: result.headers,
+						body: result.body,
+						durationMs: result.durationMs
+					};
+					const testsBefore = runtime.tests.length;
+					await runAssertions(assertions, runtime, runtime.lastResponse);
+					const assertionFailed = runtime.tests.slice(testsBefore).some((t) => !t.passed);
+					error = classifyMainError({status, assertionFailed});
+				} catch (err) {
+					durationMs = Date.now() - mainStart;
+					const network = networkKind(err);
+					error = classifyMainError({network});
+					sampleBody = errText(err);
+				} finally {
+					state.inFlight--;
+				}
+				if (error) state.metrics.pushSample(prepared.step.id, error, sliceSample(sampleBody));
+				state.metrics.recordMain(prepared.step.id, durationMs, error, status);
+				state.completed++;
+			}
+			state.metrics.recordIteration(Date.now() - iterStart);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+		}
+	} finally {
+		state.activeVus--;
+	}
+}
+
+async function runBackground(state: EngineState): Promise<void> {
+	const vuPromises: Promise<void>[] = [];
+	try {
+		while (current === state) {
+			const elapsedMs = Date.now() - state.startMs;
+			const intended = intendedVuCount({
+				elapsedMs,
+				rampSeconds: state.loadtest.rampSeconds,
+				vuTarget: state.loadtest.vuTarget
+			});
+			while (state.spawned < intended && !state.stopRequested) {
+				state.spawned++;
+				vuPromises.push(runVu(state));
+			}
+			if (stopNow(state)) break;
+			await new Promise<void>((resolve) => setTimeout(resolve, SPAWN_INTERVAL_MS));
+		}
+		await Promise.all(vuPromises);
+	} finally {
+		if (current === state) {
+			const status = state.stopRequested ? "stopped" : "finished";
+			try {
+				persistReport(state, status);
+			} finally {
+				clearCurrent(state);
+			}
+		}
+	}
+}
+
+export async function startLoadtest(opts: {
+	loadtestId: string;
+	environmentId: string | null;
+}): Promise<LoadtestSnapshot> {
+	const loadtest = getLoadtest(opts.loadtestId);
+	const {brokenRefs, blankManualUrls} = collectBrokenRefs(loadtest.steps);
+	const durationSeconds = stopAsNull(loadtest.durationSeconds);
+	const maxRequests = stopAsNull(loadtest.maxRequests);
+	const check = validateStart({
+		stepCount: loadtest.steps.length,
+		durationSeconds,
+		maxRequests,
+		vuTarget: loadtest.vuTarget,
+		brokenRefs,
+		blankManualUrls,
+		alreadyRunning: current !== null
+	});
+	if (!check.ok) throw httpError(check.statusCode, check.message);
+
+	const configSnapshot = getLoadtest(opts.loadtestId);
+	const dispatcher = createKeepAliveDispatcher(loadtest.vuTarget);
+	const metrics = new RunMetrics(loadtest.steps.map((s) => s.id));
+	const state: EngineState = {
+		loadtest,
+		configSnapshot,
+		environmentId: opts.environmentId,
+		environmentName: environmentName(opts.environmentId),
+		durationSeconds,
+		maxRequests,
+		metrics,
+		dispatcher,
+		cookies: MemoryCookieJar.fromEnvironment(opts.environmentId),
+		sharedVars: {},
+		sharedTempKeys: new Set(),
+		prepared: prepareSteps(loadtest),
+		stopRequested: false,
+		startMs: Date.now(),
+		inFlight: 0,
+		activeVus: 0,
+		spawned: 0,
+		completed: 0
+	};
+	current = state;
+
+	const setupFailed = await runOnceAll(state);
+	if (setupFailed) return setupFailed;
+
+	state.startMs = Date.now();
+	state.metrics.tick(state.startMs, 0);
+	void runBackground(state);
+	return getCurrentRun() ?? {...state.metrics.tick(Date.now(), 0), running: true};
+}

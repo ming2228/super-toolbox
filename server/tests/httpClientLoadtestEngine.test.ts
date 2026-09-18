@@ -1,0 +1,332 @@
+import {describe, it, beforeEach, afterEach} from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import type {AddressInfo} from "node:net";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+let tmp: string;
+
+beforeEach(async () => {
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "http-lt-engine-"));
+	process.env.SQLITE_DIR = tmp;
+	const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+	ensureVaultDb();
+});
+
+afterEach(async () => {
+	try {
+		const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+		eng.requestStop();
+		const t0 = Date.now();
+		while (eng.isRunning() && Date.now() - t0 < 15000) {
+			await new Promise((r) => setTimeout(r, 20));
+		}
+	} catch {
+		/* module missing during RED */
+	}
+	const {closeVaultDb} = await import("../src/utils/vaultDb.js");
+	closeVaultDb();
+	delete process.env.SQLITE_DIR;
+	fs.rmSync(tmp, {recursive: true, force: true});
+});
+
+async function listen(
+	handler: http.RequestListener
+): Promise<{port: number; close: () => Promise<void>}> {
+	const server = http.createServer(handler);
+	await new Promise<void>((resolve) => {
+		server.listen(0, "127.0.0.1", () => resolve());
+	});
+	const port = (server.address() as AddressInfo).port;
+	return {
+		port,
+		close: () =>
+			new Promise<void>((resolve, reject) => {
+				server.close((err) => (err ? reject(err) : resolve()));
+			})
+	};
+}
+
+async function waitUntilStopped(
+	eng: typeof import("../src/utils/httpClientLoadtestEngine.js"),
+	ms = 15000
+): Promise<void> {
+	const t0 = Date.now();
+	while (eng.isRunning()) {
+		if (Date.now() - t0 > ms) throw new Error("timeout waiting for loadtest stop");
+		await new Promise((r) => setTimeout(r, 20));
+	}
+}
+
+describe("httpClientLoadtestEngine", () => {
+	it("runs 20 GET requests across 2 VUs, writes a finished report, and does not log sends", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200, {"content-type": "text/plain"});
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "ping",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "cap-20"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 2,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 20,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [],
+						preRun: [],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			assert.equal(eng.isRunning(), false);
+			assert.deepEqual(s.listSendLogs(), []);
+			const reports = lt.listReports(created.id);
+			assert.equal(reports.length, 1);
+			assert.equal(reports[0]!.status, "finished");
+			const summary = reports[0]!.summary as {completed: number};
+			assert.equal(summary.completed, 20);
+		} finally {
+			await close();
+		}
+	});
+
+	it("counts every 500 as failed when status assertion expects 200", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(500, {"content-type": "text/plain"});
+			res.end("nope");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "boom",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "assert-500"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 2,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 10,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [],
+						preRun: [],
+						assertions: [{type: "status", op: "eq", value: 200}]
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			const report = lt.listReports(created.id)[0]!;
+			const summary = report.summary as {completed: number; failed: number; errorRate: number | null};
+			assert.equal(summary.failed, summary.completed);
+			assert.equal(summary.errorRate, 1);
+			assert.ok(summary.completed > 0);
+		} finally {
+			await close();
+		}
+	});
+
+	it("records setup_failed when once-all sendRequest cannot connect and does not run main", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const down = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "down",
+				method: "GET",
+				url: "http://127.0.0.1:1/"
+			});
+			const main = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "main",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "setup-fail"});
+			const opId = "op-down";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 2,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 10,
+				steps: [
+					{
+						kind: "ref",
+						requestId: main.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [{id: opId, type: "sendRequest", requestId: down.id}],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "once-all"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			const reports = lt.listReports(created.id);
+			assert.equal(reports.length, 1);
+			assert.equal(reports[0]!.status, "setup_failed");
+			const summary = reports[0]!.summary as {completed?: number};
+			assert.equal(summary.completed ?? 0, 0);
+		} finally {
+			await close();
+		}
+	});
+
+	it("throws 409 when a second startLoadtest is issued while the first is running", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "ping",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "busy"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: 5,
+				maxRequests: null,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [],
+						preRun: [],
+						assertions: []
+					}
+				]
+			});
+			const snap = await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			assert.equal(snap.running, true);
+			assert.equal(eng.isRunning(), true);
+			assert.equal(eng.getCurrentRun()?.running, true);
+			await assert.rejects(
+				() => eng.startLoadtest({loadtestId: created.id, environmentId: null}),
+				(e: Error & {statusCode?: number}) => e.statusCode === 409
+			);
+			eng.requestStop();
+			await waitUntilStopped(eng);
+		} finally {
+			await close();
+		}
+	});
+
+	it("does not persist env setVar to listEnvVars during a run", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const env = s.createEnvironment("mem");
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "ping",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "no-persist"});
+			const opId = "op-set";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 4,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [{id: opId, type: "setVar", scope: "env", key: "during", value: "yes"}],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "every-iter"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: env.id});
+			await waitUntilStopped(eng);
+			assert.equal(
+				s.listEnvVars(env.id).find((v) => v.key === "during"),
+				undefined
+			);
+			const report = lt.listReports(created.id)[0]!;
+			assert.equal(report.status, "finished");
+		} finally {
+			await close();
+		}
+	});
+});

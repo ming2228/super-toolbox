@@ -102,6 +102,18 @@ export class RunMetrics {
 		step.samples[kind] = list;
 	}
 
+	getSamples(): Record<string, Partial<Record<LoadtestErrorKind, string[]>>> {
+		const out: Record<string, Partial<Record<LoadtestErrorKind, string[]>>> = {};
+		for (const [id, step] of Object.entries(this.steps)) {
+			const samples: Partial<Record<LoadtestErrorKind, string[]>> = {};
+			for (const [kind, list] of Object.entries(step.samples)) {
+				samples[kind as LoadtestErrorKind] = [...list];
+			}
+			out[id] = samples;
+		}
+		return out;
+	}
+
 	recordMain(
 		stepId: string,
 		durationMs: number,
