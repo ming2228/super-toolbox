@@ -73,6 +73,8 @@ export type OpsRuntime = {
 	lastResponse?: HttpResponseSnap;
 	stopAll?: boolean;
 	phase?: "pre" | "post";
+	/** When false, env/collection setVar updates runtime only (no store writes). Default: persist. */
+	persistVars?: boolean;
 };
 
 function stringifyExtract(value: unknown): string {
@@ -217,12 +219,16 @@ function applyScopedVar(
 	}
 	if (scope === "env") {
 		if (!runtime.environmentId) throw httpError(400, "未选择环境，无法写入环境变量");
-		putEnvVar({environmentId: runtime.environmentId, key: k, value});
+		if (runtime.persistVars !== false) {
+			putEnvVar({environmentId: runtime.environmentId, key: k, value});
+		}
 		runtime.envKeys.add(k);
 		if (!runtime.tempKeys.has(k) && !runtime.collectionKeys.has(k)) runtime.vars[k] = value;
 		return;
 	}
-	putCollectionVar({collectionId: runtime.collectionId, key: k, value});
+	if (runtime.persistVars !== false) {
+		putCollectionVar({collectionId: runtime.collectionId, key: k, value});
+	}
 	runtime.collectionKeys.add(k);
 	if (!runtime.tempKeys.has(k)) runtime.vars[k] = value;
 }

@@ -250,6 +250,30 @@ describe("httpClientOps send pipeline", () => {
 		}
 	});
 
+	it("setVar env does not write the table when persistVars is false", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {runOps} = await import("../src/utils/httpClientOps.js");
+		type OpsRuntime = import("../src/utils/httpClientOps.js").OpsRuntime;
+		const env = s.createEnvironment("mem-only");
+		const runtime: OpsRuntime = {
+			vars: {},
+			url: "http://x",
+			headers: {},
+			method: "GET",
+			collectionId: colId,
+			environmentId: env.id,
+			envKeys: new Set(),
+			collectionKeys: new Set(),
+			tempKeys: new Set(),
+			logs: [],
+			tests: [],
+			persistVars: false
+		};
+		await runOps([{type: "setVar", scope: "env", key: "persisted", value: "yes"}], runtime);
+		assert.equal(runtime.vars.persisted, "yes");
+		assert.equal(s.listEnvVars(env.id).find((v) => v.key === "persisted"), undefined);
+	});
+
 	it("await pm.sendRequest raw does not run nested processors", async () => {
 		let hits = 0;
 		const {port, close} = await listen((_req, res) => {
