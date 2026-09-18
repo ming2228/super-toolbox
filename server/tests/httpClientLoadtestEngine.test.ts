@@ -330,6 +330,105 @@ describe("httpClientLoadtestEngine", () => {
 		}
 	});
 
+	it("uses collection baseUrl over env unless once-all setVar made it sticky", async () => {
+		const seen: string[] = [];
+		const {port, close} = await listen((req, res) => {
+			seen.push(req.url ?? "");
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const env = s.createEnvironment("dev");
+			s.putEnvVar({
+				environmentId: env.id,
+				key: "baseUrl",
+				value: `http://127.0.0.1:${port}/from-env`,
+				isSecret: false
+			});
+			s.putCollectionVar({
+				collectionId: col.id,
+				key: "baseUrl",
+				value: `http://127.0.0.1:${port}/from-col`,
+				isSecret: false
+			});
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "ping",
+				method: "GET",
+				url: "{{baseUrl}}/x"
+			});
+			const createdColWins = lt.createLoadtest({name: "col-baseUrl"});
+			lt.updateLoadtest(createdColWins.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 1,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [],
+						preRun: [],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: createdColWins.id, environmentId: env.id});
+			await waitUntilStopped(eng);
+			assert.deepEqual(seen, ["/from-col/x"]);
+
+			seen.length = 0;
+			const opId = "op-base";
+			const createdSticky = lt.createLoadtest({name: "sticky-baseUrl"});
+			lt.updateLoadtest(createdSticky.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 1,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [
+							{
+								id: opId,
+								type: "setVar",
+								scope: "collection",
+								key: "baseUrl",
+								value: `http://127.0.0.1:${port}/from-setup`
+							}
+						],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "once-all"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: createdSticky.id, environmentId: env.id});
+			await waitUntilStopped(eng);
+			assert.deepEqual(seen, ["/from-setup/x"]);
+		} finally {
+			await close();
+		}
+	});
+
 	it("keeps once-all collection setVar for the main request URL", async () => {
 		const seen: string[] = [];
 		const {port, close} = await listen((req, res) => {

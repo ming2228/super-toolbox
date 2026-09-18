@@ -148,7 +148,8 @@ function overlayStepVars(
 	const merged = resolveMergedVars(collectionId, environmentId);
 	for (const key of collectionKeySet(collectionId)) {
 		prevColKeys.add(key);
-		if (!(key in vars) && Object.prototype.hasOwnProperty.call(merged, key)) {
+		if (tempKeys.has(key) || stickyColKeys.has(key)) continue;
+		if (Object.prototype.hasOwnProperty.call(merged, key)) {
 			vars[key] = merged[key]!;
 		}
 	}
