@@ -1747,6 +1747,7 @@ export default function HttpClientPage() {
 	const treeData = useMemo<SearchNode[]>(
 		() =>
 			buildHttpClientTree({
+				loadtests: [],
 				collections,
 				trees,
 				history: sendLogs

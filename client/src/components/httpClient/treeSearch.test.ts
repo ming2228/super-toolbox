@@ -22,6 +22,7 @@ function node(
 }
 
 const sample: SearchNode[] = [
+	node("loadtest:root", "压测", "压测", [node("loadtest:lt1", "压测配置", "压测配置")]),
 	node("history:root", "历史请求", "历史请求", [
 		node("historyItem:h1", "GET /old", "GET /old https://a/old")
 	]),
@@ -38,22 +39,22 @@ const sample: SearchNode[] = [
 describe("filterTreeByScope", () => {
 	it("keeps the full tree for 全合集", () => {
 		const out = filterTreeByScope(sample, ALL_COLLECTIONS);
-		assert.equal(out.length, 3);
-		assert.equal(out[0]!.key, "history:root");
+		assert.equal(out.length, 4);
+		assert.equal(out[0]!.key, "loadtest:root");
 	});
 
 	it("keeps only the chosen collection", () => {
 		const out = filterTreeByScope(sample, "c2");
 		assert.deepEqual(
 			out.map((n) => n.key),
-			["collection:c2"]
+			["loadtest:root", "collection:c2"]
 		);
 	});
 });
 
 describe("filterTreeNodes", () => {
 	it("returns the original tree when the query is blank", () => {
-		assert.equal(filterTreeNodes(sample, "  ").length, 3);
+		assert.equal(filterTreeNodes(sample, "  ").length, 4);
 	});
 
 	it("keeps ancestors when a nested request matches name or url", () => {
@@ -77,6 +78,13 @@ describe("filterTreeNodes", () => {
 
 	it("is case-insensitive", () => {
 		assert.equal(filterTreeNodes(sample, "SHOP")[0]!.key, "collection:c1");
+	});
+
+	it("matches loadtest config names", () => {
+		const out = filterTreeNodes(sample, "压测配置");
+		assert.equal(out.length, 1);
+		assert.equal(out[0]!.key, "loadtest:root");
+		assert.equal(out[0]!.children![0]!.key, "loadtest:lt1");
 	});
 
 	it("does not search history requests", () => {
@@ -108,9 +116,25 @@ describe("keysToRevealSelection", () => {
 				requestId: null,
 				caseId: null,
 				historyId: null,
+				loadtestId: null,
 				folders
 			}),
 			[]
+		);
+	});
+
+	it("expands loadtest root when a loadtest is selected", () => {
+		assert.deepEqual(
+			keysToRevealSelection({
+				collectionId: "c1",
+				folderId: "inner",
+				requestId: "r1",
+				caseId: null,
+				historyId: null,
+				loadtestId: "lt1",
+				folders
+			}).map(String),
+			["loadtest:root"]
 		);
 	});
 
@@ -122,6 +146,7 @@ describe("keysToRevealSelection", () => {
 				requestId: "r1",
 				caseId: null,
 				historyId: null,
+				loadtestId: null,
 				folders
 			}).map(String),
 			["collection:c1", "folder:outer", "folder:inner", "request:r1"]
@@ -136,6 +161,7 @@ describe("keysToRevealSelection", () => {
 				requestId: null,
 				caseId: null,
 				historyId: null,
+				loadtestId: null,
 				folders
 			}).map(String),
 			["collection:c1", "folder:outer", "folder:inner"]
@@ -160,6 +186,7 @@ describe("mergeExpandedKeys", () => {
 describe("buildHttpClientTree", () => {
 	it("places folders and requests under the matching parent in one pass", () => {
 		const nodes = buildHttpClientTree({
+			loadtests: [],
 			collections: [{id: "c1", name: "shop"}],
 			trees: {
 				c1: {
@@ -182,9 +209,11 @@ describe("buildHttpClientTree", () => {
 			},
 			history: [{id: "h1", method: "GET", url: "https://example.com/abcdefghijklmnopqrstuvwxyz"}]
 		});
-		assert.equal(nodes[0]?.key, "history:root");
-		assert.equal(String(nodes[0]?.children?.[0]?.title).startsWith("GET https://example.com/"), true);
-		const col = nodes[1];
+		assert.equal(nodes[0]?.key, "loadtest:root");
+		assert.equal(nodes[0]?.title, "压测");
+		assert.equal(nodes[1]?.key, "history:root");
+		assert.equal(String(nodes[1]?.children?.[0]?.title).startsWith("GET https://example.com/"), true);
+		const col = nodes[2];
 		assert.equal(col?.key, "collection:c1");
 		assert.deepEqual(
 			(col?.children ?? []).map((n) => n.key),
@@ -194,5 +223,18 @@ describe("buildHttpClientTree", () => {
 		assert.equal(inner?.key, "folder:f2");
 		assert.equal(inner?.children?.[0]?.key, "request:r2");
 		assert.equal(inner?.children?.[0]?.children?.[0]?.key, "case:k1");
+	});
+
+	it("maps loadtest entries as leaf nodes under 压测", () => {
+		const nodes = buildHttpClientTree({
+			loadtests: [{id: "lt1", name: "压测配置"}],
+			collections: [],
+			trees: {},
+			history: []
+		});
+		assert.equal(nodes[0]?.key, "loadtest:root");
+		assert.equal(nodes[0]?.children?.[0]?.key, "loadtest:lt1");
+		assert.equal(nodes[0]?.children?.[0]?.title, "压测配置");
+		assert.equal(nodes[0]?.children?.[0]?.isLeaf, true);
 	});
 });

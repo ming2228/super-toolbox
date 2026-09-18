@@ -7,7 +7,9 @@ export type SearchNode = DataNode & {searchText?: string};
 
 export function filterTreeByScope(nodes: SearchNode[], collectionId: string): SearchNode[] {
 	if (!collectionId || collectionId === ALL_COLLECTIONS) return nodes;
-	return nodes.filter((n) => String(n.key) === `collection:${collectionId}`);
+	const loadtest = nodes.find((n) => String(n.key) === treeKey("loadtest", "root"));
+	const collections = nodes.filter((n) => String(n.key) === treeKey("collection", collectionId));
+	return loadtest ? [loadtest, ...collections] : collections;
 }
 
 export function filterTreeNodes(nodes: SearchNode[], query: string): SearchNode[] {
@@ -46,9 +48,11 @@ export function keysToRevealSelection(opts: {
 	requestId: string | null;
 	caseId: string | null;
 	historyId: string | null;
+	loadtestId?: string | null;
 	folders: FolderLink[];
 }): Key[] {
-	if (opts.historyId) return ["history:root"];
+	if (opts.loadtestId) return [treeKey("loadtest", "root")];
+	if (opts.historyId) return [treeKey("history", "root")];
 	if (!opts.collectionId) return [];
 	const keys: Key[] = [`collection:${opts.collectionId}`];
 	if (opts.folderId) {
@@ -113,7 +117,10 @@ function childrenByParent<T>(items: T[], parentOf: (item: T) => string | null): 
 	return map;
 }
 
+export type HttpTreeLoadtest = {id: string; name: string};
+
 export function buildHttpClientTree(opts: {
+	loadtests?: HttpTreeLoadtest[];
 	collections: HttpTreeCollection[];
 	trees: Record<string, {folders: HttpTreeFolder[]; requests: HttpTreeRequest[]}>;
 	history: HttpTreeHistoryItem[];
@@ -146,6 +153,18 @@ export function buildHttpClientTree(opts: {
 		return walk(parentId);
 	};
 	return [
+		{
+			key: treeKey("loadtest", "root"),
+			title: "压测",
+			searchText: "压测",
+			isLeaf: false,
+			children: (opts.loadtests ?? []).map((item) => ({
+				key: treeKey("loadtest", item.id),
+				title: item.name,
+				searchText: item.name,
+				isLeaf: true
+			}))
+		},
 		{
 			key: treeKey("history", "root"),
 			title: "历史请求",
