@@ -127,7 +127,27 @@ function headersToNode(headers: Headers): http.OutgoingHttpHeaders {
 	return out;
 }
 
-function incomingToResponse(res: http.IncomingMessage): Response {
+function clampHttpStatus(code: number | undefined): number {
+	let status = code ?? 502;
+	if (!Number.isFinite(status)) status = 502;
+	if (status < 200) return 200;
+	if (status > 599) return 599;
+	return status;
+}
+
+function drainIncoming(res: http.IncomingMessage): Promise<void> {
+	return new Promise((resolve) => {
+		if (res.readableEnded || res.destroyed) {
+			resolve();
+			return;
+		}
+		res.resume();
+		res.once("end", () => resolve());
+		res.once("error", () => resolve());
+	});
+}
+
+async function incomingToResponse(res: http.IncomingMessage): Promise<Response> {
 	const headers = new Headers();
 	for (const [key, value] of Object.entries(res.headers)) {
 		if (value == null || key === "set-cookie") continue;
@@ -137,11 +157,13 @@ function incomingToResponse(res: http.IncomingMessage): Response {
 	if (cookies) {
 		for (const cookie of cookies) headers.append("set-cookie", cookie);
 	}
-	return new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, {
-		status: res.statusCode ?? 0,
-		statusText: res.statusMessage,
-		headers
-	});
+	const status = clampHttpStatus(res.statusCode);
+	const init = {status, statusText: res.statusMessage ?? "", headers};
+	if (status === 204 || status === 205 || status === 304) {
+		await drainIncoming(res);
+		return new Response(null, init);
+	}
+	return new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, init);
 }
 
 async function serializeBody(body: BodyInit | undefined, headers: Headers): Promise<Buffer | undefined> {
@@ -181,7 +203,7 @@ function nodeDispatch(
 		const nodeHeaders = headersToNode(headers);
 		if (body) nodeHeaders["content-length"] = body.length;
 		const req = lib.request(url, {method, headers: nodeHeaders, agent, signal}, (res) => {
-			resolve(incomingToResponse(res));
+			void incomingToResponse(res).then(resolve, reject);
 		});
 		req.on("error", reject);
 		if (body) req.write(body);

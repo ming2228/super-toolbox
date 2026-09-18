@@ -77,6 +77,37 @@ describe("httpClientLoadtestHttp", () => {
 		}
 	});
 
+	it("returns 204 without throw when server responds with no body", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(204);
+			res.end();
+		});
+		try {
+			const {createKeepAliveDispatcher, executeLiteHttp} = await import(
+				"../src/utils/httpClientLoadtestHttp.js"
+			);
+			const {MemoryCookieJar} = await import("../src/utils/httpClientLoadtestContext.js");
+			const dispatcher = createKeepAliveDispatcher(4);
+			try {
+				const r = await executeLiteHttp({
+					url: `http://127.0.0.1:${port}/`,
+					method: "GET",
+					headers: new Headers(),
+					body: undefined,
+					timeoutMs: 5000,
+					dispatch: dispatcher.dispatch,
+					cookies: MemoryCookieJar.fromEnvironment(null)
+				});
+				assert.equal(r.status, 204);
+				assert.equal(r.body, "");
+			} finally {
+				dispatcher.close();
+			}
+		} finally {
+			await close();
+		}
+	});
+
 	it("two sequential GETs both return 200", async () => {
 		let hits = 0;
 		const {port, close} = await listen((_req, res) => {
