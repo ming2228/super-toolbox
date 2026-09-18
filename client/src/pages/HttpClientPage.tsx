@@ -51,6 +51,7 @@ import httpClient, {
 	type HttpFolder,
 	type HttpIoPlatform,
 	type HttpKvItem,
+	type HttpLoadtest,
 	type HttpMethod,
 	type HttpOp,
 	type HttpRequest,
@@ -115,6 +116,7 @@ import {
 import {ActualRequestPanel} from "../components/httpClient/ActualRequestPanel.tsx";
 import {NestedSendList} from "../components/httpClient/NestedSendList.tsx";
 import {ResponseBodyView} from "../components/httpClient/ResponseBodyView.tsx";
+import {LoadtestPanel} from "../components/httpClient/LoadtestPanel.tsx";
 import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
 
@@ -122,7 +124,7 @@ const {DirectoryTree} = Tree;
 const {Password} = Input;
 const {Paragraph, Text, Title} = Typography;
 
-type NodeKind = "collection" | "folder" | "request" | "case" | "history" | "historyItem";
+type NodeKind = "collection" | "folder" | "request" | "case" | "history" | "historyItem" | "loadtest";
 
 type EditorDraft = HttpRequest & {
 	caseId?: string | null;
@@ -390,7 +392,8 @@ type NameModal =
 	| {mode: "createRequest"; collectionId: string; folderId: string | null}
 	| {mode: "renameRequest"; id: string; name: string}
 	| {mode: "createCase"; requestId: string}
-	| {mode: "renameCase"; id: string; name: string};
+	| {mode: "renameCase"; id: string; name: string}
+	| {mode: "renameLoadtest"; id: string; name: string};
 
 type NameFormValues = {name: string; collectionId?: string; parentId?: string};
 
@@ -424,6 +427,8 @@ export default function HttpClientPage() {
 	const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
 	const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
 	const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
+	const [loadtests, setLoadtests] = useState<HttpLoadtest[]>([]);
+	const [selectedLoadtestId, setSelectedLoadtestId] = useState<string | null>(null);
 	const [treeCtx, setTreeCtx] = useState<{
 		x: number;
 		y: number;
@@ -529,9 +534,10 @@ export default function HttpClientPage() {
 	}, []);
 
 	const loadAll = useCallback(async () => {
-		const [colRes, envRes] = await Promise.all([
+		const [colRes, envRes, ltRes] = await Promise.all([
 			httpClient.listCollections(),
-			httpClient.listEnvironments()
+			httpClient.listEnvironments(),
+			httpClient.listLoadtests()
 		]);
 		if (colRes.code !== 200 || !colRes.result) {
 			showError(colRes, "加载集合失败");
@@ -540,6 +546,11 @@ export default function HttpClientPage() {
 		if (envRes.code !== 200 || !envRes.result) {
 			showError(envRes, "加载环境失败");
 			return;
+		}
+		if (ltRes.code === 200 && ltRes.result) {
+			setLoadtests(ltRes.result);
+		} else {
+			showError(ltRes, "加载压测失败");
 		}
 		setCollections(colRes.result);
 		setEnvironments(envRes.result.environments);
@@ -822,6 +833,7 @@ export default function HttpClientPage() {
 			setSelectedRequestId(id);
 			setSelectedCaseId(null);
 			setSelectedHistoryId(null);
+			setSelectedLoadtestId(null);
 			setDraft(next);
 			setScopeDraft(null);
 			setSelectedCollectionId(res.result.collectionId);
@@ -850,6 +862,7 @@ export default function HttpClientPage() {
 		setSelectedRequestId(reqRes.result.id);
 		setSelectedCaseId(cseRes.result.id);
 		setSelectedHistoryId(null);
+		setSelectedLoadtestId(null);
 		setDraft(next);
 		setScopeDraft(null);
 		setSelectedCollectionId(reqRes.result.collectionId);
@@ -871,6 +884,7 @@ export default function HttpClientPage() {
 		setSelectedCaseId(null);
 		setSelectedFolderId(null);
 		setSelectedCollectionId(log.snapshot.collectionId);
+		setSelectedLoadtestId(null);
 		setDraft(next);
 		setScopeDraft(null);
 		setResponse(null);
@@ -895,6 +909,22 @@ export default function HttpClientPage() {
 				if (!log) return;
 				openHistoryItem(log);
 			})();
+			return;
+		}
+		if (kind === "loadtest") {
+			void flushDraft();
+			void flushScope();
+			setDraft(null);
+			setScopeDraft(null);
+			setSelectedRequestId(null);
+			setSelectedCaseId(null);
+			setSelectedHistoryId(null);
+			setSelectedCollectionId(null);
+			setSelectedFolderId(null);
+			sendAbortRef.current?.abort();
+			setSending(false);
+			setResponse(null);
+			setSelectedLoadtestId(id === "root" ? "root" : id);
 			return;
 		}
 		if (kind === "collection") {
@@ -922,6 +952,7 @@ export default function HttpClientPage() {
 			setSelectedRequestId(null);
 			setSelectedCaseId(null);
 			setSelectedHistoryId(null);
+			setSelectedLoadtestId(null);
 			sendAbortRef.current?.abort();
 			setSending(false);
 			setResponse(null);
@@ -953,6 +984,7 @@ export default function HttpClientPage() {
 				setSelectedRequestId(null);
 				setSelectedCaseId(null);
 				setSelectedHistoryId(null);
+				setSelectedLoadtestId(null);
 				sendAbortRef.current?.abort();
 				setSending(false);
 				setResponse(null);
@@ -1045,6 +1077,9 @@ export default function HttpClientPage() {
 				case "renameCase":
 					res = await httpClient.updateCase(nameModal.id, {name});
 					break;
+				case "renameLoadtest":
+					res = await httpClient.patchLoadtest(nameModal.id, {name});
+					break;
 			}
 			if (res.code === 200) {
 				message.success("已保存");
@@ -1076,7 +1111,9 @@ export default function HttpClientPage() {
 					? await httpClient.deleteFolder(id)
 					: kind === "case"
 						? await httpClient.deleteCase(id)
-						: await httpClient.deleteRequest(id);
+						: kind === "loadtest"
+							? await httpClient.deleteLoadtest(id)
+							: await httpClient.deleteRequest(id);
 		if (res.code === 200) {
 			message.success("已删除");
 			setTreeCtx(null);
@@ -1094,6 +1131,7 @@ export default function HttpClientPage() {
 				setSelectedFolderId(null);
 			}
 			if (kind === "folder" && id === selectedFolderId) setSelectedFolderId(null);
+			if (kind === "loadtest" && id === selectedLoadtestId) setSelectedLoadtestId("root");
 			await loadAll();
 		} else {
 			showError(res, "删除失败");
@@ -1744,15 +1782,38 @@ export default function HttpClientPage() {
 		}
 	};
 
+	const handleCreateLoadtest = async () => {
+		await flushDraft();
+		await flushScope();
+		const res = await httpClient.createLoadtest();
+		if (res.code !== 200 || !res.result) {
+			showError(res, "创建压测失败");
+			return;
+		}
+		await loadAll();
+		setDraft(null);
+		setScopeDraft(null);
+		setSelectedRequestId(null);
+		setSelectedCaseId(null);
+		setSelectedHistoryId(null);
+		setSelectedCollectionId(null);
+		setSelectedFolderId(null);
+		sendAbortRef.current?.abort();
+		setSending(false);
+		setResponse(null);
+		setSelectedLoadtestId(res.result.id);
+		setExpandedKeys((prev) => mergeExpandedKeys(prev, [nodeKey("loadtest", "root")]));
+	};
+
 	const treeData = useMemo<SearchNode[]>(
 		() =>
 			buildHttpClientTree({
-				loadtests: [],
+				loadtests,
 				collections,
 				trees,
 				history: sendLogs
 			}),
-		[collections, trees, sendLogs]
+		[loadtests, collections, trees, sendLogs]
 	);
 
 	const visibleTree = useMemo(
@@ -1760,17 +1821,19 @@ export default function HttpClientPage() {
 		[treeData, searchCollectionId, searchQuery]
 	);
 
-	const selectedTreeKey = selectedHistoryId
-		? nodeKey("historyItem", selectedHistoryId)
-		: selectedCaseId
-			? nodeKey("case", selectedCaseId)
-			: selectedRequestId
-				? nodeKey("request", selectedRequestId)
-				: selectedFolderId
-					? nodeKey("folder", selectedFolderId)
-					: selectedCollectionId
-						? nodeKey("collection", selectedCollectionId)
-						: null;
+	const selectedTreeKey = selectedLoadtestId
+		? nodeKey("loadtest", selectedLoadtestId)
+		: selectedHistoryId
+			? nodeKey("historyItem", selectedHistoryId)
+			: selectedCaseId
+				? nodeKey("case", selectedCaseId)
+				: selectedRequestId
+					? nodeKey("request", selectedRequestId)
+					: selectedFolderId
+						? nodeKey("folder", selectedFolderId)
+						: selectedCollectionId
+							? nodeKey("collection", selectedCollectionId)
+							: null;
 
 	useLayoutEffect(() => {
 		const el = treeBodyRef.current;
@@ -1799,7 +1862,8 @@ export default function HttpClientPage() {
 				selectedRequestId ||
 				selectedCaseId ||
 				selectedHistoryId ||
-				selectedCollectionId
+				selectedCollectionId ||
+				selectedLoadtestId
 		);
 		if (!hasSelection) {
 			setExpandedKeys(restored);
@@ -1815,6 +1879,7 @@ export default function HttpClientPage() {
 					requestId: selectedRequestId,
 					caseId: selectedCaseId,
 					historyId: selectedHistoryId,
+					loadtestId: selectedLoadtestId,
 					folders: selectedCollectionId ? (trees[selectedCollectionId]?.folders ?? []) : []
 				})
 			)
@@ -1828,6 +1893,7 @@ export default function HttpClientPage() {
 		selectedRequestId,
 		selectedCaseId,
 		selectedHistoryId,
+		selectedLoadtestId,
 		trees
 	]);
 
@@ -1961,6 +2027,28 @@ export default function HttpClientPage() {
 
 	const treeContextItems = (kind: NodeKind, id: string, title: string): MenuProps["items"] => {
 		if (kind === "history" || kind === "historyItem") return [];
+		if (kind === "loadtest") {
+			if (id === "root") return [];
+			return [
+				{
+					key: "rename",
+					label: "重命名",
+					onClick: () => {
+						setTreeCtx(null);
+						setNameModal({mode: "renameLoadtest", id, name: title});
+						nameForm.setFieldsValue({name: title});
+					}
+				},
+				{
+					key: "delete",
+					label: (
+						<Popconfirm title="删除该压测？" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("loadtest", id)}>
+							<span className="tree-ctx-menu-delete" onClick={(e) => e.stopPropagation()}>删除</span>
+						</Popconfirm>
+					)
+				}
+			];
+		}
 		if (kind === "collection") {
 			const col = collections.find((c) => c.id === id);
 			return col ? collectionMenu(col) : [];
@@ -2147,7 +2235,7 @@ export default function HttpClientPage() {
 						<Button
 							size="small"
 							icon={<AimOutlined />}
-							disabled={!selectedFolderId && !selectedRequestId && !selectedCaseId}
+							disabled={!selectedFolderId && !selectedRequestId && !selectedCaseId && !selectedLoadtestId}
 							title="定位到选中项"
 							aria-label="定位到选中项"
 							onClick={() => {
@@ -2161,6 +2249,7 @@ export default function HttpClientPage() {
 											requestId: selectedRequestId,
 											caseId: selectedCaseId,
 											historyId: null,
+											loadtestId: selectedLoadtestId,
 											folders: selectedCollectionId
 												? (trees[selectedCollectionId]?.folders ?? [])
 												: []
@@ -2224,6 +2313,26 @@ export default function HttpClientPage() {
 							titleRender={(node) => {
 								const {kind, id} = parseKey(String(node.key));
 								const title = String(node.title ?? "");
+								if (kind === "loadtest" && id === "root") {
+									return (
+										<span className="http-client-tree-col-title">
+											<TruncatedTextPopover text={title} className="http-client-tree-col-name" />
+											<Button
+												type="text"
+												size="small"
+												className="http-client-tree-col-settings"
+												icon={<PlusOutlined />}
+												title="新建压测"
+												aria-label="新建压测"
+												onMouseDown={(e) => e.stopPropagation()}
+												onClick={(e) => {
+													e.stopPropagation();
+													void handleCreateLoadtest();
+												}}
+											/>
+										</span>
+									);
+								}
 								if (kind !== "collection") {
 									return <TruncatedTextPopover text={title} className="http-client-tree-node-label" />;
 								}
@@ -2307,7 +2416,23 @@ export default function HttpClientPage() {
 						</Space>
 					</Flex>
 					<div className="http-client-editor">
-						{draft ? (
+						{selectedLoadtestId && selectedLoadtestId !== "root" ? (
+							<LoadtestPanel
+								id={selectedLoadtestId}
+								collections={collections}
+								trees={trees}
+								environmentId={activeEnvId}
+								onDeleted={() => {
+									setSelectedLoadtestId("root");
+									void loadAll();
+								}}
+								onRenamed={(nextName) => {
+									setLoadtests((prev) =>
+										prev.map((item) => (item.id === selectedLoadtestId ? {...item, name: nextName} : item))
+									);
+								}}
+							/>
+						) : draft ? (
 							<>
 								<Flex gap={8} style={{marginBottom: 8}}>
 									<Select
@@ -2596,6 +2721,8 @@ export default function HttpClientPage() {
 									]}
 								/>
 							</>
+						) : selectedLoadtestId === "root" ? (
+							<Empty description="选择或新建压测配置" />
 						) : scopeDraft ? (
 							<>
 								<Text style={{display: "block", marginBottom: 8}}>
@@ -2871,7 +2998,9 @@ export default function HttpClientPage() {
 										? "新建用例"
 										: nameModal?.mode === "renameCase"
 											? "重命名用例"
-											: "重命名请求"
+											: nameModal?.mode === "renameLoadtest"
+												? "重命名压测"
+												: "重命名请求"
 				}
 				open={!!nameModal}
 				onCancel={() => setNameModal(null)}

@@ -318,6 +318,117 @@ export type HttpSendPayload = HttpRequestPatch & {
 	assertions?: HttpAssertion[];
 };
 
+export type LoadtestFrequency = "once-all" | "once-vu" | "every-iter";
+export type LoadtestStepKind = "ref" | "manual";
+export type LoadtestReportStatus = "finished" | "stopped" | "setup_failed";
+export type LoadtestErrorKind = "connect" | "timeout" | "http_4xx" | "http_5xx" | "assertion";
+
+export type LoadtestLocalOp = HttpOp & {id: string};
+
+export type LoadtestPreRunEntry = {
+	key: string;
+	source: "collection" | "folder" | "request" | "case" | "step";
+	sourceId: string;
+	opIndex: number;
+	enabled: boolean;
+	frequency: LoadtestFrequency;
+};
+
+export type HttpLoadtestStep = {
+	id: string;
+	loadtestId: string;
+	sortOrder: number;
+	kind: LoadtestStepKind;
+	requestId: string | null;
+	caseId: string | null;
+	name: string;
+	method: HttpMethod | string;
+	url: string;
+	path: HttpKvItem[];
+	query: HttpKvItem[];
+	headers: HttpKvItem[];
+	formItems: HttpFormItem[];
+	bodyMode: HttpBodyMode;
+	bodyText: string;
+	authMode: HttpAuthMode;
+	auth: HttpAuth;
+	timeoutMs: number;
+	preOps: LoadtestLocalOp[];
+	assertions: HttpAssertion[];
+	preRun: LoadtestPreRunEntry[];
+};
+
+export type HttpLoadtest = {
+	id: string;
+	name: string;
+	sortOrder: number;
+	updateAt: number;
+	vuTarget: number;
+	rampSeconds: number;
+	durationSeconds: number | null;
+	maxRequests: number | null;
+	steps: HttpLoadtestStep[];
+};
+
+export type HttpLoadtestPatch = {
+	name?: string;
+	vuTarget?: number;
+	rampSeconds?: number;
+	durationSeconds?: number | null;
+	maxRequests?: number | null;
+	steps?: Array<Partial<HttpLoadtestStep> & {kind: LoadtestStepKind; sortOrder: number}>;
+};
+
+export type LoadtestSeriesPoint = {
+	t: number;
+	completed: number;
+	failed: number;
+	activeVus: number;
+};
+
+export type LoadtestSnapshot = {
+	running: boolean;
+	elapsedMs: number;
+	activeVus: number;
+	completed: number;
+	failed: number;
+	preErrorCount: number;
+	instantQps: number | null;
+	cumulativeQps: number | null;
+	errorRate: number | null;
+	p50: number | null;
+	p95: number | null;
+	p99: number | null;
+	statusCounts: Record<string, number>;
+	steps: Record<
+		string,
+		{
+			completed: number;
+			failed: number;
+			p50: number | null;
+			p95: number | null;
+			p99: number | null;
+			instantQps: number | null;
+			errorRate: number | null;
+		}
+	>;
+	iteration: {p50: number | null; p95: number | null; p99: number | null};
+	series: LoadtestSeriesPoint[];
+};
+
+export type HttpLoadtestReport = {
+	id: string;
+	loadtestId: string;
+	createdAt: number;
+	finishedAt: number;
+	status: LoadtestReportStatus;
+	environmentName: string | null;
+	configSnapshot: unknown;
+	summary: unknown;
+	series: unknown;
+	samples: unknown;
+};
+
 function listCollections() {
 	return defaultInstance.get<HttpCollection[]>(BASE + "/collections");
 }
@@ -602,6 +713,53 @@ function listLogs() {
 	return defaultInstance.get<HttpSendLog[]>(BASE + "/logs");
 }
 
+function listLoadtests() {
+	return defaultInstance.get<HttpLoadtest[]>(BASE + "/loadtests");
+}
+function createLoadtest() {
+	return defaultInstance.post<HttpLoadtest>(BASE + "/loadtests", {});
+}
+function getLoadtest(id: string) {
+	return defaultInstance.get<HttpLoadtest>(BASE + `/loadtests/${encodeURIComponent(id)}`);
+}
+function patchLoadtest(id: string, body: HttpLoadtestPatch) {
+	return defaultInstance.patch<HttpLoadtest>(BASE + `/loadtests/${encodeURIComponent(id)}`, body);
+}
+function deleteLoadtest(id: string) {
+	return defaultInstance.delete<null>(BASE + `/loadtests/${encodeURIComponent(id)}`);
+}
+function inheritPreview(id: string, query: {requestId: string; caseId?: string | null}) {
+	const q = new URLSearchParams({requestId: query.requestId});
+	if (query.caseId) q.set("caseId", query.caseId);
+	return defaultInstance.get<{chain: unknown; aligned: unknown}>(
+		BASE + `/loadtests/${encodeURIComponent(id)}/inherit-preview?${q.toString()}`
+	);
+}
+function startLoadtest(id: string, environmentId: string | null) {
+	return defaultInstance.post<LoadtestSnapshot>(BASE + `/loadtests/${encodeURIComponent(id)}/start`, {
+		environmentId
+	});
+}
+function stopLoadtest() {
+	return defaultInstance.post<null>(BASE + "/loadtests/run/stop");
+}
+function currentLoadtestRun() {
+	return defaultInstance.get<LoadtestSnapshot | null>(BASE + "/loadtests/run/current");
+}
+function listLoadtestReports(id: string) {
+	return defaultInstance.get<HttpLoadtestReport[]>(BASE + `/loadtests/${encodeURIComponent(id)}/reports`);
+}
+function getLoadtestReport(id: string, reportId: string) {
+	return defaultInstance.get<HttpLoadtestReport>(
+		BASE + `/loadtests/${encodeURIComponent(id)}/reports/${encodeURIComponent(reportId)}`
+	);
+}
+function deleteLoadtestReport(id: string, reportId: string) {
+	return defaultInstance.delete<null>(
+		BASE + `/loadtests/${encodeURIComponent(id)}/reports/${encodeURIComponent(reportId)}`
+	);
+}
+
 export default {
 	listCollections,
 	createCollection,
@@ -646,5 +804,17 @@ export default {
 	refreshSwagger,
 	previewSwaggerPrune,
 	pruneSwagger,
-	listLogs
+	listLogs,
+	listLoadtests,
+	createLoadtest,
+	getLoadtest,
+	patchLoadtest,
+	deleteLoadtest,
+	inheritPreview,
+	startLoadtest,
+	stopLoadtest,
+	currentLoadtestRun,
+	listLoadtestReports,
+	getLoadtestReport,
+	deleteLoadtestReport
 };
