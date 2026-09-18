@@ -1,4 +1,5 @@
 import {getCollection, getFolder, getRequest, getRequestCase} from "./httpClientStore.js";
+import {resolveOps} from "./httpClientOps.js";
 import type {HttpKvItem, HttpOp} from "./httpClientTypes.js";
 
 export type InheritKind = "pre" | "post" | "headers";
@@ -157,4 +158,50 @@ export function resolveRequestInherit(requestId: string, caseId?: string | null)
 		postOps,
 		headers: mergeHeaderLayers(headerLayers)
 	};
+}
+
+export type PreOpChainItem = {
+	source: "collection" | "folder" | "request" | "case";
+	sourceId: string;
+	sourceName: string;
+	opIndex: number;
+	op: HttpOp;
+	fingerprint: string;
+};
+
+function chainItemsFromOps(
+	source: PreOpChainItem["source"],
+	sourceId: string,
+	sourceName: string,
+	ops: HttpOp[]
+): PreOpChainItem[] {
+	return ops.map((op, opIndex) => ({
+		source,
+		sourceId,
+		sourceName,
+		opIndex,
+		op,
+		fingerprint: JSON.stringify(op)
+	}));
+}
+
+export function listPreOpChain(requestId: string, caseId?: string | null): PreOpChainItem[] {
+	const req = getRequest(requestId);
+	const ancestors = listAncestorsForRequest(requestId);
+	const preAncestors = effectiveAncestors("pre", req, ancestors);
+	const items: PreOpChainItem[] = [];
+	for (const ancestor of preAncestors) {
+		items.push(...chainItemsFromOps(ancestor.kind, ancestor.id, ancestor.name, ancestor.preOps));
+	}
+	items.push(
+		...chainItemsFromOps("request", req.id, req.name, resolveOps(req.preOps, req.preScript))
+	);
+	if (caseId) {
+		const cse = getRequestCase(caseId);
+		if (cse.requestId !== requestId) throw httpError(400, "用例不属于该请求");
+		items.push(
+			...chainItemsFromOps("case", cse.id, cse.name, resolveOps(cse.preOps, cse.preScript))
+		);
+	}
+	return items;
 }
