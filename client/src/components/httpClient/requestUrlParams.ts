@@ -32,17 +32,22 @@ export function splitUrlQuery(displayed: string): {
 
 export function syncPathItems(
 	pathUrl: string,
-	existing: {key: string; value: string; enabled?: boolean}[]
-): {key: string; value: string; enabled: boolean}[] {
+	existing: {key: string; value: string; enabled?: boolean; remark?: string}[]
+): {key: string; value: string; enabled: boolean; remark?: string}[] {
 	const prev = new Map(existing.map((p) => [p.key, p]));
 	return pathPlaceholderKeys(pathUrl).map((key) => {
 		const row = prev.get(key);
-		return {key, value: row?.value ?? "", enabled: row?.enabled !== false};
+		return {
+			key,
+			value: row?.value ?? "",
+			enabled: row?.enabled !== false,
+			...(row && "remark" in row && row.remark ? {remark: row.remark} : {})
+		};
 	});
 }
 
 export function serializeQuery(
-	query: {key: string; value: string; enabled?: boolean}[]
+	query: {key: string; value: string; enabled?: boolean; remark?: string}[]
 ): string {
 	const params = new URLSearchParams();
 	for (const row of query) {
@@ -67,9 +72,8 @@ export function applyPathParams(
 	const byKey = new Map(path.map((p) => [p.key, p]));
 	return pathUrl.replace(new RegExp(PATH_PLACEHOLDER_RE.source, PATH_PLACEHOLDER_RE.flags), (_all, raw: string) => {
 		const key = String(raw).trim();
-		const row = byKey.get(key);
-		const value = row?.enabled === false ? "" : (row?.value ?? "");
-		if (!value) throw httpError(400, `路径参数 ${key} 未填写`);
+		const value = byKey.get(key)?.value ?? "";
+		if (!value.trim()) throw httpError(400, `路径参数 ${key} 未填写`);
 		return value;
 	});
 }

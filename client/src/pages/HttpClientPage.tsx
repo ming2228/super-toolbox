@@ -73,6 +73,7 @@ import {VarHintInput} from "../components/httpClient/VarHintInput.tsx";
 import {mergeVarNames} from "../components/httpClient/varHint.ts";
 import {
 	displayUrl,
+	pathPlaceholderKeys,
 	splitUrlQuery,
 	syncPathItems
 } from "../components/httpClient/requestUrlParams.ts";
@@ -222,6 +223,7 @@ function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
 		headers: cse.headers,
 		bodyMode: cse.bodyMode,
 		bodyText: cse.bodyText,
+		bodyExample: cse.bodyExample ?? "",
 		authMode: cse.authMode,
 		auth: cse.auth,
 		timeoutMs: cse.timeoutMs,
@@ -257,6 +259,7 @@ function persistKey(d: EditorDraft): string {
 		formItems: d.formItems ?? [],
 		bodyMode: d.bodyMode,
 		bodyText: d.bodyText,
+		bodyExample: d.bodyExample ?? "",
 		authMode: d.authMode,
 		auth: d.auth,
 		timeoutMs: d.timeoutMs,
@@ -331,6 +334,7 @@ function snapshotToDraft(snap: HttpSendSnapshot): EditorDraft {
 		exampleStatus: null,
 		exampleHeaders: null,
 		exampleBody: null,
+		bodyExample: "",
 		timeoutMs: 30000,
 		updateAt: 0,
 		preOps: [],
@@ -662,6 +666,7 @@ export default function HttpClientPage() {
 			formItems: d.formItems ?? [],
 			bodyMode: d.bodyMode,
 			bodyText: d.bodyText,
+			bodyExample: d.bodyExample ?? "",
 			authMode: d.authMode,
 			auth: d.auth,
 			timeoutMs: d.timeoutMs,
@@ -1154,6 +1159,7 @@ export default function HttpClientPage() {
 			formItems: draft.formItems ?? [],
 			bodyMode: draft.bodyMode,
 			bodyText: draft.bodyText,
+			bodyExample: draft.bodyExample ?? "",
 			authMode: draft.authMode,
 			auth: draft.auth,
 			preOps: draft.preOps ?? [],
@@ -1203,6 +1209,14 @@ export default function HttpClientPage() {
 			}
 			const payload = sendDraftPayload();
 			if (!payload) return;
+			const emptyPathKey = pathPlaceholderKeys(draft.url).find((key) => {
+				const row = (draft.path ?? []).find((p) => p.key === key);
+				return !row?.value.trim();
+			});
+			if (emptyPathKey) {
+				message.error(`路径参数 ${emptyPathKey} 未填写`);
+				return;
+			}
 			// Persist skip lists (and other draft/scope fields) before send; /send does not write skips.
 			await flushDraft();
 			await flushScope();
@@ -2349,22 +2363,35 @@ export default function HttpClientPage() {
 											label: "Params",
 											children: (
 												<>
-													<Text strong style={{display: "block", marginBottom: 8}}>
+													{(draft.path ?? []).length > 0 ? (
+														<>
+															<Text strong style={{display: "block", marginBottom: 8}}>
+																Path
+															</Text>
+															<KvTable
+																showRemark
+																hideEnabled
+																items={draft.path ?? []}
+																onChange={(path) => patchDraft({path})}
+																varNames={varNames}
+																keyReadOnly
+															/>
+														</>
+													) : null}
+													<Text
+														strong
+														style={{
+															display: "block",
+															margin: (draft.path ?? []).length > 0 ? "16px 0 8px" : "0 0 8px"
+														}}
+													>
 														Query
 													</Text>
 													<KvTable
+														showRemark
 														items={draft.query}
 														onChange={(query) => patchDraft({query})}
 														varNames={varNames}
-													/>
-													<Text strong style={{display: "block", margin: "16px 0 8px"}}>
-														Path
-													</Text>
-													<KvTable
-														items={draft.path ?? []}
-														onChange={(path) => patchDraft({path})}
-														varNames={varNames}
-														keyReadOnly
 													/>
 												</>
 											)
@@ -2420,6 +2447,20 @@ export default function HttpClientPage() {
 															{value: "multipart", label: "multipart"}
 														]}
 													/>
+													{draft.bodyMode !== "none" ? (
+														<>
+															<Text type="secondary" style={{display: "block", marginBottom: 4}}>
+																示例（不发送）
+															</Text>
+															<Input.TextArea
+																rows={4}
+																value={draft.bodyExample ?? ""}
+																placeholder="请求体示例，仅作说明，不会随请求发出"
+																onChange={(e) => patchDraft({bodyExample: e.target.value})}
+																style={{marginBottom: 8}}
+															/>
+														</>
+													) : null}
 													{draft.bodyMode === "urlencoded" || draft.bodyMode === "multipart" ? (
 														<FormItemsEditor
 															items={draft.formItems ?? []}

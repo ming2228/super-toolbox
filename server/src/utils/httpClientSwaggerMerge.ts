@@ -47,13 +47,15 @@ export function mergeKvBySpec(existing: PortableKv[], spec: PortableKv[]): Porta
 			out.push({
 				key,
 				value: prev.value ?? "",
-				enabled: prev.enabled ?? item.enabled ?? true
+				enabled: prev.enabled ?? item.enabled ?? true,
+				...(prev.remark ? {remark: prev.remark} : item.remark ? {remark: item.remark} : {})
 			});
 		} else {
 			out.push({
 				key,
 				value: item.value ?? "",
-				enabled: item.enabled ?? true
+				enabled: item.enabled ?? true,
+				...(item.remark ? {remark: item.remark} : {})
 			});
 		}
 	}
@@ -186,7 +188,8 @@ function mergeCase(existing: PortableCase, spec: PortableRequest): PortableCase 
 		formItems: mergeFormItems(existing.formItems ?? [], spec.formItems ?? []),
 		headers: mergeHeaders(existing.headers, spec.headers),
 		bodyMode: body.bodyMode,
-		bodyText: body.bodyText
+		bodyText: body.bodyText,
+		bodyExample: existing.bodyExample || spec.bodyExample
 	};
 }
 
@@ -202,6 +205,7 @@ function mergeRequest(existing: PortableRequest, spec: PortableRequest): Portabl
 		headers: mergeHeaders(existing.headers, spec.headers),
 		bodyMode: body.bodyMode,
 		bodyText: body.bodyText,
+		bodyExample: existing.bodyExample || spec.bodyExample,
 		authMode: existing.authMode && existing.authMode !== "none" ? existing.authMode : spec.authMode,
 		auth: existing.authMode && existing.authMode !== "none" ? existing.auth : spec.auth,
 		native: native

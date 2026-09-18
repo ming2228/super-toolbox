@@ -11,6 +11,8 @@ export type KvTableProps = {
 	varNames: string[];
 	disabled?: boolean;
 	keyReadOnly?: boolean;
+	showRemark?: boolean;
+	hideEnabled?: boolean;
 	generated?: {key: string; value: string}[];
 };
 
@@ -24,6 +26,8 @@ export function KvTable({
 	generated = [],
 	disabled,
 	keyReadOnly,
+	showRemark,
+	hideEnabled,
 	varNames
 }: KvTableProps) {
 	const update = (index: number, patch: Partial<HttpKvItem>) => {
@@ -43,11 +47,13 @@ export function KvTable({
 			))}
 			{items.map((row, i) => (
 				<Flex key={i} gap={8} align="center" style={{marginBottom: 8}}>
-					<Checkbox
-						checked={row.enabled !== false}
-						disabled={disabled}
-						onChange={(e) => update(i, {enabled: e.target.checked})}
-					/>
+					{hideEnabled ? null : (
+						<Checkbox
+							checked={row.enabled !== false}
+							disabled={disabled}
+							onChange={(e) => update(i, {enabled: e.target.checked})}
+						/>
+					)}
 					{keyReadOnly ? (
 						<Input placeholder="Key" value={row.key} disabled style={{flex: 1}} />
 					) : (
@@ -68,6 +74,15 @@ export function KvTable({
 						onChange={(value) => update(i, {value})}
 						style={{flex: 1}}
 					/>
+					{showRemark ? (
+						<Input
+							placeholder="备注"
+							value={row.remark ?? ""}
+							disabled={disabled}
+							onChange={(e) => update(i, {remark: e.target.value})}
+							style={{width: 140}}
+						/>
+					) : null}
 					{keyReadOnly ? null : (
 						<Button
 							type="text"

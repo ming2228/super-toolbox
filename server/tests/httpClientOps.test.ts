@@ -6,6 +6,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import type {HttpSendInput} from "../src/utils/httpClientSend.js";
+import type {HttpOp} from "../src/utils/httpClientTypes.js";
 
 let tmp: string;
 let colId: string;
@@ -574,6 +575,184 @@ describe("sendRequest extras", () => {
 			assert.ok(r.tests.some((t) => t.passed && /status/i.test(t.name)));
 			assert.ok(r.logs.some((line) => /发送/.test(line) && /200/.test(line)));
 			assert.ok(r.logs.some((line) => /abc/.test(line)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("resolveSendRequestChildren uses ops when present even if empty", async () => {
+		const {resolveSendRequestChildren} = await import("../src/utils/httpClientOps.js");
+		const extract = {
+			source: "body" as const,
+			expr: "jsonpath" as const,
+			path: "$.token",
+			varKey: "t",
+			scope: "temp" as const
+		};
+		assert.deepEqual(
+			resolveSendRequestChildren({
+				type: "sendRequest",
+				requestId: "x",
+				ops: [],
+				extracts: [extract],
+				prints: [{type: "status"}]
+			}),
+			[]
+		);
+		assert.deepEqual(
+			resolveSendRequestChildren({
+				type: "sendRequest",
+				requestId: "x",
+				extracts: [extract],
+				prints: [{type: "status"}]
+			}),
+			[
+				{kind: "extract", ...extract},
+				{kind: "print", type: "status"}
+			]
+		);
+	});
+
+	it("sendRequest ops: [] does not apply legacy extracts", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((req, res) => {
+			if (req.url === "/token") {
+				res.writeHead(200, {"content-type": "application/json"});
+				res.end(JSON.stringify({token: "abc"}));
+				return;
+			}
+			res.writeHead(200);
+			res.end(req.url ?? "");
+		});
+		try {
+			const login = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "login",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/token`
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			await assert.rejects(
+				() =>
+					sendHttp(
+						base({
+							url: `http://127.0.0.1:${port}/{{t}}`,
+							preOps: [
+								{
+									type: "sendRequest",
+									requestId: login.id,
+									ops: [],
+									extracts: [
+										{
+											source: "body",
+											expr: "jsonpath",
+											path: "$.token",
+											varKey: "t",
+											scope: "temp"
+										}
+									]
+								}
+							]
+						})
+					),
+				(e: Error) => e.message.includes("未定义的变量 t")
+			);
+		} finally {
+			await close();
+		}
+	});
+
+	it("sendRequest ops run in order and if skipRest skips later children", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200, {"content-type": "application/json"});
+			res.end(JSON.stringify({token: "abc"}));
+		});
+		try {
+			const login = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "login",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/token`
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{
+							type: "sendRequest",
+							requestId: login.id,
+							ops: [
+								{
+									kind: "extract",
+									source: "body",
+									expr: "jsonpath",
+									path: "$.token",
+									varKey: "t",
+									scope: "temp"
+								},
+								{
+									kind: "if",
+									source: "status",
+									op: "eq",
+									value: "200",
+									then: "skipRest"
+								},
+								{kind: "print", type: "text", value: "AFTER_SKIP"}
+							]
+						},
+						{type: "print", message: "t={{t}}"}
+					]
+				})
+			);
+			assert.ok(r.logs.some((l) => /t=abc/.test(l)), JSON.stringify(r.logs));
+			assert.ok(!r.logs.some((l) => /AFTER_SKIP/.test(l)), JSON.stringify(r.logs));
+		} finally {
+			await close();
+		}
+	});
+
+	it("sendRequest custom extract writes typed value and interpolates vars", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const login = s.createRequest({
+				collectionId: colId,
+				folderId: null,
+				name: "login",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/token`
+			});
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{type: "setVar", scope: "temp", key: "id", value: "7"},
+						{
+							type: "sendRequest",
+							requestId: login.id,
+							ops: [
+								{
+									kind: "extract",
+									source: "custom",
+									varKey: "t",
+									value: "user-{{id}}",
+									scope: "temp"
+								}
+							]
+						},
+						{type: "print", message: "t={{t}}"}
+					]
+				})
+			);
+			assert.ok(r.logs.some((l) => /t=user-7/.test(l)), JSON.stringify(r.logs));
 		} finally {
 			await close();
 		}
@@ -1176,6 +1355,319 @@ describe("step when + last sendRequest snap", () => {
 			assert.equal(r.preRequests.length, 1);
 			assert.equal(r.postRequests.length, 0);
 			assert.equal(r.preRequests[0].actualRequest.url, nestedUrl);
+		} finally {
+			await close();
+		}
+	});
+});
+
+function nestIfBlocks(depth: number, inner: HttpOp[]): HttpOp {
+	let op: HttpOp = {
+		type: "ifBlock",
+		branches: [{kind: "if", cond: {join: "and", items: []}, ops: inner}]
+	};
+	for (let i = 1; i < depth; i++) {
+		op = {
+			type: "ifBlock",
+			branches: [{kind: "if", cond: {join: "and", items: []}, ops: [op]}]
+		};
+	}
+	return op;
+}
+
+describe("ifBlock + condition trees", () => {
+	it("picks the first matching branch and runs else when none match", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{type: "setVar", scope: "temp", key: "flag", value: "b"},
+						{
+							type: "ifBlock",
+							branches: [
+								{
+									kind: "if",
+									cond: {source: "var", key: "flag", op: "eq", value: "a"},
+									ops: [{type: "setVar", scope: "temp", key: "picked", value: "BRANCH_A"}]
+								},
+								{
+									kind: "elseIf",
+									cond: {source: "var", key: "flag", op: "eq", value: "b"},
+									ops: [{type: "setVar", scope: "temp", key: "picked", value: "BRANCH_B"}]
+								},
+								{
+									kind: "else",
+									ops: [{type: "setVar", scope: "temp", key: "picked", value: "BRANCH_E"}]
+								}
+							]
+						},
+						{type: "print", message: "picked={{picked}}"}
+					]
+				})
+			);
+			assert.ok(r.logs.some((l) => /picked=BRANCH_B/.test(l)), JSON.stringify(r.logs));
+			assert.ok(!r.logs.some((l) => /BRANCH_A/.test(l) || /BRANCH_E/.test(l)), JSON.stringify(r.logs));
+		} finally {
+			await close();
+		}
+	});
+
+	it("inner skipRest does not skip ops after the ifBlock", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{
+							type: "ifBlock",
+							branches: [
+								{
+									kind: "if",
+									cond: {join: "and", items: []},
+									ops: [
+										{type: "if", source: "url", op: "contains", value: "/", then: "skipRest"},
+										{type: "setVar", scope: "temp", key: "inner", value: "INNER"}
+									]
+								}
+							]
+						},
+						{type: "print", message: "AFTER_BLOCK inner={{inner}}"}
+					]
+				})
+			);
+			assert.ok(r.logs.some((l) => /跳过后续/.test(l)));
+			assert.ok(r.logs.some((l) => /AFTER_BLOCK/.test(l)), JSON.stringify(r.logs));
+			assert.ok(!r.logs.some((l) => /inner=INNER/.test(l)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("fail inside ifBlock aborts the rest of the send", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					postOps: [
+						{
+							type: "ifBlock",
+							branches: [
+								{
+									kind: "if",
+									cond: {source: "status", op: "eq", value: "200"},
+									ops: [{type: "if", source: "status", op: "eq", value: "200", then: "fail"}]
+								}
+							]
+						},
+						{type: "print", message: "AFTER_FAIL"}
+					]
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.ok(r.tests.some((t) => !t.passed && /判断/.test(t.name)));
+			assert.ok(!r.logs.some((l) => /AFTER_FAIL/.test(l)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("when with AND/OR skips only that step", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{type: "setVar", scope: "temp", key: "a", value: "1"},
+						{type: "setVar", scope: "temp", key: "b", value: "2"},
+						{
+							type: "print",
+							message: "SKIPPED",
+							when: {
+								join: "and",
+								items: [
+									{source: "var", key: "a", op: "eq", value: "1"},
+									{source: "var", key: "b", op: "eq", value: "no"}
+								]
+							}
+						},
+						{
+							type: "print",
+							message: "RAN",
+							when: {
+								join: "or",
+								items: [
+									{source: "var", key: "a", op: "eq", value: "no"},
+									{source: "var", key: "b", op: "eq", value: "2"}
+								]
+							}
+						}
+					]
+				})
+			);
+			assert.ok(r.logs.some((l) => /跳过本步骤/.test(l)));
+			assert.ok(r.logs.some((l) => /RAN/.test(l)));
+			assert.ok(!r.logs.some((l) => /SKIPPED/.test(l)));
+		} finally {
+			await close();
+		}
+	});
+
+	it("rejects extract inside ifBlock", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(
+			() =>
+				sendHttp(
+					base({
+						url: "http://127.0.0.1/",
+						preOps: [
+							{
+								type: "ifBlock",
+								branches: [
+									{
+										kind: "if",
+										cond: {join: "and", items: []},
+										ops: [
+											{
+												type: "extract",
+												source: "body",
+												expr: "jsonpath",
+												path: "$.x",
+												varKey: "x"
+											}
+										]
+									}
+								]
+							}
+						]
+					})
+				),
+			(err: unknown) => {
+				assert.equal((err as {statusCode: number}).statusCode, 400);
+				assert.match((err as Error).message, /判断块/);
+				return true;
+			}
+		);
+	});
+
+	it("runs print inside ifBlock", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{
+							type: "ifBlock",
+							branches: [
+								{
+									kind: "if",
+									cond: {join: "and", items: []},
+									ops: [{type: "print", message: "IN_BLOCK"}]
+								}
+							]
+						}
+					]
+				})
+			);
+			assert.ok(r.logs.some((l) => /IN_BLOCK/.test(l)), JSON.stringify(r.logs));
+		} finally {
+			await close();
+		}
+	});
+
+	it("runs script inside ifBlock", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					preOps: [
+						{
+							type: "ifBlock",
+							branches: [
+								{
+									kind: "if",
+									cond: {join: "and", items: []},
+									ops: [{type: "script", code: 'pm.console.log("IN_BLOCK_SCRIPT")'}]
+								}
+							]
+						}
+					]
+				})
+			);
+			assert.ok(r.logs.some((l) => /IN_BLOCK_SCRIPT/.test(l)), JSON.stringify(r.logs));
+		} finally {
+			await close();
+		}
+	});
+
+	it("errors when ifBlock nesting exceeds 50", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(
+			() =>
+				sendHttp(
+					base({
+						url: "http://127.0.0.1/",
+						preOps: [nestIfBlocks(51, [{type: "setVar", scope: "temp", key: "deep", value: "1"}])]
+					})
+				),
+			(err: unknown) => {
+				assert.equal((err as {statusCode: number}).statusCode, 400);
+				assert.match((err as Error).message, /嵌套过深/);
+				return true;
+			}
+		);
+	});
+
+	it("does not put query remark or bodyExample on the wire", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(
+				base({
+					url: `http://127.0.0.1:${port}/`,
+					query: [{key: "q", value: "1", enabled: true, remark: "secret-note"}],
+					bodyMode: "json",
+					bodyText: '{"a":1}'
+				})
+			);
+			assert.equal(r.status, 200);
+			assert.match(r.actualRequest.url, /[?&]q=1/);
+			assert.ok(!r.actualRequest.url.includes("secret-note"));
+			assert.equal(r.actualRequest.body, '{"a":1}');
+			assert.ok(!JSON.stringify(r.actualRequest).includes("bodyExample"));
 		} finally {
 			await close();
 		}

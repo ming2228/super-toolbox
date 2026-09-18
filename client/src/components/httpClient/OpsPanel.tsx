@@ -1,5 +1,5 @@
 import {createContext, useContext} from "react";
-import {Button, ConfigProvider, Dropdown, Flex, Input, InputNumber, Select, Typography, message} from "antd";
+import {Button, ConfigProvider, Dropdown, Flex, Input, InputNumber, AutoComplete, Select, Typography, message} from "antd";
 import {
 	ArrowDownOutlined,
 	ArrowUpOutlined,
@@ -14,13 +14,17 @@ import {
 import type {
 	HttpAssertion,
 	HttpCompareOp,
-	HttpCondition,
+	HttpConditionExpr,
+	HttpConditionGroup,
+	HttpConditionLeaf,
 	HttpConditionSource,
 	HttpExtract,
+	HttpIfBranch,
 	HttpIfThen,
 	HttpOp,
 	HttpPrint,
-	HttpRequestSummary
+	HttpRequestSummary,
+	HttpSendRequestChild
 } from "../../http/httpClient.ts";
 import {
 	encodeOpsClipboard,
@@ -28,6 +32,7 @@ import {
 	resolvePastedSendRequests,
 	validatePastedOps
 } from "./opsClipboard.ts";
+import {asConditionGroup, emptyConditionGroup, emptyConditionLeaf, ifOpCondition, isConditionGroup} from "./conditionExpr.ts";
 import {VarHintInput} from "./VarHintInput.tsx";
 
 const {TextArea} = Input;
@@ -45,11 +50,13 @@ type Props = {
 	readOnly?: boolean;
 	pasteRequests?: HttpRequestSummary[];
 	varNames?: string[];
+	inIfBlock?: boolean;
 };
 
 const OP_OPTIONS = [
 	{value: "wait", label: "等待"},
 	{value: "if", label: "判断"},
+	{value: "ifBlock", label: "判断块"},
 	{value: "setVar", label: "设置变量"},
 	{value: "setHeader", label: "设置 Headers"},
 	{value: "extract", label: "提取变量"},
@@ -57,6 +64,17 @@ const OP_OPTIONS = [
 	{value: "print", label: "打印"},
 	{value: "script", label: "脚本"}
 ];
+
+const IF_BLOCK_TYPES = new Set<HttpOp["type"]>([
+	"wait",
+	"if",
+	"ifBlock",
+	"setVar",
+	"setHeader",
+	"sendRequest",
+	"print",
+	"script"
+]);
 
 const COMPARE_OPTIONS: {value: HttpCompareOp; label: string}[] = [
 	{value: "eq", label: "等于"},
@@ -108,9 +126,8 @@ function sourcesForPhase(phase: "pre" | "post", current?: HttpConditionSource) {
 	return options;
 }
 
-function emptyWhen(phase: "pre" | "post"): HttpCondition {
-	if (phase === "pre") return {source: "url", op: "contains", value: ""};
-	return {source: "var", key: "", op: "eq", value: ""};
+function emptyWhen(phase: "pre" | "post"): HttpConditionExpr {
+	return emptyConditionGroup(phase);
 }
 
 function emptyOp(type: HttpOp["type"], phase: "pre" | "post" = "post"): HttpOp {
@@ -121,23 +138,67 @@ function emptyOp(type: HttpOp["type"], phase: "pre" | "post" = "post"): HttpOp {
 		return {type: "extract", source: "body", expr: "jsonpath", path: "$.", varKey: ""};
 	}
 	if (type === "sendRequest") {
-		return {type: "sendRequest", requestId: "", caseId: null, extracts: [], assertions: [], prints: []};
+		return {type: "sendRequest", requestId: "", caseId: null, ops: []};
 	}
 	if (type === "print") return {type: "print", message: ""};
 	if (type === "if") {
-		return phase === "pre"
-			? {type: "if", source: "url", op: "contains", value: "", then: "skipRest"}
-			: {type: "if", source: "status", op: "eq", value: "200", then: "skipRest"};
+		return {type: "if", then: "skipRest", cond: emptyWhen(phase)};
+	}
+	if (type === "ifBlock") {
+		return {
+			type: "ifBlock",
+			branches: [{kind: "if", cond: emptyWhen(phase), ops: []}]
+		};
 	}
 	return {type: "script", code: ""};
 }
 
-function emptyExtract(): HttpExtract {
-	return {source: "body", expr: "jsonpath", path: "$.", varKey: "", scope: "temp"};
-}
-
 function emptyPrint(): HttpPrint {
 	return {type: "status"};
+}
+
+function sendRequestChildren(op: Extract<HttpOp, {type: "sendRequest"}>): HttpSendRequestChild[] {
+	if (Array.isArray(op.ops)) return op.ops;
+	const out: HttpSendRequestChild[] = [];
+	for (const item of op.extracts ?? []) out.push({kind: "extract", ...item});
+	for (const item of op.prints ?? []) out.push({kind: "print", ...item});
+	return out;
+}
+
+function persistSendChildren(
+	op: Extract<HttpOp, {type: "sendRequest"}>,
+	ops: HttpSendRequestChild[]
+): HttpOp {
+	const next: Extract<HttpOp, {type: "sendRequest"}> = {
+		type: "sendRequest",
+		requestId: op.requestId,
+		caseId: op.caseId ?? null,
+		ops
+	};
+	if (op.assertions?.length) next.assertions = op.assertions;
+	if (op.when) next.when = op.when;
+	return next;
+}
+
+function emptySendChild(kind: HttpSendRequestChild["kind"]): HttpSendRequestChild {
+	if (kind === "extract") {
+		return {kind: "extract", source: "custom", varKey: "", value: "", scope: "temp"};
+	}
+	if (kind === "print") return {kind: "print", ...emptyPrint()};
+	return {
+		kind: "if",
+		then: "skipRest",
+		cond: {join: "and", items: [{source: "status", op: "eq", value: "200"}]}
+	};
+}
+
+function moveItem<T>(list: T[], index: number, dir: -1 | 1): T[] {
+	const nextIndex = index + dir;
+	if (nextIndex < 0 || nextIndex >= list.length) return list;
+	const next = [...list];
+	const [row] = next.splice(index, 1);
+	next.splice(nextIndex, 0, row);
+	return next;
 }
 
 function ExtractFields({
@@ -150,6 +211,46 @@ function ExtractFields({
 	showScope?: boolean;
 }) {
 	const varNames = useVarNames();
+	const sourceOptions: {value: HttpExtract["source"]; label: string}[] = [
+		{value: "body", label: "Body"},
+		{value: "header", label: "Header"}
+	];
+	if (showScope || value.source === "custom") {
+		sourceOptions.push({value: "custom", label: "自定义"});
+	}
+	const setSource = (source: HttpExtract["source"]) => {
+		if (source === "custom") {
+			onChange({
+				source: "custom",
+				varKey: value.varKey,
+				value: value.source === "custom" ? (value.value ?? "") : "",
+				scope: value.scope ?? "temp"
+			});
+			return;
+		}
+		onChange({
+			source,
+			expr: value.expr ?? "jsonpath",
+			path: value.source === "custom" ? (source === "body" ? "$." : "") : (value.path ?? ""),
+			varKey: value.varKey,
+			headerName: source === "header" ? (value.headerName ?? "") : undefined,
+			scope: value.scope ?? "temp"
+		});
+	};
+	const varKeyInput = (
+		<AutoComplete
+			value={value.varKey}
+			options={varNames.map((name) => ({value: name}))}
+			placeholder="变量名，可自定义"
+			onChange={(varKey: string) => onChange({...value, varKey})}
+			filterOption={(input, option) =>
+				String(option?.value ?? "")
+					.toLowerCase()
+					.includes(input.toLowerCase())
+			}
+			style={{width: 160}}
+		/>
+	);
 	return (
 		<Flex gap={8} wrap>
 			{showScope ? (
@@ -164,47 +265,48 @@ function ExtractFields({
 					onChange={(scope: "temp" | "env" | "collection") => onChange({...value, scope})}
 				/>
 			) : null}
-			<Select
-				value={value.source}
-				style={{width: 100}}
-				options={[
-					{value: "body", label: "Body"},
-					{value: "header", label: "Header"}
-				]}
-				onChange={(source: "body" | "header") => onChange({...value, source})}
-			/>
-			<Select
-				value={value.expr}
-				style={{width: 120}}
-				options={[
-					{value: "jsonpath", label: "JSONPath"},
-					{value: "regex", label: "正则"}
-				]}
-				onChange={(expr: "jsonpath" | "regex") => onChange({...value, expr})}
-			/>
-			<VarHintInput
-				varNames={varNames}
-				placeholder={value.expr === "regex" ? "正则" : "$.data.id"}
-				value={value.path}
-				onChange={(v) => onChange({...value, path: v})}
-				style={{flex: 1, minWidth: 140}}
-			/>
-			{value.source === "header" ? (
-				<VarHintInput
-					varNames={varNames}
-					placeholder="Header 名"
-					value={value.headerName ?? ""}
-					onChange={(v) => onChange({...value, headerName: v})}
-					style={{width: 140}}
-				/>
-			) : null}
-			<VarHintInput
-				varNames={varNames}
-				placeholder="写入变量"
-				value={value.varKey}
-				onChange={(v) => onChange({...value, varKey: v})}
-				style={{width: 140}}
-			/>
+			<Select value={value.source} style={{width: 100}} options={sourceOptions} onChange={setSource} />
+			{value.source === "custom" ? (
+				<>
+					{varKeyInput}
+					<VarHintInput
+						varNames={varNames}
+						placeholder="值，可随意输入，可用 {{var}}"
+						value={value.value ?? ""}
+						onChange={(next) => onChange({...value, value: next})}
+						style={{flex: 1, minWidth: 160}}
+					/>
+				</>
+			) : (
+				<>
+					<Select
+						value={value.expr ?? "jsonpath"}
+						style={{width: 120}}
+						options={[
+							{value: "jsonpath", label: "JSONPath"},
+							{value: "regex", label: "正则"}
+						]}
+						onChange={(expr: "jsonpath" | "regex") => onChange({...value, expr})}
+					/>
+					<VarHintInput
+						varNames={varNames}
+						placeholder={value.expr === "regex" ? "正则" : "$.data.id"}
+						value={value.path ?? ""}
+						onChange={(v) => onChange({...value, path: v})}
+						style={{flex: 1, minWidth: 140}}
+					/>
+					{value.source === "header" ? (
+						<VarHintInput
+							varNames={varNames}
+							placeholder="Header 名"
+							value={value.headerName ?? ""}
+							onChange={(v) => onChange({...value, headerName: v})}
+							style={{width: 140}}
+						/>
+					) : null}
+					{varKeyInput}
+				</>
+			)}
 		</Flex>
 	);
 }
@@ -262,18 +364,14 @@ function PrintFields({value, onChange}: {value: HttpPrint; onChange: (next: Http
 	);
 }
 
-function ConditionEditor({
+function ConditionLeafRow({
 	value,
 	onChange,
-	phase,
-	thenValue,
-	onThenChange
+	phase
 }: {
-	value: HttpCondition;
-	onChange: (next: HttpCondition) => void;
+	value: HttpConditionLeaf;
+	onChange: (next: HttpConditionLeaf) => void;
 	phase: "pre" | "post";
-	thenValue?: HttpIfThen;
-	onThenChange?: (then: HttpIfThen) => void;
 }) {
 	const varNames = useVarNames();
 	const allowed = opsForSource(value.source);
@@ -283,8 +381,7 @@ function ConditionEditor({
 	const valuePlaceholder =
 		value.source === "url" ? "地址片段，如 /shop/（不含 query）" : "比较值，可用 {{var}}";
 	return (
-		<Flex gap={8} wrap align="center">
-			<Typography.Text type="secondary">{thenValue != null ? "如果" : "当"}</Typography.Text>
+		<Flex gap={8} wrap align="center" style={{flex: 1}}>
 			<Select
 				value={value.source}
 				style={{width: 110}}
@@ -319,21 +416,297 @@ function ConditionEditor({
 					style={{flex: 1, minWidth: 120}}
 				/>
 			)}
-			{thenValue != null && onThenChange ? (
-				<>
-					<Typography.Text type="secondary">则</Typography.Text>
-					<Select
-						value={thenValue}
-						style={{width: 120}}
-						options={[
-							{value: "skipRest", label: "跳过后续"},
-							{value: "fail", label: "视为失败"}
-						]}
-						onChange={onThenChange}
+		</Flex>
+	);
+}
+
+function ConditionTreeEditor({
+	value,
+	onChange,
+	phase,
+	thenValue,
+	onThenChange,
+	label
+}: {
+	value: HttpConditionExpr;
+	onChange: (next: HttpConditionExpr) => void;
+	phase: "pre" | "post";
+	thenValue?: HttpIfThen;
+	onThenChange?: (then: HttpIfThen) => void;
+	label?: string;
+}) {
+	const group = asConditionGroup(value, phase);
+	const setGroup = (next: HttpConditionGroup) => onChange(next);
+	const updateItem = (index: number, item: HttpConditionExpr) => {
+		setGroup({...group, items: group.items.map((row, i) => (i === index ? item : row))});
+	};
+	return (
+		<Flex vertical gap={6} style={{flex: 1, borderLeft: "2px solid #333", paddingLeft: 8}}>
+			<Flex gap={8} wrap align="center">
+				<Typography.Text type="secondary">{label ?? (thenValue != null ? "如果" : "当")}</Typography.Text>
+				<Select
+					value={group.join}
+					style={{width: 90}}
+					options={[
+						{value: "and", label: "全部"},
+						{value: "or", label: "任一"}
+					]}
+					onChange={(join: "and" | "or") => setGroup({...group, join})}
+				/>
+				{thenValue != null && onThenChange ? (
+					<>
+						<Typography.Text type="secondary">则</Typography.Text>
+						<Select
+							value={thenValue}
+							style={{width: 120}}
+							options={[
+								{value: "skipRest", label: "跳过后续"},
+								{value: "fail", label: "视为失败"}
+							]}
+							onChange={onThenChange}
+						/>
+					</>
+				) : label ? null : (
+					<Typography.Text type="secondary">时执行</Typography.Text>
+				)}
+				<Button size="small" type="dashed" onClick={() => setGroup({...group, items: [...group.items, emptyConditionLeaf(phase)]})}>
+					添加条件
+				</Button>
+				<Button
+					size="small"
+					type="dashed"
+					onClick={() => setGroup({...group, items: [...group.items, emptyConditionGroup(phase)]})}
+				>
+					添加分组
+				</Button>
+			</Flex>
+			{group.items.map((item, i) => (
+				<Flex key={i} gap={8} align="flex-start">
+					{isConditionGroup(item) ? (
+						<ConditionTreeEditor
+							phase={phase}
+							value={item}
+							label="分组"
+							onChange={(next) => updateItem(i, next)}
+						/>
+					) : (
+						<ConditionLeafRow
+							phase={phase}
+							value={item}
+							onChange={(next) => updateItem(i, next)}
+						/>
+					)}
+					<Button
+						type="text"
+						icon={<DeleteOutlined />}
+						onClick={() => setGroup({...group, items: group.items.filter((_, idx) => idx !== i)})}
 					/>
-				</>
-			) : (
-				<Typography.Text type="secondary">时执行</Typography.Text>
+				</Flex>
+			))}
+		</Flex>
+	);
+}
+
+function branchLabel(kind: HttpIfBranch["kind"]) {
+	if (kind === "if") return "如果";
+	if (kind === "elseIf") return "否则如果";
+	return "否则";
+}
+
+function SendRequestChildList({
+	op,
+	onChange,
+	readOnly
+}: {
+	op: Extract<HttpOp, {type: "sendRequest"}>;
+	onChange: (next: HttpOp) => void;
+	readOnly?: boolean;
+}) {
+	const children = sendRequestChildren(op);
+	const setChildren = (next: HttpSendRequestChild[]) => onChange(persistSendChildren(op, next));
+	return (
+		<>
+			{children.map((item, i) => (
+				<Flex
+					key={i}
+					gap={8}
+					align="flex-start"
+					style={{padding: 8, background: "#141414", borderRadius: 6, border: "1px solid #303030"}}
+				>
+					<div style={{flex: 1}}>
+						{item.kind === "extract" ? (
+							<>
+								<Typography.Text type="secondary">设置变量</Typography.Text>
+								<ExtractFields
+									showScope
+									value={item}
+									onChange={(next) =>
+										setChildren(children.map((row, idx) => (idx === i ? {kind: "extract", ...next} : row)))
+									}
+								/>
+							</>
+						) : null}
+						{item.kind === "if" ? (
+							<ConditionTreeEditor
+								phase="post"
+								label="判断"
+								value={ifOpCondition(item, "post")}
+								thenValue={item.then}
+								onChange={(cond) =>
+									setChildren(children.map((row, idx) => (idx === i ? {kind: "if", then: item.then, cond} : row)))
+								}
+								onThenChange={(then) =>
+									setChildren(children.map((row, idx) => (idx === i && row.kind === "if" ? {...row, then} : row)))
+								}
+							/>
+						) : null}
+						{item.kind === "print" ? (
+							<>
+								<Typography.Text type="secondary">打印</Typography.Text>
+								<PrintFields
+									value={item}
+									onChange={(next) =>
+										setChildren(children.map((row, idx) => (idx === i ? {kind: "print", ...next} : row)))
+									}
+								/>
+							</>
+						) : null}
+					</div>
+					{readOnly ? null : (
+						<Flex vertical>
+							<Button
+								type="text"
+								icon={<ArrowUpOutlined />}
+								disabled={i === 0}
+								onClick={() => setChildren(moveItem(children, i, -1))}
+							/>
+							<Button
+								type="text"
+								icon={<ArrowDownOutlined />}
+								disabled={i === children.length - 1}
+								onClick={() => setChildren(moveItem(children, i, 1))}
+							/>
+							<Button
+								type="text"
+								icon={<DeleteOutlined />}
+								onClick={() => setChildren(children.filter((_, idx) => idx !== i))}
+							/>
+						</Flex>
+					)}
+				</Flex>
+			))}
+			{readOnly ? null : (
+				<Dropdown
+					menu={{
+						items: [
+							{key: "if", label: "判断"},
+							{key: "extract", label: "设置变量"},
+							{key: "print", label: "打印"}
+						],
+						onClick: ({key}) => setChildren([...children, emptySendChild(key as HttpSendRequestChild["kind"])])
+					}}
+				>
+					<Button size="small" type="dashed" icon={<PlusOutlined />}>
+						添加步骤
+					</Button>
+				</Dropdown>
+			)}
+		</>
+	);
+}
+
+function IfBlockCard({
+	op,
+	onChange,
+	requests,
+	phase,
+	readOnly,
+	pasteRequests,
+	varNames
+}: {
+	op: Extract<HttpOp, {type: "ifBlock"}>;
+	onChange: (op: HttpOp) => void;
+	requests: HttpRequestSummary[];
+	phase: "pre" | "post";
+	readOnly?: boolean;
+	pasteRequests?: HttpRequestSummary[];
+	varNames: string[];
+}) {
+	const branches = op.branches ?? [];
+	const hasElse = branches.some((b) => b.kind === "else");
+	const setBranches = (next: HttpIfBranch[]) => onChange({...op, branches: next});
+	const addElseIf = () => {
+		const row: HttpIfBranch = {kind: "elseIf", cond: emptyWhen(phase), ops: []};
+		const elseIdx = branches.findIndex((b) => b.kind === "else");
+		if (elseIdx >= 0) {
+			setBranches([...branches.slice(0, elseIdx), row, ...branches.slice(elseIdx)]);
+			return;
+		}
+		setBranches([...branches, row]);
+	};
+	return (
+		<Flex vertical gap={8}>
+			{branches.map((branch, i) => (
+				<Flex
+					key={i}
+					vertical
+					gap={8}
+					style={{padding: 8, background: "#141414", borderRadius: 6, border: "1px solid #303030"}}
+				>
+					<Flex gap={8} align="flex-start">
+						<div style={{flex: 1}}>
+							{branch.kind === "else" ? (
+								<Typography.Text type="secondary">否则</Typography.Text>
+							) : (
+								<ConditionTreeEditor
+									phase={phase}
+									label={branchLabel(branch.kind)}
+									value={branch.cond}
+									onChange={(cond) =>
+										setBranches(
+											branches.map((row, idx) => (idx === i && row.kind !== "else" ? {...row, cond} : row))
+										)
+									}
+								/>
+							)}
+						</div>
+						{readOnly || i === 0 ? null : (
+							<Button
+								type="text"
+								icon={<DeleteOutlined />}
+								onClick={() => setBranches(branches.filter((_, idx) => idx !== i))}
+							/>
+						)}
+					</Flex>
+					<OpsEditor
+						inIfBlock
+						ops={branch.ops}
+						phase={phase}
+						requests={requests}
+						readOnly={readOnly}
+						pasteRequests={pasteRequests}
+						varNames={varNames}
+						onChange={(ops) =>
+							setBranches(branches.map((row, idx) => (idx === i ? {...row, ops} : row)))
+						}
+					/>
+				</Flex>
+			))}
+			{readOnly ? null : (
+				<Flex gap={8}>
+					<Button size="small" type="dashed" onClick={addElseIf}>
+						添加否则如果
+					</Button>
+					{hasElse ? null : (
+						<Button
+							size="small"
+							type="dashed"
+							onClick={() => setBranches([...branches, {kind: "else", ops: []}])}
+						>
+							添加否则
+						</Button>
+					)}
+				</Flex>
 			)}
 		</Flex>
 	);
@@ -344,17 +717,22 @@ function OpRow({
 	onChange,
 	requests,
 	phase,
-	readOnly
+	readOnly,
+	inIfBlock,
+	pasteRequests
 }: {
 	op: HttpOp;
 	onChange: (op: HttpOp) => void;
 	requests: HttpRequestSummary[];
 	phase: "pre" | "post";
 	readOnly?: boolean;
+	inIfBlock?: boolean;
+	pasteRequests?: HttpRequestSummary[];
 }) {
 	const varNames = useVarNames();
 	const cases = requests.find((r) => r.id === (op.type === "sendRequest" ? op.requestId : ""))?.cases ?? [];
 	const typeOptions = OP_OPTIONS.filter((o) => {
+		if (inIfBlock && !IF_BLOCK_TYPES.has(o.value as HttpOp["type"])) return false;
 		if (o.value === "extract") return phase === "post" || op.type === "extract";
 		if (o.value === "setHeader") return phase === "pre" || op.type === "setHeader";
 		return true;
@@ -367,10 +745,10 @@ function OpRow({
 				options={typeOptions}
 				onChange={(type: HttpOp["type"]) => {
 					const next = emptyOp(type, phase);
-					onChange(type !== "if" && op.when ? {...next, when: op.when} : next);
+					onChange(type !== "if" && type !== "ifBlock" && op.when ? {...next, when: op.when} : next);
 				}}
 			/>
-			{op.type !== "if" ? (
+			{op.type !== "if" && op.type !== "ifBlock" ? (
 				<Flex vertical gap={6}>
 					{readOnly ? null : (
 						<Button
@@ -389,7 +767,7 @@ function OpRow({
 						</Button>
 					)}
 					{op.when ? (
-						<ConditionEditor
+						<ConditionTreeEditor
 							phase={phase}
 							value={op.when}
 							onChange={(when) => onChange({...op, when})}
@@ -407,12 +785,23 @@ function OpRow({
 				/>
 			) : null}
 			{op.type === "if" ? (
-				<ConditionEditor
+				<ConditionTreeEditor
 					phase={phase}
-					value={op}
+					value={ifOpCondition(op, phase)}
 					thenValue={op.then}
-					onChange={(cond) => onChange({...op, ...cond, type: "if", then: op.then})}
+					onChange={(cond) => onChange({type: "if", then: op.then, cond, when: op.when})}
 					onThenChange={(then) => onChange({...op, then})}
+				/>
+			) : null}
+			{op.type === "ifBlock" ? (
+				<IfBlockCard
+					op={op}
+					onChange={onChange}
+					requests={requests}
+					phase={phase}
+					readOnly={readOnly}
+					pasteRequests={pasteRequests}
+					varNames={varNames}
 				/>
 			) : null}
 			{op.type === "setVar" ? (
@@ -467,7 +856,7 @@ function OpRow({
 							placeholder="请求"
 							style={{flex: 1}}
 							value={op.requestId || undefined}
-							options={requests.map((r) => ({value: r.id, label: `${r.method} ${r.name}`}))}
+							options={requests.map((r) => ({value: r.id, label: `${r.method} ${r.name} ${r.url}`}))}
 							onChange={(requestId: string) => onChange({...op, requestId, caseId: null})}
 						/>
 						<Select
@@ -479,84 +868,18 @@ function OpRow({
 							onChange={(caseId: string | undefined) => onChange({...op, caseId: caseId ?? null})}
 						/>
 					</Flex>
-					<Typography.Text type="secondary">从结果设置变量</Typography.Text>
-					{(op.extracts ?? []).map((item, i) => (
-						<Flex key={i} gap={8} align="flex-start">
-							<div style={{flex: 1}}>
-								<ExtractFields
-									showScope
-									value={item}
-									onChange={(next) =>
-										onChange({
-											...op,
-											extracts: (op.extracts ?? []).map((row, idx) => (idx === i ? next : row))
-										})
-									}
-								/>
-							</div>
-							{readOnly ? null : (
-								<Button
-									type="text"
-									icon={<DeleteOutlined />}
-									onClick={() =>
-										onChange({...op, extracts: (op.extracts ?? []).filter((_, idx) => idx !== i)})
-									}
-								/>
-							)}
-						</Flex>
-					))}
-					{readOnly ? null : (
-						<Button
-							size="small"
-							type="dashed"
-							icon={<PlusOutlined />}
-							onClick={() => onChange({...op, extracts: [...(op.extracts ?? []), emptyExtract()]})}
-						>
-							添加变量
-						</Button>
-					)}
-					<Typography.Text type="secondary">断言</Typography.Text>
-					<AssertionEditor
-						assertions={op.assertions ?? []}
-						onChange={(assertions) => onChange({...op, assertions})}
-						readOnly={readOnly}
-						varNames={varNames}
-					/>
-					<Typography.Text type="secondary">打印</Typography.Text>
-					{(op.prints ?? []).map((item, i) => (
-						<Flex key={i} gap={8} align="flex-start">
-							<div style={{flex: 1}}>
-								<PrintFields
-									value={item}
-									onChange={(next) =>
-										onChange({
-											...op,
-											prints: (op.prints ?? []).map((row, idx) => (idx === i ? next : row))
-										})
-									}
-								/>
-							</div>
-							{readOnly ? null : (
-								<Button
-									type="text"
-									icon={<DeleteOutlined />}
-									onClick={() =>
-										onChange({...op, prints: (op.prints ?? []).filter((_, idx) => idx !== i)})
-									}
-								/>
-							)}
-						</Flex>
-					))}
-					{readOnly ? null : (
-						<Button
-							size="small"
-							type="dashed"
-							icon={<PlusOutlined />}
-							onClick={() => onChange({...op, prints: [...(op.prints ?? []), emptyPrint()]})}
-						>
-							添加打印
-						</Button>
-					)}
+					<SendRequestChildList op={op} onChange={onChange} readOnly={readOnly} />
+					{(op.assertions ?? []).length > 0 ? (
+						<>
+							<Typography.Text type="secondary">断言</Typography.Text>
+							<AssertionEditor
+								assertions={op.assertions ?? []}
+								onChange={(assertions) => onChange({...op, assertions})}
+								readOnly={readOnly}
+								varNames={varNames}
+							/>
+						</>
+					) : null}
 				</Flex>
 			) : null}
 			{op.type === "print" ? (
@@ -580,7 +903,16 @@ function OpRow({
 	);
 }
 
-export function OpsEditor({ops, onChange, requests, phase, readOnly, pasteRequests, varNames = []}: Props) {
+export function OpsEditor({
+	ops,
+	onChange,
+	requests,
+	phase,
+	readOnly,
+	pasteRequests,
+	varNames = [],
+	inIfBlock
+}: Props) {
 	const pasteSource = pasteRequests ?? requests;
 
 	const copyOp = async (op: HttpOp) => {
@@ -603,7 +935,7 @@ export function OpsEditor({ops, onChange, requests, phase, readOnly, pasteReques
 		try {
 			const parsed = parseOpsClipboard(text);
 			const resolved = resolvePastedSendRequests(parsed.ops, parsed.sendRefs, requests, pasteSource);
-			validatePastedOps(resolved.ops, {phase, requests});
+			validatePastedOps(resolved.ops, {phase, requests}, inIfBlock);
 			onChange([...ops, ...resolved.ops]);
 			if (resolved.unbound.length) {
 				message.warning(`已粘贴。未匹配到请求：${resolved.unbound.join("、")}，请重新选择`);
@@ -622,14 +954,21 @@ export function OpsEditor({ops, onChange, requests, phase, readOnly, pasteReques
 		next.splice(nextIndex, 0, row);
 		onChange(next);
 	};
-	const stepOptions = OP_OPTIONS.filter(
-		(o) =>
+	const stepOptions = OP_OPTIONS.filter((o) => {
+		if (inIfBlock) {
+			if (!IF_BLOCK_TYPES.has(o.value as HttpOp["type"])) return false;
+			if (phase === "post" && o.value === "setHeader") return false;
+			return true;
+		}
+		return (
 			o.value !== "script" &&
 			o.value !== "print" &&
 			o.value !== "if" &&
+			o.value !== "ifBlock" &&
 			(phase === "post" || o.value !== "extract") &&
 			(phase === "pre" || o.value !== "setHeader")
-	);
+		);
+	});
 	const body = (
 		<div>
 			{readOnly ? (
@@ -659,6 +998,8 @@ export function OpsEditor({ops, onChange, requests, phase, readOnly, pasteReques
 							phase={phase}
 							requests={requests}
 							readOnly={readOnly}
+							inIfBlock={inIfBlock}
+							pasteRequests={pasteSource}
 							onChange={(next) => onChange(ops.map((row, idx) => (idx === i ? next : row)))}
 						/>
 					</div>
@@ -712,6 +1053,9 @@ export function OpsEditor({ops, onChange, requests, phase, readOnly, pasteReques
 					</Button>
 					<Button type="dashed" icon={<FilterOutlined />} onClick={() => add("if")}>
 						添加判断
+					</Button>
+					<Button type="dashed" icon={<FilterOutlined />} onClick={() => add("ifBlock")}>
+						添加判断块
 					</Button>
 					<Button type="dashed" icon={<PrinterOutlined />} onClick={() => add("print")}>
 						添加打印

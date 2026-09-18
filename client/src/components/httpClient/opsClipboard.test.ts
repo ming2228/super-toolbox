@@ -123,6 +123,81 @@ describe("opsClipboard", () => {
 		);
 	});
 
+	it("embeds nested sendRequest refs inside ifBlock", () => {
+		const block: HttpOp = {
+			type: "ifBlock",
+			branches: [
+				{
+					kind: "if",
+					cond: {join: "and", items: []},
+					ops: [sendOk]
+				}
+			]
+		};
+		const parsed = parseOpsClipboard(encodeOpsClipboard([block], requests));
+		assert.deepEqual(parsed.sendRefs.r1, {
+			name: "login",
+			method: "POST",
+			url: "/login",
+			cases: {c1: "ok"}
+		});
+	});
+
+	it("allows print and script inside ifBlock", () => {
+		validatePastedOps(
+			[
+				{
+					type: "ifBlock",
+					branches: [
+						{
+							kind: "if",
+							cond: {join: "and", items: []},
+							ops: [
+								{type: "print", message: "hi"},
+								{type: "script", code: "pm.console.log(1)"}
+							]
+						}
+					]
+				}
+			],
+			{phase: "pre", requests}
+		);
+	});
+
+	it("rejects extract inside ifBlock even when pasting to post", () => {
+		const block: HttpOp = {
+			type: "ifBlock",
+			branches: [
+				{
+					kind: "if",
+					cond: {join: "and", items: []},
+					ops: [{type: "extract", source: "body", expr: "jsonpath", path: "$.", varKey: "x"}]
+				}
+			]
+		};
+		assert.throws(
+			() => validatePastedOps([block], {phase: "post", requests}),
+			(e: Error) => e.message === OPS_CLIPBOARD_ERRORS.illegalInIfBlock
+		);
+	});
+
+	it("rejects setHeader nested in ifBlock when pasting to post", () => {
+		const block: HttpOp = {
+			type: "ifBlock",
+			branches: [
+				{
+					kind: "if",
+					cond: {join: "and", items: []},
+					ops: [{type: "setHeader", key: "A", value: "1"}]
+				}
+			]
+		};
+		assert.throws(
+			() => validatePastedOps([block], {phase: "post", requests}),
+			(e: Error) => e.message === OPS_CLIPBOARD_ERRORS.setHeaderInPost
+		);
+	});
+
 	it("rejects extract in pre and setHeader in post", () => {
 		assert.throws(
 			() =>
@@ -136,6 +211,21 @@ describe("opsClipboard", () => {
 			() => validatePastedOps([{type: "setHeader", key: "A", value: "1"}], {phase: "post", requests}),
 			(e: Error) => e.message === OPS_CLIPBOARD_ERRORS.setHeaderInPost
 		);
+	});
+
+	it("round-trips sendRequest ops children", () => {
+		const send: HttpOp = {
+			type: "sendRequest",
+			requestId: "r1",
+			caseId: null,
+			ops: [
+				{kind: "extract", source: "body", expr: "jsonpath", path: "$.token", varKey: "t", scope: "temp"},
+				{kind: "if", then: "skipRest", cond: {join: "and", items: [{source: "status", op: "eq", value: "200"}]}},
+				{kind: "print", type: "text", value: "done"}
+			]
+		};
+		const parsed = parseOpsClipboard(encodeOpsClipboard([send], requests));
+		assert.deepEqual(parsed.ops, [send]);
 	});
 
 	it("allows extract in post, setHeader in pre, empty caseId, and matching sendRequest", () => {

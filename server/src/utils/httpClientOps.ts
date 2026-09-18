@@ -5,10 +5,18 @@ import type {
 	HttpAssertion,
 	HttpCompareOp,
 	HttpCondition,
+	HttpConditionExpr,
 	HttpExtract,
 	HttpOp,
-	HttpPrint
+	HttpPrint,
+	HttpSendRequestChild
 } from "./httpClientTypes.js";
+import {
+	conditionFromIf,
+	IF_BLOCK_CHILD_TYPES,
+	isConditionGroup,
+	MAX_IF_BLOCK_DEPTH
+} from "./httpClientCondition.js";
 
 export const MAX_WAIT_MS = 30000;
 
@@ -63,6 +71,8 @@ export type OpsRuntime = {
 	sendSaved?: (requestId: string, caseId?: string | null) => Promise<HttpResponseSnap>;
 	signal?: AbortSignal;
 	lastResponse?: HttpResponseSnap;
+	stopAll?: boolean;
+	phase?: "pre" | "post";
 };
 
 function stringifyExtract(value: unknown): string {
@@ -156,6 +166,22 @@ export function evalCondition(cond: HttpCondition, runtime: OpsRuntime, response
 	return compareValue(got, cond.op, expected);
 }
 
+export function evalConditionExpr(
+	expr: HttpConditionExpr,
+	runtime: OpsRuntime,
+	response?: HttpResponseSnap
+): boolean {
+	if (isConditionGroup(expr)) {
+		if (expr.join === "and") {
+			if (expr.items.length === 0) return true;
+			return expr.items.every((item) => evalConditionExpr(item, runtime, response));
+		}
+		if (expr.items.length === 0) return false;
+		return expr.items.some((item) => evalConditionExpr(item, runtime, response));
+	}
+	return evalCondition(expr, runtime, response);
+}
+
 function assertionToCondition(item: Exclude<HttpAssertion, {type: "script"}>): HttpCondition {
 	if (item.type === "status") return {source: "status", op: item.op, value: String(item.value)};
 	if (item.type === "time") return {source: "time", op: item.op, value: String(item.ms)};
@@ -202,6 +228,15 @@ function applyScopedVar(
 }
 
 function applyExtract(extract: HttpExtract, runtime: OpsRuntime, response: HttpResponseSnap): void {
+	if (extract.source === "custom") {
+		applyScopedVar(
+			runtime,
+			extract.varKey,
+			interpolateTemplates(extract.value ?? "", runtime.vars),
+			extract.scope ?? "temp"
+		);
+		return;
+	}
 	applyScopedVar(runtime, extract.varKey, extractValue(extract, response), extract.scope ?? "temp");
 }
 
@@ -251,31 +286,76 @@ async function runSendRequestOp(
 	}
 	runtime.logs.push(`[发送] ${label} status=${snap.status} ${snap.durationMs}ms`);
 	runtime.lastResponse = snap;
-	for (const extract of op.extracts ?? []) {
-		applyExtract(extract, runtime, snap);
+	const children = resolveSendRequestChildren(op);
+	for (const child of children) {
+		if (runtime.stopAll) return;
+		if (child.kind === "extract") {
+			applyExtract(child, runtime, snap);
+			continue;
+		}
+		if (child.kind === "print") {
+			runtime.logs.push(`[打印] ${formatPrint(child, snap, runtime)}`);
+			continue;
+		}
+		let matched = false;
+		try {
+			matched = evalConditionExpr(conditionFromIf({...child, type: "if"}), runtime, snap);
+		} catch (e) {
+			if (runtime.phase === "post") {
+				runtime.tests.push({
+					name: "判断",
+					passed: false,
+					error: e instanceof Error ? e.message : String(e)
+				});
+				continue;
+			}
+			throw e;
+		}
+		if (!matched) continue;
+		if (child.then === "skipRest") {
+			runtime.logs.push("[判断] 条件成立，跳过后续步骤");
+			break;
+		}
+		if (runtime.phase === "post") {
+			runtime.tests.push({name: "判断", passed: false, error: "条件成立"});
+			runtime.stopAll = true;
+			return;
+		}
+		throw httpError(400, "前置判断不成立");
 	}
-	await runAssertions(op.assertions ?? [], runtime, snap);
-	for (const item of op.prints ?? []) {
-		runtime.logs.push(`[打印] ${formatPrint(item, snap, runtime)}`);
+	if (!runtime.stopAll) {
+		await runAssertions(op.assertions ?? [], runtime, snap);
 	}
 }
 
+export function resolveSendRequestChildren(
+	op: Extract<HttpOp, {type: "sendRequest"}>
+): HttpSendRequestChild[] {
+	if (Array.isArray(op.ops)) return op.ops;
+	const out: HttpSendRequestChild[] = [];
+	for (const item of op.extracts ?? []) out.push({kind: "extract", ...item});
+	for (const item of op.prints ?? []) out.push({kind: "print", ...item});
+	return out;
+}
+
 function extractValue(op: HttpExtract, response: HttpResponseSnap): string {
+	const expr = op.expr ?? "jsonpath";
+	const path = op.path ?? "";
 	if (op.source === "header") {
-		const name = (op.headerName ?? op.path).toLowerCase();
+		const name = (op.headerName ?? path).toLowerCase();
 		const found = Object.entries(response.headers).find(([k]) => k.toLowerCase() === name);
 		const raw = found?.[1] ?? "";
-		if (op.expr === "regex") return regexExtract(raw, op.path);
+		if (expr === "regex") return regexExtract(raw, path);
 		return raw;
 	}
-	if (op.expr === "regex") return regexExtract(response.body, op.path);
+	if (expr === "regex") return regexExtract(response.body, path);
 	let json: unknown;
 	try {
 		json = JSON.parse(response.body);
 	} catch {
 		throw httpError(400, "响应不是合法 JSON，无法提取");
 	}
-	return stringifyExtract(evalJsonPath(json, op.path));
+	return stringifyExtract(evalJsonPath(json, path));
 }
 
 function regexExtract(text: string, pattern: string): string {
@@ -318,14 +398,17 @@ async function runScriptOp(
 export async function runOps(
 	ops: HttpOp[],
 	runtime: OpsRuntime,
-	response?: HttpResponseSnap
+	response?: HttpResponseSnap,
+	depth = 0
 ): Promise<void> {
+	runtime.phase = response ? "post" : "pre";
 	for (const op of ops) {
+		if (runtime.stopAll) return;
 		if (runtime.signal?.aborted) throw httpError(499, "请求已终止");
 		if (op.type !== "if" && op.when) {
 			let matched = false;
 			try {
-				matched = evalCondition(op.when, runtime, response);
+				matched = evalConditionExpr(op.when, runtime, response);
 			} catch (e) {
 				if (response) {
 					runtime.tests.push({
@@ -385,10 +468,15 @@ export async function runOps(
 			runtime.logs.push(`[调试] ${interpolatePrint(op.message, runtime.vars)}`);
 			continue;
 		}
+		if (op.type === "ifBlock") {
+			await runIfBlockOp(op, runtime, response, depth + 1);
+			if (runtime.stopAll) return;
+			continue;
+		}
 		if (op.type === "if") {
 			let matched = false;
 			try {
-				matched = evalCondition(op, runtime, response);
+				matched = evalConditionExpr(conditionFromIf(op), runtime, response);
 			} catch (e) {
 				if (response) {
 					runtime.tests.push({
@@ -407,12 +495,68 @@ export async function runOps(
 			}
 			if (response) {
 				runtime.tests.push({name: "判断", passed: false, error: "条件成立"});
-			} else {
-				throw httpError(400, "前置判断不成立");
+				runtime.stopAll = true;
+				return;
 			}
-			continue;
+			throw httpError(400, "前置判断不成立");
 		}
 		await runScriptOp(response ? "post" : "pre", op.code, runtime, response);
+	}
+}
+
+function validateIfBlockChildren(op: Extract<HttpOp, {type: "ifBlock"}>, phase: "pre" | "post"): void {
+	if (!op.branches?.length || op.branches[0]?.kind !== "if") {
+		throw httpError(400, "判断块必须以如果分支开头");
+	}
+	let seenElse = false;
+	for (const branch of op.branches) {
+		if (seenElse) throw httpError(400, "判断块否则必须在最后");
+		if (branch.kind === "else") seenElse = true;
+		else if (branch.kind !== "if" && branch.kind !== "elseIf") {
+			throw httpError(400, "判断块分支无效");
+		}
+		for (const child of branch.ops) {
+			if (!IF_BLOCK_CHILD_TYPES.has(child.type)) {
+				throw httpError(400, "判断块内不能包含提取变量");
+			}
+			if (phase === "post" && child.type === "setHeader") {
+				throw httpError(400, "判断块后置不能设置 Headers");
+			}
+			if (child.type === "ifBlock") validateIfBlockChildren(child, phase);
+		}
+	}
+}
+
+async function runIfBlockOp(
+	op: Extract<HttpOp, {type: "ifBlock"}>,
+	runtime: OpsRuntime,
+	response: HttpResponseSnap | undefined,
+	depth: number
+): Promise<void> {
+	if (depth > MAX_IF_BLOCK_DEPTH) throw httpError(400, "判断块嵌套过深");
+	const phase: "pre" | "post" = response ? "post" : "pre";
+	validateIfBlockChildren(op, phase);
+	for (const branch of op.branches) {
+		if (runtime.stopAll) return;
+		if (branch.kind !== "else") {
+			let matched = false;
+			try {
+				matched = evalConditionExpr(branch.cond, runtime, response);
+			} catch (e) {
+				if (response) {
+					runtime.tests.push({
+						name: "判断块",
+						passed: false,
+						error: e instanceof Error ? e.message : String(e)
+					});
+					continue;
+				}
+				throw e;
+			}
+			if (!matched) continue;
+		}
+		await runOps(branch.ops, runtime, response, depth);
+		return;
 	}
 }
 

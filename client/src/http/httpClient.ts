@@ -7,7 +7,7 @@ export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "O
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 export type HttpBodyMode = "none" | "json" | "raw" | "urlencoded" | "multipart";
 export type HttpAuthMode = "none" | "bearer" | "basic";
-export type HttpKvItem = {key: string; value: string; enabled?: boolean};
+export type HttpKvItem = {key: string; value: string; enabled?: boolean; remark?: string};
 export type HttpFormItem = {
 	id: string;
 	key: string;
@@ -56,12 +56,13 @@ export type HttpRequestSummary = {
 };
 
 export type HttpExtract = {
-	source: "body" | "header";
-	expr: "jsonpath" | "regex";
-	path: string;
+	source: "body" | "header" | "custom";
+	expr?: "jsonpath" | "regex";
+	path?: string;
 	varKey: string;
 	headerName?: string;
 	scope?: "env" | "collection" | "temp";
+	value?: string;
 };
 
 export type HttpPrint =
@@ -90,12 +91,31 @@ export type HttpConditionSource = "url" | "var" | "header" | "jsonpath" | "statu
 
 export type HttpIfThen = "skipRest" | "fail";
 
-export type HttpCondition = {
+export type HttpConditionLeaf = {
 	source: HttpConditionSource;
 	key?: string;
 	op: HttpCompareOp;
 	value?: string;
 };
+
+export type HttpCondition = HttpConditionLeaf;
+
+export type HttpConditionGroup = {
+	join: "and" | "or";
+	items: HttpConditionExpr[];
+};
+
+export type HttpConditionExpr = HttpConditionLeaf | HttpConditionGroup;
+
+export type HttpIfBranch =
+	| {kind: "if"; cond: HttpConditionExpr; ops: HttpOp[]}
+	| {kind: "elseIf"; cond: HttpConditionExpr; ops: HttpOp[]}
+	| {kind: "else"; ops: HttpOp[]};
+
+export type HttpSendRequestChild =
+	| ({kind: "if"; then: HttpIfThen; cond?: HttpConditionExpr} & Partial<HttpConditionLeaf>)
+	| ({kind: "extract"} & HttpExtract)
+	| ({kind: "print"} & HttpPrint);
 
 export type HttpOp = (
 	| {type: "wait"; ms: number}
@@ -106,14 +126,16 @@ export type HttpOp = (
 			type: "sendRequest";
 			requestId: string;
 			caseId?: string | null;
+			ops?: HttpSendRequestChild[];
 			extracts?: HttpExtract[];
 			assertions?: HttpAssertion[];
 			prints?: HttpPrint[];
 	  }
 	| {type: "script"; code: string}
 	| {type: "print"; message: string}
-	| ({type: "if"; then: HttpIfThen} & HttpCondition)
-) & {when?: HttpCondition};
+	| ({type: "if"; then: HttpIfThen; cond?: HttpConditionExpr} & Partial<HttpConditionLeaf>)
+	| {type: "ifBlock"; branches: HttpIfBranch[]}
+) & {when?: HttpConditionExpr};
 
 export type HttpAssertion =
 	| {type: "status"; op: Extract<HttpCompareOp, "eq" | "neq" | "gt" | "gte" | "lt" | "lte">; value: number}
@@ -151,6 +173,7 @@ export type HttpRequestCase = {
 	assertions: HttpAssertion[];
 	preScript: string;
 	postScript: string;
+	bodyExample: string;
 	updateAt: number;
 };
 
@@ -175,6 +198,7 @@ export type HttpRequest = {
 	exampleStatus: number | null;
 	exampleHeaders: Record<string, string> | null;
 	exampleBody: string | null;
+	bodyExample: string;
 	timeoutMs: number;
 	updateAt: number;
 	preOps: HttpOp[];

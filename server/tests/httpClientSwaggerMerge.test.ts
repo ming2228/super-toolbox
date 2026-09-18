@@ -55,6 +55,14 @@ describe("mergeKvBySpec", () => {
 			{key: "page", value: "1", enabled: true}
 		]);
 	});
+
+	it("keeps remarks on existing keys", () => {
+		const merged = mergeKvBySpec(
+			[{key: "q", value: "hello", enabled: true, remark: "搜索词"}],
+			[{key: "q", value: "", enabled: true}]
+		);
+		assert.equal(merged[0].remark, "搜索词");
+	});
 });
 
 describe("mergeJsonBody", () => {

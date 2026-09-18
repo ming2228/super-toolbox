@@ -713,10 +713,12 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 				try {
 					runtime.lastResponse = snap;
 					await runOps(resolveOps(input.postOps, input.postScript), runtime, snap);
-					await runAssertions(input.assertions ?? [], runtime, snap);
+					if (!runtime.stopAll) {
+						await runAssertions(input.assertions ?? [], runtime, snap);
+					}
 				} catch (postErr) {
 					const msg = postErr instanceof Error ? postErr.message : String(postErr);
-					if (/循环|深度/.test(msg)) throw postErr;
+					if (/循环|深度|判断块/.test(msg)) throw postErr;
 					state.logs.push(msg);
 				}
 			}

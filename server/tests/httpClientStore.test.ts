@@ -144,6 +144,9 @@ describe("httpClientStore", () => {
 		assert.equal(updated.timeoutMs, 5000);
 		assert.equal(updated.exampleStatus, 201);
 		assert.equal(updated.exampleBody, '{"n":1}');
+		const withExample = s.updateRequest(req.id, {bodyExample: '{"sample":true}'});
+		assert.equal(withExample.bodyExample, '{"sample":true}');
+		assert.equal(withExample.exampleBody, '{"n":1}');
 		s.deleteRequest(req.id);
 		assert.throws(
 			() => s.getRequest(req.id),

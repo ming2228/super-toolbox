@@ -40,7 +40,7 @@ import {nextSnowflakeId} from "./snowflake.js";
 import {getVaultDb, unixNow} from "./vaultDb.js";
 
 export type PortableVar = {key: string; value: string; isSecret: boolean};
-export type PortableKv = {key: string; value: string; enabled?: boolean};
+export type PortableKv = {key: string; value: string; enabled?: boolean; remark?: string};
 export type PortableFormItem = {
 	id?: string;
 	key: string;
@@ -58,6 +58,7 @@ export type PortableCase = {
 	formItems?: PortableFormItem[];
 	bodyMode: string;
 	bodyText: string;
+	bodyExample?: string;
 	authMode: string;
 	auth: {token?: string; username?: string; password?: string};
 	preOps: unknown[];
@@ -77,6 +78,7 @@ export type PortableRequest = {
 	formItems?: PortableFormItem[];
 	bodyMode: string;
 	bodyText: string;
+	bodyExample?: string;
 	authMode: string;
 	auth: PortableCase["auth"];
 	description: string;
@@ -178,6 +180,7 @@ function toPortableCase(caseId: string): PortableCase {
 		formItems: toPortableFormItems(cse.formItems),
 		bodyMode: cse.bodyMode,
 		bodyText: cse.bodyText,
+		bodyExample: cse.bodyExample,
 		authMode: cse.authMode,
 		auth: cse.auth,
 		preOps: cse.preOps,
@@ -199,6 +202,7 @@ function toPortableRequest(req: HttpRequest, caseIds: string[]): PortableRequest
 		formItems: toPortableFormItems(req.formItems),
 		bodyMode: req.bodyMode,
 		bodyText: req.bodyText,
+		bodyExample: req.bodyExample,
 		authMode: req.authMode,
 		auth: req.auth,
 		description: req.description,
@@ -356,6 +360,7 @@ function casePatch(cse: PortableCase) {
 		formItems: hydratePortableFormItems(cse.formItems),
 		bodyMode: cse.bodyMode as HttpBodyMode,
 		bodyText: cse.bodyText,
+		bodyExample: cse.bodyExample,
 		authMode: cse.authMode as HttpAuthMode,
 		auth: cse.auth,
 		preOps: cse.preOps as HttpOp[],
@@ -395,6 +400,7 @@ function insertPortableRequest(
 		formItems: hydratePortableFormItems(req.formItems),
 		bodyMode: req.bodyMode as HttpBodyMode,
 		bodyText: req.bodyText,
+		bodyExample: req.bodyExample,
 		authMode: req.authMode as HttpAuthMode,
 		auth: req.auth,
 		preScript: native?.preScript || "",
@@ -453,6 +459,7 @@ function requestPatch(req: PortableRequest, folderId: string | null, idMap: Map<
 		formItems: hydratePortableFormItems(req.formItems),
 		bodyMode: req.bodyMode as HttpBodyMode,
 		bodyText: req.bodyText,
+		bodyExample: req.bodyExample,
 		authMode: req.authMode as HttpAuthMode,
 		auth: req.auth,
 		description: req.description,

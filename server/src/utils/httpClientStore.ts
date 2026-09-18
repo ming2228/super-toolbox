@@ -123,6 +123,7 @@ type RequestRow = {
 	example_status: number | null;
 	example_headers: string | null;
 	example_body: string | null;
+	body_example: string;
 	timeout_ms: number;
 	pre_ops_json: string;
 	post_ops_json: string;
@@ -156,6 +157,7 @@ type CaseRow = {
 	assertions_json: string;
 	pre_script: string;
 	post_script: string;
+	body_example: string;
 	update_at: number;
 };
 
@@ -331,6 +333,7 @@ function requestRowToPublic(row: RequestRow): HttpRequest {
 		exampleStatus: row.example_status,
 		exampleHeaders: parseJson<Record<string, string> | null>(row.example_headers, null),
 		exampleBody: row.example_body,
+		bodyExample: row.body_example ?? "",
 		timeoutMs: row.timeout_ms,
 		updateAt: row.update_at,
 		preOps: hydrateOps(row.pre_ops_json, row.pre_script),
@@ -364,6 +367,7 @@ function caseRowToPublic(row: CaseRow): HttpRequestCase {
 		assertions: hydrateAssertions(row.assertions_json),
 		preScript: row.pre_script,
 		postScript: row.post_script,
+		bodyExample: row.body_example ?? "",
 		updateAt: row.update_at
 	};
 }
@@ -842,9 +846,9 @@ export function createRequest(input: HttpRequestCreate & {skipDefaultCase?: bool
 			`INSERT INTO http_request (
 				id, collection_id, folder_id, name, method, url,
 				path_json, query_json, headers_json, form_items_json, body_mode, body_text, auth_mode, auth_json,
-				pre_script, post_script, description, example_status, example_headers, example_body,
+				pre_script, post_script, description, example_status, example_headers, example_body, body_example,
 				timeout_ms, pre_ops_json, post_ops_json, assertions_json, inherit_pre, inherit_post, update_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			id,
@@ -867,6 +871,7 @@ export function createRequest(input: HttpRequestCreate & {skipDefaultCase?: bool
 			input.exampleStatus ?? null,
 			stringifyExampleHeaders(input.exampleHeaders ?? null),
 			input.exampleBody ?? null,
+			input.bodyExample ?? "",
 			input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
 			JSON.stringify(input.preOps ?? []),
 			JSON.stringify(input.postOps ?? []),
@@ -899,7 +904,8 @@ function insertDefaultCase(requestId: string): void {
 		postOpsJson: "[]",
 		assertionsJson: "[]",
 		preScript: "",
-		postScript: ""
+		postScript: "",
+		bodyExample: req.body_example ?? ""
 	});
 }
 
@@ -922,6 +928,7 @@ function insertCaseRow(input: {
 	assertionsJson: string;
 	preScript: string;
 	postScript: string;
+	bodyExample?: string;
 }): string {
 	const id = nextSnowflakeId();
 	const now = unixNow();
@@ -932,8 +939,8 @@ function insertCaseRow(input: {
 				id, request_id, name, sort_order, method, url,
 				path_json, query_json, headers_json, form_items_json, body_mode, body_text, auth_mode, auth_json,
 				timeout_ms, pre_ops_json, post_ops_json, assertions_json,
-				pre_script, post_script, update_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				pre_script, post_script, body_example, update_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			id,
@@ -956,6 +963,7 @@ function insertCaseRow(input: {
 			input.assertionsJson,
 			input.preScript,
 			input.postScript,
+			input.bodyExample ?? "",
 			now
 		);
 	return id;
@@ -984,7 +992,8 @@ export function createRequestCase(input: HttpRequestCaseCreate): HttpRequestCase
 		postOpsJson: JSON.stringify(input.postOps ?? []),
 		assertionsJson: JSON.stringify(input.assertions ?? []),
 		preScript: input.preScript ?? "",
-		postScript: input.postScript ?? ""
+		postScript: input.postScript ?? "",
+		bodyExample: input.bodyExample !== undefined ? input.bodyExample : (req.body_example ?? "")
 	});
 	return caseRowToPublic(getCaseRow(id)!);
 }
@@ -1031,13 +1040,15 @@ export function updateRequestCase(id: string, patch: HttpRequestCasePatch): Http
 			: patch.postOps !== undefined
 				? scriptsFromOps(patch.postOps)
 				: existing.post_script;
+	const nextBodyExample =
+		patch.bodyExample !== undefined ? patch.bodyExample : (existing.body_example ?? "");
 	getVaultDb()
 		.prepare(
 			`UPDATE http_request_case SET
 				name = ?, method = ?, url = ?, path_json = ?, query_json = ?, headers_json = ?, form_items_json = ?,
 				body_mode = ?, body_text = ?, auth_mode = ?, auth_json = ?, timeout_ms = ?,
 				pre_ops_json = ?, post_ops_json = ?, assertions_json = ?,
-				pre_script = ?, post_script = ?, update_at = ?
+				pre_script = ?, post_script = ?, body_example = ?, update_at = ?
 			 WHERE id = ?`
 		)
 		.run(
@@ -1058,6 +1069,7 @@ export function updateRequestCase(id: string, patch: HttpRequestCasePatch): Http
 			nextAsserts,
 			nextPre,
 			nextPost,
+			nextBodyExample,
 			unixNow(),
 			id
 		);
@@ -1117,6 +1129,8 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 			: existing.example_headers;
 	const nextExampleBody =
 		patch.exampleBody !== undefined ? patch.exampleBody : existing.example_body;
+	const nextBodyExample =
+		patch.bodyExample !== undefined ? patch.bodyExample : (existing.body_example ?? "");
 	const nextTimeout =
 		patch.timeoutMs !== undefined ? patch.timeoutMs : existing.timeout_ms;
 	const nextPreOps =
@@ -1144,7 +1158,7 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 				name = ?, folder_id = ?, method = ?, url = ?,
 				path_json = ?, query_json = ?, headers_json = ?, form_items_json = ?, body_mode = ?, body_text = ?,
 				auth_mode = ?, auth_json = ?, pre_script = ?, post_script = ?,
-				description = ?, example_status = ?, example_headers = ?, example_body = ?,
+				description = ?, example_status = ?, example_headers = ?, example_body = ?, body_example = ?,
 				timeout_ms = ?, pre_ops_json = ?, post_ops_json = ?, assertions_json = ?,
 				skip_inherit_pre_json = ?, skip_inherit_post_json = ?, skip_inherit_headers_json = ?,
 				update_at = ?
@@ -1169,6 +1183,7 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 			nextExampleStatus,
 			nextExampleHeaders,
 			nextExampleBody,
+			nextBodyExample,
 			nextTimeout,
 			nextPreOps,
 			nextPostOps,

@@ -139,6 +139,21 @@ describe("httpClientSend", () => {
 		}
 	});
 
+	it("rejects send when a path param is blank", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(
+			() =>
+				sendHttp(
+					base({
+						url: "http://127.0.0.1:1/oa/{id}",
+						path: [{key: "id", value: "  ", enabled: true}]
+					})
+				),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && e.message === "路径参数 id 未填写"
+		);
+	});
+
 	it("strips leftover URL query and sends only the query table", async () => {
 		const {port, close} = await listen((req, res) => {
 			res.writeHead(200);

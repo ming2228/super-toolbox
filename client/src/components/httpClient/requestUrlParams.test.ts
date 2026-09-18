@@ -40,6 +40,21 @@ describe("httpClientUrlParams", () => {
 		);
 	});
 
+	it("syncPathItems keeps remarks by key", () => {
+		const next = syncPathItems("/a/{id}/b/{name}", [
+			{key: "id", value: "9", enabled: true, remark: "订单号"}
+		]);
+		assert.equal(next[0].remark, "订单号");
+		assert.equal(next[1].remark, undefined);
+	});
+
+	it("serializeQuery ignores remark", () => {
+		assert.equal(
+			serializeQuery([{key: "a", value: "1", enabled: true, remark: "note"}]),
+			"a=1"
+		);
+	});
+
 	it("serializeQuery skips disabled and empty keys", () => {
 		assert.equal(
 			serializeQuery([
@@ -63,14 +78,19 @@ describe("httpClientUrlParams", () => {
 		);
 	});
 
-	it("applyPathParams rejects missing or disabled path values", () => {
+	it("applyPathParams rejects missing or blank path values", () => {
 		assert.throws(
 			() => applyPathParams("/oa/{id}", [{key: "id", value: "", enabled: true}]),
 			(e: Error & {statusCode?: number}) =>
 				e.statusCode === 400 && e.message === "路径参数 id 未填写"
 		);
 		assert.throws(
-			() => applyPathParams("/oa/{id}", [{key: "id", value: "1", enabled: false}]),
+			() => applyPathParams("/oa/{id}", [{key: "id", value: "   ", enabled: true}]),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && e.message === "路径参数 id 未填写"
+		);
+		assert.throws(
+			() => applyPathParams("/oa/{id}", []),
 			(e: Error & {statusCode?: number}) =>
 				e.statusCode === 400 && e.message === "路径参数 id 未填写"
 		);
