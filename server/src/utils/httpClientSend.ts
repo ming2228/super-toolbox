@@ -84,7 +84,7 @@ export type HttpSendResult = {
 };
 
 const MAX_BODY_BYTES = 1024 * 1024 * 1024;
-const MAX_REDIRECTS = 5;
+export const MAX_REDIRECTS = 5;
 const MAX_CHAIN_DEPTH = 5;
 
 type ChainState = {
@@ -120,7 +120,7 @@ function isEnabled(item: HttpKvItem): boolean {
 	return item.enabled !== false && item.key !== "";
 }
 
-function parseHttpUrl(raw: string): URL {
+export function parseHttpUrl(raw: string): URL {
 	let parsed: URL;
 	try {
 		parsed = new URL(raw);
@@ -142,7 +142,7 @@ function headerRecord(headers: Headers): Record<string, string> {
 	return out;
 }
 
-function applyAuth(headers: Headers, authMode: HttpAuthMode, auth: HttpAuth, vars: Record<string, string>): void {
+export function applyAuth(headers: Headers, authMode: HttpAuthMode, auth: HttpAuth, vars: Record<string, string>): void {
 	if (authMode === "bearer") {
 		const token = interpolateTemplates(auth.token ?? "", vars);
 		headers.set("authorization", `Bearer ${token}`);
@@ -161,7 +161,7 @@ function capUtf8(text: string): string {
 	return buf.subarray(0, MAX_BODY_BYTES).toString("utf8");
 }
 
-function buildRequestBody(
+export function buildRequestBody(
 	input: HttpSendInput,
 	vars: Record<string, string>,
 	headers: Headers,
@@ -239,17 +239,17 @@ function snapshotActualRequest(
 	};
 }
 
-function isRedirectStatus(status: number): boolean {
+export function isRedirectStatus(status: number): boolean {
 	return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
-function methodAfterRedirect(status: number, method: string): string {
+export function methodAfterRedirect(status: number, method: string): string {
 	if (status === 303) return "GET";
 	if ((status === 301 || status === 302) && method !== "GET" && method !== "HEAD") return "GET";
 	return method;
 }
 
-async function readLimitedBody(res: Response): Promise<{body: string; truncated: boolean}> {
+export async function readLimitedBody(res: Response): Promise<{body: string; truncated: boolean}> {
 	if (!res.body) return {body: "", truncated: false};
 	const reader = res.body.getReader();
 	const chunks: Buffer[] = [];
