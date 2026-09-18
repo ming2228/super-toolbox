@@ -319,16 +319,20 @@ export function updateLoadtest(id: string, patch: HttpLoadtestPatch): HttpLoadte
 
 	const now = unixNow();
 	const db = getVaultDb();
-	db.prepare(
-		`UPDATE http_loadtest SET name = ?, update_at = ?, vu_target = ?, ramp_seconds = ?, duration_seconds = ?, max_requests = ? WHERE id = ?`
-	).run(name, now, vuTarget, rampSeconds, durationSeconds, maxRequests, id);
+	const applyUpdate = () => {
+		db.prepare(
+			`UPDATE http_loadtest SET name = ?, update_at = ?, vu_target = ?, ramp_seconds = ?, duration_seconds = ?, max_requests = ? WHERE id = ?`
+		).run(name, now, vuTarget, rampSeconds, durationSeconds, maxRequests, id);
 
-	if (patch.steps !== undefined) {
-		db.prepare(`DELETE FROM http_loadtest_step WHERE loadtest_id = ?`).run(id);
-		for (const step of patch.steps) {
-			insertStep(id, step);
+		if (patch.steps !== undefined) {
+			db.prepare(`DELETE FROM http_loadtest_step WHERE loadtest_id = ?`).run(id);
+			for (const step of patch.steps) {
+				insertStep(id, step);
+			}
 		}
-	}
+	};
+	if (db.inTransaction) applyUpdate();
+	else db.transaction(applyUpdate)();
 
 	return getLoadtest(id);
 }
@@ -337,9 +341,13 @@ export function deleteLoadtest(id: string): void {
 	const db = getVaultDb();
 	const row = getLoadtestRow(id);
 	if (!row) throw httpError(404, "压测配置不存在");
-	db.prepare(`DELETE FROM http_loadtest_report WHERE loadtest_id = ?`).run(id);
-	db.prepare(`DELETE FROM http_loadtest_step WHERE loadtest_id = ?`).run(id);
-	db.prepare(`DELETE FROM http_loadtest WHERE id = ?`).run(id);
+	const applyDelete = () => {
+		db.prepare(`DELETE FROM http_loadtest_report WHERE loadtest_id = ?`).run(id);
+		db.prepare(`DELETE FROM http_loadtest_step WHERE loadtest_id = ?`).run(id);
+		db.prepare(`DELETE FROM http_loadtest WHERE id = ?`).run(id);
+	};
+	if (db.inTransaction) applyDelete();
+	else db.transaction(applyDelete)();
 }
 
 export function insertReport(row: {
