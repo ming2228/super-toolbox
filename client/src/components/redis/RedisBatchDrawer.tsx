@@ -4,7 +4,6 @@ import {
 	Drawer,
 	Flex,
 	Input,
-	InputNumber,
 	Modal,
 	Select,
 	Space,
@@ -14,38 +13,24 @@ import {
 	Typography,
 	message
 } from "antd";
-import {MinusCircleOutlined, PlusOutlined} from "@ant-design/icons";
+import {PlusOutlined} from "@ant-design/icons";
 import type {RedisBatchWrite} from "../../utils/redisBatchValidate.ts";
 import {validateRedisBatchRequest} from "../../utils/redisBatchValidate.ts";
 import {
 	countMismatchesForTarget,
 	mapMismatchesToForceItems,
 	mergeRedisBatchDeletes,
-	omitBlankRedisBatchWriteRows,
-	parseRedisBatchWriteRows,
-	commitRedisBatchDeleteDraft
+	commitRedisBatchDeleteDraft,
+	emptyRedisBatchWriteDrafts,
+	assembleRedisBatchWrites,
+	type RedisBatchWriteCardInput
 } from "../../utils/redisBatchForm.ts";
 import {collectLeafRedisKeysFromChecked} from "../../utils/redisTreeUi.ts";
 import redis from "../../http/redis.ts";
 import RedisTypeMismatchModal from "./RedisTypeMismatchModal.tsx";
+import RedisBatchWriteCard from "./RedisBatchWriteCard.tsx";
 
 const {Text} = Typography;
-
-const KEY_TYPE_OPTIONS: {value: RedisTool.KeyType; label: string}[] = [
-	{value: "string", label: "string"},
-	{value: "hash", label: "hash"},
-	{value: "list", label: "list"},
-	{value: "set", label: "set"},
-	{value: "zset", label: "zset"}
-];
-
-type WriteRow = {
-	id: number;
-	key: string;
-	type: RedisTool.KeyType;
-	value: string;
-	ttl?: number;
-};
 
 interface Props {
 	open: boolean;
@@ -87,7 +72,7 @@ export default function RedisBatchDrawer({
 	const [targets, setTargets] = useState<{connectionId: string; db: number}[]>([]);
 	const [deletes, setDeletes] = useState<string[]>([]);
 	const [deleteDraft, setDeleteDraft] = useState("");
-	const [writeRows, setWriteRows] = useState<WriteRow[]>([]);
+	const [writeRows, setWriteRows] = useState<RedisBatchWriteCardInput[]>([]);
 	const [running, setRunning] = useState(false);
 	const [forceLoading, setForceLoading] = useState(false);
 	const [results, setResults] = useState<RedisTool.RedisBatchTargetResult[]>([]);
@@ -162,11 +147,10 @@ export default function RedisBatchDrawer({
 
 	const addWriteRow = () => {
 		const id = writeIdRef.current++;
-		setWriteRows((prev) => [...prev, {id, key: "", type: "string", value: ""}]);
-	};
-
-	const patchWriteRow = (id: number, patch: Partial<WriteRow>) => {
-		setWriteRows((prev) => prev.map((row) => (row.id === id ? {...row, ...patch} : row)));
+		setWriteRows((prev) => [
+			...prev,
+			{id, key: "", type: "string", drafts: emptyRedisBatchWriteDrafts()}
+		]);
 	};
 
 	const executeBatch = async (body: RedisTool.RedisBatchRequest) => {
@@ -196,24 +180,15 @@ export default function RedisBatchDrawer({
 			setDeletes(nextDeletes);
 			setDeleteDraft("");
 		}
-		const parsed = parseRedisBatchWriteRows(
-			omitBlankRedisBatchWriteRows(
-				writeRows.map((row) => ({
-					key: row.key,
-					type: row.type,
-					value: row.value,
-					...(row.ttl !== undefined ? {ttl: row.ttl} : {})
-				}))
-			)
-		);
-		if (!parsed.ok) {
-			message.error("写入值必须是合法 JSON");
+		const assembled = assembleRedisBatchWrites(writeRows);
+		if (!assembled.ok) {
+			message.error(assembled.message);
 			return;
 		}
 		const body: RedisTool.RedisBatchRequest = {
 			targets,
 			deletes: nextDeletes,
-			writes: parsed.writes
+			writes: assembled.writes
 		};
 		try {
 			validateRedisBatchRequest(body);
@@ -252,7 +227,7 @@ export default function RedisBatchDrawer({
 				title="批量操作"
 				open={open}
 				onClose={onClose}
-				width={840}
+				width={960}
 				className="redis-batch-drawer"
 				footer={
 					<Flex justify="flex-end" gap={8}>
@@ -347,74 +322,16 @@ export default function RedisBatchDrawer({
 								增行
 							</Button>
 						</Flex>
-						<Table
-							size="small"
-							pagination={false}
-							style={{marginTop: 8}}
-							rowKey="id"
-							dataSource={writeRows}
-							columns={[
-								{
-									title: "key",
-									dataIndex: "key",
-									width: 140,
-									render: (value: string, row: WriteRow) => (
-										<Input value={value} onChange={(e) => patchWriteRow(row.id, {key: e.target.value})} />
-									)
-								},
-								{
-									title: "type",
-									dataIndex: "type",
-									width: 110,
-									render: (value: RedisTool.KeyType, row: WriteRow) => (
-										<Select
-											value={value}
-											options={KEY_TYPE_OPTIONS}
-											style={{width: "100%"}}
-											onChange={(type) => patchWriteRow(row.id, {type})}
-										/>
-									)
-								},
-								{
-									title: "value",
-									dataIndex: "value",
-									render: (value: string, row: WriteRow) => (
-										<Input.TextArea
-											rows={2}
-											value={value}
-											onChange={(e) => patchWriteRow(row.id, {value: e.target.value})}
-										/>
-									)
-								},
-								{
-									title: "ttl",
-									dataIndex: "ttl",
-									width: 100,
-									render: (value: number | undefined, row: WriteRow) => (
-										<InputNumber
-											min={0}
-											style={{width: "100%"}}
-											value={value}
-											onChange={(ttl) =>
-												patchWriteRow(row.id, {ttl: typeof ttl === "number" ? ttl : undefined})
-											}
-										/>
-									)
-								},
-								{
-									title: "",
-									width: 48,
-									render: (_: unknown, row: WriteRow) => (
-										<Button
-											type="text"
-											danger
-											icon={<MinusCircleOutlined />}
-											onClick={() => setWriteRows((prev) => prev.filter((r) => r.id !== row.id))}
-										/>
-									)
+						{writeRows.map((row) => (
+							<RedisBatchWriteCard
+								key={row.id}
+								card={row}
+								onChange={(next) =>
+									setWriteRows((prev) => prev.map((item) => (item.id === next.id ? next : item)))
 								}
-							]}
-						/>
+								onRemove={() => setWriteRows((prev) => prev.filter((item) => item.id !== row.id))}
+							/>
+						))}
 					</div>
 
 					{results.length > 0 && (

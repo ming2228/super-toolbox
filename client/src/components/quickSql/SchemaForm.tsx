@@ -407,39 +407,41 @@ export default function SchemaForm({schema, readOnly, onChange}: SchemaFormProps
 			{visibleTables.length === 0 ? (
 				<Empty description={tableQuery.trim() ? "没有匹配的表" : "暂无表结构"} />
 			) : (
-				<Collapse
-					activeKey={activeKeys}
-					destroyOnHidden
-					onChange={(keys) => setActiveKeys(Array.isArray(keys) ? keys : [keys])}
-					items={visibleTables.map(({table, index}) => ({
-						key: String(index),
-						label: table.name || "(未命名表)",
-						extra: !readOnly && (
-							<Popconfirm
-								title="删除该表？"
-								okText="删除"
-								cancelText="取消"
-								okButtonProps={{danger: true}}
-								onConfirm={() => removeTable(index)}
-							>
-								<span onClick={(e) => e.stopPropagation()}>
-									<Button type="text" danger size="small" icon={<DeleteOutlined />} />
-								</span>
-							</Popconfirm>
-						),
-						children: (
-							<TableEditor
-								table={table}
-								readOnly={readOnly}
-								allTables={schema.tables}
-								onChange={(next) => updateTable(index, next)}
-							/>
-						)
-					}))}
-				/>
+				<div className="quick-sql-schema-form-list">
+					<Collapse
+						activeKey={activeKeys}
+						destroyOnHidden
+						onChange={(keys) => setActiveKeys(Array.isArray(keys) ? keys : [keys])}
+						items={visibleTables.map(({table, index}) => ({
+							key: String(index),
+							label: table.name || "(未命名表)",
+							extra: !readOnly && (
+								<Popconfirm
+									title="删除该表？"
+									okText="删除"
+									cancelText="取消"
+									okButtonProps={{danger: true}}
+									onConfirm={() => removeTable(index)}
+								>
+									<span onClick={(e) => e.stopPropagation()}>
+										<Button type="text" danger size="small" icon={<DeleteOutlined />} />
+									</span>
+								</Popconfirm>
+							),
+							children: (
+								<TableEditor
+									table={table}
+									readOnly={readOnly}
+									allTables={schema.tables}
+									onChange={(next) => updateTable(index, next)}
+								/>
+							)
+						}))}
+					/>
+				</div>
 			)}
 			{!readOnly && (
-				<Button type="dashed" icon={<PlusOutlined />} onClick={addTable} style={{marginTop: 12}} block>
+				<Button type="dashed" icon={<PlusOutlined />} onClick={addTable} className="quick-sql-schema-form-add" block>
 					添加表
 				</Button>
 			)}

@@ -4,9 +4,16 @@ import {
 	countMismatchesForTarget,
 	mapMismatchesToForceItems,
 	mergeRedisBatchDeletes,
-	omitBlankRedisBatchWriteRows,
-	parseRedisBatchWriteRows,
-	commitRedisBatchDeleteDraft
+	commitRedisBatchDeleteDraft,
+	emptyRedisBatchWriteDrafts,
+	addHashFieldDraft,
+	addListItemDraft,
+	addSetMemberDraft,
+	addZSetMemberDraft,
+	omitBlankRedisBatchWriteCards,
+	assembleRedisBatchWrites,
+	type RedisBatchWriteCardInput,
+	type RedisBatchWriteDrafts
 } from "./redisBatchForm.ts";
 
 describe("mergeRedisBatchDeletes", () => {
@@ -28,25 +35,102 @@ describe("commitRedisBatchDeleteDraft", () => {
 	});
 });
 
-describe("parseRedisBatchWriteRows", () => {
-	it("keeps string values as text", () => {
-		const res = parseRedisBatchWriteRows([{key: "k", type: "string", value: "hello"}]);
+function card(
+	partial: Partial<RedisBatchWriteCardInput> & {drafts?: Partial<RedisBatchWriteDrafts>}
+): RedisBatchWriteCardInput {
+	return {
+		id: partial.id ?? 1,
+		key: partial.key ?? "",
+		type: partial.type ?? "string",
+		drafts: {...emptyRedisBatchWriteDrafts(), ...partial.drafts},
+		...(partial.ttl !== undefined ? {ttl: partial.ttl} : {})
+	};
+}
+
+describe("omitBlankRedisBatchWriteCards", () => {
+	it("drops cards with empty key, empty current draft, and no ttl", () => {
+		assert.deepEqual(
+			omitBlankRedisBatchWriteCards([
+				card({key: "", type: "string", drafts: {string: ""}}),
+				card({key: "  ", type: "hash", drafts: {hash: []}}),
+				card({key: "k", type: "string", drafts: {string: ""}}),
+				card({key: "", type: "string", drafts: {string: ""}, ttl: 10})
+			]),
+			[
+				card({key: "k", type: "string", drafts: {string: ""}}),
+				card({key: "", type: "string", drafts: {string: ""}, ttl: 10})
+			]
+		);
+	});
+	it("ignores other-type cache when deciding blank", () => {
+		assert.deepEqual(
+			omitBlankRedisBatchWriteCards([
+				card({
+					type: "string",
+					drafts: {string: "", hash: [{id: 1, field: "a", value: "1"}]}
+				})
+			]),
+			[]
+		);
+	});
+});
+
+describe("assembleRedisBatchWrites", () => {
+	it("keeps string values as text including empty string when key is set", () => {
+		const res = assembleRedisBatchWrites([
+			card({key: "k", type: "string", drafts: {string: "hello"}}),
+			card({key: "e", type: "string", drafts: {string: ""}})
+		]);
 		assert.equal(res.ok, true);
-		if (res.ok) assert.equal(res.writes[0].value, "hello");
+		if (res.ok) {
+			assert.equal(res.writes[0].value, "hello");
+			assert.equal(res.writes[1].value, "");
+		}
 	});
-	it("parses json types", () => {
-		const res = parseRedisBatchWriteRows([{key: "h", type: "hash", value: '{"a":"1"}'}]);
+	it("builds hash object, list/set arrays, and zset pairs", () => {
+		const res = assembleRedisBatchWrites([
+			card({
+				key: "h",
+				type: "hash",
+				drafts: {hash: [{id: 1, field: "a", value: "1"}]}
+			}),
+			card({
+				id: 2,
+				key: "l",
+				type: "list",
+				drafts: {list: [{id: 1, value: "x"}]}
+			}),
+			card({id: 3, key: "s", type: "set", drafts: {set: ["m"]}}),
+			card({
+				id: 4,
+				key: "z",
+				type: "zset",
+				drafts: {zset: [{id: 1, member: "m", score: 1.5}]}
+			})
+		]);
 		assert.equal(res.ok, true);
-		if (res.ok) assert.deepEqual(res.writes[0].value, {a: "1"});
+		if (res.ok) {
+			assert.deepEqual(res.writes[0].value, {a: "1"});
+			assert.deepEqual(res.writes[1].value, ["x"]);
+			assert.deepEqual(res.writes[2].value, ["m"]);
+			assert.deepEqual(res.writes[3].value, [{member: "m", score: 1.5}]);
+		}
 	});
-	it("fails illegal json", () => {
-		const res = parseRedisBatchWriteRows([{key: "h", type: "hash", value: "{"}]);
-		assert.equal(res.ok, false);
+	it("submits only the current type after switching", () => {
+		const res = assembleRedisBatchWrites([
+			card({
+				key: "k",
+				type: "string",
+				drafts: {string: "v", hash: [{id: 1, field: "a", value: "1"}]}
+			})
+		]);
+		assert.equal(res.ok, true);
+		if (res.ok) assert.equal(res.writes[0].value, "v");
 	});
-	it("omits blank rows before parse so leftover 增行 does not fail JSON", () => {
-		const res = parseRedisBatchWriteRows([
-			{key: "", type: "hash", value: ""},
-			{key: "k", type: "string", value: "v"}
+	it("omits leftover blank cards", () => {
+		const res = assembleRedisBatchWrites([
+			card({key: "", type: "hash"}),
+			card({key: "k", type: "string", drafts: {string: "v"}})
 		]);
 		assert.equal(res.ok, true);
 		if (res.ok) {
@@ -54,34 +138,45 @@ describe("parseRedisBatchWriteRows", () => {
 			assert.equal(res.writes[0].key, "k");
 		}
 	});
-	it("all-blank rows parse as empty writes", () => {
-		const res = parseRedisBatchWriteRows([{key: "", type: "string", value: ""}]);
-		assert.equal(res.ok, true);
-		if (res.ok) assert.deepEqual(res.writes, []);
+	it("fails empty hash with key prefix", () => {
+		const res = assembleRedisBatchWrites([card({key: "h1", type: "hash"})]);
+		assert.deepEqual(res, {ok: false, message: "h1：Hash 不能为空"});
 	});
-	it("still parses remaining non-blank rows and fails illegal json", () => {
-		const res = parseRedisBatchWriteRows([
-			{key: "", type: "string", value: ""},
-			{key: "h", type: "hash", value: "{"}
+	it("fails duplicate hash fields with key prefix", () => {
+		const res = assembleRedisBatchWrites([
+			card({
+				key: "h1",
+				type: "hash",
+				drafts: {
+					hash: [
+						{id: 1, field: "a", value: "1"},
+						{id: 2, field: "a", value: "2"}
+					]
+				}
+			})
 		]);
-		assert.equal(res.ok, false);
+		assert.deepEqual(res, {ok: false, message: "h1：Hash field 重复"});
 	});
-});
-
-describe("omitBlankRedisBatchWriteRows", () => {
-	it("drops rows with empty key, empty value, and no ttl", () => {
-		assert.deepEqual(
-			omitBlankRedisBatchWriteRows([
-				{key: "", type: "string", value: ""},
-				{key: "  ", type: "hash", value: "  "},
-				{key: "k", type: "string", value: ""},
-				{key: "", type: "string", value: "", ttl: 10}
-			]),
-			[
-				{key: "k", type: "string", value: ""},
-				{key: "", type: "string", value: "", ttl: 10}
-			]
-		);
+	it("fails empty list/set/zset with key prefix", () => {
+		assert.deepEqual(assembleRedisBatchWrites([card({key: "l1", type: "list"})]), {
+			ok: false,
+			message: "l1：List/Set 不能为空"
+		});
+		assert.deepEqual(assembleRedisBatchWrites([card({key: "s1", type: "set"})]), {
+			ok: false,
+			message: "s1：List/Set 不能为空"
+		});
+		assert.deepEqual(assembleRedisBatchWrites([card({key: "z1", type: "zset"})]), {
+			ok: false,
+			message: "z1：ZSet 不能为空"
+		});
+	});
+	it("includes ttl when set", () => {
+		const res = assembleRedisBatchWrites([
+			card({key: "k", type: "string", drafts: {string: "v"}, ttl: 30})
+		]);
+		assert.equal(res.ok, true);
+		if (res.ok) assert.equal(res.writes[0].ttl, 30);
 	});
 });
 
@@ -116,5 +211,69 @@ describe("mapMismatchesToForceItems", () => {
 		assert.equal(items[1].db, 1);
 		assert.equal(items[0].write, writes[0]);
 		assert.equal(items[1].write, writes[0]);
+	});
+});
+
+describe("addHashFieldDraft", () => {
+	it("trims field and appends", () => {
+		const res = addHashFieldDraft([], "  a  ", "1", 1);
+		assert.deepEqual(res, {ok: true, next: [{id: 1, field: "a", value: "1"}]});
+	});
+	it("rejects blank field", () => {
+		const res = addHashFieldDraft([], "  ", "1", 1);
+		assert.equal(res.ok, false);
+		if (!res.ok) assert.equal(res.message, "field 不能为空");
+	});
+	it("rejects duplicate field", () => {
+		const res = addHashFieldDraft([{id: 1, field: "a", value: "1"}], "a", "2", 2);
+		assert.equal(res.ok, false);
+		if (!res.ok) assert.equal(res.message, "field 已存在");
+	});
+});
+
+describe("addListItemDraft", () => {
+	it("appends including duplicates", () => {
+		const first = addListItemDraft([], "x", 1);
+		assert.equal(first.ok, true);
+		if (!first.ok) return;
+		const second = addListItemDraft(first.next, "x", 2);
+		assert.deepEqual(second, {
+			ok: true,
+			next: [
+				{id: 1, value: "x"},
+				{id: 2, value: "x"}
+			]
+		});
+	});
+	it("rejects empty string without message", () => {
+		const res = addListItemDraft([], "", 1);
+		assert.deepEqual(res, {ok: false});
+	});
+});
+
+describe("addSetMemberDraft", () => {
+	it("rejects empty string without message", () => {
+		assert.deepEqual(addSetMemberDraft([], ""), {ok: false});
+	});
+	it("rejects duplicate member", () => {
+		const res = addSetMemberDraft(["a"], "a");
+		assert.equal(res.ok, false);
+		if (!res.ok) assert.equal(res.message, "成员已存在");
+	});
+});
+
+describe("addZSetMemberDraft", () => {
+	it("rejects empty member without message", () => {
+		assert.deepEqual(addZSetMemberDraft([], "", 1, 1), {ok: false});
+	});
+	it("rejects non-finite score", () => {
+		const res = addZSetMemberDraft([], "m", Number.NaN, 1);
+		assert.equal(res.ok, false);
+		if (!res.ok) assert.equal(res.message, "score 无效");
+	});
+	it("rejects duplicate member", () => {
+		const res = addZSetMemberDraft([{id: 1, member: "m", score: 1}], "m", 2, 2);
+		assert.equal(res.ok, false);
+		if (!res.ok) assert.equal(res.message, "member 已存在");
 	});
 });

@@ -180,6 +180,18 @@ body {
   background: #1f1f1f;
 }
 
+.redis-batch-write-card {
+  margin-top: 8px;
+}
+
+.redis-batch-write-card + .redis-batch-write-card {
+  margin-top: 12px;
+}
+
+.redis-batch-write-card__body {
+  margin-top: 8px;
+}
+
 .redis-keys-scroll {
   overscroll-behavior: contain;
 }
@@ -1138,27 +1150,54 @@ body {
   min-height: 0;
   flex: 1;
   height: 100%;
+  overflow: hidden;
 }
 
 .quick-sql-schema-tabs .ant-tabs-nav {
   flex-shrink: 0;
 }
 
+.quick-sql-schema-tabs .ant-tabs-body-holder,
+.quick-sql-schema-tabs .ant-tabs-body,
 .quick-sql-schema-tabs .ant-tabs-content-holder {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.quick-sql-schema-tabs .ant-tabs-content:not(.ant-tabs-content-hidden),
+.quick-sql-schema-tabs .ant-tabs-tabpane-active {
   flex: 1;
   min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 
-.quick-sql-schema-tabs .ant-tabs-content,
-.quick-sql-schema-tabs .ant-tabs-tabpane {
-  height: 100%;
+.quick-sql-schema-tabs .ant-tabs-content-hidden,
+.quick-sql-schema-tabs .ant-tabs-tabpane-hidden {
+  display: none;
 }
 
 .quick-sql-schema-tab-body {
+  flex: 1;
+  min-height: 0;
   height: 100%;
-  overflow: auto;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
   padding-bottom: 8px;
+}
+
+.quick-sql-schema-form {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
 }
 
 .quick-sql-schema-form-toolbar {
@@ -1166,16 +1205,23 @@ body {
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--ant-color-bg-container);
-  padding-bottom: 8px;
+  flex-shrink: 0;
 }
 
 .quick-sql-schema-form-search {
   flex: 1;
   min-width: 0;
+}
+
+.quick-sql-schema-form-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.quick-sql-schema-form-add {
+  flex-shrink: 0;
+  margin-top: 8px;
 }
 
 .quick-sql-schema-table-editor {
@@ -1193,10 +1239,12 @@ body {
 }
 
 .quick-sql-schema-ddl-wrap {
+  flex: 1;
   height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .quick-sql-schema-ddl-wrap .ant-input-textarea {
