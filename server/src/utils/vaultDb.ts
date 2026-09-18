@@ -304,6 +304,51 @@ function initSchema(database: Database.Database): void {
 			created_at INTEGER NOT NULL,
 			snapshot_json TEXT
 		);
+		CREATE TABLE IF NOT EXISTS http_loadtest (
+			id TEXT PRIMARY KEY NOT NULL,
+			name TEXT NOT NULL,
+			sort_order INTEGER NOT NULL,
+			update_at INTEGER NOT NULL,
+			vu_target INTEGER NOT NULL,
+			ramp_seconds INTEGER NOT NULL,
+			duration_seconds INTEGER,
+			max_requests INTEGER
+		);
+		CREATE TABLE IF NOT EXISTS http_loadtest_step (
+			id TEXT PRIMARY KEY NOT NULL,
+			loadtest_id TEXT NOT NULL,
+			sort_order INTEGER NOT NULL,
+			kind TEXT NOT NULL,
+			request_id TEXT,
+			case_id TEXT,
+			name TEXT NOT NULL DEFAULT '',
+			method TEXT NOT NULL DEFAULT 'GET',
+			url TEXT NOT NULL DEFAULT '',
+			path_json TEXT NOT NULL DEFAULT '[]',
+			query_json TEXT NOT NULL DEFAULT '[]',
+			headers_json TEXT NOT NULL DEFAULT '[]',
+			form_items_json TEXT NOT NULL DEFAULT '[]',
+			body_mode TEXT NOT NULL DEFAULT 'none',
+			body_text TEXT NOT NULL DEFAULT '',
+			auth_mode TEXT NOT NULL DEFAULT 'none',
+			auth_json TEXT NOT NULL DEFAULT '{}',
+			timeout_ms INTEGER NOT NULL DEFAULT 30000,
+			pre_ops_json TEXT NOT NULL DEFAULT '[]',
+			assertions_json TEXT NOT NULL DEFAULT '[]',
+			pre_run_json TEXT NOT NULL DEFAULT '[]'
+		);
+		CREATE TABLE IF NOT EXISTS http_loadtest_report (
+			id TEXT PRIMARY KEY NOT NULL,
+			loadtest_id TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			finished_at INTEGER NOT NULL,
+			status TEXT NOT NULL,
+			environment_name TEXT,
+			config_snapshot_json TEXT NOT NULL,
+			summary_json TEXT NOT NULL,
+			series_json TEXT NOT NULL,
+			samples_json TEXT NOT NULL
+		);
 	`);
 	migrateRedisAccountDropHasFlags(database);
 	migrateHttpRequestOpsColumns(database);
