@@ -1006,3 +1006,65 @@ describe("httpClient import overwrite", () => {
 	});
 });
 
+describe("httpClient portable sendRequest remap", () => {
+	it("create import remaps sendRequest requestId and caseId onto new ids", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {collectionToPortable, writePortableBundle} = await import("../src/utils/httpClientPortable.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		const login = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "login",
+			method: "POST",
+			url: "http://127.0.0.1/login"
+		});
+		const loginCase = s.createRequestCase({requestId: login.id, name: "ok"});
+		s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "me",
+			method: "GET",
+			url: "http://127.0.0.1/me",
+			preOps: [
+				{type: "sendRequest", requestId: login.id, caseId: loginCase.id},
+				{
+					type: "ifBlock",
+					branches: [
+						{
+							kind: "if",
+							cond: {join: "and", items: []},
+							ops: [{type: "sendRequest", requestId: login.id}]
+						}
+					]
+				}
+			]
+		});
+		s.updateCollection(col.id, {preOps: [{type: "sendRequest", requestId: login.id}]});
+		const portable = collectionToPortable(col.id);
+		const oldLoginId = login.id;
+		s.deleteCollectionData(col.id);
+		assert.throws(() => s.getRequest(oldLoginId));
+		writePortableBundle(
+			{collections: [portable], environments: []},
+			[{kind: "collection", name: "shop", action: "create"}]
+		);
+		const imported = s.listCollections().find((c) => c.name === "shop")!;
+		const summaries = s.listRequestSummaries(imported.id);
+		const login2 = summaries.find((r) => r.name === "login")!;
+		const me2 = s.getRequest(summaries.find((r) => r.name === "me")!.id);
+		const send = me2.preOps[0] as {type: string; requestId: string; caseId?: string | null};
+		assert.notEqual(login2.id, oldLoginId);
+		assert.equal(send.requestId, login2.id);
+		assert.equal(send.caseId, login2.cases.find((c) => c.name === "ok")?.id);
+		s.getRequest(send.requestId);
+		const nested = (me2.preOps[1] as {branches: {ops: {requestId: string}[]}[]}).branches[0].ops[0];
+		assert.equal(nested.requestId, login2.id);
+		assert.equal(
+			(s.getCollection(imported.id).preOps[0] as {requestId: string}).requestId,
+			login2.id
+		);
+	});
+});
+

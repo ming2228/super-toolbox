@@ -303,6 +303,60 @@ function remapSkipIds(ids: string[] | undefined, idMap: Map<string, string>): st
 	return (ids ?? []).map((id) => idMap.get(id) ?? id);
 }
 
+function remapOps(ops: HttpOp[] | undefined, idMap: Map<string, string>): HttpOp[] {
+	return (ops ?? []).map((op) => {
+		if (op.type === "ifBlock") {
+			return {
+				...op,
+				branches: (op.branches ?? []).map((branch) => ({
+					...branch,
+					ops: remapOps(branch.ops, idMap)
+				}))
+			};
+		}
+		if (op.type !== "sendRequest") return op;
+		return {
+			...op,
+			requestId: idMap.get(op.requestId) ?? op.requestId,
+			...(op.caseId ? {caseId: idMap.get(op.caseId) ?? op.caseId} : {})
+		};
+	});
+}
+
+function applyIdRemap(collectionId: string, idMap: Map<string, string>): void {
+	const col = getCollection(collectionId);
+	updateCollection(collectionId, {
+		preOps: remapOps(col.preOps, idMap),
+		postOps: remapOps(col.postOps, idMap)
+	});
+	for (const folder of listFolders(collectionId)) {
+		updateFolder(folder.id, {
+			preOps: remapOps(folder.preOps, idMap),
+			postOps: remapOps(folder.postOps, idMap),
+			skipInheritPre: remapSkipIds(folder.skipInheritPre, idMap),
+			skipInheritPost: remapSkipIds(folder.skipInheritPost, idMap),
+			skipInheritHeaders: remapSkipIds(folder.skipInheritHeaders, idMap)
+		});
+	}
+	for (const summary of listRequestSummaries(collectionId)) {
+		const req = getRequest(summary.id);
+		updateRequest(req.id, {
+			preOps: remapOps(req.preOps, idMap),
+			postOps: remapOps(req.postOps, idMap),
+			skipInheritPre: remapSkipIds(req.skipInheritPre, idMap),
+			skipInheritPost: remapSkipIds(req.skipInheritPost, idMap),
+			skipInheritHeaders: remapSkipIds(req.skipInheritHeaders, idMap)
+		});
+		for (const cse of summary.cases) {
+			const row = getRequestCase(cse.id);
+			updateRequestCase(cse.id, {
+				preOps: remapOps(row.preOps, idMap),
+				postOps: remapOps(row.postOps, idMap)
+			});
+		}
+	}
+}
+
 function writeCollectionVars(collectionId: string, variables: PortableVar[]): void {
 	for (const variable of variables) {
 		const key = String(variable.key ?? "").trim();
@@ -371,12 +425,14 @@ function casePatch(cse: PortableCase) {
 	};
 }
 
-function syncPortableCases(requestId: string, cases: PortableCase[]): void {
+function syncPortableCases(requestId: string, cases: PortableCase[], idMap: Map<string, string>): void {
 	for (const cse of cases) {
 		if (caseOnRequest(cse.id, requestId)) {
 			updateRequestCase(cse.id!, casePatch(cse));
+			if (cse.id) idMap.set(cse.id, cse.id);
 		} else {
-			createRequestCase({requestId, ...casePatch(cse)});
+			const created = createRequestCase({requestId, ...casePatch(cse)});
+			if (cse.id) idMap.set(cse.id, created.id);
 		}
 	}
 }
@@ -418,7 +474,7 @@ function insertPortableRequest(
 			skipInheritPost: remapSkipIds(native.skipInheritPost, idMap),
 			skipInheritHeaders: remapSkipIds(native.skipInheritHeaders, idMap)
 		});
-		syncPortableCases(created.id, native.cases ?? []);
+		syncPortableCases(created.id, native.cases ?? [], idMap);
 	}
 	return created.id;
 }
@@ -478,30 +534,34 @@ function syncPortableRequest(
 	collectionId: string,
 	folderId: string | null,
 	req: PortableRequest,
+	idMap: Map<string, string>,
 	seenRequestIds: Set<string>
 ): void {
 	const existing = requestInCollection(req.native?.id, collectionId);
 	if (existing) {
-		updateRequest(existing.id, requestPatch(req, folderId, new Map()));
-		syncPortableCases(existing.id, req.native?.cases ?? []);
+		if (req.native?.id) idMap.set(req.native.id, existing.id);
+		updateRequest(existing.id, requestPatch(req, folderId, idMap));
+		syncPortableCases(existing.id, req.native?.cases ?? [], idMap);
 		seenRequestIds.add(existing.id);
 		return;
 	}
-	seenRequestIds.add(insertPortableRequest(collectionId, folderId, req, new Map()));
+	seenRequestIds.add(insertPortableRequest(collectionId, folderId, req, idMap));
 }
 
 function syncPortableFolder(
 	collectionId: string,
 	parentId: string | null,
 	folder: PortableFolder,
+	idMap: Map<string, string>,
 	seenRequestIds: Set<string>
 ): void {
 	const existing = listFolders(collectionId).find((f) => f.parentId === parentId && f.name === folder.name);
 	const folderId = existing
 		? existing.id
 		: createFolder({collectionId, parentId, name: folder.name}).id;
-	updateFolder(folderId, folderPatch(folder, new Map()));
-	syncPortableChildren(collectionId, folderId, folder.folders, folder.requests, seenRequestIds);
+	if (folder.native?.id) idMap.set(folder.native.id, folderId);
+	updateFolder(folderId, folderPatch(folder, idMap));
+	syncPortableChildren(collectionId, folderId, folder.folders, folder.requests, idMap, seenRequestIds);
 }
 
 function syncPortableChildren(
@@ -509,13 +569,14 @@ function syncPortableChildren(
 	parentId: string | null,
 	folders: PortableFolder[],
 	requests: PortableRequest[],
+	idMap: Map<string, string>,
 	seenRequestIds: Set<string>
 ): void {
 	for (const folder of folders) {
-		syncPortableFolder(collectionId, parentId, folder, seenRequestIds);
+		syncPortableFolder(collectionId, parentId, folder, idMap, seenRequestIds);
 	}
 	for (const req of requests) {
-		syncPortableRequest(collectionId, parentId, req, seenRequestIds);
+		syncPortableRequest(collectionId, parentId, req, idMap, seenRequestIds);
 	}
 }
 
@@ -569,6 +630,7 @@ function insertPortableCollection(col: PortableCollection, writeName: string): v
 	if (col.native?.id) idMap.set(col.native.id, created.id);
 	writeCollectionNativeMeta(created.id, col);
 	insertPortableChildren(created.id, null, col.folders, col.requests, idMap);
+	applyIdRemap(created.id, idMap);
 	writeCollectionVars(created.id, col.variables);
 	persistSwaggerSourceUrl(created.id, col);
 }
@@ -576,10 +638,13 @@ function insertPortableCollection(col: PortableCollection, writeName: string): v
 export function replaceCollectionTree(collectionId: string, col: PortableCollection): void {
 	const apply = () => {
 		const seenRequestIds = new Set<string>();
-		syncPortableChildren(collectionId, null, col.folders, col.requests, seenRequestIds);
+		const idMap = new Map<string, string>();
+		if (col.native?.id) idMap.set(col.native.id, collectionId);
+		syncPortableChildren(collectionId, null, col.folders, col.requests, idMap, seenRequestIds);
 		for (const summary of listRequestSummaries(collectionId)) {
 			if (!seenRequestIds.has(summary.id)) deleteRequest(summary.id);
 		}
+		applyIdRemap(collectionId, idMap);
 		writeCollectionVars(collectionId, col.variables);
 	};
 	const db = getVaultDb();
