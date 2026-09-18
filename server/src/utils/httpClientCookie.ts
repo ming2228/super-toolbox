@@ -36,7 +36,7 @@ function normalizeCookieInput(input: Omit<HttpCookie, "id">): Omit<HttpCookie, "
 	return {name, value: input.value, domain, path};
 }
 
-function parseSetCookiePair(header: string): {name: string; value: string} | null {
+export function parseSetCookiePair(header: string): {name: string; value: string} | null {
 	const first = header.split(";")[0] ?? "";
 	const eq = first.indexOf("=");
 	if (eq <= 0) return null;
@@ -45,7 +45,7 @@ function parseSetCookiePair(header: string): {name: string; value: string} | nul
 	return {name, value: first.slice(eq + 1).trim()};
 }
 
-function cookieMatches(row: CookieRow, hostname: string, pathname: string): boolean {
+export function cookieMatches(row: Pick<CookieRow, "domain" | "path">, hostname: string, pathname: string): boolean {
 	if (row.domain !== hostname) return false;
 	if (row.path === "/") return true;
 	return pathname === row.path || pathname.startsWith(row.path.endsWith("/") ? row.path : `${row.path}/`);
