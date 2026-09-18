@@ -63,7 +63,7 @@ describe("httpClientLoadtestMetrics", () => {
 		assert.equal(snap.completed, 4);
 		assert.equal(snap.failed, 1);
 		assert.equal(snap.errorRate, 0.25);
-		assert.equal(snap.instantQps, 1);
-		assert.equal(snap.steps[stepId].instantQps, 1);
+		assert.equal(snap.instantQps, 3);
+		assert.equal(snap.steps[stepId].instantQps, 3);
 	});
 });

@@ -167,7 +167,7 @@ export class RunMetrics {
 		elapsedMs: number,
 	): number | null {
 		if (elapsedMs < 1000) return null;
-		const lastWhole = Math.floor((elapsedMs - 1) / 1000);
+		const lastWhole = Math.floor(elapsedMs / 1000) - 1;
 		if (lastWhole < 0) return null;
 		return map.get(lastWhole) ?? 0;
 	}
