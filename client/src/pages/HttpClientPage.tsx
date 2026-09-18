@@ -2418,7 +2418,9 @@ export default function HttpClientPage() {
 					<div className="http-client-editor">
 						{selectedLoadtestId && selectedLoadtestId !== "root" ? (
 							<LoadtestPanel
+								key={selectedLoadtestId}
 								id={selectedLoadtestId}
+								name={loadtests.find((item) => item.id === selectedLoadtestId)?.name}
 								collections={collections}
 								trees={trees}
 								environmentId={activeEnvId}

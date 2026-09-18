@@ -125,7 +125,8 @@ describe("httpClientLoadtestEngine", () => {
 				folderId: null,
 				name: "boom",
 				method: "GET",
-				url: `http://127.0.0.1:${port}/`
+				url: `http://127.0.0.1:${port}/`,
+				assertions: [{type: "status", op: "eq", value: 200}]
 			});
 			const created = lt.createLoadtest({name: "assert-500"});
 			lt.updateLoadtest(created.id, {
@@ -141,7 +142,7 @@ describe("httpClientLoadtestEngine", () => {
 						sortOrder: 0,
 						preOps: [],
 						preRun: [],
-						assertions: [{type: "status", op: "eq", value: 200}]
+						assertions: []
 					}
 				]
 			});
@@ -554,6 +555,263 @@ describe("httpClientLoadtestEngine", () => {
 			const connect = samples[stepId]?.connect ?? [];
 			assert.ok(connect.length > 0, "expected a connect sample");
 			assert.ok(connect[0]!.length > 0, "expected non-empty sample text");
+		} finally {
+			await close();
+		}
+	});
+
+	it("exposes loadtestId on the live snapshot", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "ping",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "live-id"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: 5,
+				maxRequests: null,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [],
+						preRun: [],
+						assertions: []
+					}
+				]
+			});
+			const snap = await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			assert.equal(snap.loadtestId, created.id);
+			assert.equal(snap.name, "live-id");
+			assert.equal(eng.getCurrentRun()?.loadtestId, created.id);
+			eng.requestStop();
+			await waitUntilStopped(eng);
+		} finally {
+			await close();
+		}
+	});
+
+	it("clears current when setup persist fails because the loadtest was deleted", async () => {
+		const {port, close} = await listen(() => {
+			/* hang until client timeout */
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const down = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "hang",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`,
+				timeoutMs: 400
+			});
+			const main = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "main",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "deleted-during-setup"});
+			const opId = "op-hang";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 4,
+				steps: [
+					{
+						kind: "ref",
+						requestId: main.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [{id: opId, type: "sendRequest", requestId: down.id}],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "once-all"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			const pending = eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await new Promise((r) => setTimeout(r, 50));
+			lt.deleteLoadtest(created.id);
+			await pending.catch(() => undefined);
+			assert.equal(eng.isRunning(), false);
+		} finally {
+			await close();
+		}
+	});
+
+	it("rejects start when a step has a file form field", async () => {
+		const s = await import("../src/utils/httpClientStore.js");
+		const lt = await import("../src/utils/httpClientLoadtestStore.js");
+		const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+		const col = s.createCollection("shop");
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "upload",
+			method: "POST",
+			url: "http://127.0.0.1/",
+			bodyMode: "multipart",
+			formItems: [{id: "f1", key: "file", value: "", kind: "file", enabled: true}]
+		});
+		const created = lt.createLoadtest({name: "file-form"});
+		lt.updateLoadtest(created.id, {
+			vuTarget: 1,
+			rampSeconds: 0,
+			durationSeconds: 1,
+			maxRequests: null,
+			steps: [
+				{
+					kind: "ref",
+					requestId: req.id,
+					caseId: null,
+					sortOrder: 0,
+					preOps: [],
+					preRun: [],
+					assertions: []
+				}
+			]
+		});
+		await assert.rejects(
+			() => eng.startLoadtest({loadtestId: created.id, environmentId: null}),
+			(e: Error & {statusCode?: number}) =>
+				e.statusCode === 400 && e.message.includes("文件表单")
+		);
+	});
+
+	it("ignores step.assertions on ref steps and uses the saved request assertions", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200, {"content-type": "text/plain"});
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "ping",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "ignore-step-assert"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 4,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [],
+						preRun: [],
+						assertions: [{type: "bodyContains", value: "nope"}]
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			const summary = lt.listReports(created.id)[0]!.summary as {failed: number; completed: number};
+			assert.equal(summary.failed, 0);
+			assert.ok(summary.completed > 0);
+		} finally {
+			await close();
+		}
+	});
+
+	it("runs lite pm.sendRequest from a once-all script without sendHttp", async () => {
+		const seen: string[] = [];
+		const {port, close} = await listen((req, res) => {
+			seen.push(req.url ?? "");
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "ping",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/main`
+			});
+			const created = lt.createLoadtest({name: "pm-send"});
+			const opId = "op-pm";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 1,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [
+							{
+								id: opId,
+								type: "script",
+								code: `await pm.sendRequest({method: "GET", url: ${JSON.stringify(`http://127.0.0.1:${port}/nested`)}});`
+							}
+						],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "once-all"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			assert.equal(eng.isRunning(), false);
+			assert.ok(seen.includes("/nested"));
+			assert.ok(seen.includes("/main"));
+			assert.deepEqual(s.listSendLogs(), []);
+			assert.equal(lt.listReports(created.id)[0]!.status, "finished");
 		} finally {
 			await close();
 		}

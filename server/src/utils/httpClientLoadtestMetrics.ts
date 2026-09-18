@@ -253,6 +253,8 @@ export class RunMetrics {
 
 export type LoadtestSnapshot = {
 	running: boolean;
+	loadtestId?: string;
+	name?: string;
 	elapsedMs: number;
 	activeVus: number;
 	completed: number;

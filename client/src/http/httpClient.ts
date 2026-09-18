@@ -332,6 +332,7 @@ export type LoadtestPreRunEntry = {
 	opIndex: number;
 	enabled: boolean;
 	frequency: LoadtestFrequency;
+	fingerprint?: string;
 };
 
 export type HttpLoadtestStep = {
@@ -388,6 +389,8 @@ export type LoadtestSeriesPoint = {
 
 export type LoadtestSnapshot = {
 	running: boolean;
+	loadtestId?: string;
+	name?: string;
 	elapsedMs: number;
 	activeVus: number;
 	completed: number;
@@ -728,12 +731,17 @@ function patchLoadtest(id: string, body: HttpLoadtestPatch) {
 function deleteLoadtest(id: string) {
 	return defaultInstance.delete<null>(BASE + `/loadtests/${encodeURIComponent(id)}`);
 }
-function inheritPreview(id: string, query: {requestId: string; caseId?: string | null}) {
+function inheritPreview(
+	id: string,
+	query: {requestId: string; caseId?: string | null; stepId?: string}
+) {
 	const q = new URLSearchParams({requestId: query.requestId});
 	if (query.caseId) q.set("caseId", query.caseId);
-	return defaultInstance.get<{chain: unknown; aligned: unknown}>(
-		BASE + `/loadtests/${encodeURIComponent(id)}/inherit-preview?${q.toString()}`
-	);
+	if (query.stepId) q.set("stepId", query.stepId);
+	return defaultInstance.get<{
+		chain: unknown;
+		aligned: {entries?: LoadtestPreRunEntry[]; inheritChanged?: boolean};
+	}>(BASE + `/loadtests/${encodeURIComponent(id)}/inherit-preview?${q.toString()}`);
 }
 function startLoadtest(id: string, environmentId: string | null) {
 	return defaultInstance.post<LoadtestSnapshot>(BASE + `/loadtests/${encodeURIComponent(id)}/start`, {

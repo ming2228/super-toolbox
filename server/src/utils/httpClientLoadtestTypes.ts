@@ -22,6 +22,7 @@ export type LoadtestPreRunEntry = {
 	opIndex: number;
 	enabled: boolean;
 	frequency: LoadtestFrequency;
+	fingerprint?: string;
 };
 
 export type HttpLoadtestStep = {

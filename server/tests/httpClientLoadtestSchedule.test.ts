@@ -148,5 +148,18 @@ describe("httpClientLoadtestSchedule", () => {
 			}).statusCode,
 			409,
 		);
+		assert.equal(
+			validateStart({
+				stepCount: 1,
+				durationSeconds: 30,
+				maxRequests: null,
+				vuTarget: 1,
+				brokenRefs: [],
+				blankManualUrls: false,
+				alreadyRunning: false,
+				hasFileFormItems: true,
+			}).message,
+			"压测暂不支持文件表单字段",
+		);
 	});
 });

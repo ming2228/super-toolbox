@@ -185,4 +185,33 @@ describe("httpClientLoadtestPreRun", () => {
 		assert.equal(printMessage(chain[2]!.op), "C-PRE");
 		assert.equal(chain[2]!.fingerprint, JSON.stringify(chain[2]!.op));
 	});
+
+	it("inheritChanged is true when fingerprint changes at the same key", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {listPreOpChain} = await import("../src/utils/httpClientInherit.js");
+		const {alignPreRun} = await import("../src/utils/httpClientLoadtestPreRun.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		s.updateCollection(col.id, {preOps: [{type: "print", message: "COL-PRE"}]});
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "ping",
+			method: "GET",
+			url: "http://127.0.0.1/ping"
+		});
+		const chain = listPreOpChain(req.id);
+		const aligned = alignPreRun(chain, [], []);
+		assert.equal(aligned.inheritChanged, true);
+		const same = alignPreRun(chain, [], aligned.entries);
+		assert.equal(same.inheritChanged, false);
+		s.updateCollection(col.id, {preOps: [{type: "print", message: "COL-PRE-CHANGED"}]});
+		const chain2 = listPreOpChain(req.id);
+		assert.equal(chain2.length, chain.length);
+		assert.equal(chain2[0]!.sourceId, chain[0]!.sourceId);
+		assert.equal(chain2[0]!.opIndex, 0);
+		const changed = alignPreRun(chain2, [], aligned.entries);
+		assert.equal(changed.inheritChanged, true);
+	});
 });

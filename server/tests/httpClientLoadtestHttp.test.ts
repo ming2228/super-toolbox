@@ -150,4 +150,36 @@ describe("httpClientLoadtestHttp", () => {
 			await close();
 		}
 	});
+
+	it("aborts a hung request via AbortController timeout", async () => {
+		const {port, close} = await listen(() => {
+			/* never respond */
+		});
+		try {
+			const {createKeepAliveDispatcher, executeLiteHttp} = await import(
+				"../src/utils/httpClientLoadtestHttp.js"
+			);
+			const {MemoryCookieJar} = await import("../src/utils/httpClientLoadtestContext.js");
+			const dispatcher = createKeepAliveDispatcher(2);
+			try {
+				await assert.rejects(
+					() =>
+						executeLiteHttp({
+							url: `http://127.0.0.1:${port}/`,
+							method: "GET",
+							headers: new Headers(),
+							body: undefined,
+							timeoutMs: 80,
+							dispatch: dispatcher.dispatch,
+							cookies: MemoryCookieJar.fromEnvironment(null)
+						}),
+					(e: Error) => e.name === "AbortError" || e.name === "TimeoutError"
+				);
+			} finally {
+				dispatcher.close();
+			}
+		} finally {
+			await close();
+		}
+	});
 });

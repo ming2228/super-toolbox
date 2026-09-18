@@ -361,4 +361,203 @@ describe("httpClient loadtest routes", () => {
 			await app.close();
 		}
 	});
+
+	it("inherit-preview with stepId surfaces inheritChanged when fingerprints change", async () => {
+		const app = await buildApp();
+		try {
+			const created = (
+				await json(app, {
+					method: "POST",
+					url: "/httpClient/loadtests",
+					payload: {name: "preview"}
+				})
+			).result;
+			const col = (
+				await json(app, {
+					method: "POST",
+					url: "/httpClient/collections",
+					payload: {name: "shop"}
+				})
+			).result;
+			await app.inject({
+				method: "PATCH",
+				url: `/httpClient/collections/${col.id}`,
+				payload: {preOps: [{type: "print", message: "COL-PRE"}]}
+			});
+			const req = (
+				await json(app, {
+					method: "POST",
+					url: "/httpClient/requests",
+					payload: {
+						collectionId: col.id,
+						folderId: null,
+						name: "ping",
+						method: "GET",
+						url: "http://127.0.0.1/ping"
+					}
+				})
+			).result;
+			const patched = await json(app, {
+				method: "PATCH",
+				url: `/httpClient/loadtests/${created.id}`,
+				payload: {
+					steps: [
+						{
+							kind: "ref",
+							requestId: req.id,
+							caseId: null,
+							sortOrder: 0,
+							preOps: [],
+							preRun: [
+								{
+									key: `collection:${col.id}:0`,
+									source: "collection",
+									sourceId: col.id,
+									opIndex: 0,
+									enabled: true,
+									frequency: "once-all",
+									fingerprint: JSON.stringify({type: "print", message: "COL-PRE"})
+								}
+							],
+							assertions: []
+						}
+					]
+				}
+			});
+			const stepId = patched.result.steps[0].id;
+			const same = await json(app, {
+				method: "GET",
+				url: `/httpClient/loadtests/${created.id}/inherit-preview?requestId=${req.id}&stepId=${stepId}`
+			});
+			assert.equal(same.code, 200);
+			assert.equal(same.result.aligned.inheritChanged, false);
+			await app.inject({
+				method: "PATCH",
+				url: `/httpClient/collections/${col.id}`,
+				payload: {preOps: [{type: "print", message: "COL-PRE-CHANGED"}]}
+			});
+			const changed = await json(app, {
+				method: "GET",
+				url: `/httpClient/loadtests/${created.id}/inherit-preview?requestId=${req.id}&stepId=${stepId}`
+			});
+			assert.equal(changed.code, 200);
+			assert.equal(changed.result.aligned.inheritChanged, true);
+		} finally {
+			await app.close();
+		}
+	});
+
+	it("DELETE of the running loadtest stops it so a later start is not stuck", async () => {
+		const app = await buildApp();
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const col = (
+				await json(app, {
+					method: "POST",
+					url: "/httpClient/collections",
+					payload: {name: "shop"}
+				})
+			).result;
+			const req = (
+				await json(app, {
+					method: "POST",
+					url: "/httpClient/requests",
+					payload: {
+						collectionId: col.id,
+						folderId: null,
+						name: "ping",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/`
+					}
+				})
+			).result;
+			const created = (
+				await json(app, {
+					method: "POST",
+					url: "/httpClient/loadtests",
+					payload: {name: "to-delete"}
+				})
+			).result;
+			await json(app, {
+				method: "PATCH",
+				url: `/httpClient/loadtests/${created.id}`,
+				payload: {
+					vuTarget: 1,
+					rampSeconds: 0,
+					durationSeconds: 8,
+					maxRequests: null,
+					steps: [
+						{
+							kind: "ref",
+							requestId: req.id,
+							caseId: null,
+							sortOrder: 0,
+							preOps: [],
+							preRun: [],
+							assertions: []
+						}
+					]
+				}
+			});
+			const started = await json(app, {
+				method: "POST",
+				url: `/httpClient/loadtests/${created.id}/start`,
+				payload: {environmentId: null}
+			});
+			assert.equal(started.code, 200);
+			assert.equal(started.result.loadtestId, created.id);
+			const deleted = await json(app, {
+				method: "DELETE",
+				url: `/httpClient/loadtests/${created.id}`
+			});
+			assert.equal(deleted.code, 200);
+			const current = await json(app, {
+				method: "GET",
+				url: "/httpClient/loadtests/run/current"
+			});
+			assert.equal(current.result, null);
+			const next = (
+				await json(app, {
+					method: "POST",
+					url: "/httpClient/loadtests",
+					payload: {name: "after-delete"}
+				})
+			).result;
+			await json(app, {
+				method: "PATCH",
+				url: `/httpClient/loadtests/${next.id}`,
+				payload: {
+					vuTarget: 1,
+					rampSeconds: 0,
+					durationSeconds: null,
+					maxRequests: 2,
+					steps: [
+						{
+							kind: "ref",
+							requestId: req.id,
+							caseId: null,
+							sortOrder: 0,
+							preOps: [],
+							preRun: [],
+							assertions: []
+						}
+					]
+				}
+			});
+			const startedAgain = await json(app, {
+				method: "POST",
+				url: `/httpClient/loadtests/${next.id}/start`,
+				payload: {environmentId: null}
+			});
+			assert.equal(startedAgain.code, 200);
+			assert.equal(startedAgain.result.running, true);
+			await waitUntilIdle(app);
+		} finally {
+			await close();
+			await app.close();
+		}
+	});
 });

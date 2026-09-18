@@ -4,7 +4,8 @@ import {listPreOpChain} from "../utils/httpClientInherit.js";
 import {
 	getCurrentRun,
 	requestStop,
-	startLoadtest
+	startLoadtest,
+	stopActiveRunFor
 } from "../utils/httpClientLoadtestEngine.js";
 import {alignPreRun} from "../utils/httpClientLoadtestPreRun.js";
 import {
@@ -91,6 +92,7 @@ export async function registerHttpClientLoadtestRoutes(fastify: FastifyInstance)
 
 	fastify.delete<{Params: {id: string}}>("/loadtests/:id", async (request) => {
 		try {
+			await stopActiveRunFor(request.params.id);
 			deleteLoadtest(request.params.id);
 			return Result.ok(null);
 		} catch (e) {

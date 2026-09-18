@@ -58,9 +58,13 @@ export function validateStart(opts: {
 	brokenRefs: string[];
 	blankManualUrls: boolean;
 	alreadyRunning: boolean;
+	hasFileFormItems?: boolean;
 }): {ok: true} | {ok: false; statusCode: number; message: string} {
 	if (opts.alreadyRunning) {
 		return {ok: false, statusCode: 409, message: "已有压测在运行"};
+	}
+	if (opts.hasFileFormItems) {
+		return {ok: false, statusCode: 400, message: "压测暂不支持文件表单字段"};
 	}
 	if (opts.stepCount <= 0) {
 		return {ok: false, statusCode: 400, message: "请至少添加一个步骤"};

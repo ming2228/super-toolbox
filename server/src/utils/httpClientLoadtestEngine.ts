@@ -20,6 +20,7 @@ import {
 	type HttpLoadtestStep
 } from "./httpClientLoadtestStore.js";
 import type {LoadtestFrequency} from "./httpClientLoadtestTypes.js";
+import type {PmResponse, PmSendRequestFn} from "./httpClientScript.js";
 import {
 	applyAuth,
 	buildRequestBody,
@@ -34,6 +35,7 @@ import {
 	readCollectionVarRecords,
 	readEnvVarRecords
 } from "./httpClientStore.js";
+import type {HttpBodyMode, HttpFormItem, HttpKvItem} from "./httpClientTypes.js";
 import {applyPathParams, splitUrlQuery} from "./httpClientUrlParams.js";
 import {interpolateTemplates, resolveEnvVars, resolveMergedVars} from "./httpClientVars.js";
 
@@ -167,6 +169,23 @@ function rememberStickyColWrites(
 	}
 }
 
+function isEnabledFileFormItem(item: Pick<HttpFormItem, "kind" | "enabled">): boolean {
+	return item.enabled !== false && item.kind === "file";
+}
+
+function stepHasFileFormItems(step: HttpLoadtestStep): boolean {
+	if ((step.formItems ?? []).some(isEnabledFileFormItem)) return true;
+	if (step.kind === "ref" && step.requestId) {
+		try {
+			const input = inputFromSaved(step.requestId, step.caseId, null);
+			return (input.formItems ?? []).some(isEnabledFileFormItem);
+		} catch {
+			return false;
+		}
+	}
+	return false;
+}
+
 function collectBrokenRefs(steps: HttpLoadtestStep[]): {brokenRefs: string[]; blankManualUrls: boolean} {
 	const brokenRefs: string[] = [];
 	let blankManualUrls = false;
@@ -256,6 +275,36 @@ function headerMapFromInput(input: HttpSendInput): Record<string, string> {
 	return headerMap;
 }
 
+function headersFromUnknown(raw: unknown): HttpKvItem[] {
+	if (!raw || typeof raw !== "object") return [];
+	if (Array.isArray(raw)) {
+		return raw
+			.filter((row) => row && typeof row === "object")
+			.map((row) => {
+				const item = row as {key?: unknown; value?: unknown; enabled?: boolean};
+				return {key: String(item.key ?? ""), value: String(item.value ?? ""), enabled: item.enabled};
+			});
+	}
+	return Object.entries(raw as Record<string, unknown>).map(([key, value]) => ({
+		key,
+		value: String(value ?? ""),
+		enabled: true
+	}));
+}
+
+function wrapLitePm(result: {
+	status: number;
+	headers: Record<string, string>;
+	body: string;
+}): PmResponse {
+	return {
+		code: result.status,
+		json: () => JSON.parse(result.body),
+		text: () => result.body,
+		headers: result.headers
+	};
+}
+
 type PreparedStep = {
 	step: HttpLoadtestStep;
 	chain: PreOpChainItem[];
@@ -316,10 +365,51 @@ export function requestStop(): void {
 	if (current) current.stopRequested = true;
 }
 
+function withRunMeta(
+	snap: LoadtestSnapshot,
+	state: EngineState,
+	running: boolean
+): LoadtestSnapshot {
+	return {
+		...snap,
+		running,
+		loadtestId: state.loadtest.id,
+		name: state.loadtest.name
+	};
+}
+
 export function getCurrentRun(): LoadtestSnapshot | null {
 	if (!current) return null;
 	const snap = current.metrics.tick(Date.now(), current.activeVus);
-	return {...snap, running: true};
+	return withRunMeta(snap, current, true);
+}
+
+export async function stopActiveRunFor(loadtestId: string): Promise<void> {
+	const state = current;
+	if (!state || state.loadtest.id !== loadtestId) return;
+	state.stopRequested = true;
+	const t0 = Date.now();
+	while (current === state && Date.now() - t0 < 15000) {
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	if (current === state) {
+		try {
+			persistReport(state, "stopped");
+		} catch {
+			/* config may already be gone */
+		} finally {
+			clearCurrent(state);
+		}
+	}
+}
+
+function discardCurrentIfLoadtestGone(): void {
+	if (!current) return;
+	try {
+		getLoadtest(current.loadtest.id);
+	} catch {
+		clearCurrent(current);
+	}
 }
 
 function isRamping(state: EngineState, elapsedMs: number): boolean {
@@ -395,6 +485,59 @@ function makeSendSaved(
 	};
 }
 
+function makeSendRequest(
+	state: EngineState,
+	vars: Record<string, string>,
+	cookies: MemoryCookieJar,
+	collectionId: string,
+	sendSaved: NonNullable<OpsRuntime["sendSaved"]>
+): PmSendRequestFn {
+	return async (arg: unknown) => {
+		if (typeof arg === "string") {
+			return wrapLitePm(await sendSaved(arg, null));
+		}
+		if (!arg || typeof arg !== "object") {
+			throw httpError(400, "pm.sendRequest 参数无效");
+		}
+		const obj = arg as Record<string, unknown>;
+		if (typeof obj.requestId === "string") {
+			return wrapLitePm(
+				await sendSaved(obj.requestId, (obj.caseId as string | null) ?? null)
+			);
+		}
+		if (typeof obj.url !== "string") throw httpError(400, "pm.sendRequest 缺少 url");
+		const {pathUrl, query} = splitUrlQuery(obj.url);
+		const input: HttpSendInput = {
+			collectionId,
+			environmentId: state.environmentId,
+			method: String(obj.method || "GET"),
+			url: pathUrl,
+			query,
+			headers: headersFromUnknown(obj.headers ?? obj.header),
+			bodyMode: (typeof obj.bodyMode === "string" ? obj.bodyMode : obj.body ? "raw" : "none") as HttpBodyMode,
+			bodyText: obj.body != null ? String(obj.body) : "",
+			authMode: "none",
+			auth: {},
+			timeoutMs: 30000
+		};
+		const assembled = assembleLite(input, vars, {
+			url: input.url,
+			headers: headerMapFromInput(input),
+			method: String(input.method || "GET")
+		});
+		const result = await executeLiteHttp({
+			url: assembled.url,
+			method: assembled.method,
+			headers: assembled.headers,
+			body: assembled.body,
+			timeoutMs: assembled.timeoutMs,
+			dispatch: state.dispatcher.dispatch,
+			cookies
+		});
+		return wrapLitePm(result);
+	};
+}
+
 function makeRuntime(
 	state: EngineState,
 	prepared: PreparedStep,
@@ -403,6 +546,7 @@ function makeRuntime(
 	cookies: MemoryCookieJar,
 	input: HttpSendInput
 ): OpsRuntime {
+	const sendSaved = makeSendSaved(state, vars, cookies);
 	return {
 		vars,
 		url: input.url,
@@ -416,7 +560,8 @@ function makeRuntime(
 		logs: [],
 		tests: [],
 		persistVars: false,
-		sendSaved: makeSendSaved(state, vars, cookies)
+		sendSaved,
+		sendRequest: makeSendRequest(state, vars, cookies, prepared.collectionId ?? "", sendSaved)
 	};
 }
 
@@ -473,10 +618,13 @@ async function failSetup(
 	if (sample) {
 		state.metrics.pushSample(sample.stepId, sample.kind, sliceSample(sample.message));
 	}
-	persistReport(state, "setup_failed");
+	try {
+		persistReport(state, "setup_failed");
+	} finally {
+		clearCurrent(state);
+	}
 	const snap = state.metrics.tick(Date.now(), 0);
-	clearCurrent(state);
-	return {...snap, running: false, completed: 0};
+	return {...withRunMeta(snap, state, false), completed: 0};
 }
 
 function setupAssertionSample(prepared: PreparedStep, runtime: OpsRuntime): {
@@ -579,7 +727,10 @@ async function runVu(state: EngineState): Promise<void> {
 
 				if (!tryBeginMain(state)) break;
 				const input = inputForStep(prepared.step, state.environmentId);
-				const assertions = [...(input.assertions ?? []), ...prepared.step.assertions];
+				const assertions =
+					prepared.step.kind === "ref"
+						? [...(input.assertions ?? [])]
+						: [...(prepared.step.assertions ?? [])];
 				let error: LoadtestErrorKind | null = null;
 				let status = 0;
 				let durationMs = 0;
@@ -667,6 +818,7 @@ export async function startLoadtest(opts: {
 	loadtestId: string;
 	environmentId: string | null;
 }): Promise<LoadtestSnapshot> {
+	discardCurrentIfLoadtestGone();
 	const loadtest = getLoadtest(opts.loadtestId);
 	const {brokenRefs, blankManualUrls} = collectBrokenRefs(loadtest.steps);
 	const durationSeconds = stopAsNull(loadtest.durationSeconds);
@@ -678,7 +830,8 @@ export async function startLoadtest(opts: {
 		vuTarget: loadtest.vuTarget,
 		brokenRefs,
 		blankManualUrls,
-		alreadyRunning: current !== null
+		alreadyRunning: current !== null,
+		hasFileFormItems: loadtest.steps.some(stepHasFileFormItems)
 	});
 	if (!check.ok) throw httpError(check.statusCode, check.message);
 
@@ -715,5 +868,5 @@ export async function startLoadtest(opts: {
 	state.startMs = Date.now();
 	state.metrics.tick(state.startMs, 0);
 	void runBackground(state);
-	return getCurrentRun() ?? {...state.metrics.tick(Date.now(), 0), running: true};
+	return getCurrentRun() ?? withRunMeta(state.metrics.tick(Date.now(), 0), state, true);
 }

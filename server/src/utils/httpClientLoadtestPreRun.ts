@@ -20,7 +20,8 @@ function overlayEntry(
 	previousByKey: Map<string, LoadtestPreRunEntry>,
 	source: LoadtestPreRunEntry["source"],
 	sourceId: string,
-	opIndex: number
+	opIndex: number,
+	fingerprint?: string
 ): LoadtestPreRunEntry {
 	const key = preRunKey({source, sourceId, opIndex});
 	const prev = previousByKey.get(key);
@@ -31,7 +32,8 @@ function overlayEntry(
 			sourceId,
 			opIndex,
 			enabled: prev.enabled,
-			frequency: prev.frequency
+			frequency: prev.frequency,
+			fingerprint
 		};
 	}
 	return {
@@ -40,7 +42,8 @@ function overlayEntry(
 		sourceId,
 		opIndex,
 		enabled: true,
-		frequency: DEFAULT_FREQUENCY
+		frequency: DEFAULT_FREQUENCY,
+		fingerprint
 	};
 }
 
@@ -63,9 +66,12 @@ function inheritChangedFrom(chain: PreOpChainItem[], previous: LoadtestPreRunEnt
 		const prevList = prevBySource.get(sourceId) ?? [];
 		const chainList = chainBySource.get(sourceId) ?? [];
 		if (prevList.length !== chainList.length) return true;
-		const prevKeys = new Set(prevList.map((entry) => entry.key));
+		const prevByKey = new Map(prevList.map((entry) => [entry.key, entry]));
 		for (const item of chainList) {
-			if (!prevKeys.has(preRunKey(item))) return true;
+			const key = preRunKey(item);
+			const prev = prevByKey.get(key);
+			if (!prev) return true;
+			if (prev.fingerprint != null && prev.fingerprint !== item.fingerprint) return true;
 		}
 	}
 	return false;
@@ -79,10 +85,10 @@ export function alignPreRun(
 	const previousByKey = new Map(previous.map((entry) => [entry.key, entry]));
 	const entries: LoadtestPreRunEntry[] = [];
 	for (const item of chain) {
-		entries.push(overlayEntry(previousByKey, item.source, item.sourceId, item.opIndex));
+		entries.push(overlayEntry(previousByKey, item.source, item.sourceId, item.opIndex, item.fingerprint));
 	}
 	localOps.forEach((op, opIndex) => {
-		entries.push(overlayEntry(previousByKey, "step", op.id, opIndex));
+		entries.push(overlayEntry(previousByKey, "step", op.id, opIndex, JSON.stringify(op)));
 	});
 	return {entries, inheritChanged: inheritChangedFrom(chain, previous)};
 }

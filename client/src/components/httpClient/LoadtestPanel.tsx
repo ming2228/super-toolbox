@@ -72,6 +72,7 @@ type RefTreeNode = {
 
 export type LoadtestPanelProps = {
 	id: string;
+	name?: string;
 	collections: HttpCollection[];
 	trees: Record<string, {folders: HttpFolder[]; requests: HttpRequestSummary[]}>;
 	environmentId: string | null;
@@ -175,6 +176,13 @@ function buildRefTree(
 		selectable: false,
 		children: walk(col.id, null)
 	}));
+}
+
+function requestExistsInTrees(
+	trees: Record<string, {requests: HttpRequestSummary[]}>,
+	requestId: string
+): boolean {
+	return Object.values(trees).some((tree) => tree.requests.some((req) => req.id === requestId));
 }
 
 function findRequestIdForCase(
@@ -287,6 +295,7 @@ function InheritOpsEditor({
 
 export function LoadtestPanel({
 	id,
+	name: nameFromTree,
 	collections,
 	trees,
 	environmentId,
@@ -297,12 +306,14 @@ export function LoadtestPanel({
 	const [saving, setSaving] = useState(false);
 	const [starting, setStarting] = useState(false);
 	const [name, setName] = useState("");
+	const nameDirtyRef = useRef(false);
 	const [vuTarget, setVuTarget] = useState(10);
 	const [rampSeconds, setRampSeconds] = useState(0);
 	const [durationSeconds, setDurationSeconds] = useState<number | null>(30);
 	const [maxRequests, setMaxRequests] = useState<number | null>(null);
 	const [steps, setSteps] = useState<HttpLoadtestStep[]>([]);
 	const [chains, setChains] = useState<Record<string, ChainItem[]>>({});
+	const [inheritChanged, setInheritChanged] = useState<Record<string, boolean>>({});
 	const [assertionCounts, setAssertionCounts] = useState<Record<string, number>>({});
 	const [expandedRowKeys, setExpandedRowKeys] = useState<string[]>([]);
 	const [snapshot, setSnapshot] = useState<LoadtestSnapshot | null>(null);
@@ -314,6 +325,12 @@ export function LoadtestPanel({
 	onDeletedRef.current = onDeleted;
 	const onRenamedRef = useRef(onRenamed);
 	onRenamedRef.current = onRenamed;
+
+	useEffect(() => {
+		if (nameFromTree == null) return;
+		setName(nameFromTree);
+		nameDirtyRef.current = false;
+	}, [nameFromTree]);
 	const allRequests = useMemo(
 		() => Object.values(trees).flatMap((t) => t.requests),
 		[trees]
@@ -336,16 +353,24 @@ export function LoadtestPanel({
 		async (list: HttpLoadtestStep[]) => {
 			const nextChains: Record<string, ChainItem[]> = {};
 			const nextCounts: Record<string, number> = {};
+			const nextChanged: Record<string, boolean> = {};
+			const nextPreRun: Record<string, LoadtestPreRunEntry[]> = {};
 			await Promise.all(
 				list
 					.filter((s) => s.kind === "ref" && s.requestId)
 					.map(async (s) => {
 						const preview = await httpClient.inheritPreview(id, {
 							requestId: s.requestId!,
-							caseId: s.caseId
+							caseId: s.caseId,
+							stepId: s.id
 						});
 						if (preview.code === 200 && preview.result && Array.isArray(preview.result.chain)) {
 							nextChains[s.id] = preview.result.chain as ChainItem[];
+						}
+						const aligned = preview.result?.aligned;
+						if (aligned) {
+							nextChanged[s.id] = Boolean(aligned.inheritChanged);
+							if (Array.isArray(aligned.entries)) nextPreRun[s.id] = aligned.entries;
 						}
 						if (s.caseId) {
 							const cse = await httpClient.getCase(s.caseId);
@@ -357,7 +382,13 @@ export function LoadtestPanel({
 					})
 			);
 			setChains(nextChains);
+			setInheritChanged(nextChanged);
 			setAssertionCounts(nextCounts);
+			if (Object.keys(nextPreRun).length) {
+				setSteps((prev) =>
+					prev.map((step) => (nextPreRun[step.id] ? {...step, preRun: nextPreRun[step.id]!} : step))
+				);
+			}
 		},
 		[id]
 	);
@@ -378,14 +409,16 @@ export function LoadtestPanel({
 			}
 			const lt = res.result;
 			setName(lt.name);
+			nameDirtyRef.current = false;
 			setVuTarget(lt.vuTarget);
 			setRampSeconds(lt.rampSeconds);
 			setDurationSeconds(lt.durationSeconds);
 			setMaxRequests(lt.maxRequests);
 			setSteps(lt.steps);
 			setExpandedRowKeys(lt.steps.map((s) => s.id));
-			setLoading(false);
 			await loadChainsFor(lt.steps);
+			if (cancelled) return;
+			setLoading(false);
 			await loadReports();
 			const run = await httpClient.currentLoadtestRun();
 			if (cancelled) return;
@@ -409,7 +442,7 @@ export function LoadtestPanel({
 			setSnapshot(snap);
 			if (!snap?.running) {
 				setPoll(false);
-				void loadReports();
+				if (!snap || snap.loadtestId === id) void loadReports();
 			}
 		};
 		void pull();
@@ -418,12 +451,12 @@ export function LoadtestPanel({
 			cancelled = true;
 			window.clearInterval(timer);
 		};
-	}, [poll, loadReports]);
+	}, [poll, loadReports, id]);
 
 	const persist = async (): Promise<boolean> => {
 		setSaving(true);
 		const res = await httpClient.patchLoadtest(id, {
-			name,
+			...(nameDirtyRef.current ? {name} : {}),
 			vuTarget,
 			rampSeconds,
 			durationSeconds,
@@ -457,6 +490,7 @@ export function LoadtestPanel({
 			return false;
 		}
 		setSteps(res.result.steps);
+		nameDirtyRef.current = false;
 		if (res.result.name !== name) setName(res.result.name);
 		onRenamedRef.current(res.result.name);
 		return true;
@@ -506,6 +540,11 @@ export function LoadtestPanel({
 				delete next[step.id];
 				return next;
 			});
+			setInheritChanged((prev) => {
+				const next = {...prev};
+				delete next[step.id];
+				return next;
+			});
 			return;
 		}
 		const idx = value.indexOf(":");
@@ -523,7 +562,7 @@ export function LoadtestPanel({
 			message.error("无法解析引用的请求");
 			return;
 		}
-		const preview = await httpClient.inheritPreview(id, {requestId, caseId});
+		const preview = await httpClient.inheritPreview(id, {requestId, caseId, stepId: step.id});
 		const chain = Array.isArray(preview.result?.chain) ? (preview.result!.chain as ChainItem[]) : [];
 		const aligned = preview.result?.aligned as {entries?: LoadtestPreRunEntry[]} | undefined;
 		const inheritEntries = Array.isArray(aligned?.entries)
@@ -540,6 +579,7 @@ export function LoadtestPanel({
 		const preRun = syncLocalPreRun(step.preOps, inheritEntries);
 		patchStep(step.id, {requestId, caseId, name: title, preRun});
 		setChains((prev) => ({...prev, [step.id]: chain}));
+		setInheritChanged((prev) => ({...prev, [step.id]: false}));
 		if (caseId) {
 			const cse = await httpClient.getCase(caseId);
 			setAssertionCounts((prev) => ({...prev, [step.id]: cse.result?.assertions?.length ?? 0}));
@@ -569,7 +609,14 @@ export function LoadtestPanel({
 		setExpandedRowKeys((prev) => prev.filter((k) => k !== stepId));
 	};
 
-	const running = Boolean(snapshot?.running);
+	const snapForThis = snapshot?.loadtestId === id ? snapshot : null;
+	const liveForThis = Boolean(snapForThis?.running);
+	const otherRunning = Boolean(snapshot?.running && snapshot.loadtestId && snapshot.loadtestId !== id);
+	const missingRef = steps.some(
+		(step) => step.kind === "ref" && (!step.requestId || !requestExistsInTrees(trees, step.requestId))
+	);
+	const startBlocked = otherRunning || missingRef;
+	const startBlockedReason = otherRunning ? "已有压测在运行" : missingRef ? "请求不存在" : undefined;
 
 	const renderStepDetail = (step: HttpLoadtestStep) => {
 		const localOpsChange = (ops: HttpOp[]) => {
@@ -577,6 +624,8 @@ export function LoadtestPanel({
 			patchStep(step.id, {preOps, preRun: syncLocalPreRun(preOps, step.preRun)});
 		};
 		if (step.kind === "ref") {
+			const refMissing = !step.requestId || !requestExistsInTrees(trees, step.requestId);
+			const hasSavedInherit = (step.preRun ?? []).some((e) => e.source !== "step");
 			return (
 				<div>
 					<Text strong style={{display: "block", marginBottom: 8}}>
@@ -592,9 +641,19 @@ export function LoadtestPanel({
 						treeData={refTree}
 						onChange={(value) => void handleRefChange(step, value)}
 					/>
-					<Text strong style={{display: "block", marginBottom: 8}}>
-						继承前置
-					</Text>
+					{refMissing ? (
+						<Text type="danger" style={{display: "block", marginBottom: 8}}>
+							请求不存在
+						</Text>
+					) : null}
+					<div style={{marginBottom: 8}}>
+						<Text strong style={{marginRight: 8}}>
+							继承前置
+						</Text>
+						{inheritChanged[step.id] && hasSavedInherit ? (
+							<Text type="warning">前置已变化</Text>
+						) : null}
+					</div>
 					<InheritOpsEditor
 						chain={chains[step.id] ?? []}
 						preRun={step.preRun}
@@ -718,12 +777,18 @@ export function LoadtestPanel({
 					<Button onClick={() => void handleSave()} loading={saving}>
 						保存
 					</Button>
-					{running ? (
+					{liveForThis ? (
 						<Button danger onClick={() => void handleStop()}>
 							停止
 						</Button>
 					) : (
-						<Button type="primary" onClick={() => void handleStart()} loading={starting}>
+						<Button
+							type="primary"
+							onClick={() => void handleStart()}
+							loading={starting}
+							disabled={startBlocked}
+							title={startBlockedReason}
+						>
 							开始
 						</Button>
 					)}
@@ -733,7 +798,10 @@ export function LoadtestPanel({
 				<Input
 					value={name}
 					placeholder="名称"
-					onChange={(e) => setName(e.target.value)}
+					onChange={(e) => {
+						nameDirtyRef.current = true;
+						setName(e.target.value);
+					}}
 					style={{width: 220}}
 				/>
 				<InputNumber
@@ -766,6 +834,12 @@ export function LoadtestPanel({
 			</Flex>
 			{vuTarget >= 2000 ? (
 				<Alert type="warning" showIcon message={VU_WARNING} style={{marginBottom: 12}} />
+			) : null}
+			{otherRunning ? (
+				<Alert type="info" showIcon message="已有压测在运行" style={{marginBottom: 12}} />
+			) : null}
+			{missingRef ? (
+				<Alert type="error" showIcon message="请求不存在" style={{marginBottom: 12}} />
 			) : null}
 			<Flex justify="space-between" align="center" style={{marginBottom: 8}}>
 				<Text strong>步骤</Text>
@@ -834,23 +908,23 @@ export function LoadtestPanel({
 			<Title level={5} style={{marginTop: 24}}>
 				实时
 			</Title>
-			{snapshot ? (
+			{snapForThis ? (
 				<>
 					<Flex gap={16} wrap="wrap" style={{marginBottom: 12}}>
-						<Text>状态 {snapshot.running ? "运行中" : "已结束"}</Text>
-						<Text>耗时 {(snapshot.elapsedMs / 1000).toFixed(1)}s</Text>
-						<Text>VU {snapshot.activeVus}</Text>
-						<Text>完成 {snapshot.completed}</Text>
-						<Text>失败 {snapshot.failed}</Text>
-						<Text>前置错误 {snapshot.preErrorCount}</Text>
-						<Text>瞬时QPS {fmtNum(snapshot.instantQps)}</Text>
-						<Text>累计QPS {fmtNum(snapshot.cumulativeQps)}</Text>
-						<Text>错误率 {fmtPct(snapshot.errorRate)}</Text>
-						<Text>p50 {fmtNum(snapshot.p50, 1)}ms</Text>
-						<Text>p95 {fmtNum(snapshot.p95, 1)}ms</Text>
-						<Text>p99 {fmtNum(snapshot.p99, 1)}ms</Text>
+						<Text>状态 {snapForThis.running ? "运行中" : "已结束"}</Text>
+						<Text>耗时 {(snapForThis.elapsedMs / 1000).toFixed(1)}s</Text>
+						<Text>VU {snapForThis.activeVus}</Text>
+						<Text>完成 {snapForThis.completed}</Text>
+						<Text>失败 {snapForThis.failed}</Text>
+						<Text>前置错误 {snapForThis.preErrorCount}</Text>
+						<Text>瞬时QPS {fmtNum(snapForThis.instantQps)}</Text>
+						<Text>累计QPS {fmtNum(snapForThis.cumulativeQps)}</Text>
+						<Text>错误率 {fmtPct(snapForThis.errorRate)}</Text>
+						<Text>p50 {fmtNum(snapForThis.p50, 1)}ms</Text>
+						<Text>p95 {fmtNum(snapForThis.p95, 1)}ms</Text>
+						<Text>p99 {fmtNum(snapForThis.p99, 1)}ms</Text>
 					</Flex>
-					<LoadtestChart series={snapshot.series ?? []} />
+					<LoadtestChart series={snapForThis.series ?? []} />
 				</>
 			) : (
 				<Text type="secondary">未运行</Text>

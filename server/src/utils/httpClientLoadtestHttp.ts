@@ -67,47 +67,57 @@ export async function executeLiteHttp(opts: {
 	let urlStr = opts.url;
 	let body = opts.body;
 	const headers = new Headers(opts.headers);
-	const signal = opts.signal
-		? AbortSignal.any([opts.signal, AbortSignal.timeout(opts.timeoutMs)])
-		: AbortSignal.timeout(opts.timeoutMs);
-	parseHttpUrl(urlStr);
-	opts.cookies.apply(urlStr, headers);
-
-	for (let redirects = 0; ; ) {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), Math.max(1, opts.timeoutMs));
+	const onAbort = () => controller.abort();
+	if (opts.signal) {
+		if (opts.signal.aborted) controller.abort();
+		else opts.signal.addEventListener("abort", onAbort);
+	}
+	const signal = controller.signal;
+	try {
 		parseHttpUrl(urlStr);
-		const res = await opts.dispatch(urlStr, method, headers, body, signal);
-		const loc = res.headers.get("location");
-		if (loc && isRedirectStatus(res.status) && redirects < MAX_REDIRECTS) {
+		opts.cookies.apply(urlStr, headers);
+
+		for (let redirects = 0; ; ) {
+			parseHttpUrl(urlStr);
+			const res = await opts.dispatch(urlStr, method, headers, body, signal);
+			const loc = res.headers.get("location");
+			if (loc && isRedirectStatus(res.status) && redirects < MAX_REDIRECTS) {
+				opts.cookies.store(urlStr, res.headers.getSetCookie());
+				const nextUrl = new URL(loc, urlStr).href;
+				const prevHost = new URL(urlStr).hostname;
+				const nextHost = new URL(nextUrl).hostname;
+				urlStr = nextUrl;
+				method = methodAfterRedirect(res.status, method);
+				if (method === "GET" || method === "HEAD") {
+					body = undefined;
+					headers.delete("content-type");
+					headers.delete("content-length");
+				}
+				if (prevHost.toLowerCase() !== nextHost.toLowerCase()) {
+					headers.delete("cookie");
+					headers.delete("authorization");
+					opts.cookies.apply(urlStr, headers);
+				}
+				redirects += 1;
+				if (res.body) await res.body.cancel();
+				continue;
+			}
+			const limited = await readLimitedBody(res);
 			opts.cookies.store(urlStr, res.headers.getSetCookie());
-			const nextUrl = new URL(loc, urlStr).href;
-			const prevHost = new URL(urlStr).hostname;
-			const nextHost = new URL(nextUrl).hostname;
-			urlStr = nextUrl;
-			method = methodAfterRedirect(res.status, method);
-			if (method === "GET" || method === "HEAD") {
-				body = undefined;
-				headers.delete("content-type");
-				headers.delete("content-length");
-			}
-			if (prevHost.toLowerCase() !== nextHost.toLowerCase()) {
-				headers.delete("cookie");
-				headers.delete("authorization");
-				opts.cookies.apply(urlStr, headers);
-			}
-			redirects += 1;
-			if (res.body) await res.body.cancel();
-			continue;
+			return {
+				status: res.status,
+				headers: headerRecord(res.headers),
+				body: limited.body,
+				durationMs: Date.now() - started,
+				truncated: limited.truncated,
+				url: urlStr
+			};
 		}
-		const limited = await readLimitedBody(res);
-		opts.cookies.store(urlStr, res.headers.getSetCookie());
-		return {
-			status: res.status,
-			headers: headerRecord(res.headers),
-			body: limited.body,
-			durationMs: Date.now() - started,
-			truncated: limited.truncated,
-			url: urlStr
-		};
+	} finally {
+		clearTimeout(timer);
+		opts.signal?.removeEventListener("abort", onAbort);
 	}
 }
 
