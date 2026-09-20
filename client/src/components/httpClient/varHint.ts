@@ -35,3 +35,45 @@ export function applyVarHint(
 export function mergeVarNames(a: string[], b: string[]): string[] {
 	return [...new Set([...a, ...b].filter((k) => k.length > 0))].sort((x, y) => x.localeCompare(y));
 }
+
+export const MOCK_HINTS = [
+	"cname",
+	"name",
+	"email",
+	"integer",
+	"float",
+	"boolean",
+	"guid",
+	"id",
+	"datetime",
+	"date",
+	"now",
+	"url",
+	"ip"
+];
+
+export function findOpenAt(text: string, cursor: number): OpenTemplate | null {
+	if (findOpenTemplate(text, cursor)) return null;
+	const from = text.lastIndexOf("@", Math.max(0, cursor - 1));
+	if (from < 0) return null;
+	if (cursor < from + 1) return null;
+	const prefix = text.slice(from + 1, cursor);
+	if (!/^[A-Za-z0-9_]*$/.test(prefix)) return null;
+	return {from, prefix};
+}
+
+export function filterMockHints(prefix: string): string[] {
+	return MOCK_HINTS.filter((n) => n.startsWith(prefix));
+}
+
+export function applyAtHint(
+	text: string,
+	cursor: number,
+	name: string
+): {text: string; cursor: number} | null {
+	const open = findOpenAt(text, cursor);
+	if (!open) return null;
+	const insert = `@${name}`;
+	const next = text.slice(0, open.from) + insert + text.slice(cursor);
+	return {text: next, cursor: open.from + insert.length};
+}

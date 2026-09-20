@@ -1,6 +1,15 @@
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
-import {applyVarHint, filterVarNames, findOpenTemplate, mergeVarNames} from "./varHint.ts";
+import {
+	applyAtHint,
+	applyVarHint,
+	filterMockHints,
+	filterVarNames,
+	findOpenAt,
+	findOpenTemplate,
+	MOCK_HINTS,
+	mergeVarNames
+} from "./varHint.ts";
 
 describe("findOpenTemplate", () => {
 	it("matches {{ and {{tok at end or middle", () => {
@@ -46,5 +55,33 @@ describe("filterVarNames and mergeVarNames", () => {
 	it("filters by prefix and merges unique sorted keys", () => {
 		assert.deepEqual(filterVarNames(["token", "timeout", "id"], "t"), ["token", "timeout"]);
 		assert.deepEqual(mergeVarNames(["b", "", "a"], ["a", "c"]), ["a", "b", "c"]);
+	});
+});
+
+describe("findOpenAt and applyAtHint", () => {
+	it("matches @ and @cn and ignores closed or invalid prefix", () => {
+		assert.deepEqual(findOpenAt("@", 1), {from: 0, prefix: ""});
+		assert.deepEqual(findOpenAt("@cn", 3), {from: 0, prefix: "cn"});
+		assert.deepEqual(findOpenAt("x @em", 5), {from: 2, prefix: "em"});
+		assert.equal(findOpenAt("hello", 5), null);
+		assert.equal(findOpenAt("@cn!", 4), null);
+	});
+
+	it("does not open @ hints inside {{", () => {
+		assert.equal(findOpenAt("{{@c", 4), null);
+	});
+
+	it("inserts @name without mustache braces", () => {
+		assert.deepEqual(applyAtHint("@cn", 3, "cname"), {text: "@cname", cursor: 6});
+		assert.deepEqual(applyAtHint("x@", 2, "email"), {text: "x@email", cursor: 7});
+		assert.equal(applyAtHint("hello", 5, "cname"), null);
+	});
+
+	it("filters mock hints and keeps {{ lists separate", () => {
+		assert.ok(MOCK_HINTS.includes("cname"));
+		assert.ok(MOCK_HINTS.includes("integer"));
+		assert.deepEqual(filterMockHints("c"), MOCK_HINTS.filter((n) => n.startsWith("c")));
+		assert.deepEqual(filterVarNames(["cname", "token"], "c"), ["cname"]);
+		assert.ok(!filterVarNames(["token"], "c").includes("cname"));
 	});
 });
