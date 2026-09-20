@@ -46,6 +46,8 @@ import {VarHintInput} from "./VarHintInput.tsx";
 import {formItemsAfterBodyModeChange} from "./formItems.ts";
 import {coerceOpsCollectionScope} from "./varScopes.ts";
 import {LoadtestChart} from "./LoadtestChart.tsx";
+import {LoadtestReportDrawer} from "./LoadtestReportDrawer.tsx";
+import {fmtMs, fmtNum, fmtPct, reportListMetrics} from "./loadtestReportView.ts";
 import {LOADTEST_AUTOSAVE_MS, lastSavedKeyAfterPersist, loadtestPersistKey, shouldAutosave, shouldNotifyLoadtestRename} from "./loadtestPersist.ts";
 import {useKeepAliveActive} from "../../layout/keepAliveActive.ts";
 
@@ -220,21 +222,6 @@ function refSelectValue(step: HttpLoadtestStep): string | undefined {
 	return undefined;
 }
 
-function asSummary(value: unknown): Partial<LoadtestSnapshot> | null {
-	if (!value || typeof value !== "object") return null;
-	return value as Partial<LoadtestSnapshot>;
-}
-
-function fmtNum(value: number | null | undefined, digits = 2): string {
-	if (value == null || Number.isNaN(value)) return "—";
-	return value.toFixed(digits);
-}
-
-function fmtPct(value: number | null | undefined): string {
-	if (value == null || Number.isNaN(value)) return "—";
-	return `${(value * 100).toFixed(1)}%`;
-}
-
 function fmtTime(unixSec: number): string {
 	return new Date(unixSec * 1000).toLocaleString();
 }
@@ -407,6 +394,7 @@ export function LoadtestPanel({
 	const [liveForThis, setLiveForThis] = useState(false);
 	const [otherRunning, setOtherRunning] = useState(false);
 	const [reports, setReports] = useState<HttpLoadtestReport[]>([]);
+	const [detailReport, setDetailReport] = useState<HttpLoadtestReport | null>(null);
 	const [reportLoading, setReportLoading] = useState(false);
 	const [varNames, setVarNames] = useState<string[]>([]);
 	const lastSavedRef = useRef("");
@@ -1169,62 +1157,59 @@ export function LoadtestPanel({
 				loading={reportLoading}
 				dataSource={reports}
 				pagination={false}
-				expandable={{
-					expandedRowRender: (row) => {
-						const text = JSON.stringify(row.samples ?? {}, null, 2);
-						if (!row.samples || text === "{}" || text === "[]" || text === "null") {
-							return <Text type="secondary">无样本</Text>;
-						}
-						return <pre className="http-client-pre">{text}</pre>;
-					}
-				}}
 				columns={[
-					{
-						title: "时间",
-						dataIndex: "createdAt",
-						render: (value: number) => fmtTime(value)
-					},
-					{title: "状态", dataIndex: "status"},
-					{
-						title: "QPS",
-						render: (_value, row) => fmtNum(asSummary(row.summary)?.cumulativeQps ?? asSummary(row.summary)?.instantQps)
-					},
-					{
-						title: "p95",
-						render: (_value, row) => {
-							const ms = asSummary(row.summary)?.p95;
-							return ms == null ? "—" : `${fmtNum(ms, 1)}ms`;
-						}
-					},
-					{
-						title: "errorRate",
-						render: (_value, row) => fmtPct(asSummary(row.summary)?.errorRate)
-					},
+					{title: "时间", dataIndex: "createdAt", render: (value: number) => fmtTime(value)},
+					{title: "状态", render: (_value, row) => reportListMetrics(row).statusLabel},
+					{title: "VU", render: (_value, row) => {
+						const vu = reportListMetrics(row).vu;
+						return vu == null ? "—" : String(vu);
+					}},
+					{title: "时长", render: (_value, row) => {
+						const sec = reportListMetrics(row).durationSeconds;
+						return sec == null ? "—" : `${sec}s`;
+					}},
+					{title: "完成", render: (_value, row) => {
+						const n = reportListMetrics(row).completed;
+						return n == null ? "—" : String(n);
+					}},
+					{title: "QPS", render: (_value, row) => fmtNum(reportListMetrics(row).qps)},
+					{title: "p95", render: (_value, row) => fmtMs(reportListMetrics(row).p95)},
+					{title: "错误率", render: (_value, row) => fmtPct(reportListMetrics(row).errorRate)},
 					{
 						title: "操作",
-						width: 80,
+						width: 140,
 						render: (_value, row) => (
-							<Button
-								type="link"
-								danger
-								size="small"
-								onClick={() => {
-									void (async () => {
-										const res = await httpClient.deleteLoadtestReport(id, row.id);
-										if (res.code === 200) {
-											message.success("已删除");
-											void loadReports();
-										} else {
-											showError(res, "删除报告失败");
-										}
-									})();
-								}}
-							>
-								删除
-							</Button>
+							<Space>
+								<Button type="link" size="small" onClick={() => setDetailReport(row)}>
+									详情
+								</Button>
+								<Button
+									type="link"
+									danger
+									size="small"
+									onClick={() => {
+										void (async () => {
+											const res = await httpClient.deleteLoadtestReport(id, row.id);
+											if (res.code === 200) {
+												message.success("已删除");
+												void loadReports();
+											} else {
+												showError(res, "删除报告失败");
+											}
+										})();
+									}}
+								>
+									删除
+								</Button>
+							</Space>
 						)
 					}
 				]}
+			/>
+			<LoadtestReportDrawer
+				open={detailReport != null}
+				report={detailReport}
+				onClose={() => setDetailReport(null)}
 			/>
 		</div>
 	);
