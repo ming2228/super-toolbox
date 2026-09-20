@@ -761,8 +761,9 @@ async function runVu(state: EngineState): Promise<void> {
 					let postFailed = false;
 					let postError: unknown = null;
 					for (const frequency of ["once-all", "once-vu", "every-iter"] as const) {
-						if (frequency === "once-all" && state.postOnceAllDone.has(prepared.step.id)) {
-							continue;
+						if (frequency === "once-all") {
+							if (state.postOnceAllDone.has(prepared.step.id)) continue;
+							state.postOnceAllDone.add(prepared.step.id);
 						}
 						if (frequency === "once-vu" && vuPostOnce.has(prepared.step.id)) continue;
 						try {
@@ -782,7 +783,6 @@ async function runVu(state: EngineState): Promise<void> {
 						} catch (err) {
 							postError = err;
 						} finally {
-							if (frequency === "once-all") state.postOnceAllDone.add(prepared.step.id);
 							if (frequency === "once-vu") vuPostOnce.add(prepared.step.id);
 						}
 						if (postError || runtime.stopAll) break;

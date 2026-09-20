@@ -1753,4 +1753,70 @@ describe("httpClientLoadtestEngine", () => {
 			await close();
 		}
 	});
+
+	it("runs post once-all only once across concurrent VUs", async () => {
+		let postRuns = 0;
+		const {port, close} = await listen((req, res) => {
+			if (req.url === "/post-once") postRuns += 1;
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const created = lt.createLoadtest({name: "post-once-all-race"});
+			const waitId = "op-post-wait";
+			const scriptId = "op-post-script";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 2,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 2,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "ping",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/main`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "none",
+						bodyText: "",
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [],
+						preRun: [],
+						postOps: [
+							{id: waitId, type: "wait", ms: 50},
+							{
+								id: scriptId,
+								type: "script",
+								code: `await pm.sendRequest({method: "GET", url: ${JSON.stringify(`http://127.0.0.1:${port}/post-once`)}});`
+							}
+						],
+						postRun: [waitId, scriptId].map((id, opIndex) => ({
+							key: `step:${id}:${opIndex}`,
+							source: "step" as const,
+							sourceId: id,
+							opIndex,
+							enabled: true,
+							frequency: "once-all" as const
+						})),
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			assert.equal(postRuns, 1);
+		} finally {
+			await close();
+		}
+	});
 });
