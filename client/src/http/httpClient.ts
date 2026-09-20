@@ -382,11 +382,38 @@ export type HttpLoadtestPatch = {
 	steps?: Array<Partial<HttpLoadtestStep> & {kind: LoadtestStepKind; sortOrder: number}>;
 };
 
+export type LoadtestErrorKinds = Record<LoadtestErrorKind, number>;
+
+export type LoadtestErrorSample = {
+	stepId: string;
+	kind: LoadtestErrorKind;
+	status: number;
+	durationMs: number;
+	message: string;
+};
+
 export type LoadtestSeriesPoint = {
 	t: number;
 	completed: number;
 	failed: number;
 	activeVus: number;
+	p95?: number | null;
+	errorRate?: number | null;
+};
+
+export type LoadtestStepSnapshot = {
+	completed: number;
+	failed: number;
+	p50: number | null;
+	p95: number | null;
+	p99: number | null;
+	instantQps: number | null;
+	errorRate: number | null;
+	min?: number | null;
+	avg?: number | null;
+	max?: number | null;
+	errorKinds?: LoadtestErrorKinds;
+	statusCounts?: Record<string, number>;
 };
 
 export type LoadtestSnapshot = {
@@ -404,19 +431,12 @@ export type LoadtestSnapshot = {
 	p50: number | null;
 	p95: number | null;
 	p99: number | null;
+	min?: number | null;
+	avg?: number | null;
+	max?: number | null;
+	errorKinds?: LoadtestErrorKinds;
 	statusCounts: Record<string, number>;
-	steps: Record<
-		string,
-		{
-			completed: number;
-			failed: number;
-			p50: number | null;
-			p95: number | null;
-			p99: number | null;
-			instantQps: number | null;
-			errorRate: number | null;
-		}
-	>;
+	steps: Record<string, LoadtestStepSnapshot>;
 	iteration: {p50: number | null; p95: number | null; p99: number | null};
 	series: LoadtestSeriesPoint[];
 };
