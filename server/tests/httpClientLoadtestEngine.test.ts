@@ -1166,6 +1166,137 @@ describe("httpClientLoadtestEngine", () => {
 		}
 	});
 
+	it("keeps an every-iter pre script env write for later VU requests without persisting it", async () => {
+		const seen: string[] = [];
+		const {port, close} = await listen((req, res) => {
+			seen.push(req.url ?? "");
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const env = s.createEnvironment("dev");
+			s.putEnvVar({environmentId: env.id, key: "tok", value: "seed", isSecret: false});
+			const created = lt.createLoadtest({name: "pre-script-env"});
+			const opId = "op-script";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 2,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "ping",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/{{tok}}`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "none",
+						bodyText: "",
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [
+							{
+								id: opId,
+								type: "script",
+								code: `pm.environment.set("tok", "from-script")`
+							}
+						],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "every-iter"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: env.id});
+			await waitUntilStopped(eng);
+			assert.ok(seen.includes("/from-script"), `seen=${seen.join(",")}`);
+			const listed = s.listEnvVars(env.id);
+			assert.equal(listed.length, 1);
+			assert.equal(listed[0]?.key, "tok");
+			assert.equal(listed[0]?.value, "seed");
+		} finally {
+			await close();
+		}
+	});
+
+	it("keeps an assertion script env write for the next VU request without persisting it", async () => {
+		const seen: string[] = [];
+		const {port, close} = await listen((req, res) => {
+			seen.push(req.url ?? "");
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const env = s.createEnvironment("dev");
+			s.putEnvVar({environmentId: env.id, key: "tok", value: "seed", isSecret: false});
+			const created = lt.createLoadtest({name: "assertion-script-env"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 2,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "ping",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/{{tok}}`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "none",
+						bodyText: "",
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [],
+						preRun: [],
+						assertions: [
+							{
+								type: "script",
+								code: `pm.environment.set("tok", "from-assertion")`
+							}
+						]
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: env.id});
+			await waitUntilStopped(eng);
+			assert.deepEqual(seen, ["/seed", "/from-assertion"]);
+			const listed = s.listEnvVars(env.id);
+			assert.equal(listed.length, 1);
+			assert.equal(listed[0]?.key, "tok");
+			assert.equal(listed[0]?.value, "seed");
+		} finally {
+			await close();
+		}
+	});
+
 	it("shares an env pool write with a later VU and still does not persist", async () => {
 		const seen: string[] = [];
 		const {port, close} = await listen((req, res) => {

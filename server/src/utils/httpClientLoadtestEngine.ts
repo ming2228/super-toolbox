@@ -509,21 +509,13 @@ function makeRuntime(
 	};
 }
 
-async function runFrequencyOps(
+function commitRuntimeWrites(
 	state: EngineState,
 	prepared: PreparedStep,
-	frequency: LoadtestFrequency,
 	temp: Record<string, string>,
-	tempKeys: Set<string>,
-	cookies: MemoryCookieJar
-): Promise<{failed: boolean; runtime: OpsRuntime}> {
-	const vars = materializeVars(state.pools, prepared.collectionId, temp);
-	const before = {...vars};
-	const input = inputForStep(prepared.step, state.environmentId);
-	const runtime = makeRuntime(state, prepared, vars, tempKeys, cookies, input, frequency);
-	const ops = enabledOps(prepared.chain, prepared.step.preOps, prepared.entries, frequency);
-	if (ops.length === 0) return {failed: false, runtime};
-	await runOps(ops, runtime);
+	before: Record<string, string>,
+	runtime: OpsRuntime
+): void {
 	commitScopedWrites({
 		pools: state.pools,
 		collectionId: prepared.collectionId,
@@ -540,6 +532,24 @@ async function runFrequencyOps(
 			collectionKeys: new Set(Object.keys(runtime.collectionWrites ?? {}))
 		}
 	});
+}
+
+async function runFrequencyOps(
+	state: EngineState,
+	prepared: PreparedStep,
+	frequency: LoadtestFrequency,
+	temp: Record<string, string>,
+	tempKeys: Set<string>,
+	cookies: MemoryCookieJar
+): Promise<{failed: boolean; runtime: OpsRuntime}> {
+	const vars = materializeVars(state.pools, prepared.collectionId, temp);
+	const before = {...vars};
+	const input = inputForStep(prepared.step, state.environmentId);
+	const runtime = makeRuntime(state, prepared, vars, tempKeys, cookies, input, frequency);
+	const ops = enabledOps(prepared.chain, prepared.step.preOps, prepared.entries, frequency);
+	if (ops.length === 0) return {failed: false, runtime};
+	await runOps(ops, runtime);
+	commitRuntimeWrites(state, prepared, temp, before, runtime);
 	for (const key of runtime.tempKeys) tempKeys.add(key);
 	return {failed: runtime.tests.some((t) => !t.passed), runtime};
 }
@@ -722,7 +732,13 @@ async function runVu(state: EngineState): Promise<void> {
 						durationMs: result.durationMs
 					};
 					const testsBefore = runtime.tests.length;
+					const varsBeforeAssertions = materializeVars(
+						state.pools,
+						prepared.collectionId,
+						temp
+					);
 					await runAssertions(assertions, runtime, runtime.lastResponse);
+					commitRuntimeWrites(state, prepared, temp, varsBeforeAssertions, runtime);
 					const assertionFailed = runtime.tests.slice(testsBefore).some((t) => !t.passed);
 					error = classifyMainError({status, assertionFailed});
 				} catch (err) {
