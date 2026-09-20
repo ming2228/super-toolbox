@@ -4,8 +4,19 @@ export const VAULT_CANARY_PLAIN = "node-tools-key-canary-v1";
 const SCRYPT_OPTIONS = {N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024};
 const VAULT_SALT = "node-tools-vault-v1";
 
+const derivedKeys = new Map<string, Buffer>();
+const DERIVED_KEY_CACHE_MAX = 4;
+
 function deriveVaultKey(keyMaterial: string): Buffer {
-	return crypto.scryptSync(keyMaterial, VAULT_SALT, 32, SCRYPT_OPTIONS);
+	const hit = derivedKeys.get(keyMaterial);
+	if (hit) return hit;
+	const key = crypto.scryptSync(keyMaterial, VAULT_SALT, 32, SCRYPT_OPTIONS);
+	if (derivedKeys.size >= DERIVED_KEY_CACHE_MAX) {
+		const first = derivedKeys.keys().next().value;
+		if (first !== undefined) derivedKeys.delete(first);
+	}
+	derivedKeys.set(keyMaterial, key);
+	return key;
 }
 
 export function vaultEncrypt(plaintext: string, keyMaterial: string): string {

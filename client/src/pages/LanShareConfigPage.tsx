@@ -18,6 +18,7 @@ import {
 	Typography,
 	message
 } from "antd";
+import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
 import {
 	CopyOutlined,
 	DeleteOutlined,
@@ -71,6 +72,7 @@ const ALIAS_RULE = {
 };
 
 export default function LanShareConfigPage() {
+	const keepAliveActive = useKeepAliveActive();
 	const [projects, setProjects] = useState<LocalFilesProject[]>([]);
 	const [loading, setLoading] = useState(false);
 	const [modalOpen, setModalOpen] = useState(false);
@@ -155,8 +157,8 @@ export default function LanShareConfigPage() {
 	}, []);
 
 	useEffect(() => {
-		if (!inboxStatus?.enabled) {
-			setInboxEntries([]);
+		if (!keepAliveActive || !inboxStatus?.enabled) {
+			if (!inboxStatus?.enabled) setInboxEntries([]);
 			return;
 		}
 		let cancelled = false;
@@ -180,7 +182,7 @@ export default function LanShareConfigPage() {
 			cancelled = true;
 			clearInterval(id);
 		};
-	}, [inboxStatus?.enabled]);
+	}, [keepAliveActive, inboxStatus?.enabled]);
 
 	const loadBrowse = useCallback(async (dirPath?: string) => {
 		setPickerLoading(true);

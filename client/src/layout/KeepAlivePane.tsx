@@ -1,5 +1,6 @@
 import {useCallback, useRef, type ReactNode} from "react";
 import {ConfigProvider} from "antd";
+import {KeepAliveActiveContext} from "./keepAliveActive";
 
 export function KeepAlivePane({
 	active,
@@ -15,6 +16,7 @@ export function KeepAlivePane({
 		<div
 			ref={rootRef}
 			className="keep-alive-pane"
+			hidden={!active}
 			style={{
 				display: active ? "flex" : "none",
 				flexDirection: "column",
@@ -26,7 +28,9 @@ export function KeepAlivePane({
 				position: "relative",
 			}}
 		>
-			<ConfigProvider getPopupContainer={getPopupContainer}>{children}</ConfigProvider>
+			<KeepAliveActiveContext.Provider value={active}>
+				<ConfigProvider getPopupContainer={getPopupContainer}>{children}</ConfigProvider>
+			</KeepAliveActiveContext.Provider>
 		</div>
 	);
 }

@@ -20,6 +20,7 @@ import {
 	Typography,
 	message
 } from "antd";
+import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
 import type {ColumnsType, TableProps} from "antd/es/table";
 import {
 	CopyOutlined,
@@ -723,6 +724,7 @@ function ConnectionFormCard({
 }
 
 export default function DbMigratePage() {
+	const keepAliveActive = useKeepAliveActive();
 	const [current, setCurrent] = useState(0);
 
 	const [source, setSource] = useState<MysqlServerConfig>(emptyServer);
@@ -978,7 +980,7 @@ export default function DbMigratePage() {
 	);
 
 	useEffect(() => {
-		if (current !== 4 || !jobId) return;
+		if (!keepAliveActive || current !== 4 || !jobId) return;
 		let stopped = false;
 
 		const poll = async () => {
@@ -1021,7 +1023,7 @@ export default function DbMigratePage() {
 			stopped = true;
 			window.clearInterval(timer);
 		};
-	}, [current, jobId]);
+	}, [keepAliveActive, current, jobId]);
 
 	useEffect(() => {
 		const el = logBoxRef.current;

@@ -46,6 +46,8 @@ import {VarHintInput} from "./VarHintInput.tsx";
 import {formItemsAfterBodyModeChange} from "./formItems.ts";
 import {coerceOpsCollectionScope} from "./varScopes.ts";
 import {LoadtestChart} from "./LoadtestChart.tsx";
+import {LOADTEST_AUTOSAVE_MS, lastSavedKeyAfterPersist, loadtestPersistKey, shouldAutosave, shouldNotifyLoadtestRename} from "./loadtestPersist.ts";
+import {useKeepAliveActive} from "../../layout/keepAliveActive.ts";
 
 const {Text, Title} = Typography;
 
@@ -237,6 +239,82 @@ function fmtTime(unixSec: number): string {
 	return new Date(unixSec * 1000).toLocaleString();
 }
 
+function LoadtestLiveBlock({
+	loadtestId,
+	poll,
+	seed,
+	setPoll,
+	loadReports,
+	onFlags
+}: {
+	loadtestId: string;
+	poll: boolean;
+	seed: LoadtestSnapshot | null;
+	setPoll: (value: boolean) => void;
+	loadReports: () => Promise<void>;
+	onFlags: (flags: {liveForThis: boolean; otherRunning: boolean}) => void;
+}) {
+	const [snapshot, setSnapshot] = useState<LoadtestSnapshot | null>(seed);
+	const keepAliveActive = useKeepAliveActive();
+
+	useEffect(() => {
+		if (seed) setSnapshot(seed);
+	}, [seed]);
+
+	useEffect(() => {
+		if (!poll || !keepAliveActive) return;
+		let cancelled = false;
+		const pull = async () => {
+			const res = await httpClient.currentLoadtestRun();
+			if (cancelled) return;
+			const snap = res.code === 200 ? (res.result ?? null) : null;
+			setSnapshot(snap);
+			if (!snap?.running) {
+				setPoll(false);
+				if (!snap || snap.loadtestId === loadtestId) void loadReports();
+			}
+		};
+		void pull();
+		const timer = window.setInterval(() => void pull(), 1000);
+		return () => {
+			cancelled = true;
+			window.clearInterval(timer);
+		};
+	}, [poll, keepAliveActive, loadReports, loadtestId, setPoll]);
+
+	const snapForThis = snapshot?.loadtestId === loadtestId ? snapshot : null;
+	const liveForThis = Boolean(snapForThis?.running);
+	const otherRunning = Boolean(snapshot?.running && snapshot.loadtestId && snapshot.loadtestId !== loadtestId);
+
+	useEffect(() => {
+		onFlags({liveForThis, otherRunning});
+	}, [liveForThis, otherRunning, onFlags]);
+
+	if (!snapForThis) {
+		return <Text type="secondary">未运行</Text>;
+	}
+
+	return (
+		<>
+			<Flex gap={16} wrap="wrap" style={{marginBottom: 12}}>
+				<Text>状态 {snapForThis.running ? "运行中" : "已结束"}</Text>
+				<Text>耗时 {(snapForThis.elapsedMs / 1000).toFixed(1)}s</Text>
+				<Text>虚拟用户 {snapForThis.activeVus}</Text>
+				<Text>完成 {snapForThis.completed}</Text>
+				<Text>失败 {snapForThis.failed}</Text>
+				<Text>前置错误 {snapForThis.preErrorCount}</Text>
+				<Text>瞬时QPS {fmtNum(snapForThis.instantQps)}</Text>
+				<Text>累计QPS {fmtNum(snapForThis.cumulativeQps)}</Text>
+				<Text>错误率 {fmtPct(snapForThis.errorRate)}</Text>
+				<Text>p50 {fmtNum(snapForThis.p50, 1)}ms</Text>
+				<Text>p95 {fmtNum(snapForThis.p95, 1)}ms</Text>
+				<Text>p99 {fmtNum(snapForThis.p99, 1)}ms</Text>
+			</Flex>
+			<LoadtestChart series={snapForThis.series ?? []} />
+		</>
+	);
+}
+
 function InheritOpsEditor({
 	chain,
 	preRun,
@@ -324,11 +402,15 @@ export function LoadtestPanel({
 	const [postInheritChanged, setPostInheritChanged] = useState<Record<string, boolean>>({});
 	const [assertionCounts, setAssertionCounts] = useState<Record<string, number>>({});
 	const [expandedRowKeys, setExpandedRowKeys] = useState<string[]>([]);
-	const [snapshot, setSnapshot] = useState<LoadtestSnapshot | null>(null);
+	const [snapshotSeed, setSnapshotSeed] = useState<LoadtestSnapshot | null>(null);
 	const [poll, setPoll] = useState(false);
+	const [liveForThis, setLiveForThis] = useState(false);
+	const [otherRunning, setOtherRunning] = useState(false);
 	const [reports, setReports] = useState<HttpLoadtestReport[]>([]);
 	const [reportLoading, setReportLoading] = useState(false);
 	const [varNames, setVarNames] = useState<string[]>([]);
+	const lastSavedRef = useRef("");
+	const hydratedRef = useRef(false);
 
 	useEffect(() => {
 		void httpClient.listEnvVarMatrix().then((res) => {
@@ -429,9 +511,12 @@ export function LoadtestPanel({
 
 	useEffect(() => {
 		let cancelled = false;
+		hydratedRef.current = false;
 		setLoading(true);
 		setPoll(false);
-		setSnapshot(null);
+		setSnapshotSeed(null);
+		setLiveForThis(false);
+		setOtherRunning(false);
 		void (async () => {
 			const res = await httpClient.getLoadtest(id);
 			if (cancelled) return;
@@ -450,6 +535,15 @@ export function LoadtestPanel({
 			setMaxRequests(lt.maxRequests);
 			setSteps(lt.steps);
 			setExpandedRowKeys(lt.steps.map((s) => s.id));
+			lastSavedRef.current = loadtestPersistKey({
+				name: lt.name,
+				vuTarget: lt.vuTarget,
+				rampSeconds: lt.rampSeconds,
+				durationSeconds: lt.durationSeconds,
+				maxRequests: lt.maxRequests,
+				steps: lt.steps
+			});
+			hydratedRef.current = true;
 			await loadChainsFor(lt.steps);
 			if (cancelled) return;
 			setLoading(false);
@@ -457,7 +551,7 @@ export function LoadtestPanel({
 			const run = await httpClient.currentLoadtestRun();
 			if (cancelled) return;
 			if (run.code === 200 && run.result?.running) {
-				setSnapshot(run.result);
+				setSnapshotSeed(run.result);
 				setPoll(true);
 			}
 		})();
@@ -466,71 +560,101 @@ export function LoadtestPanel({
 		};
 	}, [id, loadChainsFor, loadReports]);
 
-	useEffect(() => {
-		if (!poll) return;
-		let cancelled = false;
-		const pull = async () => {
-			const res = await httpClient.currentLoadtestRun();
-			if (cancelled) return;
-			const snap = res.code === 200 ? (res.result ?? null) : null;
-			setSnapshot(snap);
-			if (!snap?.running) {
-				setPoll(false);
-				if (!snap || snap.loadtestId === id) void loadReports();
-			}
-		};
-		void pull();
-		const timer = window.setInterval(() => void pull(), 1000);
-		return () => {
-			cancelled = true;
-			window.clearInterval(timer);
-		};
-	}, [poll, loadReports, id]);
+	const onLiveFlags = useCallback((flags: {liveForThis: boolean; otherRunning: boolean}) => {
+		setLiveForThis((prev) => (prev === flags.liveForThis ? prev : flags.liveForThis));
+		setOtherRunning((prev) => (prev === flags.otherRunning ? prev : flags.otherRunning));
+	}, []);
 
-	const persist = async (): Promise<boolean> => {
-		setSaving(true);
-		const res = await httpClient.patchLoadtest(id, {
-			...(nameDirtyRef.current ? {name} : {}),
+	const persist = useCallback(
+		async (opts?: {silent?: boolean}): Promise<boolean> => {
+			if (!hydratedRef.current) return false;
+			if (!opts?.silent) setSaving(true);
+			const res = await httpClient.patchLoadtest(id, {
+				...(nameDirtyRef.current ? {name} : {}),
+				vuTarget,
+				rampSeconds,
+				durationSeconds,
+				maxRequests: maxRequests && maxRequests > 0 ? maxRequests : null,
+				steps: steps.map((s, sortOrder) => ({
+					id: s.id,
+					kind: s.kind,
+					sortOrder,
+					requestId: s.requestId,
+					caseId: s.caseId,
+					name: s.name,
+					method: s.method,
+					url: s.url,
+					path: s.path,
+					query: s.query,
+					headers: s.headers,
+					formItems: s.formItems,
+					bodyMode: s.bodyMode,
+					bodyText: s.bodyText,
+					authMode: s.authMode,
+					auth: s.auth,
+					timeoutMs: s.timeoutMs,
+					preOps: s.preOps,
+					assertions: s.assertions,
+					preRun: s.preRun,
+					postOps: s.postOps,
+					postRun: s.postRun
+				}))
+			});
+			if (!opts?.silent) setSaving(false);
+			if (res.code !== 200 || !res.result) {
+				showError(res, "保存失败");
+				return false;
+			}
+			const serverSnap = {
+				name: res.result.name,
+				vuTarget: res.result.vuTarget,
+				rampSeconds: res.result.rampSeconds,
+				durationSeconds: res.result.durationSeconds,
+				maxRequests: res.result.maxRequests,
+				steps: res.result.steps
+			};
+			const localSnap = {
+				name: res.result.name,
+				vuTarget,
+				rampSeconds,
+				durationSeconds,
+				maxRequests,
+				steps
+			};
+			lastSavedRef.current = lastSavedKeyAfterPersist({
+				silent: Boolean(opts?.silent),
+				local: localSnap,
+				server: serverSnap
+			});
+			if (!opts?.silent) setSteps(res.result.steps);
+			nameDirtyRef.current = false;
+			if (shouldNotifyLoadtestRename(name, res.result.name)) {
+				setName(res.result.name);
+				onRenamedRef.current(res.result.name);
+			}
+			return true;
+		},
+		[id, name, vuTarget, rampSeconds, durationSeconds, maxRequests, steps]
+	);
+
+	const persistRef = useRef(persist);
+	persistRef.current = persist;
+
+	useEffect(() => {
+		const nextKey = loadtestPersistKey({
+			name,
 			vuTarget,
 			rampSeconds,
 			durationSeconds,
-			maxRequests: maxRequests && maxRequests > 0 ? maxRequests : null,
-			steps: steps.map((s, sortOrder) => ({
-				id: s.id,
-				kind: s.kind,
-				sortOrder,
-				requestId: s.requestId,
-				caseId: s.caseId,
-				name: s.name,
-				method: s.method,
-				url: s.url,
-				path: s.path,
-				query: s.query,
-				headers: s.headers,
-				formItems: s.formItems,
-				bodyMode: s.bodyMode,
-				bodyText: s.bodyText,
-				authMode: s.authMode,
-				auth: s.auth,
-				timeoutMs: s.timeoutMs,
-				preOps: s.preOps,
-				assertions: s.assertions,
-				preRun: s.preRun,
-				postOps: s.postOps,
-				postRun: s.postRun
-			}))
+			maxRequests,
+			steps
 		});
-		setSaving(false);
-		if (res.code !== 200 || !res.result) {
-			showError(res, "保存失败");
-			return false;
-		}
-		setSteps(res.result.steps);
-		nameDirtyRef.current = false;
-		if (res.result.name !== name) setName(res.result.name);
-		onRenamedRef.current(res.result.name);
-		return true;
-	};
+		if (!shouldAutosave({loading, lastKey: lastSavedRef.current, nextKey})) return;
+		const timer = window.setTimeout(() => {
+			void persistRef.current({silent: true});
+		}, LOADTEST_AUTOSAVE_MS);
+		return () => window.clearTimeout(timer);
+	}, [loading, name, vuTarget, rampSeconds, durationSeconds, maxRequests, steps]);
 
 	const handleSave = async () => {
 		if (await persist()) message.success("已保存");
@@ -546,7 +670,7 @@ export function LoadtestPanel({
 				showError(res, "启动失败");
 				return;
 			}
-			setSnapshot(res.result);
+			setSnapshotSeed(res.result);
 			if (res.result.running) setPoll(true);
 			else void loadReports();
 		} finally {
@@ -676,9 +800,6 @@ export function LoadtestPanel({
 		setExpandedRowKeys((prev) => prev.filter((k) => k !== stepId));
 	};
 
-	const snapForThis = snapshot?.loadtestId === id ? snapshot : null;
-	const liveForThis = Boolean(snapForThis?.running);
-	const otherRunning = Boolean(snapshot?.running && snapshot.loadtestId && snapshot.loadtestId !== id);
 	const missingRef = steps.some(
 		(step) => step.kind === "ref" && (!step.requestId || !requestExistsInTrees(trees, step.requestId))
 	);
@@ -930,7 +1051,7 @@ export function LoadtestPanel({
 				<InputNumber
 					min={1}
 					value={vuTarget}
-					addonBefore="VU"
+					addonBefore="虚拟用户"
 					onChange={(v) => setVuTarget(v ?? 1)}
 				/>
 				<InputNumber
@@ -1031,27 +1152,14 @@ export function LoadtestPanel({
 			<Title level={5} style={{marginTop: 24}}>
 				实时
 			</Title>
-			{snapForThis ? (
-				<>
-					<Flex gap={16} wrap="wrap" style={{marginBottom: 12}}>
-						<Text>状态 {snapForThis.running ? "运行中" : "已结束"}</Text>
-						<Text>耗时 {(snapForThis.elapsedMs / 1000).toFixed(1)}s</Text>
-						<Text>VU {snapForThis.activeVus}</Text>
-						<Text>完成 {snapForThis.completed}</Text>
-						<Text>失败 {snapForThis.failed}</Text>
-						<Text>前置错误 {snapForThis.preErrorCount}</Text>
-						<Text>瞬时QPS {fmtNum(snapForThis.instantQps)}</Text>
-						<Text>累计QPS {fmtNum(snapForThis.cumulativeQps)}</Text>
-						<Text>错误率 {fmtPct(snapForThis.errorRate)}</Text>
-						<Text>p50 {fmtNum(snapForThis.p50, 1)}ms</Text>
-						<Text>p95 {fmtNum(snapForThis.p95, 1)}ms</Text>
-						<Text>p99 {fmtNum(snapForThis.p99, 1)}ms</Text>
-					</Flex>
-					<LoadtestChart series={snapForThis.series ?? []} />
-				</>
-			) : (
-				<Text type="secondary">未运行</Text>
-			)}
+			<LoadtestLiveBlock
+				loadtestId={id}
+				poll={poll}
+				seed={snapshotSeed}
+				setPoll={setPoll}
+				loadReports={loadReports}
+				onFlags={onLiveFlags}
+			/>
 			<Title level={5} style={{marginTop: 24}}>
 				报告
 			</Title>

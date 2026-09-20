@@ -1,4 +1,4 @@
-import type {ComponentType} from "react";
+import {memo, type ComponentType} from "react";
 import type {KeepAlivePath} from "./keepAlivePaths";
 import JsonToolsPage from "../pages/JsonToolsPage";
 import JsonEditorPage from "../pages/JsonEditorPage";
@@ -13,17 +13,21 @@ import DocumentViewerPage from "../pages/DocumentViewerPage";
 import QuickSqlPage from "../pages/QuickSqlPage";
 import HttpClientPage from "../pages/HttpClientPage";
 
+function keep(Page: ComponentType): ComponentType {
+	return memo(Page);
+}
+
 export const KEEP_ALIVE_PAGES: Record<KeepAlivePath, ComponentType> = {
-	"/json-tools": JsonToolsPage,
-	"/json-editor": JsonEditorPage,
-	"/tencent-cos": TencentCosPage,
-	"/image-tools": ImageToolsPage,
-	"/iconfont": IconfontPage,
-	"/redis": RedisPage,
-	"/code-convert": CodeConvertPage,
-	"/db-migrate": DbMigratePage,
-	"/lan-share": LanShareConfigPage,
-	"/document-viewer": DocumentViewerPage,
-	"/quick-sql": QuickSqlPage,
-	"/http-client": HttpClientPage,
+	"/json-tools": keep(JsonToolsPage),
+	"/json-editor": keep(JsonEditorPage),
+	"/tencent-cos": keep(TencentCosPage),
+	"/image-tools": keep(ImageToolsPage),
+	"/iconfont": keep(IconfontPage),
+	"/redis": keep(RedisPage),
+	"/code-convert": keep(CodeConvertPage),
+	"/db-migrate": keep(DbMigratePage),
+	"/lan-share": keep(LanShareConfigPage),
+	"/document-viewer": keep(DocumentViewerPage),
+	"/quick-sql": keep(QuickSqlPage),
+	"/http-client": keep(HttpClientPage),
 };

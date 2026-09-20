@@ -28,6 +28,7 @@ import {
 	ReloadOutlined,
 	UnlockOutlined
 } from "@ant-design/icons";
+import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
 import type {DataNode} from "antd/es/tree";
 import redis from "../http/redis.ts";
 import vault, {type VaultStatus} from "../http/vault.ts";
@@ -284,6 +285,7 @@ function getDetailValue(detail: RedisTool.KeyDetail): unknown {
 }
 
 export default function RedisPage() {
+	const keepAliveActive = useKeepAliveActive();
 	const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [connections, setConnections] = useState<RedisTool.Connection[]>([]);
@@ -950,13 +952,13 @@ export default function RedisPage() {
 	}, [activeId, activeConnectionScope, selectedKey, keyDetail?.key, withVaultUnlock]);
 
 	useEffect(() => {
-		if (!activeId || !selectedKey || !keyDetail || keyExpired) return;
+		if (!keepAliveActive || !activeId || !selectedKey || !keyDetail || keyExpired) return;
 		if (keyDetail.ttl <= 0) return;
 
 		void refreshTtlOnly();
 		const timer = setInterval(() => void refreshTtlOnly(), 5000);
 		return () => clearInterval(timer);
-	}, [activeId, selectedKey, keyDetail?.key, keyDetail?.ttl, keyExpired, refreshTtlOnly]);
+	}, [keepAliveActive, activeId, selectedKey, keyDetail?.key, keyDetail?.ttl, keyExpired, refreshTtlOnly]);
 
 	const saveTtl = async () => {
 		if (!activeId || !selectedKey || !keyDetail) return;
