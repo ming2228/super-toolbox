@@ -101,13 +101,13 @@ function inheritKey(item: {source: string; sourceId: string; opIndex: number}) {
 	return `${item.source}:${item.sourceId}:${item.opIndex}`;
 }
 
-function syncLocalPreRun(preOps: LoadtestLocalOp[], preRun: LoadtestPreRunEntry[]): LoadtestPreRunEntry[] {
-	const inherit = preRun.filter((e) => e.source !== "step");
+function syncLocalOpRun(ops: LoadtestLocalOp[], run: LoadtestPreRunEntry[]): LoadtestPreRunEntry[] {
+	const inherit = run.filter((e) => e.source !== "step");
 	const prev = new Map(
-		preRun.filter((e) => e.source === "step").map((e) => [`${e.sourceId}:${e.opIndex}`, e])
+		run.filter((e) => e.source === "step").map((e) => [`${e.sourceId}:${e.opIndex}`, e])
 	);
-	const local = preOps.map((op, opIndex) => {
-		const found = prev.get(`${op.id}:${opIndex}`) ?? preRun.find((e) => e.source === "step" && e.sourceId === op.id);
+	const local = ops.map((op, opIndex) => {
+		const found = prev.get(`${op.id}:${opIndex}`) ?? run.find((e) => e.source === "step" && e.sourceId === op.id);
 		return {
 			key: `step:${op.id}:${opIndex}`,
 			source: "step" as const,
@@ -239,11 +239,13 @@ function fmtTime(unixSec: number): string {
 function InheritOpsEditor({
 	chain,
 	preRun,
-	onChange
+	onChange,
+	emptyText
 }: {
 	chain: ChainItem[];
 	preRun: LoadtestPreRunEntry[];
 	onChange: (next: LoadtestPreRunEntry[]) => void;
+	emptyText: string;
 }) {
 	const byKey = new Map(preRun.map((e) => [e.key, e]));
 	const patchEntry = (item: ChainItem, patch: Partial<LoadtestPreRunEntry>) => {
@@ -263,7 +265,7 @@ function InheritOpsEditor({
 	if (chain.length === 0) {
 		return (
 			<Text type="secondary" style={{display: "block", marginBottom: 8}}>
-				无继承前置
+				{emptyText}
 			</Text>
 		);
 	}
@@ -316,7 +318,9 @@ export function LoadtestPanel({
 	const [maxRequests, setMaxRequests] = useState<number | null>(null);
 	const [steps, setSteps] = useState<HttpLoadtestStep[]>([]);
 	const [chains, setChains] = useState<Record<string, ChainItem[]>>({});
+	const [postChains, setPostChains] = useState<Record<string, ChainItem[]>>({});
 	const [inheritChanged, setInheritChanged] = useState<Record<string, boolean>>({});
+	const [postInheritChanged, setPostInheritChanged] = useState<Record<string, boolean>>({});
 	const [assertionCounts, setAssertionCounts] = useState<Record<string, number>>({});
 	const [expandedRowKeys, setExpandedRowKeys] = useState<string[]>([]);
 	const [snapshot, setSnapshot] = useState<LoadtestSnapshot | null>(null);
@@ -364,9 +368,12 @@ export function LoadtestPanel({
 	const loadChainsFor = useCallback(
 		async (list: HttpLoadtestStep[]) => {
 			const nextChains: Record<string, ChainItem[]> = {};
+			const nextPostChains: Record<string, ChainItem[]> = {};
 			const nextCounts: Record<string, number> = {};
 			const nextChanged: Record<string, boolean> = {};
+			const nextPostChanged: Record<string, boolean> = {};
 			const nextPreRun: Record<string, LoadtestPreRunEntry[]> = {};
+			const nextPostRun: Record<string, LoadtestPreRunEntry[]> = {};
 			await Promise.all(
 				list
 					.filter((s) => s.kind === "ref" && s.requestId)
@@ -379,10 +386,18 @@ export function LoadtestPanel({
 						if (preview.code === 200 && preview.result && Array.isArray(preview.result.chain)) {
 							nextChains[s.id] = preview.result.chain as ChainItem[];
 						}
+						if (preview.code === 200 && preview.result && Array.isArray(preview.result.postChain)) {
+							nextPostChains[s.id] = preview.result.postChain as ChainItem[];
+						}
 						const aligned = preview.result?.aligned;
 						if (aligned) {
 							nextChanged[s.id] = Boolean(aligned.inheritChanged);
 							if (Array.isArray(aligned.entries)) nextPreRun[s.id] = aligned.entries;
+						}
+						const postAligned = preview.result?.postAligned;
+						if (postAligned) {
+							nextPostChanged[s.id] = Boolean(postAligned.inheritChanged);
+							if (Array.isArray(postAligned.entries)) nextPostRun[s.id] = postAligned.entries;
 						}
 						if (s.caseId) {
 							const cse = await httpClient.getCase(s.caseId);
@@ -394,11 +409,17 @@ export function LoadtestPanel({
 					})
 			);
 			setChains(nextChains);
+			setPostChains(nextPostChains);
 			setInheritChanged(nextChanged);
+			setPostInheritChanged(nextPostChanged);
 			setAssertionCounts(nextCounts);
-			if (Object.keys(nextPreRun).length) {
+			if (Object.keys(nextPreRun).length || Object.keys(nextPostRun).length) {
 				setSteps((prev) =>
-					prev.map((step) => (nextPreRun[step.id] ? {...step, preRun: nextPreRun[step.id]!} : step))
+					prev.map((step) => ({
+						...step,
+						...(nextPreRun[step.id] ? {preRun: nextPreRun[step.id]!} : {}),
+						...(nextPostRun[step.id] ? {postRun: nextPostRun[step.id]!} : {})
+					}))
 				);
 			}
 		},
@@ -493,7 +514,9 @@ export function LoadtestPanel({
 				timeoutMs: s.timeoutMs,
 				preOps: s.preOps,
 				assertions: s.assertions,
-				preRun: s.preRun
+				preRun: s.preRun,
+				postOps: s.postOps,
+				postRun: s.postRun
 			}))
 		});
 		setSaving(false);
@@ -541,8 +564,19 @@ export function LoadtestPanel({
 
 	const handleRefChange = async (step: HttpLoadtestStep, value: string | undefined) => {
 		if (!value) {
-			patchStep(step.id, {requestId: null, caseId: null, name: "引用", preRun: syncLocalPreRun(step.preOps, [])});
+			patchStep(step.id, {
+				requestId: null,
+				caseId: null,
+				name: "引用",
+				preRun: syncLocalOpRun(step.preOps, []),
+				postRun: syncLocalOpRun(step.postOps, [])
+			});
 			setChains((prev) => {
+				const next = {...prev};
+				delete next[step.id];
+				return next;
+			});
+			setPostChains((prev) => {
 				const next = {...prev};
 				delete next[step.id];
 				return next;
@@ -553,6 +587,11 @@ export function LoadtestPanel({
 				return next;
 			});
 			setInheritChanged((prev) => {
+				const next = {...prev};
+				delete next[step.id];
+				return next;
+			});
+			setPostInheritChanged((prev) => {
 				const next = {...prev};
 				delete next[step.id];
 				return next;
@@ -577,6 +616,8 @@ export function LoadtestPanel({
 		const preview = await httpClient.inheritPreview(id, {requestId, caseId, stepId: step.id});
 		const chain = Array.isArray(preview.result?.chain) ? (preview.result!.chain as ChainItem[]) : [];
 		const aligned = preview.result?.aligned as {entries?: LoadtestPreRunEntry[]} | undefined;
+		const postChain = Array.isArray(preview.result?.postChain) ? (preview.result!.postChain as ChainItem[]) : [];
+		const postAligned = preview.result?.postAligned;
 		const inheritEntries = Array.isArray(aligned?.entries)
 			? aligned!.entries.filter((e) => e.source !== "step")
 			: chain.map((item) => ({
@@ -588,10 +629,23 @@ export function LoadtestPanel({
 					frequency: "every-iter" as LoadtestFrequency
 				}));
 		const title = findTreeTitle(refTree, value) ?? "引用";
-		const preRun = syncLocalPreRun(step.preOps, inheritEntries);
-		patchStep(step.id, {requestId, caseId, name: title, preRun});
+		const postInheritEntries = Array.isArray(postAligned?.entries)
+			? postAligned.entries.filter((e) => e.source !== "step")
+			: postChain.map((item) => ({
+					key: inheritKey(item),
+					source: item.source,
+					sourceId: item.sourceId,
+					opIndex: item.opIndex,
+					enabled: true,
+					frequency: "every-iter" as LoadtestFrequency
+				}));
+		const preRun = syncLocalOpRun(step.preOps, inheritEntries);
+		const postRun = syncLocalOpRun(step.postOps, postInheritEntries);
+		patchStep(step.id, {requestId, caseId, name: title, preRun, postRun});
 		setChains((prev) => ({...prev, [step.id]: chain}));
+		setPostChains((prev) => ({...prev, [step.id]: postChain}));
 		setInheritChanged((prev) => ({...prev, [step.id]: false}));
+		setPostInheritChanged((prev) => ({...prev, [step.id]: false}));
 		if (caseId) {
 			const cse = await httpClient.getCase(caseId);
 			setAssertionCounts((prev) => ({...prev, [step.id]: cse.result?.assertions?.length ?? 0}));
@@ -631,9 +685,13 @@ export function LoadtestPanel({
 	const startBlockedReason = otherRunning ? "已有压测在运行" : missingRef ? "请求不存在" : undefined;
 
 	const renderStepDetail = (step: HttpLoadtestStep) => {
-		const localOpsChange = (ops: HttpOp[]) => {
-			const preOps = withOpIds(ops);
-			patchStep(step.id, {preOps, preRun: syncLocalPreRun(preOps, step.preRun)});
+		const localOpsChange = (phase: "pre" | "post", ops: HttpOp[]) => {
+			const localOps = withOpIds(ops);
+			if (phase === "pre") {
+				patchStep(step.id, {preOps: localOps, preRun: syncLocalOpRun(localOps, step.preRun)});
+			} else {
+				patchStep(step.id, {postOps: localOps, postRun: syncLocalOpRun(localOps, step.postRun)});
+			}
 		};
 		if (step.kind === "ref") {
 			const refMissing = !step.requestId || !requestExistsInTrees(trees, step.requestId);
@@ -669,6 +727,7 @@ export function LoadtestPanel({
 					<InheritOpsEditor
 						chain={chains[step.id] ?? []}
 						preRun={step.preRun}
+						emptyText="无继承前置"
 						onChange={(preRun) => patchStep(step.id, {preRun})}
 					/>
 					<Text strong style={{display: "block", margin: "12px 0 8px"}}>
@@ -676,8 +735,35 @@ export function LoadtestPanel({
 					</Text>
 					<OpsEditor
 						phase="pre"
+						allowCollectionScope
 						ops={step.preOps}
-						onChange={localOpsChange}
+						onChange={(ops) => localOpsChange("pre", ops)}
+						requests={allRequests}
+						varNames={varNames}
+					/>
+					<div style={{margin: "12px 0 8px"}}>
+						<Text strong style={{marginRight: 8}}>
+							继承后置
+						</Text>
+						{postInheritChanged[step.id] && (step.postRun ?? []).some((e) => e.source !== "step") ? (
+							<Text type="warning">后置已变化</Text>
+						) : null}
+					</div>
+					<InheritOpsEditor
+						chain={postChains[step.id] ?? []}
+						preRun={step.postRun}
+						emptyText="无继承后置"
+						onChange={(postRun) => patchStep(step.id, {postRun})}
+					/>
+					<Text strong style={{display: "block", margin: "12px 0 8px"}}>
+						本步后置
+					</Text>
+					<OpsEditor
+						phase="post"
+						allowIfThenFail
+						allowCollectionScope
+						ops={step.postOps}
+						onChange={(ops) => localOpsChange("post", ops)}
 						requests={allRequests}
 						varNames={varNames}
 					/>
@@ -763,8 +849,21 @@ export function LoadtestPanel({
 				</Text>
 				<OpsEditor
 					phase="pre"
+					allowCollectionScope={false}
 					ops={step.preOps}
-					onChange={localOpsChange}
+					onChange={(ops) => localOpsChange("pre", ops)}
+					requests={allRequests}
+					varNames={varNames}
+				/>
+				<Text strong style={{display: "block", margin: "12px 0 8px"}}>
+					本步后置
+				</Text>
+				<OpsEditor
+					phase="post"
+					allowIfThenFail
+					allowCollectionScope={false}
+					ops={step.postOps}
+					onChange={(ops) => localOpsChange("post", ops)}
 					requests={allRequests}
 					varNames={varNames}
 				/>

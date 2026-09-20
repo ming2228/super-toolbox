@@ -33,6 +33,7 @@ import {
 	validatePastedOps
 } from "./opsClipboard.ts";
 import {asConditionGroup, emptyConditionGroup, emptyConditionLeaf, ifOpCondition, isConditionGroup} from "./conditionExpr.ts";
+import {coerceVarScope, varScopeSelectOptions, type VarScope} from "./varScopes.ts";
 import {VarHintInput} from "./VarHintInput.tsx";
 
 const {TextArea} = Input;
@@ -51,6 +52,7 @@ type Props = {
 	pasteRequests?: HttpRequestSummary[];
 	varNames?: string[];
 	inIfBlock?: boolean;
+	allowCollectionScope?: boolean;
 };
 
 const OP_OPTIONS = [
@@ -204,11 +206,13 @@ function moveItem<T>(list: T[], index: number, dir: -1 | 1): T[] {
 function ExtractFields({
 	value,
 	onChange,
-	showScope
+	showScope,
+	allowCollectionScope = true
 }: {
 	value: HttpExtract;
 	onChange: (next: HttpExtract) => void;
 	showScope?: boolean;
+	allowCollectionScope?: boolean;
 }) {
 	const varNames = useVarNames();
 	const sourceOptions: {value: HttpExtract["source"]; label: string}[] = [
@@ -255,14 +259,10 @@ function ExtractFields({
 		<Flex gap={8} wrap>
 			{showScope ? (
 				<Select
-					value={value.scope ?? "temp"}
+					value={coerceVarScope(value.scope ?? "temp", allowCollectionScope)}
 					style={{width: 90}}
-					options={[
-						{value: "temp", label: "临时"},
-						{value: "env", label: "环境"},
-						{value: "collection", label: "集合"}
-					]}
-					onChange={(scope: "temp" | "env" | "collection") => onChange({...value, scope})}
+					options={varScopeSelectOptions(allowCollectionScope)}
+					onChange={(scope: VarScope) => onChange({...value, scope})}
 				/>
 			) : null}
 			<Select value={value.source} style={{width: 100}} options={sourceOptions} onChange={setSource} />
@@ -516,11 +516,13 @@ function branchLabel(kind: HttpIfBranch["kind"]) {
 function SendRequestChildList({
 	op,
 	onChange,
-	readOnly
+	readOnly,
+	allowCollectionScope = true
 }: {
 	op: Extract<HttpOp, {type: "sendRequest"}>;
 	onChange: (next: HttpOp) => void;
 	readOnly?: boolean;
+	allowCollectionScope?: boolean;
 }) {
 	const children = sendRequestChildren(op);
 	const setChildren = (next: HttpSendRequestChild[]) => onChange(persistSendChildren(op, next));
@@ -539,6 +541,7 @@ function SendRequestChildList({
 								<Typography.Text type="secondary">设置变量</Typography.Text>
 								<ExtractFields
 									showScope
+									allowCollectionScope={allowCollectionScope}
 									value={item}
 									onChange={(next) =>
 										setChildren(children.map((row, idx) => (idx === i ? {kind: "extract", ...next} : row)))
@@ -622,7 +625,8 @@ function IfBlockCard({
 	phase,
 	readOnly,
 	pasteRequests,
-	varNames
+	varNames,
+	allowCollectionScope = true
 }: {
 	op: Extract<HttpOp, {type: "ifBlock"}>;
 	onChange: (op: HttpOp) => void;
@@ -631,6 +635,7 @@ function IfBlockCard({
 	readOnly?: boolean;
 	pasteRequests?: HttpRequestSummary[];
 	varNames: string[];
+	allowCollectionScope?: boolean;
 }) {
 	const branches = op.branches ?? [];
 	const hasElse = branches.some((b) => b.kind === "else");
@@ -686,6 +691,7 @@ function IfBlockCard({
 						readOnly={readOnly}
 						pasteRequests={pasteRequests}
 						varNames={varNames}
+						allowCollectionScope={allowCollectionScope}
 						onChange={(ops) =>
 							setBranches(branches.map((row, idx) => (idx === i ? {...row, ops} : row)))
 						}
@@ -719,7 +725,8 @@ function OpRow({
 	phase,
 	readOnly,
 	inIfBlock,
-	pasteRequests
+	pasteRequests,
+	allowCollectionScope = true
 }: {
 	op: HttpOp;
 	onChange: (op: HttpOp) => void;
@@ -728,6 +735,7 @@ function OpRow({
 	readOnly?: boolean;
 	inIfBlock?: boolean;
 	pasteRequests?: HttpRequestSummary[];
+	allowCollectionScope?: boolean;
 }) {
 	const varNames = useVarNames();
 	const cases = requests.find((r) => r.id === (op.type === "sendRequest" ? op.requestId : ""))?.cases ?? [];
@@ -802,19 +810,16 @@ function OpRow({
 					readOnly={readOnly}
 					pasteRequests={pasteRequests}
 					varNames={varNames}
+					allowCollectionScope={allowCollectionScope}
 				/>
 			) : null}
 			{op.type === "setVar" ? (
 				<Flex gap={8}>
 					<Select
-						value={op.scope}
+						value={coerceVarScope(op.scope, allowCollectionScope)}
 						style={{width: 110}}
-						options={[
-							{value: "temp", label: "临时"},
-							{value: "env", label: "环境"},
-							{value: "collection", label: "集合"}
-						]}
-						onChange={(scope: "temp" | "env" | "collection") => onChange({...op, scope})}
+						options={varScopeSelectOptions(allowCollectionScope)}
+						onChange={(scope: VarScope) => onChange({...op, scope})}
 					/>
 					<VarHintInput
 						varNames={varNames}
@@ -868,7 +873,12 @@ function OpRow({
 							onChange={(caseId: string | undefined) => onChange({...op, caseId: caseId ?? null})}
 						/>
 					</Flex>
-					<SendRequestChildList op={op} onChange={onChange} readOnly={readOnly} />
+					<SendRequestChildList
+						op={op}
+						onChange={onChange}
+						readOnly={readOnly}
+						allowCollectionScope={allowCollectionScope}
+					/>
 					{(op.assertions ?? []).length > 0 ? (
 						<>
 							<Typography.Text type="secondary">断言</Typography.Text>
@@ -911,7 +921,8 @@ export function OpsEditor({
 	readOnly,
 	pasteRequests,
 	varNames = [],
-	inIfBlock
+	inIfBlock,
+	allowCollectionScope = true
 }: Props) {
 	const pasteSource = pasteRequests ?? requests;
 
@@ -1000,6 +1011,7 @@ export function OpsEditor({
 							readOnly={readOnly}
 							inIfBlock={inIfBlock}
 							pasteRequests={pasteSource}
+							allowCollectionScope={allowCollectionScope}
 							onChange={(next) => onChange(ops.map((row, idx) => (idx === i ? next : row)))}
 						/>
 					</div>

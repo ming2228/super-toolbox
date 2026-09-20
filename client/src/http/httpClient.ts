@@ -743,6 +743,8 @@ function inheritPreview(
 	return defaultInstance.get<{
 		chain: unknown;
 		aligned: {entries?: LoadtestPreRunEntry[]; inheritChanged?: boolean};
+		postChain?: unknown;
+		postAligned?: {entries?: LoadtestPreRunEntry[]; inheritChanged?: boolean};
 	}>(BASE + `/loadtests/${encodeURIComponent(id)}/inherit-preview?${q.toString()}`);
 }
 function startLoadtest(id: string, environmentId: string | null) {
