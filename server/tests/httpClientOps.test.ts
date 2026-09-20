@@ -274,6 +274,89 @@ describe("httpClientOps send pipeline", () => {
 		assert.equal(s.listEnvVars(env.id).find((v) => v.key === "persisted"), undefined);
 	});
 
+	it("rejects temp setVar when allowTempSet is false", async () => {
+		const {runOps} = await import("../src/utils/httpClientOps.js");
+		type OpsRuntime = import("../src/utils/httpClientOps.js").OpsRuntime;
+		const runtime: OpsRuntime = {
+			vars: {},
+			url: "http://x",
+			headers: {},
+			method: "GET",
+			collectionId: colId,
+			environmentId: null,
+			envKeys: new Set(),
+			collectionKeys: new Set(),
+			tempKeys: new Set(),
+			logs: [],
+			tests: [],
+			persistVars: false,
+			allowTempSet: false
+		};
+		await assert.rejects(
+			() => runOps([{type: "setVar", scope: "temp", key: "x", value: "1"}], runtime),
+			(err: unknown) => {
+				assert.match((err as Error).message, /全场一次不能设置临时变量/);
+				return true;
+			}
+		);
+	});
+
+	it("rejects collection setVar when allowCollectionSet is false", async () => {
+		const {runOps} = await import("../src/utils/httpClientOps.js");
+		type OpsRuntime = import("../src/utils/httpClientOps.js").OpsRuntime;
+		const runtime: OpsRuntime = {
+			vars: {},
+			url: "http://x",
+			headers: {},
+			method: "GET",
+			collectionId: "",
+			environmentId: null,
+			envKeys: new Set(),
+			collectionKeys: new Set(),
+			tempKeys: new Set(),
+			logs: [],
+			tests: [],
+			persistVars: false,
+			allowCollectionSet: false
+		};
+		await assert.rejects(
+			() => runOps([{type: "setVar", scope: "collection", key: "x", value: "1"}], runtime),
+			(err: unknown) => {
+				assert.match((err as Error).message, /手填步骤不能设置集合变量/);
+				return true;
+			}
+		);
+	});
+
+	it("pre if then fail skips remaining ops when preIfThenFail is skipRest", async () => {
+		const {runOps} = await import("../src/utils/httpClientOps.js");
+		type OpsRuntime = import("../src/utils/httpClientOps.js").OpsRuntime;
+		const runtime: OpsRuntime = {
+			vars: {flag: "stop"},
+			url: "http://x",
+			headers: {},
+			method: "GET",
+			collectionId: colId,
+			environmentId: null,
+			envKeys: new Set(),
+			collectionKeys: new Set(),
+			tempKeys: new Set(["flag"]),
+			logs: [],
+			tests: [],
+			preIfThenFail: "skipRest"
+		};
+		await runOps(
+			[
+				{type: "if", source: "var", key: "flag", op: "eq", value: "stop", then: "fail"},
+				{type: "print", message: "SHOULD_SKIP"}
+			],
+			runtime
+		);
+		assert.ok(runtime.logs.some((l) => /跳过后续/.test(l)));
+		assert.ok(!runtime.logs.some((l) => /SHOULD_SKIP/.test(l)));
+		assert.equal(runtime.tests.length, 0);
+	});
+
 	it("await pm.sendRequest raw does not run nested processors", async () => {
 		let hits = 0;
 		const {port, close} = await listen((_req, res) => {

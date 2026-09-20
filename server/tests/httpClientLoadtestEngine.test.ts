@@ -331,6 +331,92 @@ describe("httpClientLoadtestEngine", () => {
 		}
 	});
 
+	it("treats pre if then fail as skipRest so the main request still runs", async () => {
+		let hits = 0;
+		const {port, close} = await listen((_req, res) => {
+			hits += 1;
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const created = lt.createLoadtest({name: "pre-if-fail"});
+			const opId = "op-if";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 1,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "ping",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "none",
+						bodyText: "",
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [
+							{id: opId, type: "setVar", scope: "temp", key: "flag", value: "stop"},
+							{
+								id: "op-if-fail",
+								type: "if",
+								source: "var",
+								key: "flag",
+								op: "eq",
+								value: "stop",
+								then: "fail"
+							}
+						],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "every-iter"
+							},
+							{
+								key: "step:op-if-fail:1",
+								source: "step",
+								sourceId: "op-if-fail",
+								opIndex: 1,
+								enabled: true,
+								frequency: "every-iter"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			const summary = lt.listReports(created.id)[0]!.summary as {
+				completed: number;
+				failed: number;
+				preErrorCount: number;
+			};
+			assert.ok(hits >= 1, `expected main request to run, hits=${hits}`);
+			assert.ok(summary.completed >= 1, `completed=${summary.completed}`);
+			assert.equal(summary.failed, 0);
+			assert.equal(summary.preErrorCount, 0);
+		} finally {
+			await close();
+		}
+	});
+
 	it("uses collection baseUrl over env unless once-all setVar made it sticky", async () => {
 		const seen: string[] = [];
 		const {port, close} = await listen((req, res) => {
@@ -812,6 +898,443 @@ describe("httpClientLoadtestEngine", () => {
 			assert.ok(seen.includes("/main"));
 			assert.deepEqual(s.listSendLogs(), []);
 			assert.equal(lt.listReports(created.id)[0]!.status, "finished");
+		} finally {
+			await close();
+		}
+	});
+
+	it("still records other VUs when one VU throws before the report is written", async () => {
+		let firstHit!: () => void;
+		const sawFirst = new Promise<void>((resolve) => {
+			firstHit = resolve;
+		});
+		const {port, close} = await listen((_req, res) => {
+			firstHit();
+			setTimeout(() => {
+				res.writeHead(200);
+				res.end("ok");
+			}, 2000);
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "ping",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "one-vu-throws"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 2,
+				rampSeconds: 1,
+				durationSeconds: 5,
+				maxRequests: null,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [],
+						preRun: [],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await sawFirst;
+			s.deleteRequest(req.id);
+			await waitUntilStopped(eng);
+			const summary = lt.listReports(created.id)[0]!.summary as {completed: number};
+			assert.ok(
+				summary.completed >= 1,
+				`expected surviving in-flight request to be counted, got ${summary.completed}`
+			);
+		} finally {
+			await close();
+		}
+	});
+
+	it("sends requests when 100 VUs start at once with a 5s duration", async () => {
+		let hits = 0;
+		const {port, close} = await listen((_req, res) => {
+			hits += 1;
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const env = s.createEnvironment("lt-env");
+			s.replaceEnvVarMatrix([
+				{
+					key: "mallBaseUrl",
+					defaultValue: "http://mall.example",
+					values: {[env.id]: "http://mall-dev.example"}
+				},
+				{
+					key: "oaBaseUrl",
+					defaultValue: "http://oa.example",
+					values: {[env.id]: "http://oa-dev.example"}
+				}
+			]);
+			const created = lt.createLoadtest({name: "100-vu-5s"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 100,
+				rampSeconds: 0,
+				durationSeconds: 5,
+				maxRequests: null,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "labels",
+						method: "POST",
+						url: `http://127.0.0.1:${port}/v1/labels`,
+						path: [],
+						query: [],
+						headers: [{key: "content-type", value: "application/json", enabled: true}],
+						formItems: [],
+						bodyMode: "json",
+						bodyText: JSON.stringify({
+							color: "#0052EA",
+							fontFamily: "Noto Sans SC",
+							"fontSize|16-32": 16,
+							"fontWeight|400-900": 400,
+							"lineHeight|32-64": 32,
+							"pixelRatio|2-5": 2,
+							text: "@cname"
+						}),
+						authMode: "none",
+						auth: {},
+						timeoutMs: 30000,
+						preOps: [],
+						preRun: [],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: env.id});
+			await waitUntilStopped(eng, 20000);
+			const summary = lt.listReports(created.id)[0]!.summary as {completed: number};
+			assert.ok(hits > 0, `server received no requests (hits=${hits})`);
+			assert.ok(summary.completed > 0, `report completed=${summary.completed}`);
+		} finally {
+			await close();
+		}
+	});
+
+	it("waits for in-flight requests after duration before writing the report", async () => {
+		const {port, close} = await listen((_req, res) => {
+			setTimeout(() => {
+				res.writeHead(200);
+				res.end("late");
+			}, 1500);
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const created = lt.createLoadtest({name: "wait-inflight"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 3,
+				rampSeconds: 0,
+				durationSeconds: 1,
+				maxRequests: null,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "slow",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "none",
+						bodyText: "",
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [],
+						preRun: [],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			const summary = lt.listReports(created.id)[0]!.summary as {
+				completed: number;
+				statusCounts: Record<string, number>;
+			};
+			assert.ok(summary.completed >= 3, `expected in-flight requests to be counted, got ${summary.completed}`);
+			assert.equal(summary.statusCounts["200"], summary.completed);
+		} finally {
+			await close();
+		}
+	});
+
+	it("keeps a VU temp var across iterations and does not persist new env or collection names", async () => {
+		const seen: string[] = [];
+		const {port, close} = await listen((req, res) => {
+			seen.push(req.url ?? "");
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const env = s.createEnvironment("dev");
+			const created = lt.createLoadtest({name: "temp-iter"});
+			const opSet = "op-set";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 2,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "ping",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/{{tok}}`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "none",
+						bodyText: "",
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [
+							{id: opSet, type: "setVar", scope: "temp", key: "tok", value: "abc"},
+							{
+								id: "op-env",
+								type: "setVar",
+								scope: "env",
+								key: "brandNewEnv",
+								value: "no-db"
+							}
+						],
+						preRun: [
+							{
+								key: `step:${opSet}:0`,
+								source: "step",
+								sourceId: opSet,
+								opIndex: 0,
+								enabled: true,
+								frequency: "once-vu"
+							},
+							{
+								key: "step:op-env:1",
+								source: "step",
+								sourceId: "op-env",
+								opIndex: 1,
+								enabled: true,
+								frequency: "every-iter"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: env.id});
+			await waitUntilStopped(eng);
+			assert.deepEqual(seen, ["/abc", "/abc"]);
+			assert.equal(
+				s.listEnvVars(env.id).find((v) => v.key === "brandNewEnv"),
+				undefined
+			);
+		} finally {
+			await close();
+		}
+	});
+
+	it("shares an env pool write with a later VU and still does not persist", async () => {
+		const seen: string[] = [];
+		const {port, close} = await listen((req, res) => {
+			seen.push(req.url ?? "");
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const env = s.createEnvironment("dev");
+			s.putEnvVar({environmentId: env.id, key: "tok", value: "seed", isSecret: false});
+			const created = lt.createLoadtest({name: "share-env"});
+			const opId = "op-env";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 2,
+				rampSeconds: 2,
+				durationSeconds: 8,
+				maxRequests: 2,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "ping",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/{{tok}}`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "none",
+						bodyText: "",
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [{id: opId, type: "setVar", scope: "env", key: "tok", value: "shared"}],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "once-vu"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: env.id});
+			await waitUntilStopped(eng);
+			assert.ok(seen.includes("/shared"), `seen=${seen.join(",")}`);
+			assert.equal(s.listEnvVars(env.id).find((v) => v.key === "tok")?.value, "seed");
+		} finally {
+			await close();
+		}
+	});
+
+	it("setup_failed when once-all sets a temp var", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const created = lt.createLoadtest({name: "once-all-temp"});
+			const opId = "op-temp";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 1,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "ping",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "none",
+						bodyText: "",
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [{id: opId, type: "setVar", scope: "temp", key: "x", value: "1"}],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "once-all"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			assert.equal(lt.listReports(created.id)[0]!.status, "setup_failed");
+		} finally {
+			await close();
+		}
+	});
+
+	it("does not persist a new collection var name from a ref step setVar", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "ping",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "new-col"});
+			const opId = "op-col";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 1,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [{id: opId, type: "setVar", scope: "collection", key: "brandNewCol", value: "x"}],
+						preRun: [
+							{
+								key: `step:${opId}:0`,
+								source: "step",
+								sourceId: opId,
+								opIndex: 0,
+								enabled: true,
+								frequency: "every-iter"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			assert.equal(
+				s.listCollectionVars(col.id).find((v) => v.key === "brandNewCol"),
+				undefined
+			);
 		} finally {
 			await close();
 		}

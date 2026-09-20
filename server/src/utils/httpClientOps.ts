@@ -7,6 +7,7 @@ import type {
 	HttpCondition,
 	HttpConditionExpr,
 	HttpExtract,
+	HttpIfThen,
 	HttpOp,
 	HttpPrint,
 	HttpSendRequestChild
@@ -75,6 +76,12 @@ export type OpsRuntime = {
 	phase?: "pre" | "post";
 	/** When false, env/collection setVar updates runtime only (no store writes). Default: persist. */
 	persistVars?: boolean;
+	/** Loadtest pre has no main-request failure: leftover then=fail acts as skipRest. */
+	preIfThenFail?: "throw" | "skipRest";
+	allowTempSet?: boolean;
+	allowCollectionSet?: boolean;
+	envWrites?: Record<string, string>;
+	collectionWrites?: Record<string, string>;
 };
 
 function stringifyExtract(value: unknown): string {
@@ -212,6 +219,12 @@ function applyScopedVar(
 ): void {
 	const k = key.trim();
 	if (!k) throw httpError(400, "变量名不能为空");
+	if (scope === "temp" && runtime.allowTempSet === false) {
+		throw httpError(400, "全场一次不能设置临时变量");
+	}
+	if (scope === "collection" && runtime.allowCollectionSet === false) {
+		throw httpError(400, "手填步骤不能设置集合变量");
+	}
 	if (scope === "temp") {
 		runtime.tempKeys.add(k);
 		runtime.vars[k] = value;
@@ -219,6 +232,7 @@ function applyScopedVar(
 	}
 	if (scope === "env") {
 		if (!runtime.environmentId) throw httpError(400, "未选择环境，无法写入环境变量");
+		(runtime.envWrites ??= {})[k] = value;
 		if (runtime.persistVars !== false) {
 			putEnvVar({environmentId: runtime.environmentId, key: k, value});
 		}
@@ -226,6 +240,7 @@ function applyScopedVar(
 		if (!runtime.tempKeys.has(k) && !runtime.collectionKeys.has(k)) runtime.vars[k] = value;
 		return;
 	}
+	(runtime.collectionWrites ??= {})[k] = value;
 	if (runtime.persistVars !== false) {
 		putCollectionVar({collectionId: runtime.collectionId, key: k, value});
 	}
@@ -277,6 +292,20 @@ function formatPrint(item: HttpPrint, snap: HttpResponseSnap, runtime: OpsRuntim
 	return interpolateTemplates(item.value, runtime.vars);
 }
 
+function onIfMatched(runtime: OpsRuntime, then: HttpIfThen): "breakOps" | "stop" {
+	const skipPreFail = then === "fail" && runtime.preIfThenFail === "skipRest" && runtime.phase !== "post";
+	if (then === "skipRest" || skipPreFail) {
+		runtime.logs.push("[判断] 条件成立，跳过后续步骤");
+		return "breakOps";
+	}
+	if (runtime.phase === "post") {
+		runtime.tests.push({name: "判断", passed: false, error: "条件成立"});
+		runtime.stopAll = true;
+		return "stop";
+	}
+	throw httpError(400, "前置判断不成立");
+}
+
 async function runSendRequestOp(
 	op: Extract<HttpOp, {type: "sendRequest"}>,
 	runtime: OpsRuntime
@@ -318,16 +347,8 @@ async function runSendRequestOp(
 			throw e;
 		}
 		if (!matched) continue;
-		if (child.then === "skipRest") {
-			runtime.logs.push("[判断] 条件成立，跳过后续步骤");
-			break;
-		}
-		if (runtime.phase === "post") {
-			runtime.tests.push({name: "判断", passed: false, error: "条件成立"});
-			runtime.stopAll = true;
-			return;
-		}
-		throw httpError(400, "前置判断不成立");
+		if (onIfMatched(runtime, child.then) === "breakOps") break;
+		return;
 	}
 	if (!runtime.stopAll) {
 		await runAssertions(op.assertions ?? [], runtime, snap);
@@ -495,16 +516,8 @@ export async function runOps(
 				throw e;
 			}
 			if (!matched) continue;
-			if (op.then === "skipRest") {
-				runtime.logs.push("[判断] 条件成立，跳过后续步骤");
-				break;
-			}
-			if (response) {
-				runtime.tests.push({name: "判断", passed: false, error: "条件成立"});
-				runtime.stopAll = true;
-				return;
-			}
-			throw httpError(400, "前置判断不成立");
+			if (onIfMatched(runtime, op.then) === "breakOps") break;
+			return;
 		}
 		await runScriptOp(response ? "post" : "pre", op.code, runtime, response);
 	}

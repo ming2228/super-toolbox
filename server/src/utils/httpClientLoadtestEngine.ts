@@ -6,6 +6,12 @@ import {
 	executeLiteHttp
 } from "./httpClientLoadtestHttp.js";
 import {
+	commitScopedWrites,
+	materializeVars,
+	seedLoadtestPools,
+	type LoadtestPools
+} from "./httpClientLoadtestPools.js";
+import {
 	classifyMainError,
 	RunMetrics,
 	type LoadtestErrorKind,
@@ -31,14 +37,11 @@ import {
 import {
 	getRequest,
 	getRequestCase,
-	listEnvironments,
-	readCollectionVarRecords,
-	readEnvVarRecords
+	listEnvironments
 } from "./httpClientStore.js";
 import type {HttpBodyMode, HttpFormItem, HttpKvItem} from "./httpClientTypes.js";
 import {applyPathParams, splitUrlQuery} from "./httpClientUrlParams.js";
 import {mockThenInterpolate} from "./httpClientMockJs.js";
-import {resolveEnvVars, resolveMergedVars} from "./httpClientVars.js";
 
 export type {LoadtestSnapshot};
 
@@ -103,70 +106,15 @@ export function resolveStepTimeoutMs(
 	return step.timeoutMs || assembledTimeoutMs;
 }
 
-function collectionKeySet(collectionId: string | null): Set<string> {
-	if (!collectionId) return new Set();
-	try {
-		return new Set(readCollectionVarRecords(collectionId).map((r) => r.key));
-	} catch {
-		return new Set();
-	}
-}
-
 function mergeCollectionVarsInto(
+	state: EngineState,
 	vars: Record<string, string>,
-	collectionId: string | null,
-	environmentId: string | null
+	collectionId: string | null
 ): void {
 	if (!collectionId) return;
-	const merged = resolveMergedVars(collectionId, environmentId);
+	const merged = materializeVars(state.pools, collectionId, {});
 	for (const [key, value] of Object.entries(merged)) {
 		if (!(key in vars)) vars[key] = value;
-	}
-}
-
-function seedMissingEnvVars(
-	vars: Record<string, string>,
-	environmentId: string | null
-): void {
-	for (const [key, value] of Object.entries(resolveEnvVars(environmentId))) {
-		if (!(key in vars)) vars[key] = value;
-	}
-}
-
-function overlayStepVars(
-	vars: Record<string, string>,
-	tempKeys: Set<string>,
-	stickyColKeys: Set<string>,
-	prevColKeys: Set<string>,
-	collectionId: string | null,
-	environmentId: string | null
-): void {
-	for (const key of prevColKeys) {
-		if (tempKeys.has(key) || stickyColKeys.has(key)) continue;
-		delete vars[key];
-	}
-	prevColKeys.clear();
-	seedMissingEnvVars(vars, environmentId);
-	if (!collectionId) return;
-	const merged = resolveMergedVars(collectionId, environmentId);
-	for (const key of collectionKeySet(collectionId)) {
-		prevColKeys.add(key);
-		if (tempKeys.has(key) || stickyColKeys.has(key)) continue;
-		if (Object.prototype.hasOwnProperty.call(merged, key)) {
-			vars[key] = merged[key]!;
-		}
-	}
-}
-
-function rememberStickyColWrites(
-	before: Record<string, string>,
-	vars: Record<string, string>,
-	collectionKeys: Set<string>,
-	stickyColKeys: Set<string>
-): void {
-	for (const key of collectionKeys) {
-		if (!(key in vars)) continue;
-		if (!(key in before) || before[key] !== vars[key]) stickyColKeys.add(key);
 	}
 }
 
@@ -343,10 +291,8 @@ type EngineState = {
 	metrics: RunMetrics;
 	dispatcher: ReturnType<typeof createKeepAliveDispatcher>;
 	cookies: MemoryCookieJar;
-	sharedVars: Record<string, string>;
-	sharedTempKeys: Set<string>;
-	sharedStickyColKeys: Set<string>;
-	sharedPrevColKeys: Set<string>;
+	pools: LoadtestPools;
+	postOnceAllDone: Set<string>;
 	prepared: PreparedStep[];
 	stopRequested: boolean;
 	startMs: number;
@@ -439,15 +385,6 @@ function tryBeginMain(state: EngineState): boolean {
 	return true;
 }
 
-function envKeySet(environmentId: string | null): Set<string> {
-	if (!environmentId) return new Set();
-	try {
-		return new Set(readEnvVarRecords(environmentId).map((r) => r.key));
-	} catch {
-		return new Set();
-	}
-}
-
 function makeSendSaved(
 	state: EngineState,
 	vars: Record<string, string>,
@@ -460,7 +397,7 @@ function makeSendSaved(
 		} catch {
 			collectionId = null;
 		}
-		mergeCollectionVarsInto(vars, collectionId, state.environmentId);
+		mergeCollectionVarsInto(state, vars, collectionId);
 		const input = inputFromSaved(requestId, caseId, state.environmentId);
 		const runtime = {
 			url: input.url,
@@ -545,7 +482,8 @@ function makeRuntime(
 	vars: Record<string, string>,
 	tempKeys: Set<string>,
 	cookies: MemoryCookieJar,
-	input: HttpSendInput
+	input: HttpSendInput,
+	frequency: LoadtestFrequency
 ): OpsRuntime {
 	const sendSaved = makeSendSaved(state, vars, cookies);
 	return {
@@ -555,12 +493,17 @@ function makeRuntime(
 		method: String(input.method || "GET"),
 		collectionId: prepared.collectionId ?? "",
 		environmentId: state.environmentId,
-		envKeys: envKeySet(state.environmentId),
-		collectionKeys: collectionKeySet(prepared.collectionId),
+		envKeys: new Set(Object.keys(state.pools.env)),
+		collectionKeys: new Set(
+			Object.keys(state.pools.collections.get(prepared.collectionId ?? "") ?? {})
+		),
 		tempKeys,
 		logs: [],
 		tests: [],
 		persistVars: false,
+		preIfThenFail: "skipRest",
+		allowTempSet: frequency !== "once-all",
+		allowCollectionSet: Boolean(prepared.collectionId),
 		sendSaved,
 		sendRequest: makeSendRequest(state, vars, cookies, prepared.collectionId ?? "", sendSaved)
 	};
@@ -570,20 +513,34 @@ async function runFrequencyOps(
 	state: EngineState,
 	prepared: PreparedStep,
 	frequency: LoadtestFrequency,
-	vars: Record<string, string>,
+	temp: Record<string, string>,
 	tempKeys: Set<string>,
-	stickyColKeys: Set<string>,
-	prevColKeys: Set<string>,
 	cookies: MemoryCookieJar
 ): Promise<{failed: boolean; runtime: OpsRuntime}> {
-	overlayStepVars(vars, tempKeys, stickyColKeys, prevColKeys, prepared.collectionId, state.environmentId);
+	const vars = materializeVars(state.pools, prepared.collectionId, temp);
 	const before = {...vars};
 	const input = inputForStep(prepared.step, state.environmentId);
-	const runtime = makeRuntime(state, prepared, vars, tempKeys, cookies, input);
+	const runtime = makeRuntime(state, prepared, vars, tempKeys, cookies, input, frequency);
 	const ops = enabledOps(prepared.chain, prepared.step.preOps, prepared.entries, frequency);
 	if (ops.length === 0) return {failed: false, runtime};
 	await runOps(ops, runtime);
-	rememberStickyColWrites(before, vars, runtime.collectionKeys, stickyColKeys);
+	commitScopedWrites({
+		pools: state.pools,
+		collectionId: prepared.collectionId,
+		temp,
+		before,
+		runtime: {
+			...runtime,
+			vars: {
+				...runtime.vars,
+				...(runtime.envWrites ?? {}),
+				...(runtime.collectionWrites ?? {})
+			},
+			envKeys: new Set(Object.keys(runtime.envWrites ?? {})),
+			collectionKeys: new Set(Object.keys(runtime.collectionWrites ?? {}))
+		}
+	});
+	for (const key of runtime.tempKeys) tempKeys.add(key);
 	return {failed: runtime.tests.some((t) => !t.passed), runtime};
 }
 
@@ -643,10 +600,8 @@ function setupAssertionSample(prepared: PreparedStep, runtime: OpsRuntime): {
 }
 
 async function runOnceAll(state: EngineState): Promise<LoadtestSnapshot | null> {
-	const vars = state.sharedVars;
-	const tempKeys = state.sharedTempKeys;
-	const stickyColKeys = state.sharedStickyColKeys;
-	const prevColKeys = state.sharedPrevColKeys;
+	const temp: Record<string, string> = {};
+	const tempKeys = new Set<string>();
 	const cookies = state.cookies;
 	for (const prepared of state.prepared) {
 		try {
@@ -654,10 +609,8 @@ async function runOnceAll(state: EngineState): Promise<LoadtestSnapshot | null> 
 				state,
 				prepared,
 				"once-all",
-				vars,
+				temp,
 				tempKeys,
-				stickyColKeys,
-				prevColKeys,
 				cookies
 			);
 			if (failed) return failSetup(state, setupAssertionSample(prepared, runtime));
@@ -675,10 +628,8 @@ async function runOnceAll(state: EngineState): Promise<LoadtestSnapshot | null> 
 async function runVu(state: EngineState): Promise<void> {
 	state.activeVus++;
 	const cookies = state.cookies.clone();
-	const vars = {...state.sharedVars};
-	const tempKeys = new Set(state.sharedTempKeys);
-	const stickyColKeys = new Set(state.sharedStickyColKeys);
-	const prevColKeys = new Set(state.sharedPrevColKeys);
+	const temp: Record<string, string> = {};
+	const tempKeys = new Set<string>();
 	try {
 		for (const prepared of state.prepared) {
 			try {
@@ -686,10 +637,8 @@ async function runVu(state: EngineState): Promise<void> {
 					state,
 					prepared,
 					"once-vu",
-					vars,
+					temp,
 					tempKeys,
-					stickyColKeys,
-					prevColKeys,
 					cookies
 				);
 				if (failed) {
@@ -712,33 +661,44 @@ async function runVu(state: EngineState): Promise<void> {
 						state,
 						prepared,
 						"every-iter",
-						vars,
+						temp,
 						tempKeys,
-						stickyColKeys,
-						prevColKeys,
 						cookies
 					);
 					runtime = ran.runtime;
 					if (ran.failed) state.metrics.recordPreError();
 				} catch {
 					state.metrics.recordPreError();
-					const input = inputForStep(prepared.step, state.environmentId);
-					runtime = makeRuntime(state, prepared, vars, tempKeys, cookies, input);
+					try {
+						const input = inputForStep(prepared.step, state.environmentId);
+						const vars = materializeVars(state.pools, prepared.collectionId, temp);
+						runtime = makeRuntime(
+							state,
+							prepared,
+							vars,
+							tempKeys,
+							cookies,
+							input,
+							"every-iter"
+						);
+					} catch {
+						continue;
+					}
 				}
 
 				if (!tryBeginMain(state)) break;
-				const input = inputForStep(prepared.step, state.environmentId);
-				const assertions =
-					prepared.step.kind === "ref"
-						? [...(input.assertions ?? [])]
-						: [...(prepared.step.assertions ?? [])];
 				let error: LoadtestErrorKind | null = null;
 				let status = 0;
 				let durationMs = 0;
 				let sampleBody = "";
 				const mainStart = Date.now();
 				try {
-					const assembled = assembleLite(input, vars, {
+					const input = inputForStep(prepared.step, state.environmentId);
+					const assertions =
+						prepared.step.kind === "ref"
+							? [...(input.assertions ?? [])]
+							: [...(prepared.step.assertions ?? [])];
+					const assembled = assembleLite(input, runtime.vars, {
 						url: runtime.url,
 						headers: runtime.headers,
 						method: runtime.method
@@ -780,6 +740,8 @@ async function runVu(state: EngineState): Promise<void> {
 			state.metrics.recordIteration(Date.now() - iterStart);
 			await new Promise<void>((resolve) => setImmediate(resolve));
 		}
+	} catch {
+		/* one VU must not abort waiting for the others */
 	} finally {
 		state.activeVus--;
 	}
@@ -795,14 +757,15 @@ async function runBackground(state: EngineState): Promise<void> {
 				rampSeconds: state.loadtest.rampSeconds,
 				vuTarget: state.loadtest.vuTarget
 			});
-			while (state.spawned < intended && !state.stopRequested) {
+			while (state.spawned < intended && !state.stopRequested && !stopNow(state)) {
 				state.spawned++;
 				vuPromises.push(runVu(state));
+				await new Promise<void>((resolve) => setImmediate(resolve));
 			}
 			if (stopNow(state)) break;
 			await new Promise<void>((resolve) => setTimeout(resolve, SPAWN_INTERVAL_MS));
 		}
-		await Promise.all(vuPromises);
+		await Promise.allSettled(vuPromises);
 	} finally {
 		if (current === state) {
 			const status = state.stopRequested ? "stopped" : "finished";
@@ -839,6 +802,13 @@ export async function startLoadtest(opts: {
 	const configSnapshot = getLoadtest(opts.loadtestId);
 	const dispatcher = createKeepAliveDispatcher(loadtest.vuTarget);
 	const metrics = new RunMetrics(loadtest.steps.map((s) => s.id));
+	const prepared = prepareSteps(loadtest);
+	const collectionIds = [
+		...new Set(
+			prepared.map((item) => item.collectionId).filter((id): id is string => Boolean(id))
+		)
+	];
+	const pools = seedLoadtestPools(opts.environmentId, collectionIds);
 	const state: EngineState = {
 		loadtest,
 		configSnapshot,
@@ -849,11 +819,9 @@ export async function startLoadtest(opts: {
 		metrics,
 		dispatcher,
 		cookies: MemoryCookieJar.fromEnvironment(opts.environmentId),
-		sharedVars: resolveEnvVars(opts.environmentId),
-		sharedTempKeys: new Set(),
-		sharedStickyColKeys: new Set(),
-		sharedPrevColKeys: new Set(),
-		prepared: prepareSteps(loadtest),
+		pools,
+		postOnceAllDone: new Set(),
+		prepared,
 		stopRequested: false,
 		startMs: Date.now(),
 		inFlight: 0,
