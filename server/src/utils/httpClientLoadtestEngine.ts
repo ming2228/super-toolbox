@@ -1,5 +1,10 @@
-import {listPreOpChain, type PreOpChainItem} from "./httpClientInherit.js";
-import {runAssertions, runOps, type OpsRuntime} from "./httpClientOps.js";
+import {listPostOpChain, listPreOpChain, type PreOpChainItem} from "./httpClientInherit.js";
+import {
+	runAssertions,
+	runOps,
+	type HttpResponseSnap,
+	type OpsRuntime
+} from "./httpClientOps.js";
 import {MemoryCookieJar} from "./httpClientLoadtestContext.js";
 import {
 	createKeepAliveDispatcher,
@@ -257,26 +262,34 @@ function wrapLitePm(result: {
 type PreparedStep = {
 	step: HttpLoadtestStep;
 	chain: PreOpChainItem[];
+	postChain: PreOpChainItem[];
 	collectionId: string | null;
 	entries: HttpLoadtestStep["preRun"];
+	postEntries: HttpLoadtestStep["postRun"];
 };
 
 function prepareSteps(loadtest: HttpLoadtest): PreparedStep[] {
 	return loadtest.steps.map((step) => {
 		let chain: PreOpChainItem[] = [];
+		let postChain: PreOpChainItem[] = [];
 		if (step.kind === "ref" && step.requestId) {
 			try {
 				chain = listPreOpChain(step.requestId, step.caseId);
+				postChain = listPostOpChain(step.requestId, step.caseId);
 			} catch {
 				chain = [];
+				postChain = [];
 			}
 		}
 		const aligned = alignPreRun(chain, step.preOps, step.preRun);
+		const postAligned = alignPreRun(postChain, step.postOps, step.postRun);
 		return {
 			step,
 			chain,
+			postChain,
 			collectionId: stepCollectionId(step),
-			entries: aligned.entries
+			entries: aligned.entries,
+			postEntries: postAligned.entries
 		};
 	});
 }
@@ -536,21 +549,28 @@ function commitRuntimeWrites(
 	runtime.collectionWrites = {};
 }
 
-async function runFrequencyOps(
+async function runPhaseOps(
 	state: EngineState,
 	prepared: PreparedStep,
+	phase: "pre" | "post",
 	frequency: LoadtestFrequency,
 	temp: Record<string, string>,
 	tempKeys: Set<string>,
-	cookies: MemoryCookieJar
+	cookies: MemoryCookieJar,
+	response?: HttpResponseSnap
 ): Promise<{failed: boolean; runtime: OpsRuntime}> {
 	const vars = materializeVars(state.pools, prepared.collectionId, temp);
 	const before = {...vars};
 	const input = inputForStep(prepared.step, state.environmentId);
 	const runtime = makeRuntime(state, prepared, vars, tempKeys, cookies, input, frequency);
-	const ops = enabledOps(prepared.chain, prepared.step.preOps, prepared.entries, frequency);
+	const ops = enabledOps(
+		phase === "pre" ? prepared.chain : prepared.postChain,
+		phase === "pre" ? prepared.step.preOps : prepared.step.postOps,
+		phase === "pre" ? prepared.entries : prepared.postEntries,
+		frequency
+	);
 	if (ops.length === 0) return {failed: false, runtime};
-	await runOps(ops, runtime);
+	await runOps(ops, runtime, phase === "post" ? response : undefined);
 	commitRuntimeWrites(state, prepared, temp, before, runtime);
 	for (const key of runtime.tempKeys) tempKeys.add(key);
 	return {failed: runtime.tests.some((t) => !t.passed), runtime};
@@ -617,9 +637,10 @@ async function runOnceAll(state: EngineState): Promise<LoadtestSnapshot | null> 
 	const cookies = state.cookies;
 	for (const prepared of state.prepared) {
 		try {
-			const {failed, runtime} = await runFrequencyOps(
+			const {failed, runtime} = await runPhaseOps(
 				state,
 				prepared,
+				"pre",
 				"once-all",
 				temp,
 				tempKeys,
@@ -642,12 +663,14 @@ async function runVu(state: EngineState): Promise<void> {
 	const cookies = state.cookies.clone();
 	const temp: Record<string, string> = {};
 	const tempKeys = new Set<string>();
+	const vuPostOnce = new Set<string>();
 	try {
 		for (const prepared of state.prepared) {
 			try {
-				const {failed} = await runFrequencyOps(
+				const {failed} = await runPhaseOps(
 					state,
 					prepared,
+					"pre",
 					"once-vu",
 					temp,
 					tempKeys,
@@ -669,9 +692,10 @@ async function runVu(state: EngineState): Promise<void> {
 				if (stopNow(state)) break;
 				let runtime: OpsRuntime;
 				try {
-					const ran = await runFrequencyOps(
+					const ran = await runPhaseOps(
 						state,
 						prepared,
+						"pre",
 						"every-iter",
 						temp,
 						tempKeys,
@@ -733,14 +757,55 @@ async function runVu(state: EngineState): Promise<void> {
 						body: result.body,
 						durationMs: result.durationMs
 					};
-					const testsBefore = runtime.tests.length;
-					// Keep this request's snapshot: rematerializing shared pools here can make
-					// unchanged stale values look like assertion writes after another VU commits.
-					const varsBeforeAssertions = {...runtime.vars};
-					await runAssertions(assertions, runtime, runtime.lastResponse);
-					commitRuntimeWrites(state, prepared, temp, varsBeforeAssertions, runtime);
-					const assertionFailed = runtime.tests.slice(testsBefore).some((t) => !t.passed);
-					error = classifyMainError({status, assertionFailed});
+					const response = runtime.lastResponse;
+					let postFailed = false;
+					let postError: unknown = null;
+					for (const frequency of ["once-all", "once-vu", "every-iter"] as const) {
+						if (frequency === "once-all" && state.postOnceAllDone.has(prepared.step.id)) {
+							continue;
+						}
+						if (frequency === "once-vu" && vuPostOnce.has(prepared.step.id)) continue;
+						try {
+							const ran = await runPhaseOps(
+								state,
+								prepared,
+								"post",
+								frequency,
+								temp,
+								tempKeys,
+								cookies,
+								response
+							);
+							runtime = ran.runtime;
+							runtime.lastResponse = response;
+							postFailed ||= ran.failed;
+						} catch (err) {
+							postError = err;
+						} finally {
+							if (frequency === "once-all") state.postOnceAllDone.add(prepared.step.id);
+							if (frequency === "once-vu") vuPostOnce.add(prepared.step.id);
+						}
+						if (postError || runtime.stopAll) break;
+					}
+					if (postError) {
+						const statusCode = (postError as {statusCode?: number})?.statusCode;
+						error =
+							statusCode === 400
+								? classifyMainError({status, assertionFailed: true})
+								: classifyMainError({network: networkKind(postError)});
+						sampleBody = errText(postError);
+					} else {
+						if (!runtime.stopAll) {
+							// Keep this request's snapshot: rematerializing shared pools here can make
+							// unchanged stale values look like assertion writes after another VU commits.
+							const varsBeforeAssertions = {...runtime.vars};
+							await runAssertions(assertions, runtime, response);
+							commitRuntimeWrites(state, prepared, temp, varsBeforeAssertions, runtime);
+						}
+						const assertionFailed =
+							postFailed || runtime.tests.some((test) => !test.passed);
+						error = classifyMainError({status, assertionFailed});
+					}
 				} catch (err) {
 					durationMs = Date.now() - mainStart;
 					const network = networkKind(err);

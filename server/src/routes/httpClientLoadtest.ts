@@ -1,6 +1,6 @@
 import type {FastifyInstance} from "fastify";
 import {Result} from "../entity/Result.js";
-import {listPreOpChain} from "../utils/httpClientInherit.js";
+import {listPostOpChain, listPreOpChain} from "../utils/httpClientInherit.js";
 import {
 	getCurrentRun,
 	requestStop,
@@ -114,15 +114,21 @@ export async function registerHttpClientLoadtestRoutes(fastify: FastifyInstance)
 			const stepId = queryStr(q.stepId);
 			let previous: LoadtestPreRunEntry[] = [];
 			let localOps: LoadtestLocalOp[] = [];
+			let postPrevious: LoadtestPreRunEntry[] = [];
+			let postLocal: LoadtestLocalOp[] = [];
 			if (stepId) {
 				const step = loadtest.steps.find((s) => s.id === stepId);
 				if (!step) throw httpError(404, "步骤不存在");
 				previous = step.preRun;
 				localOps = step.preOps;
+				postPrevious = step.postRun;
+				postLocal = step.postOps;
 			}
 			const chain = listPreOpChain(requestId, caseId);
 			const aligned = alignPreRun(chain, localOps, previous);
-			return Result.ok({chain, aligned});
+			const postChain = listPostOpChain(requestId, caseId);
+			const postAligned = alignPreRun(postChain, postLocal, postPrevious);
+			return Result.ok({chain, aligned, postChain, postAligned});
 		} catch (e) {
 			return handleError(e);
 		}

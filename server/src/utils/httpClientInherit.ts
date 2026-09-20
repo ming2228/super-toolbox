@@ -205,3 +205,24 @@ export function listPreOpChain(requestId: string, caseId?: string | null): PreOp
 	}
 	return items;
 }
+
+export function listPostOpChain(requestId: string, caseId?: string | null): PreOpChainItem[] {
+	const req = getRequest(requestId);
+	const ancestors = listAncestorsForRequest(requestId);
+	const postAncestors = effectiveAncestors("post", req, ancestors);
+	const items: PreOpChainItem[] = [];
+	for (const ancestor of postAncestors) {
+		items.push(...chainItemsFromOps(ancestor.kind, ancestor.id, ancestor.name, ancestor.postOps));
+	}
+	items.push(
+		...chainItemsFromOps("request", req.id, req.name, resolveOps(req.postOps, req.postScript))
+	);
+	if (caseId) {
+		const cse = getRequestCase(caseId);
+		if (cse.requestId !== requestId) throw httpError(400, "用例不属于该请求");
+		items.push(
+			...chainItemsFromOps("case", cse.id, cse.name, resolveOps(cse.postOps, cse.postScript))
+		);
+	}
+	return items;
+}

@@ -175,6 +175,7 @@ describe("httpClient loadtest routes", () => {
 			});
 			assert.equal(preview.code, 200);
 			assert.ok(Array.isArray(preview.result.chain));
+			assert.ok(Array.isArray(preview.result.postChain));
 			assert.equal(preview.result.chain.length, 2);
 			assert.equal(preview.result.chain[0].source, "collection");
 			assert.equal(preview.result.aligned.entries.every((e: {frequency: string}) => e.frequency === "every-iter"), true);

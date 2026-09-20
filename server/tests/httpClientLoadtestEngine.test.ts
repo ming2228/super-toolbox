@@ -1603,4 +1603,154 @@ describe("httpClientLoadtestEngine", () => {
 			await close();
 		}
 	});
+
+	it("extracts in post-ops into a temp var used by the next iteration", async () => {
+		let n = 0;
+		const seen: string[] = [];
+		const {port, close} = await listen((req, res) => {
+			seen.push(req.url ?? "");
+			n += 1;
+			res.writeHead(200, {"Content-Type": "application/json"});
+			res.end(JSON.stringify({tok: n === 1 ? "abc" : "later"}));
+		});
+		try {
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const created = lt.createLoadtest({name: "post-extract"});
+			const opEx = "op-ex";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 2,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "ping",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/{{tok}}`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "none",
+						bodyText: "",
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [{id: "op-seed", type: "setVar", scope: "temp", key: "tok", value: "seed"}],
+						preRun: [
+							{
+								key: "step:op-seed:0",
+								source: "step",
+								sourceId: "op-seed",
+								opIndex: 0,
+								enabled: true,
+								frequency: "once-vu"
+							}
+						],
+						postOps: [
+							{
+								id: opEx,
+								type: "extract",
+								source: "body",
+								expr: "jsonpath",
+								path: "$.tok",
+								varKey: "tok",
+								scope: "temp"
+							}
+						],
+						postRun: [
+							{
+								key: `step:${opEx}:0`,
+								source: "step",
+								sourceId: opEx,
+								opIndex: 0,
+								enabled: true,
+								frequency: "every-iter"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			assert.deepEqual(seen, ["/seed", "/abc"]);
+		} finally {
+			await close();
+		}
+	});
+
+	it("counts post if then fail as an assertion failure", async () => {
+		const {port, close} = await listen((_req, res) => {
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const created = lt.createLoadtest({name: "post-if-fail"});
+			const opIf = "op-if";
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 1,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "ping",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "none",
+						bodyText: "",
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [],
+						preRun: [],
+						postOps: [
+							{
+								id: opIf,
+								type: "if",
+								source: "status",
+								op: "eq",
+								value: "200",
+								then: "fail"
+							}
+						],
+						postRun: [
+							{
+								key: `step:${opIf}:0`,
+								source: "step",
+								sourceId: opIf,
+								opIndex: 0,
+								enabled: true,
+								frequency: "every-iter"
+							}
+						],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			const summary = lt.listReports(created.id)[0]!.summary as {failed: number; preErrorCount: number};
+			assert.equal(summary.failed, 1);
+			assert.equal(summary.preErrorCount, 0);
+		} finally {
+			await close();
+		}
+	});
 });

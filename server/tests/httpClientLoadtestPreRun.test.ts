@@ -186,6 +186,32 @@ describe("httpClientLoadtestPreRun", () => {
 		assert.equal(chain[2]!.fingerprint, JSON.stringify(chain[2]!.op));
 	});
 
+	it("lists collection then request post ops", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const s = await import("../src/utils/httpClientStore.js");
+		const {listPostOpChain} = await import("../src/utils/httpClientInherit.js");
+		const {alignPreRun, enabledOps} = await import("../src/utils/httpClientLoadtestPreRun.js");
+		ensureVaultDb();
+		const col = s.createCollection("shop");
+		s.updateCollection(col.id, {postOps: [{type: "print", message: "COL-POST"}]});
+		const req = s.createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "ping",
+			method: "GET",
+			url: "http://127.0.0.1/ping"
+		});
+		s.updateRequest(req.id, {postOps: [{type: "print", message: "R-POST"}]});
+		const chain = listPostOpChain(req.id);
+		assert.equal(chain.length, 2);
+		assert.equal(chain[0]!.source, "collection");
+		assert.equal((chain[0]!.op as {message?: string}).message, "COL-POST");
+		assert.equal((chain[1]!.op as {message?: string}).message, "R-POST");
+		const local = [{id: "p1", type: "print" as const, message: "STEP-POST"}];
+		const aligned = alignPreRun(chain, local, []);
+		assert.equal(enabledOps(chain, local, aligned.entries, "every-iter").length, 3);
+	});
+
 	it("inheritChanged is true when fingerprint changes at the same key", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const s = await import("../src/utils/httpClientStore.js");
