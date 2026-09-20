@@ -1,10 +1,12 @@
 import {useEffect, useRef} from "react";
+import {Dropdown, message} from "antd";
 import {Compartment, EditorState} from "@codemirror/state";
 import {EditorView, basicSetup} from "codemirror";
 import {json} from "@codemirror/lang-json";
 import {oneDark} from "@codemirror/theme-one-dark";
 import {autocompletion, type CompletionSource} from "@codemirror/autocomplete";
 import {applyAtHint, applyVarHint, filterMockHints, filterVarNames, findOpenAt, findOpenTemplate} from "./varHint.ts";
+import {formatJson} from "../../utils/jsonFile.ts";
 
 function varCompletion(varNames: string[]): CompletionSource {
 	return (context) => {
@@ -119,5 +121,33 @@ export function JsonBodyEditor({
 		view.dispatch({changes: {from: 0, to: view.state.doc.length, insert: value}});
 	}, [value]);
 
-	return <div ref={parentRef} className="http-client-json-body" />;
+	const formatBody = () => {
+		const view = viewRef.current;
+		if (!view) return;
+		const cur = view.state.doc.toString();
+		try {
+			const next = formatJson(cur, 2);
+			if (next === cur) return;
+			view.dispatch({
+				changes: {from: 0, to: cur.length, insert: next},
+				selection: {anchor: next.length}
+			});
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "格式化失败");
+		}
+	};
+
+	return (
+		<Dropdown
+			trigger={["contextMenu"]}
+			menu={{
+				items: [{key: "format", label: "格式化 JSON"}],
+				onClick: ({key}) => {
+					if (key === "format") formatBody();
+				}
+			}}
+		>
+			<div ref={parentRef} className="http-client-json-body" />
+		</Dropdown>
+	);
 }
