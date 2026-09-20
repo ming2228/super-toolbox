@@ -153,6 +153,19 @@ describe("httpClientLoadtestEngine", () => {
 			assert.equal(summary.failed, summary.completed);
 			assert.equal(summary.errorRate, 1);
 			assert.ok(summary.completed > 0);
+			const full = report.summary as {
+				min: number | null;
+				avg: number | null;
+				max: number | null;
+				errorKinds: {assertion: number};
+			};
+			assert.equal(typeof full.min, "number");
+			assert.equal(typeof full.avg, "number");
+			assert.equal(typeof full.max, "number");
+			assert.equal(full.errorKinds.assertion, summary.failed);
+			const samples = report.samples as Array<{kind: string}>;
+			assert.ok(Array.isArray(samples));
+			assert.ok(samples.some((s) => s.kind === "assertion"));
 		} finally {
 			await close();
 		}
@@ -637,10 +650,17 @@ describe("httpClientLoadtestEngine", () => {
 			const stepId = loadtest.steps[0]!.id;
 			const report = lt.listReports(created.id)[0]!;
 			assert.equal(report.status, "setup_failed");
-			const samples = report.samples as Record<string, Partial<Record<string, string[]>>>;
-			const connect = samples[stepId]?.connect ?? [];
+			const samples = report.samples as Array<{
+				stepId: string;
+				kind: string;
+				status: number;
+				message: string;
+			}>;
+			assert.ok(Array.isArray(samples));
+			const connect = samples.filter((s) => s.stepId === stepId && s.kind === "connect");
 			assert.ok(connect.length > 0, "expected a connect sample");
-			assert.ok(connect[0]!.length > 0, "expected non-empty sample text");
+			assert.equal(connect[0]!.status, 0);
+			assert.ok(connect[0]!.message.length > 0, "expected non-empty sample text");
 		} finally {
 			await close();
 		}

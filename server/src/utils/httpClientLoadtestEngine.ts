@@ -618,7 +618,13 @@ async function failSetup(
 	sample?: {stepId: string; kind: LoadtestErrorKind; message: string}
 ): Promise<LoadtestSnapshot> {
 	if (sample) {
-		state.metrics.pushSample(sample.stepId, sample.kind, sliceSample(sample.message));
+		state.metrics.pushSample({
+			stepId: sample.stepId,
+			kind: sample.kind,
+			status: 0,
+			durationMs: 0,
+			message: sliceSample(sample.message)
+		});
 	}
 	try {
 		persistReport(state, "setup_failed");
@@ -831,7 +837,15 @@ async function runVu(state: EngineState): Promise<void> {
 				} finally {
 					state.inFlight--;
 				}
-				if (error) state.metrics.pushSample(prepared.step.id, error, sliceSample(sampleBody));
+				if (error) {
+					state.metrics.pushSample({
+						stepId: prepared.step.id,
+						kind: error,
+						status,
+						durationMs,
+						message: sliceSample(sampleBody)
+					});
+				}
 				state.metrics.recordMain(prepared.step.id, durationMs, error, status);
 				state.completed++;
 			}
