@@ -42,6 +42,7 @@ import {AssertionEditor, OpsEditor} from "./OpsPanel.tsx";
 import {KvTable} from "./KvTable.tsx";
 import {JsonBodyEditor} from "./JsonBodyEditor.tsx";
 import {FormItemsEditor} from "./FormItemsEditor.tsx";
+import {VarHintInput} from "./VarHintInput.tsx";
 import {formItemsAfterBodyModeChange} from "./formItems.ts";
 import {LoadtestChart} from "./LoadtestChart.tsx";
 
@@ -320,6 +321,15 @@ export function LoadtestPanel({
 	const [poll, setPoll] = useState(false);
 	const [reports, setReports] = useState<HttpLoadtestReport[]>([]);
 	const [reportLoading, setReportLoading] = useState(false);
+	const [varNames, setVarNames] = useState<string[]>([]);
+
+	useEffect(() => {
+		void httpClient.listEnvVarMatrix().then((res) => {
+			if (res.code === 200 && res.result) {
+				setVarNames(res.result.keys.filter((k) => k.length > 0));
+			}
+		});
+	}, [environmentId]);
 
 	const onDeletedRef = useRef(onDeleted);
 	onDeletedRef.current = onDeleted;
@@ -667,6 +677,7 @@ export function LoadtestPanel({
 						ops={step.preOps}
 						onChange={localOpsChange}
 						requests={allRequests}
+						varNames={varNames}
 					/>
 					<Text type="secondary" style={{display: "block", marginTop: 8}}>
 						请求断言 {assertionCounts[step.id] ?? 0} 条
@@ -683,10 +694,11 @@ export function LoadtestPanel({
 						onChange={(method: HttpMethod) => patchStep(step.id, {method})}
 						options={HTTP_METHODS.map((m) => ({value: m, label: m}))}
 					/>
-					<Input
+					<VarHintInput
 						value={step.url}
 						placeholder="URL"
-						onChange={(e) => patchStep(step.id, {url: e.target.value})}
+						varNames={varNames}
+						onChange={(url) => patchStep(step.id, {url})}
 						style={{flex: 1}}
 					/>
 					<InputNumber
@@ -702,7 +714,7 @@ export function LoadtestPanel({
 				<KvTable
 					items={step.headers.length ? step.headers : emptyKv()}
 					onChange={(headers) => patchStep(step.id, {headers})}
-					varNames={[]}
+					varNames={varNames}
 				/>
 				<Text strong style={{display: "block", margin: "12px 0 8px"}}>
 					Body
@@ -732,7 +744,7 @@ export function LoadtestPanel({
 					<FormItemsEditor
 						items={step.formItems ?? []}
 						onChange={(formItems) => patchStep(step.id, {formItems})}
-						varNames={[]}
+						varNames={varNames}
 						showKind={step.bodyMode === "multipart"}
 						files={{}}
 						onPickFile={() => undefined}
@@ -741,19 +753,26 @@ export function LoadtestPanel({
 					<JsonBodyEditor
 						value={step.bodyText}
 						onChange={(bodyText) => patchStep(step.id, {bodyText})}
-						varNames={[]}
+						varNames={varNames}
 					/>
 				) : null}
 				<Text strong style={{display: "block", margin: "12px 0 8px"}}>
 					本步前置
 				</Text>
-				<OpsEditor phase="pre" ops={step.preOps} onChange={localOpsChange} requests={allRequests} />
+				<OpsEditor
+					phase="pre"
+					ops={step.preOps}
+					onChange={localOpsChange}
+					requests={allRequests}
+					varNames={varNames}
+				/>
 				<Text strong style={{display: "block", margin: "12px 0 8px"}}>
 					断言
 				</Text>
 				<AssertionEditor
 					assertions={step.assertions ?? []}
 					onChange={(assertions: HttpAssertion[]) => patchStep(step.id, {assertions})}
+					varNames={varNames}
 				/>
 			</div>
 		);
