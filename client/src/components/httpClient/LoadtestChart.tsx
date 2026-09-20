@@ -2,6 +2,13 @@ export function seriesToQps(series: {t: number; completed: number}[]): number[] 
 	return series.map((p) => p.completed);
 }
 
+export function seriesHasNumeric<T extends object>(series: T[], key: keyof T): boolean {
+	return series.some((point) => {
+		const value = point[key];
+		return typeof value === "number" && Number.isFinite(value);
+	});
+}
+
 export function seriesToP95(series: {p95?: number | null}[]): number[] {
 	return series.map((p) => p.p95 ?? 0);
 }

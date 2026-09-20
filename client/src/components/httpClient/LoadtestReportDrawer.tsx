@@ -11,6 +11,7 @@ import {
 } from "./loadtestReportView.ts";
 import {
 	polylinePoints,
+	seriesHasNumeric,
 	seriesToErrorRate,
 	seriesToP95,
 	seriesToQps,
@@ -31,6 +32,10 @@ type ConfigSnapshot = {
 
 function valueOrDash(value: unknown): string {
 	return value == null || value === "" ? EMPTY : String(value);
+}
+
+function secondsOrDash(value: unknown): string {
+	return typeof value === "number" && !Number.isNaN(value) ? `${fmtNum(value)}s` : EMPTY;
 }
 
 function ReportChart({label, values}: {label: string; values: number[]}) {
@@ -81,7 +86,7 @@ export function LoadtestReportDrawer({
 			onClose={onClose}
 			width={720}
 			title="报告详情"
-			destroyOnClose
+			destroyOnHidden
 		>
 			{report ? (
 				<>
@@ -89,10 +94,14 @@ export function LoadtestReportDrawer({
 					<Descriptions column={2} size="small">
 						<Descriptions.Item label="环境">{valueOrDash(report.environmentName)}</Descriptions.Item>
 						<Descriptions.Item label="VU">{valueOrDash(config.vuTarget)}</Descriptions.Item>
-						<Descriptions.Item label="爬升">{valueOrDash(config.rampSeconds)}</Descriptions.Item>
-						<Descriptions.Item label="时长">{valueOrDash(config.durationSeconds)}</Descriptions.Item>
+						<Descriptions.Item label="爬升">{secondsOrDash(config.rampSeconds)}</Descriptions.Item>
+						<Descriptions.Item label="时长">{secondsOrDash(config.durationSeconds)}</Descriptions.Item>
 						<Descriptions.Item label="最大请求">{valueOrDash(config.maxRequests)}</Descriptions.Item>
-						<Descriptions.Item label="实际耗时">{fmtMs(summary?.elapsedMs)}</Descriptions.Item>
+						<Descriptions.Item label="实际耗时">
+							{secondsOrDash(
+								typeof summary?.elapsedMs === "number" ? summary.elapsedMs / 1000 : undefined
+							)}
+						</Descriptions.Item>
 						<Descriptions.Item label="状态">
 							{REPORT_STATUS_LABEL[report.status] ?? report.status ?? EMPTY}
 						</Descriptions.Item>
@@ -149,7 +158,7 @@ export function LoadtestReportDrawer({
 							{title: "步骤", dataIndex: "name"},
 							{title: "完成", render: (_value, row) => valueOrDash(row.metrics?.completed)},
 							{title: "失败", render: (_value, row) => valueOrDash(row.metrics?.failed)},
-							{title: "QPS", render: (_value, row) => fmtNum(row.metrics?.instantQps)},
+							{title: "末秒QPS", render: (_value, row) => fmtNum(row.metrics?.instantQps)},
 							{title: "min", render: (_value, row) => fmtMs(row.metrics?.min)},
 							{title: "avg", render: (_value, row) => fmtMs(row.metrics?.avg)},
 							{title: "p50", render: (_value, row) => fmtMs(row.metrics?.p50)},
@@ -180,8 +189,12 @@ export function LoadtestReportDrawer({
 					{series?.length ? (
 						<>
 							<ReportChart label="QPS" values={seriesToQps(series)} />
-							<ReportChart label="p95" values={seriesToP95(series)} />
-							<ReportChart label="错误率" values={seriesToErrorRate(series)} />
+							{seriesHasNumeric(series, "p95") ? (
+								<ReportChart label="p95" values={seriesToP95(series)} />
+							) : null}
+							{seriesHasNumeric(series, "errorRate") ? (
+								<ReportChart label="错误率" values={seriesToErrorRate(series)} />
+							) : null}
 							<ReportChart label="VU" values={seriesToVus(series)} />
 						</>
 					) : (

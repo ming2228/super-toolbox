@@ -2,6 +2,7 @@ import {describe, it} from "node:test";
 import assert from "node:assert/strict";
 import {
 	polylinePoints,
+	seriesHasNumeric,
 	seriesToErrorRate,
 	seriesToP95,
 	seriesToQps,
@@ -24,6 +25,13 @@ describe("LoadtestChart helpers", () => {
 });
 
 describe("LoadtestChart series helpers", () => {
+	it("detects whether any series point has a numeric field", () => {
+		const legacySeries = [{p95: undefined}, {p95: null}];
+		const mixedSeries = [{p95: undefined}, {p95: 0}];
+		assert.equal(seriesHasNumeric(legacySeries, "p95"), false);
+		assert.equal(seriesHasNumeric(mixedSeries, "p95"), true);
+	});
+
 	it("reads p95, errorRate, and activeVus with 0 for missing", () => {
 		const series = [
 			{t: 1, completed: 4, failed: 1, activeVus: 3, p95: 12, errorRate: 0.25},
