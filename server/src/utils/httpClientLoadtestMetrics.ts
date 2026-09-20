@@ -19,6 +19,8 @@ export type LoadtestErrorSample = {
 	message: string;
 };
 
+const SAMPLE_MESSAGE_CAP = 2048;
+
 export function classifyMainError(opts: {
 	network?: "connect" | "timeout";
 	status?: number;
@@ -136,7 +138,11 @@ export class RunMetrics {
 			(s) => s.stepId === sample.stepId && s.kind === sample.kind,
 		);
 		if (same.length >= 5) return;
-		this.samples.push(sample);
+		const message =
+			sample.message.length <= SAMPLE_MESSAGE_CAP
+				? sample.message
+				: sample.message.slice(0, SAMPLE_MESSAGE_CAP);
+		this.samples.push({...sample, message});
 	}
 
 	getSamples(): LoadtestErrorSample[] {

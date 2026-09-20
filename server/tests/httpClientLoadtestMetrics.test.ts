@@ -120,6 +120,42 @@ describe("httpClientLoadtestMetrics", () => {
 		assert.equal(samples[0]!.durationMs, 50);
 	});
 
+	it("pushSample keeps at most 5 per stepId+kind and truncates message to 2048 chars", async () => {
+		const {RunMetrics} = await import(
+			"../src/utils/httpClientLoadtestMetrics.js"
+		);
+		const stepId = "s1";
+		const m = new RunMetrics([stepId]);
+		const base = {
+			stepId,
+			kind: "http_4xx" as const,
+			status: 404,
+			durationMs: 1,
+		};
+		for (let i = 0; i < 6; i++) {
+			m.pushSample({...base, message: `m${i}`});
+		}
+		const samples = m.getSamples();
+		assert.equal(samples.length, 5);
+		assert.deepEqual(
+			samples.map((s) => s.message),
+			["m0", "m1", "m2", "m3", "m4"],
+		);
+
+		const long = "x".repeat(3000);
+		m.pushSample({
+			stepId: "other",
+			kind: "timeout",
+			status: 0,
+			durationMs: 2,
+			message: long,
+		});
+		const truncated = m.getSamples().find((s) => s.stepId === "other");
+		assert.ok(truncated);
+		assert.equal(truncated.message.length, 2048);
+		assert.equal(truncated.message, "x".repeat(2048));
+	});
+
 	it("series point has that second's p95 and errorRate; empty second is null", async () => {
 		const {RunMetrics} = await import(
 			"../src/utils/httpClientLoadtestMetrics.js"
