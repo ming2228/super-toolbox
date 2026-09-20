@@ -72,6 +72,8 @@ type StepRow = {
 	pre_ops_json: string;
 	assertions_json: string;
 	pre_run_json: string;
+	post_ops_json: string;
+	post_run_json: string;
 };
 
 type ReportRow = {
@@ -179,7 +181,9 @@ function stepRowToPublic(row: StepRow): HttpLoadtestStep {
 		timeoutMs: row.timeout_ms,
 		preOps: parseJson<LoadtestLocalOp[]>(row.pre_ops_json, []),
 		assertions: parseJson<HttpAssertion[]>(row.assertions_json, []),
-		preRun: parseJson<LoadtestPreRunEntry[]>(row.pre_run_json, [])
+		preRun: parseJson<LoadtestPreRunEntry[]>(row.pre_run_json, []),
+		postOps: parseJson<LoadtestLocalOp[]>(row.post_ops_json, []),
+		postRun: parseJson<LoadtestPreRunEntry[]>(row.post_run_json, [])
 	};
 }
 
@@ -225,8 +229,8 @@ function insertStep(loadtestId: string, step: Partial<HttpLoadtestStep> & {kind:
 				id, loadtest_id, sort_order, kind, request_id, case_id,
 				name, method, url, path_json, query_json, headers_json, form_items_json,
 				body_mode, body_text, auth_mode, auth_json, timeout_ms,
-				pre_ops_json, assertions_json, pre_run_json
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				pre_ops_json, assertions_json, pre_run_json, post_ops_json, post_run_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			id,
@@ -249,7 +253,9 @@ function insertStep(loadtestId: string, step: Partial<HttpLoadtestStep> & {kind:
 			step.timeoutMs ?? 30000,
 			JSON.stringify(step.preOps ?? []),
 			JSON.stringify(step.assertions ?? []),
-			JSON.stringify(step.preRun ?? [])
+			JSON.stringify(step.preRun ?? []),
+			JSON.stringify(step.postOps ?? []),
+			JSON.stringify(step.postRun ?? [])
 		);
 }
 

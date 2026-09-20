@@ -82,6 +82,17 @@ describe("httpClientLoadtestStore", () => {
 							frequency: "once-vu"
 						}
 					],
+					postOps: [{id: "post1", type: "print", message: "after"}],
+					postRun: [
+						{
+							key: "step:post1:0",
+							source: "step",
+							sourceId: "post1",
+							opIndex: 0,
+							enabled: true,
+							frequency: "every-iter"
+						}
+					],
 					assertions: []
 				}
 			]
@@ -91,6 +102,8 @@ describe("httpClientLoadtestStore", () => {
 		assert.equal(saved.steps.length, 2);
 		assert.equal(saved.steps[0]!.requestId, req.id);
 		assert.equal(saved.steps[1]!.preOps[0]!.id, "op1");
+		assert.equal(saved.steps[1]!.postOps[0]!.type, "print");
+		assert.equal(saved.steps[1]!.postRun[0]!.sourceId, "post1");
 
 		s.deleteRequest(req.id);
 		const afterDel = lt.getLoadtest(created.id);

@@ -335,7 +335,9 @@ function initSchema(database: Database.Database): void {
 			timeout_ms INTEGER NOT NULL DEFAULT 30000,
 			pre_ops_json TEXT NOT NULL DEFAULT '[]',
 			assertions_json TEXT NOT NULL DEFAULT '[]',
-			pre_run_json TEXT NOT NULL DEFAULT '[]'
+			pre_run_json TEXT NOT NULL DEFAULT '[]',
+			post_ops_json TEXT NOT NULL DEFAULT '[]',
+			post_run_json TEXT NOT NULL DEFAULT '[]'
 		);
 		CREATE TABLE IF NOT EXISTS http_loadtest_report (
 			id TEXT PRIMARY KEY NOT NULL,
@@ -387,6 +389,8 @@ function migrateHttpRequestOpsColumns(database: Database.Database): void {
 	addColumnIfMissing(database, "http_request_case", "form_items_json", `TEXT NOT NULL DEFAULT '[]'`);
 	addColumnIfMissing(database, "http_request", "body_example", `TEXT NOT NULL DEFAULT ''`);
 	addColumnIfMissing(database, "http_request_case", "body_example", `TEXT NOT NULL DEFAULT ''`);
+	addColumnIfMissing(database, "http_loadtest_step", "post_ops_json", `TEXT NOT NULL DEFAULT '[]'`);
+	addColumnIfMissing(database, "http_loadtest_step", "post_run_json", `TEXT NOT NULL DEFAULT '[]'`);
 }
 
 function walkFolderAncestors(

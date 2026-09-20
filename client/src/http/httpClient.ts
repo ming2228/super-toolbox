@@ -357,6 +357,8 @@ export type HttpLoadtestStep = {
 	preOps: LoadtestLocalOp[];
 	assertions: HttpAssertion[];
 	preRun: LoadtestPreRunEntry[];
+	postOps: LoadtestLocalOp[];
+	postRun: LoadtestPreRunEntry[];
 };
 
 export type HttpLoadtest = {
