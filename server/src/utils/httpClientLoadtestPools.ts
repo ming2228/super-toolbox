@@ -48,10 +48,6 @@ export function commitScopedWrites(opts: {
 	for (const key of runtime.tempKeys) {
 		if (key in runtime.vars) temp[key] = runtime.vars[key]!;
 	}
-	for (const key of runtime.envKeys) {
-		if (runtime.tempKeys.has(key)) continue;
-		if (key in runtime.vars) pools.env[key] = runtime.vars[key]!;
-	}
 	if (collectionId) {
 		let col = pools.collections.get(collectionId);
 		if (!col) {
@@ -60,8 +56,15 @@ export function commitScopedWrites(opts: {
 		}
 		for (const key of runtime.collectionKeys) {
 			if (runtime.tempKeys.has(key)) continue;
-			if (key in runtime.vars) col[key] = runtime.vars[key]!;
+			if (!(key in runtime.vars)) continue;
+			const value = runtime.vars[key]!;
+			if (!(key in col) || before[key] !== value) col[key] = value;
 		}
+	}
+	for (const key of runtime.envKeys) {
+		if (runtime.tempKeys.has(key)) continue;
+		if (runtime.collectionKeys.has(key)) continue;
+		if (key in runtime.vars) pools.env[key] = runtime.vars[key]!;
 	}
 	for (const [key, value] of Object.entries(runtime.vars)) {
 		if (runtime.tempKeys.has(key) || runtime.collectionKeys.has(key)) continue;

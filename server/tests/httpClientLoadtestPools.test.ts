@@ -50,11 +50,46 @@ describe("httpClientLoadtestPools", () => {
 			runtime: {
 				vars: {token: "b"},
 				tempKeys: new Set(),
-				envKeys: new Set(["token"]),
+				envKeys: new Set(),
 				collectionKeys: new Set()
 			}
 		});
 		assert.equal(pools.env.token, "b");
+	});
+
+	it("commit does not duplicate writes when a key is in both envKeys and collectionKeys", async () => {
+		const {commitScopedWrites} = await import("../src/utils/httpClientLoadtestPools.js");
+		const pools = {
+			env: {token: "e"},
+			collections: new Map([["col1", {token: "c"}]])
+		};
+		const temp: Record<string, string> = {};
+		const runtime = {
+			vars: {token: "c"} as Record<string, string>,
+			tempKeys: new Set<string>(),
+			envKeys: new Set(["token"]),
+			collectionKeys: new Set(["token"])
+		};
+		commitScopedWrites({
+			pools,
+			collectionId: "col1",
+			temp,
+			before: {token: "c"},
+			runtime
+		});
+		assert.equal(pools.env.token, "e");
+		assert.equal(pools.collections.get("col1")!.token, "c");
+
+		runtime.vars.token = "from-col";
+		commitScopedWrites({
+			pools,
+			collectionId: "col1",
+			temp,
+			before: {token: "c"},
+			runtime
+		});
+		assert.equal(pools.collections.get("col1")!.token, "from-col");
+		assert.equal(pools.env.token, "e");
 	});
 });
 
@@ -78,11 +113,15 @@ describe("seedLoadtestPools", () => {
 		ensureVaultDb();
 		const env = s.createEnvironment("dev");
 		s.putEnvVar({environmentId: env.id, key: "token", value: "from-env", isSecret: false});
+		s.putEnvVar({environmentId: env.id, key: "envOnly", value: "env-val", isSecret: false});
 		const col = s.createCollection("shop");
 		s.putCollectionVar({collectionId: col.id, key: "token", value: "from-col", isSecret: false});
 		const pools = seedLoadtestPools(env.id, [col.id]);
 		assert.equal(pools.env.token, "from-env");
-		assert.equal(pools.collections.get(col.id)!.token, "from-col");
-		assert.equal(Object.prototype.hasOwnProperty.call(pools.collections.get(col.id)!, "missing"), false);
+		assert.equal(pools.env.envOnly, "env-val");
+		const colMap = pools.collections.get(col.id)!;
+		assert.equal(colMap.token, "from-col");
+		assert.equal(Object.prototype.hasOwnProperty.call(colMap, "envOnly"), false);
+		assert.equal(Object.prototype.hasOwnProperty.call(colMap, "missing"), false);
 	});
 });
