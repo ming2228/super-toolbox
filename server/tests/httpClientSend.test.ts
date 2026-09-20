@@ -464,4 +464,35 @@ describe("httpClientSend", () => {
 			await close();
 		}
 	});
+
+	it("expands Mock.js in body then substitutes vars", async () => {
+		let seen = "";
+		const {port, close} = await listen(async (req, res) => {
+			const chunks: Buffer[] = [];
+			for await (const c of req) chunks.push(c as Buffer);
+			seen = Buffer.concat(chunks).toString("utf8");
+			res.writeHead(200);
+			res.end("ok");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const {createEnvironment, putEnvVar} = await import("../src/utils/httpClientStore.js");
+			const env = createEnvironment("e");
+			putEnvVar({environmentId: env.id, key: "token", value: "secret"});
+			await sendHttp(
+				base({
+					environmentId: env.id,
+					url: `http://127.0.0.1:${port}/`,
+					method: "POST",
+					bodyMode: "json",
+					bodyText: '{"token":"{{token}}","n":"@cname"}'
+				})
+			);
+			const parsed = JSON.parse(seen) as {token: string; n: string};
+			assert.equal(parsed.token, "secret");
+			assert.notEqual(parsed.n, "@cname");
+		} finally {
+			await close();
+		}
+	});
 });

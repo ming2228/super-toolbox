@@ -37,7 +37,8 @@ import {
 } from "./httpClientStore.js";
 import type {HttpBodyMode, HttpFormItem, HttpKvItem} from "./httpClientTypes.js";
 import {applyPathParams, splitUrlQuery} from "./httpClientUrlParams.js";
-import {interpolateTemplates, resolveEnvVars, resolveMergedVars} from "./httpClientVars.js";
+import {mockThenInterpolate} from "./httpClientMockJs.js";
+import {resolveEnvVars, resolveMergedVars} from "./httpClientVars.js";
 
 export type {LoadtestSnapshot};
 
@@ -242,10 +243,10 @@ function assembleLite(
 	runtime: {url: string; headers: Record<string, string>; method: string}
 ): {method: string; url: string; headers: Headers; body: BodyInit | undefined; timeoutMs: number} {
 	let method = (runtime.method || input.method || "GET").toUpperCase();
-	let urlStr = interpolateTemplates(runtime.url, vars);
+	let urlStr = mockThenInterpolate(runtime.url, vars);
 	const pathRows = (input.path ?? []).map((p) => ({
 		...p,
-		value: interpolateTemplates(p.value, vars)
+		value: mockThenInterpolate(p.value, vars)
 	}));
 	const {pathUrl} = splitUrlQuery(urlStr);
 	urlStr = applyPathParams(pathUrl, pathRows);
@@ -253,13 +254,13 @@ function assembleLite(
 	target.search = "";
 	for (const q of input.query ?? []) {
 		if (!isEnabledKv(q)) continue;
-		target.searchParams.append(interpolateTemplates(q.key, vars), interpolateTemplates(q.value, vars));
+		target.searchParams.append(mockThenInterpolate(q.key, vars), mockThenInterpolate(q.value, vars));
 	}
 	urlStr = target.toString();
 	const headers = new Headers();
 	for (const [key, value] of Object.entries(runtime.headers)) {
 		if (!key) continue;
-		headers.set(interpolateTemplates(key, vars), interpolateTemplates(value, vars));
+		headers.set(mockThenInterpolate(key, vars), mockThenInterpolate(value, vars));
 	}
 	applyAuth(headers, input.authMode, input.auth, vars);
 	const body = buildRequestBody(input, vars, headers, method);

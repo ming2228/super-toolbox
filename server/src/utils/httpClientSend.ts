@@ -1,7 +1,8 @@
 import {applyStoredCookies, storeSetCookie} from "./httpClientCookie.js";
 import {runAssertions, resolveOps, runOps, type OpsRuntime} from "./httpClientOps.js";
 import {applyPathParams, splitUrlQuery} from "./httpClientUrlParams.js";
-import {interpolateTemplates, referencedEnvVarNames, resolveMergedVars} from "./httpClientVars.js";
+import {mockThenInterpolate} from "./httpClientMockJs.js";
+import {referencedEnvVarNames, resolveMergedVars} from "./httpClientVars.js";
 import type {PmResponse, PmSendRequestFn} from "./httpClientScript.js";
 import {resolveRequestInherit} from "./httpClientInherit.js";
 import {
@@ -144,13 +145,13 @@ function headerRecord(headers: Headers): Record<string, string> {
 
 export function applyAuth(headers: Headers, authMode: HttpAuthMode, auth: HttpAuth, vars: Record<string, string>): void {
 	if (authMode === "bearer") {
-		const token = interpolateTemplates(auth.token ?? "", vars);
+		const token = mockThenInterpolate(auth.token ?? "", vars);
 		headers.set("authorization", `Bearer ${token}`);
 		return;
 	}
 	if (authMode === "basic") {
-		const username = interpolateTemplates(auth.username ?? "", vars);
-		const password = interpolateTemplates(auth.password ?? "", vars);
+		const username = mockThenInterpolate(auth.username ?? "", vars);
+		const password = mockThenInterpolate(auth.password ?? "", vars);
 		headers.set("authorization", `Basic ${Buffer.from(`${username}:${password}`, "utf8").toString("base64")}`);
 	}
 }
@@ -184,7 +185,7 @@ export function buildRequestBody(
 				const blob = new Blob([new Uint8Array(file.bytes)], {type: file.contentType});
 				form.append(item.key, blob, file.filename);
 			} else {
-				const value = interpolateTemplates(item.value, vars);
+				const value = mockThenInterpolate(item.value, vars);
 				total += Buffer.byteLength(value, "utf8");
 				if (total > MAX_BODY_BYTES) throw httpError(400, "请求体超过 1GB 限制");
 				form.append(item.key, value);
@@ -202,11 +203,11 @@ export function buildRequestBody(
 			if (item.kind === "file") {
 				throw httpError(400, `urlencoded 不支持文件字段 ${item.key}`);
 			}
-			params.append(item.key, interpolateTemplates(item.value, vars));
+			params.append(item.key, mockThenInterpolate(item.value, vars));
 		}
 		return capUtf8(params.toString());
 	}
-	const text = capUtf8(interpolateTemplates(input.bodyText, vars));
+	const text = capUtf8(mockThenInterpolate(input.bodyText, vars));
 	if (input.bodyMode === "json" && !headers.has("content-type")) {
 		headers.set("content-type", "application/json");
 	}
@@ -629,10 +630,10 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 	}
 	if (state.depth === 0) state.nestedPhase = "post";
 
-	urlStr = interpolateTemplates(urlStr, state.vars);
+	urlStr = mockThenInterpolate(urlStr, state.vars);
 	const pathRows = (input.path ?? []).map((p) => ({
 		...p,
-		value: interpolateTemplates(p.value, state.vars)
+		value: mockThenInterpolate(p.value, state.vars)
 	}));
 	const {pathUrl} = splitUrlQuery(urlStr);
 	urlStr = applyPathParams(pathUrl, pathRows);
@@ -640,14 +641,14 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 	target.search = "";
 	for (const q of input.query) {
 		if (!isEnabled(q)) continue;
-		target.searchParams.append(interpolateTemplates(q.key, state.vars), interpolateTemplates(q.value, state.vars));
+		target.searchParams.append(mockThenInterpolate(q.key, state.vars), mockThenInterpolate(q.value, state.vars));
 	}
 	urlStr = target.toString();
 
 	const headers = new Headers();
 	for (const [key, value] of Object.entries(headerMap)) {
 		if (!key) continue;
-		headers.set(interpolateTemplates(key, state.vars), interpolateTemplates(value, state.vars));
+		headers.set(mockThenInterpolate(key, state.vars), mockThenInterpolate(value, state.vars));
 	}
 	applyAuth(headers, input.authMode, input.auth, state.vars);
 	if (input.environmentId) {

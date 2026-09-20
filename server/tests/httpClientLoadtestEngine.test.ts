@@ -816,4 +816,60 @@ describe("httpClientLoadtestEngine", () => {
 			await close();
 		}
 	});
+
+	it("regenerates Mock.js body on each request", async () => {
+		const bodies: string[] = [];
+		const {port, close} = await listen((req, res) => {
+			const chunks: Buffer[] = [];
+			req.on("data", (c) => chunks.push(c as Buffer));
+			req.on("end", () => {
+				bodies.push(Buffer.concat(chunks).toString("utf8"));
+				res.writeHead(200);
+				res.end("ok");
+			});
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const created = lt.createLoadtest({name: "mock-body"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 8,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "m",
+						method: "POST",
+						url: `http://127.0.0.1:${port}/`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "json",
+						bodyText: '{"n":"@integer(1,1000000)"}',
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [],
+						preRun: [],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await waitUntilStopped(eng);
+			assert.ok(bodies.length >= 2);
+			const vals = bodies.map((b) => JSON.parse(b).n as number);
+			assert.ok(vals.every((n) => Number.isInteger(n)));
+			assert.ok(new Set(vals).size >= 2);
+		} finally {
+			await close();
+		}
+	});
 });

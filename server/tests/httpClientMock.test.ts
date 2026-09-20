@@ -267,4 +267,26 @@ describe("httpClientMock", () => {
 		assert.equal(saved?.mockEnabled, false);
 		assert.equal(saved?.mockPort, 23456);
 	});
+
+	it("does not randomize @ in the saved URL when matching", async () => {
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const {createCollection, createRequest, updateRequest, setCollectionMock} = await import(
+			"../src/utils/httpClientStore.js"
+		);
+		ensureVaultDb();
+		const col = createCollection("shop");
+		const req = createRequest({
+			collectionId: col.id,
+			folderId: null,
+			name: "at",
+			method: "GET",
+			url: "http://x/@cname"
+		});
+		updateRequest(req.id, {exampleBody: "fixed"});
+		const port = await freePort();
+		await setCollectionMock(col.id, true, port);
+		const res = await fetch(`http://127.0.0.1:${port}/@cname`);
+		assert.equal(res.status, 200);
+		assert.equal(await res.text(), "fixed");
+	});
 });

@@ -192,6 +192,7 @@ describe("httpClientVars", () => {
 			() => interpolateTemplates("{{nope}}", {}),
 			(e: Error & {statusCode?: number}) => e.statusCode === 400 && /nope/.test(e.message)
 		);
+		assert.equal(interpolateTemplates("@cname", {}), "@cname");
 	});
 
 	it("secret env var requires unlock to resolve", async () => {
