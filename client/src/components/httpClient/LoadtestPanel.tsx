@@ -44,6 +44,7 @@ import {JsonBodyEditor} from "./JsonBodyEditor.tsx";
 import {FormItemsEditor} from "./FormItemsEditor.tsx";
 import {VarHintInput} from "./VarHintInput.tsx";
 import {formItemsAfterBodyModeChange} from "./formItems.ts";
+import {coerceOpsCollectionScope} from "./varScopes.ts";
 import {LoadtestChart} from "./LoadtestChart.tsx";
 
 const {Text, Title} = Typography;
@@ -686,7 +687,7 @@ export function LoadtestPanel({
 
 	const renderStepDetail = (step: HttpLoadtestStep) => {
 		const localOpsChange = (phase: "pre" | "post", ops: HttpOp[]) => {
-			const localOps = withOpIds(ops);
+			const localOps = withOpIds(coerceOpsCollectionScope(ops, step.kind === "ref"));
 			if (phase === "pre") {
 				patchStep(step.id, {preOps: localOps, preRun: syncLocalOpRun(localOps, step.preRun)});
 			} else {
@@ -735,6 +736,7 @@ export function LoadtestPanel({
 					</Text>
 					<OpsEditor
 						phase="pre"
+						allowIfThenFail={false}
 						allowCollectionScope
 						ops={step.preOps}
 						onChange={(ops) => localOpsChange("pre", ops)}
@@ -849,6 +851,7 @@ export function LoadtestPanel({
 				</Text>
 				<OpsEditor
 					phase="pre"
+					allowIfThenFail={false}
 					allowCollectionScope={false}
 					ops={step.preOps}
 					onChange={(ops) => localOpsChange("pre", ops)}

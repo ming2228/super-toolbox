@@ -33,6 +33,7 @@ import {
 	validatePastedOps
 } from "./opsClipboard.ts";
 import {asConditionGroup, emptyConditionGroup, emptyConditionLeaf, ifOpCondition, isConditionGroup} from "./conditionExpr.ts";
+import {coerceIfThen, ifThenSelectOptions} from "./ifThen.ts";
 import {coerceVarScope, varScopeSelectOptions, type VarScope} from "./varScopes.ts";
 import {VarHintInput} from "./VarHintInput.tsx";
 
@@ -52,6 +53,8 @@ type Props = {
 	pasteRequests?: HttpRequestSummary[];
 	varNames?: string[];
 	inIfBlock?: boolean;
+	/** Loadtest pre has no main-request failure; hide 视为失败. Default true. */
+	allowIfThenFail?: boolean;
 	allowCollectionScope?: boolean;
 };
 
@@ -426,7 +429,8 @@ function ConditionTreeEditor({
 	phase,
 	thenValue,
 	onThenChange,
-	label
+	label,
+	allowIfThenFail = true
 }: {
 	value: HttpConditionExpr;
 	onChange: (next: HttpConditionExpr) => void;
@@ -434,6 +438,7 @@ function ConditionTreeEditor({
 	thenValue?: HttpIfThen;
 	onThenChange?: (then: HttpIfThen) => void;
 	label?: string;
+	allowIfThenFail?: boolean;
 }) {
 	const group = asConditionGroup(value, phase);
 	const setGroup = (next: HttpConditionGroup) => onChange(next);
@@ -457,12 +462,9 @@ function ConditionTreeEditor({
 					<>
 						<Typography.Text type="secondary">则</Typography.Text>
 						<Select
-							value={thenValue}
+							value={coerceIfThen(thenValue, allowIfThenFail)}
 							style={{width: 120}}
-							options={[
-								{value: "skipRest", label: "跳过后续"},
-								{value: "fail", label: "视为失败"}
-							]}
+							options={ifThenSelectOptions(allowIfThenFail)}
 							onChange={onThenChange}
 						/>
 					</>
@@ -517,11 +519,13 @@ function SendRequestChildList({
 	op,
 	onChange,
 	readOnly,
+	allowIfThenFail = true,
 	allowCollectionScope = true
 }: {
 	op: Extract<HttpOp, {type: "sendRequest"}>;
 	onChange: (next: HttpOp) => void;
 	readOnly?: boolean;
+	allowIfThenFail?: boolean;
 	allowCollectionScope?: boolean;
 }) {
 	const children = sendRequestChildren(op);
@@ -553,6 +557,7 @@ function SendRequestChildList({
 							<ConditionTreeEditor
 								phase="post"
 								label="判断"
+								allowIfThenFail={allowIfThenFail}
 								value={ifOpCondition(item, "post")}
 								thenValue={item.then}
 								onChange={(cond) =>
@@ -626,6 +631,7 @@ function IfBlockCard({
 	readOnly,
 	pasteRequests,
 	varNames,
+	allowIfThenFail = true,
 	allowCollectionScope = true
 }: {
 	op: Extract<HttpOp, {type: "ifBlock"}>;
@@ -635,6 +641,7 @@ function IfBlockCard({
 	readOnly?: boolean;
 	pasteRequests?: HttpRequestSummary[];
 	varNames: string[];
+	allowIfThenFail?: boolean;
 	allowCollectionScope?: boolean;
 }) {
 	const branches = op.branches ?? [];
@@ -691,6 +698,7 @@ function IfBlockCard({
 						readOnly={readOnly}
 						pasteRequests={pasteRequests}
 						varNames={varNames}
+						allowIfThenFail={allowIfThenFail}
 						allowCollectionScope={allowCollectionScope}
 						onChange={(ops) =>
 							setBranches(branches.map((row, idx) => (idx === i ? {...row, ops} : row)))
@@ -726,6 +734,7 @@ function OpRow({
 	readOnly,
 	inIfBlock,
 	pasteRequests,
+	allowIfThenFail = true,
 	allowCollectionScope = true
 }: {
 	op: HttpOp;
@@ -735,6 +744,7 @@ function OpRow({
 	readOnly?: boolean;
 	inIfBlock?: boolean;
 	pasteRequests?: HttpRequestSummary[];
+	allowIfThenFail?: boolean;
 	allowCollectionScope?: boolean;
 }) {
 	const varNames = useVarNames();
@@ -795,6 +805,7 @@ function OpRow({
 			{op.type === "if" ? (
 				<ConditionTreeEditor
 					phase={phase}
+					allowIfThenFail={allowIfThenFail}
 					value={ifOpCondition(op, phase)}
 					thenValue={op.then}
 					onChange={(cond) => onChange({type: "if", then: op.then, cond, when: op.when})}
@@ -810,6 +821,7 @@ function OpRow({
 					readOnly={readOnly}
 					pasteRequests={pasteRequests}
 					varNames={varNames}
+					allowIfThenFail={allowIfThenFail}
 					allowCollectionScope={allowCollectionScope}
 				/>
 			) : null}
@@ -877,6 +889,7 @@ function OpRow({
 						op={op}
 						onChange={onChange}
 						readOnly={readOnly}
+						allowIfThenFail={allowIfThenFail}
 						allowCollectionScope={allowCollectionScope}
 					/>
 					{(op.assertions ?? []).length > 0 ? (
@@ -922,6 +935,7 @@ export function OpsEditor({
 	pasteRequests,
 	varNames = [],
 	inIfBlock,
+	allowIfThenFail = true,
 	allowCollectionScope = true
 }: Props) {
 	const pasteSource = pasteRequests ?? requests;
@@ -1011,6 +1025,7 @@ export function OpsEditor({
 							readOnly={readOnly}
 							inIfBlock={inIfBlock}
 							pasteRequests={pasteSource}
+							allowIfThenFail={allowIfThenFail}
 							allowCollectionScope={allowCollectionScope}
 							onChange={(next) => onChange(ops.map((row, idx) => (idx === i ? next : row)))}
 						/>
