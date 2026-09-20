@@ -10,7 +10,7 @@
     "dev:client:wait": "wait-on http-get://localhost:3000/localFiles/projects && npm run dev:client",
     "build": "npm run build --prefix client",
     "start": "tsx server/src/index.ts",
-		"test": "node --import tsx --test server/tests/**/*.test.ts client/src/layout/keepAlivePaths.test.ts client/src/components/httpClient/*.test.ts client/src/utils/*.test.ts"
+    "test": "node --import tsx --test server/tests/**/*.test.ts client/src/layout/keepAlivePaths.test.ts client/src/components/httpClient/*.test.ts client/src/utils/*.test.ts"
   },
   "keywords": [
     "tools",
@@ -25,6 +25,7 @@
     "@fastify/static": "^8.3.0",
     "@zip.js/zip.js": "^2.8.60",
     "archiver": "^7.0.1",
+    "better-mock": "^0.3.7",
     "better-sqlite3": "^13.0.2",
     "cos-nodejs-sdk-v5": "^2.15.4",
     "fastify": "^5.8.2",
