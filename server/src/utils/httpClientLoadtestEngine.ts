@@ -532,6 +532,8 @@ function commitRuntimeWrites(
 			collectionKeys: new Set(Object.keys(runtime.collectionWrites ?? {}))
 		}
 	});
+	runtime.envWrites = {};
+	runtime.collectionWrites = {};
 }
 
 async function runFrequencyOps(
@@ -732,11 +734,9 @@ async function runVu(state: EngineState): Promise<void> {
 						durationMs: result.durationMs
 					};
 					const testsBefore = runtime.tests.length;
-					const varsBeforeAssertions = materializeVars(
-						state.pools,
-						prepared.collectionId,
-						temp
-					);
+					// Keep this request's snapshot: rematerializing shared pools here can make
+					// unchanged stale values look like assertion writes after another VU commits.
+					const varsBeforeAssertions = {...runtime.vars};
 					await runAssertions(assertions, runtime, runtime.lastResponse);
 					commitRuntimeWrites(state, prepared, temp, varsBeforeAssertions, runtime);
 					const assertionFailed = runtime.tests.slice(testsBefore).some((t) => !t.passed);

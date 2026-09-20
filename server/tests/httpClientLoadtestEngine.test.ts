@@ -1359,6 +1359,83 @@ describe("httpClientLoadtestEngine", () => {
 		}
 	});
 
+	it("does not let a stale post-assertion commit overwrite a newer env pool value", async () => {
+		const seen: string[] = [];
+		let firstResponse: http.ServerResponse | undefined;
+		let secondResponse: http.ServerResponse | undefined;
+		let thirdResponse: http.ServerResponse | undefined;
+		const reply = (res: http.ServerResponse, body: string) => {
+			res.writeHead(200, {"content-type": "text/plain"});
+			res.end(body);
+		};
+		const {port, close} = await listen((req, res) => {
+			seen.push(req.url ?? "");
+			if (seen.length === 1) {
+				firstResponse = res;
+				return;
+			}
+			if (seen.length === 2) {
+				secondResponse = res;
+				reply(firstResponse!, "writer");
+				return;
+			}
+			if (seen.length === 3) {
+				thirdResponse = res;
+				reply(secondResponse!, "reader");
+				return;
+			}
+			reply(thirdResponse!, "reader");
+			reply(res, "reader");
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const env = s.createEnvironment("dev");
+			s.putEnvVar({environmentId: env.id, key: "tok", value: "seed", isSecret: false});
+			const created = lt.createLoadtest({name: "assertion-commit-race"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 2,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 4,
+				steps: [
+					{
+						kind: "manual",
+						requestId: null,
+						caseId: null,
+						sortOrder: 0,
+						name: "ping",
+						method: "GET",
+						url: `http://127.0.0.1:${port}/{{tok}}`,
+						path: [],
+						query: [],
+						headers: [],
+						formItems: [],
+						bodyMode: "none",
+						bodyText: "",
+						authMode: "none",
+						auth: {},
+						timeoutMs: 5000,
+						preOps: [],
+						preRun: [],
+						assertions: [
+							{
+								type: "script",
+								code: `if (pm.response.text() === "writer") pm.environment.set("tok", "new")`
+							}
+						]
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: env.id});
+			await waitUntilStopped(eng);
+			assert.deepEqual(seen, ["/seed", "/seed", "/new", "/new"]);
+		} finally {
+			await close();
+		}
+	});
+
 	it("setup_failed when once-all sets a temp var", async () => {
 		const {port, close} = await listen((_req, res) => {
 			res.writeHead(200);
