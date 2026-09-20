@@ -66,4 +66,83 @@ describe("httpClientLoadtestMetrics", () => {
 		assert.equal(snap.instantQps, 3);
 		assert.equal(snap.steps[stepId].instantQps, 3);
 	});
+
+	it("LatencyHistogram min avg max and null when empty", async () => {
+		const {LatencyHistogram} = await import(
+			"../src/utils/httpClientLoadtestMetrics.js"
+		);
+		const empty = new LatencyHistogram();
+		assert.equal(empty.min(), null);
+		assert.equal(empty.avg(), null);
+		assert.equal(empty.max(), null);
+		const h = new LatencyHistogram();
+		h.record(10);
+		h.record(20);
+		h.record(30);
+		assert.equal(h.min(), 10);
+		assert.equal(h.avg(), 20);
+		assert.equal(h.max(), 30);
+	});
+
+	it("RunMetrics records errorKinds, min/avg/max, and structured samples", async () => {
+		const {RunMetrics} = await import(
+			"../src/utils/httpClientLoadtestMetrics.js"
+		);
+		const stepId = "s1";
+		const m = new RunMetrics([stepId]);
+		m.recordMain(stepId, 10, null, 200);
+		m.recordMain(stepId, 30, "http_4xx", 404);
+		m.recordMain(stepId, 50, "timeout", 0);
+		m.pushSample({
+			stepId,
+			kind: "timeout",
+			status: 0,
+			durationMs: 50,
+			message: "aborted"
+		});
+		const t0 = 2_000_000;
+		const snap = m.tick(t0 + 10, 1);
+		assert.equal(snap.min, 10);
+		assert.equal(snap.max, 50);
+		assert.equal(snap.avg, 30);
+		assert.equal(snap.errorKinds.connect, 0);
+		assert.equal(snap.errorKinds.timeout, 1);
+		assert.equal(snap.errorKinds.http_4xx, 1);
+		assert.equal(snap.errorKinds.http_5xx, 0);
+		assert.equal(snap.errorKinds.assertion, 0);
+		assert.equal(snap.steps[stepId]!.min, 10);
+		assert.equal(snap.steps[stepId]!.statusCounts["404"], 1);
+		assert.equal(snap.steps[stepId]!.errorKinds.http_4xx, 1);
+		const samples = m.getSamples();
+		assert.equal(samples.length, 1);
+		assert.equal(samples[0]!.kind, "timeout");
+		assert.equal(samples[0]!.status, 0);
+		assert.equal(samples[0]!.durationMs, 50);
+	});
+
+	it("series point has that second's p95 and errorRate; empty second is null", async () => {
+		const {RunMetrics} = await import(
+			"../src/utils/httpClientLoadtestMetrics.js"
+		);
+		const stepId = "main";
+		const m = new RunMetrics([stepId]);
+		const t0 = 3_000_000;
+		m.tick(t0, 2);
+		m.recordMain(stepId, 10, null, 200);
+		m.recordMain(stepId, 20, null, 200);
+		m.recordMain(stepId, 100, "http_5xx", 500);
+		const snap = m.tick(t0 + 1000, 2);
+		const point = snap.series.find((p) => p.t === t0);
+		assert.ok(point);
+		assert.equal(point.completed, 3);
+		assert.equal(point.failed, 1);
+		assert.equal(point.p95, 100);
+		assert.equal(point.errorRate, 1 / 3);
+		const later = m.tick(t0 + 2000, 2);
+		const idle = later.series.find((p) => p.t === t0 + 1000);
+		assert.ok(idle);
+		assert.equal(idle.completed, 0);
+		assert.equal(idle.p95, null);
+		assert.equal(idle.errorRate, null);
+	});
 });

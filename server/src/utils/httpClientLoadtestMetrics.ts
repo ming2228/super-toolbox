@@ -5,6 +5,20 @@ export type LoadtestErrorKind =
 	| "http_5xx"
 	| "assertion";
 
+export type LoadtestErrorKinds = Record<LoadtestErrorKind, number>;
+
+export function emptyErrorKinds(): LoadtestErrorKinds {
+	return {connect: 0, timeout: 0, http_4xx: 0, http_5xx: 0, assertion: 0};
+}
+
+export type LoadtestErrorSample = {
+	stepId: string;
+	kind: LoadtestErrorKind;
+	status: number;
+	durationMs: number;
+	message: string;
+};
+
 export function classifyMainError(opts: {
 	network?: "connect" | "timeout";
 	status?: number;
@@ -23,13 +37,34 @@ export function classifyMainError(opts: {
 
 export class LatencyHistogram {
 	private values: number[] = [];
+	private minMs: number | null = null;
+	private maxMs: number | null = null;
+	private sumMs = 0;
 
 	record(ms: number): void {
 		this.values.push(ms);
+		this.sumMs += ms;
+		if (this.minMs === null || ms < this.minMs) this.minMs = ms;
+		if (this.maxMs === null || ms > this.maxMs) this.maxMs = ms;
 	}
 
 	count(): number {
 		return this.values.length;
+	}
+
+	min(): number | null {
+		if (this.count() === 0) return null;
+		return this.minMs;
+	}
+
+	avg(): number | null {
+		if (this.count() === 0) return null;
+		return this.sumMs / this.count();
+	}
+
+	max(): number | null {
+		if (this.count() === 0) return null;
+		return this.maxMs;
 	}
 
 	percentile(p: number): number | null {
@@ -48,6 +83,8 @@ export type SeriesPoint = {
 	completed: number;
 	failed: number;
 	activeVus: number;
+	p95: number | null;
+	errorRate: number | null;
 };
 
 type StepState = {
@@ -55,7 +92,8 @@ type StepState = {
 	failed: number;
 	latency: LatencyHistogram;
 	bucketCompletions: Map<number, number>;
-	samples: Partial<Record<LoadtestErrorKind, string[]>>;
+	errorKinds: LoadtestErrorKinds;
+	statusCounts: Record<string, number>;
 };
 
 export class RunMetrics {
@@ -67,8 +105,11 @@ export class RunMetrics {
 	private mainLatency = new LatencyHistogram();
 	private iterationLatency = new LatencyHistogram();
 	private statusCounts: Record<string, number> = {};
+	private errorKinds = emptyErrorKinds();
 	private bucketCompletions = new Map<number, number>();
 	private bucketFailed = new Map<number, number>();
+	private bucketLatencies = new Map<number, number[]>();
+	private samples: LoadtestErrorSample[] = [];
 	private steps: Record<string, StepState>;
 	private series: SeriesPoint[] = [];
 	private lastSeriesBucket = -1;
@@ -83,35 +124,23 @@ export class RunMetrics {
 					failed: 0,
 					latency: new LatencyHistogram(),
 					bucketCompletions: new Map<number, number>(),
-					samples: {},
+					errorKinds: emptyErrorKinds(),
+					statusCounts: {},
 				} satisfies StepState,
 			]),
 		);
 	}
 
-	pushSample(
-		stepId: string,
-		kind: LoadtestErrorKind,
-		message: string,
-	): void {
-		const step = this.steps[stepId];
-		if (!step) return;
-		const list = step.samples[kind] ?? [];
-		if (list.length >= 5) return;
-		list.push(message);
-		step.samples[kind] = list;
+	pushSample(sample: LoadtestErrorSample): void {
+		const same = this.samples.filter(
+			(s) => s.stepId === sample.stepId && s.kind === sample.kind,
+		);
+		if (same.length >= 5) return;
+		this.samples.push(sample);
 	}
 
-	getSamples(): Record<string, Partial<Record<LoadtestErrorKind, string[]>>> {
-		const out: Record<string, Partial<Record<LoadtestErrorKind, string[]>>> = {};
-		for (const [id, step] of Object.entries(this.steps)) {
-			const samples: Partial<Record<LoadtestErrorKind, string[]>> = {};
-			for (const [kind, list] of Object.entries(step.samples)) {
-				samples[kind as LoadtestErrorKind] = [...list];
-			}
-			out[id] = samples;
-		}
-		return out;
+	getSamples(): LoadtestErrorSample[] {
+		return [...this.samples];
 	}
 
 	recordMain(
@@ -122,7 +151,10 @@ export class RunMetrics {
 	): void {
 		this.completed++;
 		const isFailed = error !== null;
-		if (isFailed) this.failed++;
+		if (isFailed) {
+			this.failed++;
+			this.errorKinds[error]++;
+		}
 
 		this.mainLatency.record(durationMs);
 		const key = String(status);
@@ -145,13 +177,20 @@ export class RunMetrics {
 					(this.bucketFailed.get(bucket) ?? 0) + 1,
 				);
 			}
+			const latencies = this.bucketLatencies.get(bucket) ?? [];
+			latencies.push(durationMs);
+			this.bucketLatencies.set(bucket, latencies);
 		}
 
 		const step = this.steps[stepId];
 		if (step) {
 			step.completed++;
-			if (isFailed) step.failed++;
+			if (isFailed) {
+				step.failed++;
+				step.errorKinds[error]++;
+			}
 			step.latency.record(durationMs);
+			step.statusCounts[key] = (step.statusCounts[key] ?? 0) + 1;
 			if (bucket !== null) {
 				step.bucketCompletions.set(
 					bucket,
@@ -189,6 +228,29 @@ export class RunMetrics {
 		return failed / completed;
 	}
 
+	private seriesPointForBucket(
+		bucket: number,
+		activeVus: number,
+	): SeriesPoint {
+		const completed = this.bucketCompletions.get(bucket) ?? 0;
+		const failed = this.bucketFailed.get(bucket) ?? 0;
+		const latencies = this.bucketLatencies.get(bucket) ?? [];
+		const h = new LatencyHistogram();
+		for (const ms of latencies) h.record(ms);
+		const p95 = h.percentile(95);
+		this.bucketLatencies.delete(bucket);
+		const errorRate =
+			completed === 0 ? null : failed / completed;
+		return {
+			t: this.startMs! + bucket * 1000,
+			completed,
+			failed,
+			activeVus,
+			p95,
+			errorRate,
+		};
+	}
+
 	tick(now: number, activeVus: number): LoadtestSnapshot {
 		if (this.startMs === null) this.startMs = now;
 		this.lastNow = now;
@@ -197,13 +259,9 @@ export class RunMetrics {
 		const currentBucket = Math.floor(elapsedMs / 1000);
 		while (this.lastSeriesBucket < currentBucket - 1) {
 			this.lastSeriesBucket++;
-			const t = this.startMs + this.lastSeriesBucket * 1000;
-			this.series.push({
-				t,
-				completed: this.bucketCompletions.get(this.lastSeriesBucket) ?? 0,
-				failed: this.bucketFailed.get(this.lastSeriesBucket) ?? 0,
-				activeVus,
-			});
+			this.series.push(
+				this.seriesPointForBucket(this.lastSeriesBucket, activeVus),
+			);
 		}
 
 		const stepSnapshots: LoadtestSnapshot["steps"] = {};
@@ -211,9 +269,14 @@ export class RunMetrics {
 			stepSnapshots[id] = {
 				completed: step.completed,
 				failed: step.failed,
+				min: step.latency.min(),
+				avg: step.latency.avg(),
+				max: step.latency.max(),
 				p50: step.latency.percentile(50),
 				p95: step.latency.percentile(95),
 				p99: step.latency.percentile(99),
+				errorKinds: {...step.errorKinds},
+				statusCounts: {...step.statusCounts},
 				instantQps: this.instantQpsFromMap(
 					step.bucketCompletions,
 					elapsedMs,
@@ -236,9 +299,13 @@ export class RunMetrics {
 			cumulativeQps:
 				elapsedMs > 0 ? this.completed / (elapsedMs / 1000) : null,
 			errorRate: this.errorRate(this.completed, this.failed),
+			min: this.mainLatency.min(),
+			avg: this.mainLatency.avg(),
+			max: this.mainLatency.max(),
 			p50: this.mainLatency.percentile(50),
 			p95: this.mainLatency.percentile(95),
 			p99: this.mainLatency.percentile(99),
+			errorKinds: {...this.errorKinds},
 			statusCounts: {...this.statusCounts},
 			steps: stepSnapshots,
 			iteration: {
@@ -263,18 +330,27 @@ export type LoadtestSnapshot = {
 	instantQps: number | null;
 	cumulativeQps: number | null;
 	errorRate: number | null;
+	min: number | null;
+	avg: number | null;
+	max: number | null;
 	p50: number | null;
 	p95: number | null;
 	p99: number | null;
+	errorKinds: LoadtestErrorKinds;
 	statusCounts: Record<string, number>;
 	steps: Record<
 		string,
 		{
 			completed: number;
 			failed: number;
+			min: number | null;
+			avg: number | null;
+			max: number | null;
 			p50: number | null;
 			p95: number | null;
 			p99: number | null;
+			errorKinds: LoadtestErrorKinds;
+			statusCounts: Record<string, number>;
 			instantQps: number | null;
 			errorRate: number | null;
 		}
