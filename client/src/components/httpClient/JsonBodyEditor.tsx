@@ -4,7 +4,7 @@ import {EditorView, basicSetup} from "codemirror";
 import {json} from "@codemirror/lang-json";
 import {oneDark} from "@codemirror/theme-one-dark";
 import {autocompletion, type CompletionSource} from "@codemirror/autocomplete";
-import {applyVarHint, filterVarNames, findOpenTemplate} from "./varHint.ts";
+import {applyAtHint, applyVarHint, filterMockHints, filterVarNames, findOpenAt, findOpenTemplate} from "./varHint.ts";
 
 function varCompletion(varNames: string[]): CompletionSource {
 	return (context) => {
@@ -22,6 +22,33 @@ function varCompletion(varNames: string[]): CompletionSource {
 				apply: (view) => {
 					const cur = view.state.doc.toString();
 					const next = applyVarHint(cur, view.state.selection.main.head, name);
+					if (!next) return;
+					view.dispatch({
+						changes: {from: 0, to: cur.length, insert: next.text},
+						selection: {anchor: next.cursor}
+					});
+				}
+			}))
+		};
+	};
+}
+
+function mockCompletion(): CompletionSource {
+	return (context) => {
+		const text = context.state.doc.toString();
+		const open = findOpenAt(text, context.pos);
+		if (!open) return null;
+		const names = filterMockHints(open.prefix);
+		if (names.length === 0) return null;
+		return {
+			from: open.from,
+			to: context.pos,
+			filter: false,
+			options: names.map((name) => ({
+				label: `@${name}`,
+				apply: (view) => {
+					const cur = view.state.doc.toString();
+					const next = applyAtHint(cur, view.state.selection.main.head, name);
 					if (!next) return;
 					view.dispatch({
 						changes: {from: 0, to: cur.length, insert: next.text},
@@ -59,7 +86,7 @@ export function JsonBodyEditor({
 					basicSetup,
 					oneDark,
 					json(),
-					hintComp.of(autocompletion({override: [varCompletion(varNames)]})),
+					hintComp.of(autocompletion({override: [varCompletion(varNames), mockCompletion()]})),
 					EditorView.updateListener.of((update) => {
 						if (!update.docChanged) return;
 						const next = update.state.doc.toString();
@@ -80,7 +107,7 @@ export function JsonBodyEditor({
 
 	useEffect(() => {
 		viewRef.current?.dispatch({
-			effects: hintComp.reconfigure(autocompletion({override: [varCompletion(varNames)]}))
+			effects: hintComp.reconfigure(autocompletion({override: [varCompletion(varNames), mockCompletion()]}))
 		});
 	}, [varNames, hintComp]);
 

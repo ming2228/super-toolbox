@@ -2,7 +2,7 @@ import {useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type 
 import {Input} from "antd";
 import type {InputProps, InputRef} from "antd";
 import type {TextAreaRef} from "antd/es/input/TextArea";
-import {applyVarHint, filterVarNames, findOpenTemplate} from "./varHint.ts";
+import {applyAtHint, applyVarHint, filterMockHints, filterVarNames, findOpenAt, findOpenTemplate} from "./varHint.ts";
 
 type Props = {
 	value: string;
@@ -27,10 +27,11 @@ export function VarHintInput({
 }: Props & Omit<InputProps, "value" | "onChange" | "onSelect">) {
 	const inputRef = useRef<InputRef>(null);
 	const areaRef = useRef<TextAreaRef>(null);
-	const [open, setOpen] = useState<{left: number; top: number; names: string[]} | null>(null);
+	const [open, setOpen] = useState<{left: number; top: number; names: string[]; kind: "var" | "mock"} | null>(null);
 	const [active, setActive] = useState(0);
 	const activeBtnRef = useRef<HTMLButtonElement | null>(null);
 	const openNamesRef = useRef<string[]>([]);
+	const openKindRef = useRef<"var" | "mock" | null>(null);
 
 	const getAreaEl = (): HTMLTextAreaElement | null =>
 		areaRef.current?.resizableTextArea?.textArea ?? null;
@@ -40,30 +41,47 @@ export function VarHintInput({
 
 	const closeHint = () => {
 		openNamesRef.current = [];
+		openKindRef.current = null;
 		setOpen(null);
 	};
 
-	const refresh = (text: string, cursor: number) => {
-		const match = findOpenTemplate(text, cursor);
-		if (!match || varNames.length === 0) {
-			closeHint();
-			return;
-		}
-		const names = filterVarNames(varNames, match.prefix);
-		if (names.length === 0) {
-			closeHint();
-			return;
-		}
+	const showHint = (names: string[], kind: "var" | "mock") => {
 		const unchanged =
+			openKindRef.current === kind &&
 			openNamesRef.current.length === names.length &&
 			openNamesRef.current.every((n, i) => n === names[i]);
 		if (!unchanged) {
 			openNamesRef.current = names;
+			openKindRef.current = kind;
 			setActive(0);
-			setOpen({left: 0, top: 28, names});
+			setOpen({left: 0, top: 28, names, kind});
 			return;
 		}
-		setOpen((prev) => prev ?? {left: 0, top: 28, names});
+		setOpen((prev) => prev ?? {left: 0, top: 28, names, kind});
+	};
+
+	const refresh = (text: string, cursor: number) => {
+		const tmpl = findOpenTemplate(text, cursor);
+		if (tmpl && varNames.length > 0) {
+			const names = filterVarNames(varNames, tmpl.prefix);
+			if (names.length === 0) {
+				closeHint();
+				return;
+			}
+			showHint(names, "var");
+			return;
+		}
+		const at = findOpenAt(text, cursor);
+		if (at) {
+			const names = filterMockHints(at.prefix);
+			if (names.length === 0) {
+				closeHint();
+				return;
+			}
+			showHint(names, "mock");
+			return;
+		}
+		closeHint();
 	};
 
 	useEffect(() => {
@@ -79,13 +97,14 @@ export function VarHintInput({
 	const pick = (name: string) => {
 		const el = nativeInput();
 		const cursor = el?.selectionStart ?? value.length;
-		const next = applyVarHint(value, cursor, name);
-		if (!next) return;
-		onChange(next.text);
+		const applied =
+			open?.kind === "mock" ? applyAtHint(value, cursor, name) : applyVarHint(value, cursor, name);
+		if (!applied) return;
+		onChange(applied.text);
 		closeHint();
 		requestAnimationFrame(() => {
 			const node = nativeInput();
-			node?.setSelectionRange(next.cursor, next.cursor);
+			node?.setSelectionRange(applied.cursor, applied.cursor);
 			node?.focus();
 		});
 	};
@@ -124,7 +143,7 @@ export function VarHintInput({
 						onMouseEnter={() => setActive(i)}
 						onMouseDown={(e) => { e.preventDefault(); pick(n); }}
 					>
-						{n}
+						{open.kind === "mock" ? `@${n}` : n}
 					</button>
 				</li>
 			))}
