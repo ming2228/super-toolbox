@@ -142,7 +142,9 @@ function emptyStep(kind: LoadtestStepKind, sortOrder: number, loadtestId: string
 		timeoutMs: 30000,
 		preOps: [],
 		assertions: [],
-		preRun: []
+		preRun: [],
+		postOps: [],
+		postRun: []
 	};
 }
 
