@@ -69,7 +69,7 @@ export function resolveEnvVars(environmentId: string | null): Record<string, str
 	return expandMap(envRaw);
 }
 
-export function resolveMergedVars(
+export function resolveCollectionVars(
 	collectionId: string,
 	environmentId: string | null
 ): Record<string, string> {
@@ -78,8 +78,15 @@ export function resolveMergedVars(
 	for (const row of readCollectionVarRecords(collectionId)) {
 		colRaw[row.key] = decryptStoredVar(row);
 	}
-	const colExpanded = expandMap(colRaw, envExpanded);
-	return {...envExpanded, ...colExpanded};
+	return expandMap(colRaw, envExpanded);
+}
+
+export function resolveMergedVars(
+	collectionId: string,
+	environmentId: string | null
+): Record<string, string> {
+	const envExpanded = resolveEnvVars(environmentId);
+	return {...envExpanded, ...resolveCollectionVars(collectionId, environmentId)};
 }
 
 export function listTemplateNames(text: string): string[] {
