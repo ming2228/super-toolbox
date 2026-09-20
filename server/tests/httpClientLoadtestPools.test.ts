@@ -38,6 +38,33 @@ describe("httpClientLoadtestPools", () => {
 		assert.equal(pools.env.old, "1");
 	});
 
+	it("commit accepts engine write-intent keys for new env and collection names", async () => {
+		const {commitScopedWrites} = await import("../src/utils/httpClientLoadtestPools.js");
+		const pools = {env: {existingEnv: "e1"}, collections: new Map([["col1", {existingCol: "c1"}]])};
+		const envWrites = {newEnv: "e2"};
+		const collectionWrites = {newCol: "c2"};
+		commitScopedWrites({
+			pools,
+			collectionId: "col1",
+			temp: {},
+			before: {existingEnv: "e1", existingCol: "c1"},
+			runtime: {
+				vars: {
+					existingEnv: "e1",
+					existingCol: "c1",
+					...envWrites,
+					...collectionWrites
+				},
+				tempKeys: new Set(),
+				envKeys: new Set(Object.keys(envWrites)),
+				collectionKeys: new Set(Object.keys(collectionWrites))
+			}
+		});
+		assert.equal(pools.env.newEnv, "e2");
+		assert.equal(pools.collections.get("col1")!.newCol, "c2");
+		assert.equal(Object.prototype.hasOwnProperty.call(pools.env, "newCol"), false);
+	});
+
 	it("commit treats script var changes that are not temp/collection as env pool writes", async () => {
 		const {commitScopedWrites} = await import("../src/utils/httpClientLoadtestPools.js");
 		const pools = {env: {token: "a"}, collections: new Map<string, Record<string, string>>()};

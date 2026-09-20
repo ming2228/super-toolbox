@@ -211,6 +211,8 @@ export function listPostOpChain(requestId: string, caseId?: string | null): PreO
 	const ancestors = listAncestorsForRequest(requestId);
 	const postAncestors = effectiveAncestors("post", req, ancestors);
 	const items: PreOpChainItem[] = [];
+	// Loadtest post inheritance is plan-mandated collection → request → case, like pre;
+	// single-send post execution differs by running inner → outer.
 	for (const ancestor of postAncestors) {
 		items.push(...chainItemsFromOps(ancestor.kind, ancestor.id, ancestor.name, ancestor.postOps));
 	}

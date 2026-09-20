@@ -44,7 +44,7 @@ import {
 	getRequestCase,
 	listEnvironments
 } from "./httpClientStore.js";
-import type {HttpBodyMode, HttpFormItem, HttpKvItem} from "./httpClientTypes.js";
+import type {HttpBodyMode, HttpFormItem, HttpKvItem, HttpOp} from "./httpClientTypes.js";
 import {applyPathParams, splitUrlQuery} from "./httpClientUrlParams.js";
 import {mockThenInterpolate} from "./httpClientMockJs.js";
 
@@ -266,6 +266,8 @@ type PreparedStep = {
 	collectionId: string | null;
 	entries: HttpLoadtestStep["preRun"];
 	postEntries: HttpLoadtestStep["postRun"];
+	postOpsByFrequency: Record<LoadtestFrequency, HttpOp[]>;
+	hasPostOps: boolean;
 };
 
 function prepareSteps(loadtest: HttpLoadtest): PreparedStep[] {
@@ -283,13 +285,20 @@ function prepareSteps(loadtest: HttpLoadtest): PreparedStep[] {
 		}
 		const aligned = alignPreRun(chain, step.preOps, step.preRun);
 		const postAligned = alignPreRun(postChain, step.postOps, step.postRun);
+		const postOpsByFrequency = {
+			"once-all": enabledOps(postChain, step.postOps, postAligned.entries, "once-all"),
+			"once-vu": enabledOps(postChain, step.postOps, postAligned.entries, "once-vu"),
+			"every-iter": enabledOps(postChain, step.postOps, postAligned.entries, "every-iter")
+		};
 		return {
 			step,
 			chain,
 			postChain,
 			collectionId: stepCollectionId(step),
 			entries: aligned.entries,
-			postEntries: postAligned.entries
+			postEntries: postAligned.entries,
+			postOpsByFrequency,
+			hasPostOps: Object.values(postOpsByFrequency).some((ops) => ops.length > 0)
 		};
 	});
 }
@@ -557,18 +566,21 @@ async function runPhaseOps(
 	temp: Record<string, string>,
 	tempKeys: Set<string>,
 	cookies: MemoryCookieJar,
-	response?: HttpResponseSnap
+	response?: HttpResponseSnap,
+	selectedOps?: HttpOp[]
 ): Promise<{failed: boolean; runtime: OpsRuntime}> {
 	const vars = materializeVars(state.pools, prepared.collectionId, temp);
 	const before = {...vars};
 	const input = inputForStep(prepared.step, state.environmentId);
 	const runtime = makeRuntime(state, prepared, vars, tempKeys, cookies, input, frequency);
-	const ops = enabledOps(
-		phase === "pre" ? prepared.chain : prepared.postChain,
-		phase === "pre" ? prepared.step.preOps : prepared.step.postOps,
-		phase === "pre" ? prepared.entries : prepared.postEntries,
-		frequency
-	);
+	const ops =
+		selectedOps ??
+		enabledOps(
+			phase === "pre" ? prepared.chain : prepared.postChain,
+			phase === "pre" ? prepared.step.preOps : prepared.step.postOps,
+			phase === "pre" ? prepared.entries : prepared.postEntries,
+			frequency
+		);
 	if (ops.length === 0) return {failed: false, runtime};
 	await runOps(ops, runtime, phase === "post" ? response : undefined);
 	commitRuntimeWrites(state, prepared, temp, before, runtime);
@@ -760,32 +772,37 @@ async function runVu(state: EngineState): Promise<void> {
 					const response = runtime.lastResponse;
 					let postFailed = false;
 					let postError: unknown = null;
-					for (const frequency of ["once-all", "once-vu", "every-iter"] as const) {
-						if (frequency === "once-all") {
-							if (state.postOnceAllDone.has(prepared.step.id)) continue;
-							state.postOnceAllDone.add(prepared.step.id);
+					if (prepared.hasPostOps) {
+						for (const frequency of ["once-all", "once-vu", "every-iter"] as const) {
+							const ops = prepared.postOpsByFrequency[frequency];
+							if (ops.length === 0) continue;
+							if (frequency === "once-all") {
+								if (state.postOnceAllDone.has(prepared.step.id)) continue;
+								state.postOnceAllDone.add(prepared.step.id);
+							}
+							if (frequency === "once-vu" && vuPostOnce.has(prepared.step.id)) continue;
+							try {
+								const ran = await runPhaseOps(
+									state,
+									prepared,
+									"post",
+									frequency,
+									temp,
+									tempKeys,
+									cookies,
+									response,
+									ops
+								);
+								runtime = ran.runtime;
+								runtime.lastResponse = response;
+								postFailed ||= ran.failed;
+							} catch (err) {
+								postError = err;
+							} finally {
+								if (frequency === "once-vu") vuPostOnce.add(prepared.step.id);
+							}
+							if (postError || runtime.stopAll) break;
 						}
-						if (frequency === "once-vu" && vuPostOnce.has(prepared.step.id)) continue;
-						try {
-							const ran = await runPhaseOps(
-								state,
-								prepared,
-								"post",
-								frequency,
-								temp,
-								tempKeys,
-								cookies,
-								response
-							);
-							runtime = ran.runtime;
-							runtime.lastResponse = response;
-							postFailed ||= ran.failed;
-						} catch (err) {
-							postError = err;
-						} finally {
-							if (frequency === "once-vu") vuPostOnce.add(prepared.step.id);
-						}
-						if (postError || runtime.stopAll) break;
 					}
 					if (postError) {
 						const statusCode = (postError as {statusCode?: number})?.statusCode;

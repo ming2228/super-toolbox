@@ -959,6 +959,67 @@ describe("httpClientLoadtestEngine", () => {
 		}
 	});
 
+	it("keeps a completed 200 successful when its saved request disappears and it has no post ops", async () => {
+		let received!: () => void;
+		const sawRequest = new Promise<void>((resolve) => {
+			received = resolve;
+		});
+		let pendingResponse: http.ServerResponse | undefined;
+		const {port, close} = await listen((_req, res) => {
+			pendingResponse = res;
+			received();
+		});
+		try {
+			const s = await import("../src/utils/httpClientStore.js");
+			const lt = await import("../src/utils/httpClientLoadtestStore.js");
+			const eng = await import("../src/utils/httpClientLoadtestEngine.js");
+			const col = s.createCollection("shop");
+			const req = s.createRequest({
+				collectionId: col.id,
+				folderId: null,
+				name: "deleted-after-send",
+				method: "GET",
+				url: `http://127.0.0.1:${port}/`
+			});
+			const created = lt.createLoadtest({name: "no-empty-post-materialize"});
+			lt.updateLoadtest(created.id, {
+				vuTarget: 1,
+				rampSeconds: 0,
+				durationSeconds: null,
+				maxRequests: 1,
+				steps: [
+					{
+						kind: "ref",
+						requestId: req.id,
+						caseId: null,
+						sortOrder: 0,
+						preOps: [],
+						preRun: [],
+						postOps: [],
+						postRun: [],
+						assertions: []
+					}
+				]
+			});
+			await eng.startLoadtest({loadtestId: created.id, environmentId: null});
+			await sawRequest;
+			s.deleteRequest(req.id);
+			pendingResponse!.writeHead(200);
+			pendingResponse!.end("ok");
+			await waitUntilStopped(eng);
+			const summary = lt.listReports(created.id)[0]!.summary as {
+				completed: number;
+				failed: number;
+				statusCounts: Record<string, number>;
+			};
+			assert.equal(summary.completed, 1);
+			assert.equal(summary.failed, 0);
+			assert.equal(summary.statusCounts["200"], 1);
+		} finally {
+			await close();
+		}
+	});
+
 	it("sends requests when 100 VUs start at once with a 5s duration", async () => {
 		let hits = 0;
 		const {port, close} = await listen((_req, res) => {
