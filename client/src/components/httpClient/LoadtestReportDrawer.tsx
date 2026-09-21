@@ -1,7 +1,8 @@
-import {Descriptions, Drawer, Table, Typography} from "antd";
+import {Button, Descriptions, Drawer, Table, Typography} from "antd";
 import type {HttpLoadtestReport, LoadtestSeriesPoint} from "../../http/httpClient.ts";
 import {
 	asReportSummary,
+	downloadLoadtestReportJson,
 	fmtMs,
 	fmtNum,
 	fmtPct,
@@ -87,6 +88,13 @@ export function LoadtestReportDrawer({
 			width={1320}
 			title="报告详情"
 			destroyOnHidden
+			extra={
+				report ? (
+					<Button type="primary" onClick={() => downloadLoadtestReportJson(report)}>
+						导出
+					</Button>
+				) : null
+			}
 		>
 			{report ? (
 				<>

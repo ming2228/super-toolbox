@@ -1,8 +1,11 @@
+import {BlobReader, BlobWriter, ZipWriter, configure} from "@zip.js/zip.js";
 import type {
 	HttpLoadtestReport,
 	LoadtestReportStatus,
 	LoadtestSnapshot
 } from "../../http/httpClient.ts";
+
+configure({useWebWorkers: false});
 
 export const REPORT_STATUS_LABEL: Record<LoadtestReportStatus, string> = {
 	finished: "已结束",
@@ -112,4 +115,140 @@ export function parseErrorSamples(samples: unknown): ParsedErrorSample[] {
 		}
 	}
 	return out;
+}
+
+export const LOADTEST_REPORT_EXPORT_KIND = "node-tools.loadtest-report";
+export const LOADTEST_REPORT_EXPORT_VERSION = 1;
+
+export type LoadtestReportExport = {
+	kind: typeof LOADTEST_REPORT_EXPORT_KIND;
+	version: number;
+	exportedAt: number;
+	report: HttpLoadtestReport;
+};
+
+function pad2(value: number): string {
+	return String(value).padStart(2, "0");
+}
+
+export function loadtestReportExportFilename(report: HttpLoadtestReport): string {
+	const date = new Date(report.createdAt * 1000);
+	const stamp = [
+		date.getFullYear(),
+		pad2(date.getMonth() + 1),
+		pad2(date.getDate()),
+		"-",
+		pad2(date.getHours()),
+		pad2(date.getMinutes()),
+		pad2(date.getSeconds())
+	].join("");
+	return `loadtest-report-${stamp}-${report.id}.json`;
+}
+
+export function buildLoadtestReportExport(
+	report: HttpLoadtestReport,
+	exportedAt = Math.floor(Date.now() / 1000)
+): LoadtestReportExport {
+	return {
+		kind: LOADTEST_REPORT_EXPORT_KIND,
+		version: LOADTEST_REPORT_EXPORT_VERSION,
+		exportedAt,
+		report: {
+			id: report.id,
+			loadtestId: report.loadtestId,
+			createdAt: report.createdAt,
+			finishedAt: report.finishedAt,
+			status: report.status,
+			environmentName: report.environmentName,
+			configSnapshot: report.configSnapshot,
+			summary: report.summary,
+			series: report.series,
+			samples: report.samples
+		}
+	};
+}
+
+export function selectedLoadtestReports<T extends {id: string}>(
+	reports: T[],
+	selectedIds: Iterable<string>
+): T[] {
+	const ids = new Set(selectedIds);
+	return reports.filter((row) => ids.has(row.id));
+}
+
+export function uniqueLoadtestReportExportFilenames(reports: HttpLoadtestReport[]): string[] {
+	const used = new Map<string, number>();
+	return reports.map((row) => {
+		const base = loadtestReportExportFilename(row);
+		const n = used.get(base) ?? 0;
+		used.set(base, n + 1);
+		if (n === 0) return base;
+		return base.replace(/\.json$/, `-${n + 1}.json`);
+	});
+}
+
+export function loadtestReportBatchExportFilename(
+	reports: HttpLoadtestReport[],
+	exportedAt = Math.floor(Date.now() / 1000)
+): string {
+	const date = new Date(exportedAt * 1000);
+	const stamp = [
+		date.getFullYear(),
+		pad2(date.getMonth() + 1),
+		pad2(date.getDate()),
+		"-",
+		pad2(date.getHours()),
+		pad2(date.getMinutes()),
+		pad2(date.getSeconds())
+	].join("");
+	return `loadtest-reports-${stamp}-${reports.length}.zip`;
+}
+
+export async function buildLoadtestReportZipBlob(
+	reports: HttpLoadtestReport[],
+	exportedAt = Math.floor(Date.now() / 1000)
+): Promise<Blob> {
+	const names = uniqueLoadtestReportExportFilenames(reports);
+	const writer = new BlobWriter("application/zip");
+	const zip = new ZipWriter(writer);
+	try {
+		for (let i = 0; i < reports.length; i++) {
+			const payload = JSON.stringify(buildLoadtestReportExport(reports[i]!, exportedAt), null, 2);
+			await zip.add(names[i]!, new BlobReader(new Blob([payload], {type: "application/json;charset=utf-8"})));
+		}
+		await zip.close();
+	} catch (err) {
+		try {
+			await zip.close();
+		} catch {
+			/* ignore */
+		}
+		throw err;
+	}
+	return writer.getData();
+}
+
+function triggerDownload(blob: Blob, filename: string): void {
+	const url = URL.createObjectURL(blob);
+	const link = document.createElement("a");
+	link.href = url;
+	link.download = filename;
+	link.click();
+	URL.revokeObjectURL(url);
+}
+
+export function downloadLoadtestReportJson(report: HttpLoadtestReport): void {
+	const payload = buildLoadtestReportExport(report);
+	const blob = new Blob([JSON.stringify(payload, null, 2)], {type: "application/json;charset=utf-8"});
+	triggerDownload(blob, loadtestReportExportFilename(report));
+}
+
+export async function downloadLoadtestReports(reports: HttpLoadtestReport[]): Promise<void> {
+	if (reports.length === 0) return;
+	if (reports.length === 1) {
+		downloadLoadtestReportJson(reports[0]!);
+		return;
+	}
+	const blob = await buildLoadtestReportZipBlob(reports);
+	triggerDownload(blob, loadtestReportBatchExportFilename(reports));
 }

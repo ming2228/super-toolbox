@@ -12,7 +12,8 @@ import {
 	Table,
 	TreeSelect,
 	Typography,
-	message
+	message,
+	Modal
 } from "antd";
 import {
 	ArrowDownOutlined,
@@ -47,7 +48,15 @@ import {formItemsAfterBodyModeChange} from "./formItems.ts";
 import {coerceOpsCollectionScope} from "./varScopes.ts";
 import {LoadtestChart} from "./LoadtestChart.tsx";
 import {LoadtestReportDrawer} from "./LoadtestReportDrawer.tsx";
-import {fmtMs, fmtNum, fmtPct, reportListMetrics} from "./loadtestReportView.ts";
+import {
+	fmtMs,
+	fmtNum,
+	fmtPct,
+	downloadLoadtestReportJson,
+	downloadLoadtestReports,
+	reportListMetrics,
+	selectedLoadtestReports
+} from "./loadtestReportView.ts";
 import {LOADTEST_AUTOSAVE_MS, lastSavedKeyAfterPersist, loadtestPersistKey, shouldAutosave, shouldNotifyLoadtestRename} from "./loadtestPersist.ts";
 import {useKeepAliveActive} from "../../layout/keepAliveActive.ts";
 
@@ -394,6 +403,8 @@ export function LoadtestPanel({
 	const [liveForThis, setLiveForThis] = useState(false);
 	const [otherRunning, setOtherRunning] = useState(false);
 	const [reports, setReports] = useState<HttpLoadtestReport[]>([]);
+	const [selectedReportIds, setSelectedReportIds] = useState<string[]>([]);
+	const [reportBatchBusy, setReportBatchBusy] = useState(false);
 	const [detailReport, setDetailReport] = useState<HttpLoadtestReport | null>(null);
 	const [reportLoading, setReportLoading] = useState(false);
 	const [varNames, setVarNames] = useState<string[]>([]);
@@ -432,9 +443,59 @@ export function LoadtestPanel({
 		setReportLoading(true);
 		const res = await httpClient.listLoadtestReports(id);
 		setReportLoading(false);
-		if (res.code === 200 && res.result) setReports(res.result);
-		else showError(res, "加载报告失败");
+		if (res.code === 200 && res.result) {
+			setReports(res.result);
+			const keep = new Set(res.result.map((row) => row.id));
+			setSelectedReportIds((prev) => prev.filter((key) => keep.has(key)));
+		} else showError(res, "加载报告失败");
 	}, [id]);
+
+	useEffect(() => {
+		setSelectedReportIds([]);
+	}, [id]);
+
+	const selectedReports = useMemo(
+		() => selectedLoadtestReports(reports, selectedReportIds),
+		[reports, selectedReportIds]
+	);
+
+	const handleExportSelectedReports = useCallback(async () => {
+		if (selectedReports.length === 0) return;
+		setReportBatchBusy(true);
+		try {
+			await downloadLoadtestReports(selectedReports);
+		} finally {
+			setReportBatchBusy(false);
+		}
+	}, [selectedReports]);
+
+	const handleDeleteSelectedReports = useCallback(() => {
+		if (selectedReports.length === 0) return;
+		Modal.confirm({
+			title: `删除勾选的 ${selectedReports.length} 份报告？`,
+			okText: "删除",
+			okButtonProps: {danger: true},
+			cancelText: "取消",
+			onOk: async () => {
+				setReportBatchBusy(true);
+				try {
+					let ok = 0;
+					let fail = 0;
+					for (const row of selectedReports) {
+						const res = await httpClient.deleteLoadtestReport(id, row.id);
+						if (res.code === 200) ok += 1;
+						else fail += 1;
+					}
+					if (ok) message.success(`已删除 ${ok}`);
+					if (fail) message.error(`${fail} 份删除失败`);
+					setSelectedReportIds([]);
+					await loadReports();
+				} finally {
+					setReportBatchBusy(false);
+				}
+			}
+		});
+	}, [id, loadReports, selectedReports]);
 
 	const loadChainsFor = useCallback(
 		async (list: HttpLoadtestStep[]) => {
@@ -1148,15 +1209,40 @@ export function LoadtestPanel({
 				loadReports={loadReports}
 				onFlags={onLiveFlags}
 			/>
-			<Title level={5} style={{marginTop: 24}}>
-				报告
-			</Title>
+			<Flex justify="space-between" align="center" style={{marginTop: 24, marginBottom: 8}}>
+				<Title level={5} style={{margin: 0}}>
+					报告
+				</Title>
+				<Space>
+					<Button
+						size="small"
+						disabled={selectedReports.length === 0}
+						loading={reportBatchBusy}
+						onClick={() => void handleExportSelectedReports()}
+					>
+						导出勾选{selectedReports.length ? ` (${selectedReports.length})` : ""}
+					</Button>
+					<Button
+						size="small"
+						danger
+						disabled={selectedReports.length === 0}
+						loading={reportBatchBusy}
+						onClick={handleDeleteSelectedReports}
+					>
+						删除勾选{selectedReports.length ? ` (${selectedReports.length})` : ""}
+					</Button>
+				</Space>
+			</Flex>
 			<Table
 				size="small"
 				rowKey="id"
 				loading={reportLoading}
 				dataSource={reports}
 				pagination={false}
+				rowSelection={{
+					selectedRowKeys: selectedReportIds,
+					onChange: (keys) => setSelectedReportIds(keys.map(String))
+				}}
 				columns={[
 					{title: "时间", dataIndex: "createdAt", render: (value: number) => fmtTime(value)},
 					{title: "状态", render: (_value, row) => reportListMetrics(row).statusLabel},
@@ -1177,11 +1263,14 @@ export function LoadtestPanel({
 					{title: "错误率", render: (_value, row) => fmtPct(reportListMetrics(row).errorRate)},
 					{
 						title: "操作",
-						width: 140,
+						width: 200,
 						render: (_value, row) => (
 							<Space>
 								<Button type="link" size="small" onClick={() => setDetailReport(row)}>
 									详情
+								</Button>
+								<Button type="link" size="small" onClick={() => downloadLoadtestReportJson(row)}>
+									导出
 								</Button>
 								<Button
 									type="link"
