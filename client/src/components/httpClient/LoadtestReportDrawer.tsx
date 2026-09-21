@@ -84,7 +84,7 @@ export function LoadtestReportDrawer({
 		<Drawer
 			open={open}
 			onClose={onClose}
-			width={720}
+			width={1320}
 			title="报告详情"
 			destroyOnHidden
 		>
