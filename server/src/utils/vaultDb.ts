@@ -351,6 +351,13 @@ function initSchema(database: Database.Database): void {
 			series_json TEXT NOT NULL,
 			samples_json TEXT NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS git_repo (
+			id TEXT PRIMARY KEY NOT NULL,
+			update_at INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			path TEXT NOT NULL
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_git_repo_path ON git_repo(path);
 	`);
 	migrateRedisAccountDropHasFlags(database);
 	migrateHttpRequestOpsColumns(database);
