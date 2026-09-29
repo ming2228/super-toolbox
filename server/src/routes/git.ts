@@ -117,7 +117,8 @@ export async function gitRoutes(fastify: FastifyInstance) {
 			const {worktree, path} = request.query as {worktree?: string; path?: string};
 			if (typeof path !== "string" || !path) throw fail(400, "path 必填");
 			const repo = getGitRepo(id);
-			return Result.ok(await readFileDiff(repo.path, hash, path, worktree));
+			const diff = await readFileDiff(repo.path, hash, path, worktree);
+			return Result.ok(diff).setResult(diff);
 		} catch (e) {
 			return handleError(e);
 		}

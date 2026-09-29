@@ -113,4 +113,36 @@ describe("git routes", () => {
 			await app.close();
 		}
 	});
+
+	it("returns an empty string for a successful empty diff", async () => {
+		const root = path.join(tmp, "repo");
+		fs.mkdirSync(root);
+		git(root, ["init", "-b", "main"]);
+		fs.writeFileSync(path.join(root, "a.txt"), "one\n", "utf8");
+		git(root, ["add", "a.txt"]);
+		git(root, ["-c", "user.email=t@example.com", "-c", "user.name=Test", "commit", "-m", "first"]);
+		git(root, [
+			"-c", "user.email=t@example.com", "-c", "user.name=Test",
+			"commit", "--allow-empty", "-m", "empty"
+		]);
+		const hash = execFileSync("git", ["rev-parse", "HEAD"], {cwd: root, encoding: "utf8"}).trim();
+
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const {gitRoutes} = await import("../src/routes/git.js");
+		ensureVaultDb();
+		const app = Fastify();
+		await app.register(gitRoutes);
+
+		try {
+			const created = parse(await app.inject({method: "POST", url: "/repos", payload: {path: root}}));
+			const response = parse(await app.inject({
+				method: "GET",
+				url: `/repos/${created.result.id}/commits/${hash}/diff?path=${encodeURIComponent("a.txt")}`
+			}));
+			assert.equal(response.success, true);
+			assert.equal(response.result, "");
+		} finally {
+			await app.close();
+		}
+	});
 });

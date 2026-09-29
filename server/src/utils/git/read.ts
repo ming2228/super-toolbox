@@ -86,14 +86,23 @@ async function systemLog(worktree: string, all: boolean, skip: number): Promise<
 async function systemOverview(repoPath: string): Promise<GitOverview> {
 	const list = parseWorktreeList(await gitOut(["-C", repoPath, "worktree", "list", "--porcelain"]));
 	const worktrees = [];
+	const registeredPath = fs.realpathSync.native(repoPath);
+	let registeredDescribed = false;
 	for (const item of list) {
-		const shortHash = (await gitOut(["-C", item.path, "rev-parse", "--short", "HEAD"], {emptyRepoOk: true})).trim();
-		if (!shortHash) {
-			worktrees.push({path: item.path, branch: null, detached: true, shortHash: ""});
-		} else {
-			worktrees.push({path: item.path, branch: item.branch, detached: item.detached, shortHash});
+		const isRegistered = fs.existsSync(item.path) && fs.realpathSync.native(item.path) === registeredPath;
+		try {
+			const shortHash = (await gitOut(["-C", item.path, "rev-parse", "--short", "HEAD"], {emptyRepoOk: true})).trim();
+			if (!shortHash) {
+				worktrees.push({path: item.path, branch: null, detached: true, shortHash: ""});
+			} else {
+				worktrees.push({path: item.path, branch: item.branch, detached: item.detached, shortHash});
+			}
+			if (isRegistered) registeredDescribed = true;
+		} catch (err) {
+			if (isRegistered) throw err;
 		}
 	}
+	if (!registeredDescribed) throw fail(400, "无法读取注册仓库的 worktree");
 	return {degraded: false, worktrees};
 }
 
@@ -210,7 +219,10 @@ export async function readCommitFiles(repoPath: string, hash: string, worktreePa
 	assertCommitHash(hash);
 	if ((await detectDriver()) === "isomorphic") return isoFiles(repoPath, hash);
 	const worktree = await resolveWorktree(repoPath, worktreePath);
-	const text = await gitOut(["-C", worktree, "diff-tree", "--root", "--no-commit-id", "--name-status", "-r", "-M", hash]);
+	const text = await gitOut([
+		"-C", worktree, "diff-tree", "--root", "-m", "--first-parent",
+		"--diff-merges=first-parent", "--no-commit-id", "--name-status", "-r", "-M", hash
+	]);
 	return parseNameStatus(text);
 }
 
@@ -225,5 +237,8 @@ export async function readFileDiff(repoPath: string, hash: string, filePath: str
 		return createTwoFilesPatch(safe, safe, before, after, "", "", {context: 3});
 	}
 	const worktree = await resolveWorktree(repoPath, worktreePath);
-	return gitOut(["-C", worktree, "show", "--format=", "--unified=3", hash, "--", safe]);
+	return gitOut([
+		"-C", worktree, "show", "-m", "--first-parent", "--diff-merges=first-parent",
+		"--format=", "--unified=3", hash, "--", safe
+	]);
 }

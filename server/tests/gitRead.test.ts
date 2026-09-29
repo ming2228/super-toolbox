@@ -85,4 +85,52 @@ describe("git read", () => {
 		const page = await read.readLog(root, {all: false, skip: 0});
 		assert.deepEqual(page, {commits: [], hasMore: false});
 	});
+
+	it("keeps the main worktree when a linked worktree is prunable", async () => {
+		const root = path.join(tmp, "repo");
+		const linked = path.join(tmp, "linked");
+		fs.mkdirSync(root);
+		git(root, ["init", "-b", "main"]);
+		fs.writeFileSync(path.join(root, "a.txt"), "one\n", "utf8");
+		git(root, ["add", "a.txt"]);
+		git(root, ["-c", "user.email=t@example.com", "-c", "user.name=Test", "commit", "-m", "first"]);
+		git(root, ["worktree", "add", "-b", "linked", linked]);
+		fs.rmSync(linked, {recursive: true, force: true});
+
+		const read = await import("../src/utils/git/read.ts");
+		const overview = await read.readOverview(root);
+
+		assert.equal(overview.worktrees.length, 1);
+		assert.equal(overview.worktrees[0].path, fs.realpathSync.native(root));
+		assert.equal(overview.worktrees[0].branch, "main");
+	});
+
+	it("reads first-parent files and diffs from merge commits", async () => {
+		const root = path.join(tmp, "repo");
+		fs.mkdirSync(root);
+		git(root, ["init", "-b", "main"]);
+		fs.writeFileSync(path.join(root, "base.txt"), "base\n", "utf8");
+		git(root, ["add", "base.txt"]);
+		git(root, ["-c", "user.email=t@example.com", "-c", "user.name=Test", "commit", "-m", "base"]);
+		git(root, ["checkout", "-b", "feature"]);
+		fs.writeFileSync(path.join(root, "feature.txt"), "from feature\n", "utf8");
+		git(root, ["add", "feature.txt"]);
+		git(root, ["-c", "user.email=t@example.com", "-c", "user.name=Test", "commit", "-m", "feature"]);
+		git(root, ["checkout", "main"]);
+		fs.writeFileSync(path.join(root, "main.txt"), "from main\n", "utf8");
+		git(root, ["add", "main.txt"]);
+		git(root, ["-c", "user.email=t@example.com", "-c", "user.name=Test", "commit", "-m", "main"]);
+		git(root, [
+			"-c", "user.email=t@example.com", "-c", "user.name=Test",
+			"merge", "--no-ff", "feature", "-m", "merge feature"
+		]);
+		const hash = execFileSync("git", ["rev-parse", "HEAD"], {cwd: root, encoding: "utf8"}).trim();
+
+		const read = await import("../src/utils/git/read.ts");
+		const files = await read.readCommitFiles(root, hash);
+		const diff = await read.readFileDiff(root, hash, "feature.txt");
+
+		assert.deepEqual(files, [{path: "feature.txt", status: "A"}]);
+		assert.match(diff, /from feature/);
+	});
 });

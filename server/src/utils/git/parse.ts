@@ -46,7 +46,10 @@ export function parseNameStatus(text: string): GitFileChange[] {
 }
 
 export function parseWorktreeList(text: string): GitWorktreeInfo[] {
-	const blocks = text.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
+	const blocks = text
+		.split(/\n\s*\n/)
+		.map((b) => b.trim())
+		.filter((block) => block && !block.split("\n").some((line) => line.startsWith("prunable")));
 	return blocks.map((block) => {
 		let worktree = "";
 		let head = "";
