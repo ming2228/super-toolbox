@@ -28,13 +28,27 @@ function assertSkip(skip: number): void {
 	if (!Number.isInteger(skip) || skip < 0) throw fail(400, "skip 不合法");
 }
 
-async function gitOut(args: string[]): Promise<string> {
+const COMMIT_HASH_RE = /^[0-9a-f]{7,64}$/i;
+
+function assertCommitHash(hash: string): void {
+	if (!COMMIT_HASH_RE.test(hash)) throw fail(400, "提交哈希不合法");
+}
+
+function isEmptyRepoStderr(stderr: string): boolean {
+	return (
+		/does not have any commits yet/i.test(stderr) ||
+		/unknown revision/i.test(stderr) ||
+		/Needed a single revision/i.test(stderr)
+	);
+}
+
+async function gitOut(args: string[], opts?: {emptyRepoOk?: boolean}): Promise<string> {
 	try {
 		const {stdout} = await execFileAsync("git", args, {timeout: 20000, windowsHide: true, maxBuffer: 20 * 1024 * 1024});
 		return stdout;
 	} catch (err) {
 		const stderr = redactGitText(String((err as {stderr?: string}).stderr ?? (err as Error).message ?? ""));
-		if (/does not have any commits yet/i.test(stderr)) return "";
+		if (opts?.emptyRepoOk && isEmptyRepoStderr(stderr)) return "";
 		throw fail(400, stderr.trim() || "Git 命令失败");
 	}
 }
@@ -47,7 +61,9 @@ async function commonDir(dir: string): Promise<string> {
 async function resolveWorktree(repoPath: string, worktreePath?: string): Promise<string> {
 	const requested = path.resolve(worktreePath ?? repoPath);
 	const [repoCommon, requestedCommon] = await Promise.all([commonDir(repoPath), commonDir(requested)]);
-	if (repoCommon !== requestedCommon) throw fail(400, "worktree 不属于该仓库");
+	if (fs.realpathSync.native(repoCommon) !== fs.realpathSync.native(requestedCommon)) {
+		throw fail(400, "worktree 不属于该仓库");
+	}
 	return requested;
 }
 
@@ -62,15 +78,21 @@ async function systemLog(worktree: string, all: boolean, skip: number): Promise<
 		"--pretty=format:%H%x1f%P%x1f%an%x1f%aI%x1f%D%x1f%s%x1e",
 		all ? "--all" : "HEAD"
 	];
-	return pageOf(parseGitLog(await gitOut(args)));
+	const out = await gitOut(args, {emptyRepoOk: true});
+	if (!out.trim()) return {commits: [], hasMore: false};
+	return pageOf(parseGitLog(out));
 }
 
 async function systemOverview(repoPath: string): Promise<GitOverview> {
 	const list = parseWorktreeList(await gitOut(["-C", repoPath, "worktree", "list", "--porcelain"]));
 	const worktrees = [];
 	for (const item of list) {
-		const shortHash = (await gitOut(["-C", item.path, "rev-parse", "--short", "HEAD"])).trim();
-		worktrees.push({path: item.path, branch: item.branch, detached: item.detached, shortHash});
+		const shortHash = (await gitOut(["-C", item.path, "rev-parse", "--short", "HEAD"], {emptyRepoOk: true})).trim();
+		if (!shortHash) {
+			worktrees.push({path: item.path, branch: null, detached: true, shortHash: ""});
+		} else {
+			worktrees.push({path: item.path, branch: item.branch, detached: item.detached, shortHash});
+		}
 	}
 	return {degraded: false, worktrees};
 }
@@ -185,6 +207,7 @@ export async function readLog(repoPath: string, opts: {worktreePath?: string; al
 }
 
 export async function readCommitFiles(repoPath: string, hash: string, worktreePath?: string): Promise<GitFileChange[]> {
+	assertCommitHash(hash);
 	if ((await detectDriver()) === "isomorphic") return isoFiles(repoPath, hash);
 	const worktree = await resolveWorktree(repoPath, worktreePath);
 	const text = await gitOut(["-C", worktree, "diff-tree", "--root", "--no-commit-id", "--name-status", "-r", "-M", hash]);
@@ -192,6 +215,7 @@ export async function readCommitFiles(repoPath: string, hash: string, worktreePa
 }
 
 export async function readFileDiff(repoPath: string, hash: string, filePath: string, worktreePath?: string): Promise<string> {
+	assertCommitHash(hash);
 	const safe = assertRepoFilePath(filePath);
 	if ((await detectDriver()) === "isomorphic") {
 		const commit = await git.readCommit({fs, dir: repoPath, oid: hash});
