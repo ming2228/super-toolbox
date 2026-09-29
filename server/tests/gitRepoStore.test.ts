@@ -33,10 +33,11 @@ describe("git repo store", () => {
 		ensureVaultDb();
 		const root = path.join(tmp, "app");
 		initRepo(root);
+		const canonicalRoot = fs.realpathSync.native(root);
 		const nested = path.join(root, "src");
 		fs.mkdirSync(nested);
 		const created = await store.createGitRepo({path: nested});
-		assert.equal(created.path, root);
+		assert.equal(created.path, canonicalRoot);
 		assert.equal(created.name, "app");
 		await assert.rejects(store.createGitRepo({path: root}), (err: Error & {statusCode?: number}) => {
 			assert.equal(err.statusCode, 400);

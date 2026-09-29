@@ -11,20 +11,8 @@ function fail(statusCode: number, message: string): Error {
 	return Object.assign(new Error(message), {statusCode});
 }
 
-/** Match git's physical toplevel to the path spelling the caller used (e.g. /var vs /private/var on macOS). */
-function alignGitTopWithInput(resolved: string, gitTop: string): string {
-	const topReal = fs.realpathSync.native(path.resolve(gitTop));
-	let dir = path.resolve(resolved);
-	for (;;) {
-		try {
-			if (fs.realpathSync.native(dir) === topReal) return dir;
-		} catch {
-			/* ignore inaccessible parents */
-		}
-		const parent = path.dirname(dir);
-		if (parent === dir) return path.resolve(gitTop);
-		dir = parent;
-	}
+function canonicalRepoPath(gitTop: string): string {
+	return fs.realpathSync.native(path.resolve(gitTop));
 }
 
 export function assertRepoFilePath(filePath: string): string {
@@ -54,7 +42,7 @@ export async function resolveWorktreeRoot(inputPath: string): Promise<string> {
 				timeout: 5000,
 				windowsHide: true
 			});
-			return alignGitTopWithInput(resolved, stdout.trim());
+			return canonicalRepoPath(stdout.trim());
 		} catch (err) {
 			const stderr = String((err as {stderr?: string}).stderr ?? "");
 			if (/not a git repository/i.test(stderr)) throw fail(400, "不是 Git 仓库");
@@ -62,7 +50,7 @@ export async function resolveWorktreeRoot(inputPath: string): Promise<string> {
 		}
 	}
 	try {
-		return path.resolve(await git.findRoot({fs, filepath: resolved}));
+		return canonicalRepoPath(await git.findRoot({fs, filepath: resolved}));
 	} catch {
 		throw fail(400, "不是 Git 仓库");
 	}
