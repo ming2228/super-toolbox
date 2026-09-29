@@ -49,4 +49,21 @@ describe("git parse", () => {
 		assert.equal(rows[1].lane, 0);
 		assert.equal(rows[2].lane, 1);
 	});
+
+	it("joins a shared ancestor into the lane that already holds it", () => {
+		const rows = layoutCommitGraph([
+			{hash: "m", parents: ["a", "c"], author: "", date: "", subject: "merge", refs: []},
+			{hash: "a", parents: ["b"], author: "", date: "", subject: "a", refs: []},
+			{hash: "c", parents: ["b"], author: "", date: "", subject: "c", refs: []},
+			{hash: "b", parents: [], author: "", date: "", subject: "b", refs: []},
+		]);
+		assert.equal(rows[0].lane, 0);
+		assert.deepEqual(rows[0].parentLanes, [0, 1]);
+		assert.equal(rows[1].lane, 0);
+		assert.deepEqual(rows[1].parentLanes, [0]);
+		assert.equal(rows[2].lane, 1);
+		assert.deepEqual(rows[2].parentLanes, [0]);
+		assert.equal(rows[3].lane, 0);
+		assert.deepEqual(rows[3].parentLanes, []);
+	});
 });

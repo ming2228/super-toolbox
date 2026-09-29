@@ -17,8 +17,15 @@ export function layoutCommitGraph(commits: GitCommitRow[]): GraphCommit[] {
 		if (commit.parents.length === 0) {
 			columns[lane] = null;
 		} else {
-			columns[lane] = commit.parents[0];
-			parentLanes.push(lane);
+			const first = commit.parents[0];
+			const existing = columns.indexOf(first);
+			if (existing !== -1 && existing !== lane) {
+				columns[lane] = null;
+				parentLanes.push(existing);
+			} else {
+				columns[lane] = first;
+				parentLanes.push(lane);
+			}
 			for (let i = 1; i < commit.parents.length; i++) {
 				const parent = commit.parents[i];
 				let slot = columns.indexOf(parent);
