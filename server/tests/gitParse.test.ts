@@ -1,0 +1,52 @@
+import {describe, it} from "node:test";
+import assert from "node:assert/strict";
+import {parseGitLog, parseNameStatus, parseWorktreeList} from "../src/utils/git/parse.ts";
+import {layoutCommitGraph} from "../src/utils/git/graph.ts";
+
+const RS = "\x1e";
+const US = "\x1f";
+
+describe("git parse", () => {
+	it("parses log records and name-status including renames", () => {
+		const log = [`aaa`, `bbb ccc`, `Ann`, `2026-09-29T00:00:00+08:00`, `HEAD -> main, origin/main`, `subject one`].join(US) + RS;
+		const rows = parseGitLog(log);
+		assert.equal(rows.length, 1);
+		assert.deepEqual(rows[0].parents, ["bbb", "ccc"]);
+		assert.deepEqual(rows[0].refs, ["HEAD -> main", "origin/main"]);
+		assert.equal(rows[0].subject, "subject one");
+		const files = parseNameStatus("M\tsrc/a.ts\nR100\told.ts\tnew.ts\n");
+		assert.deepEqual(files, [
+			{path: "src/a.ts", status: "M"},
+			{path: "new.ts", status: "R", oldPath: "old.ts"}
+		]);
+	});
+
+	it("parses porcelain worktrees and marks detached HEAD", () => {
+		const text = [
+			"worktree /repo",
+			"HEAD abc",
+			"branch refs/heads/main",
+			"",
+			"worktree /repo-b",
+			"HEAD def",
+			"detached",
+			""
+		].join("\n");
+		const list = parseWorktreeList(text);
+		assert.equal(list[0].branch, "main");
+		assert.equal(list[0].detached, false);
+		assert.equal(list[1].detached, true);
+		assert.equal(list[1].branch, null);
+	});
+
+	it("keeps the first parent in the commit lane and opens a lane for the second parent", () => {
+		const rows = layoutCommitGraph([
+			{hash: "m", parents: ["a", "b"], author: "", date: "", subject: "merge", refs: []},
+			{hash: "a", parents: [], author: "", date: "", subject: "a", refs: []},
+			{hash: "b", parents: [], author: "", date: "", subject: "b", refs: []}
+		]);
+		assert.equal(rows[0].lane, 0);
+		assert.equal(rows[1].lane, 0);
+		assert.equal(rows[2].lane, 1);
+	});
+});
