@@ -1,5 +1,6 @@
 import {
 	ApiOutlined,
+	BranchesOutlined,
 	CodeOutlined,
 	CloudOutlined,
 	CloudSyncOutlined,
@@ -34,4 +35,5 @@ export const TOOL_MENU_ITEMS: ToolMenuItem[] = [
 	{path: "/document-viewer", title: "文档阅读", icon: FileTextOutlined},
 	{path: "/quick-sql", title: "快速 SQL", icon: ConsoleSqlOutlined},
 	{path: "/http-client", title: "HTTP 客户端", icon: ApiOutlined},
+	{path: "/git", title: "Git", icon: BranchesOutlined},
 ];

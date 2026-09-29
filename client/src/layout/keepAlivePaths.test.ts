@@ -23,6 +23,7 @@ describe("keepAlivePaths", () => {
 			"/document-viewer",
 			"/quick-sql",
 			"/http-client",
+			"/git",
 		]);
 		assert.equal(DEFAULT_ROUTE, "/json-tools");
 	});

@@ -11,6 +11,7 @@ export const KEEP_ALIVE_PATHS = [
 	"/document-viewer",
 	"/quick-sql",
 	"/http-client",
+	"/git",
 ] as const;
 
 export type KeepAlivePath = (typeof KEEP_ALIVE_PATHS)[number];

@@ -12,6 +12,7 @@ import LanShareConfigPage from "../pages/LanShareConfigPage";
 import DocumentViewerPage from "../pages/DocumentViewerPage";
 import QuickSqlPage from "../pages/QuickSqlPage";
 import HttpClientPage from "../pages/HttpClientPage";
+import GitPage from "../pages/GitPage";
 
 function keep(Page: ComponentType): ComponentType {
 	return memo(Page);
@@ -30,4 +31,5 @@ export const KEEP_ALIVE_PAGES: Record<KeepAlivePath, ComponentType> = {
 	"/document-viewer": keep(DocumentViewerPage),
 	"/quick-sql": keep(QuickSqlPage),
 	"/http-client": keep(HttpClientPage),
+	"/git": keep(GitPage),
 };
