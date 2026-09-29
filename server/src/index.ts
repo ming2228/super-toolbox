@@ -18,6 +18,7 @@ import {quickSqlRoutes} from "./routes/quickSql.js";
 import {mysqlConnRoutes} from "./routes/mysqlConn.js";
 import {dataShareRoutes} from "./routes/dataShare.js";
 import {httpClientRoutes} from "./routes/httpClient.js";
+import {gitRoutes} from "./routes/git.js";
 import {ensureSqliteDir} from "./utils/sqlitePath.js";
 import {ensureVaultDb} from "./utils/vaultDb.js";
 import {isLoopbackProxyAddress} from "./utils/lanReceiveInbox.js";
@@ -73,6 +74,7 @@ await fastify.register(jsonEditorRoutes, {prefix: "/jsonEditor"});
 	await fastify.register(mysqlConnRoutes, {prefix: "/mysqlConn"});
 await fastify.register(dataShareRoutes, {prefix: "/dataShare"});
 await fastify.register(httpClientRoutes, {prefix: "/httpClient"});
+await fastify.register(gitRoutes, {prefix: "/git"});
 
 // 服务端公共资源目录：挂载为 /static/（先于 client SPA 静态目录注册）
 const serverAssetsDir = path.join(__dirname, "assets");
