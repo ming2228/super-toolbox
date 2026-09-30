@@ -1,4 +1,102 @@
-export type GitMainTab = "log";
+export type GitMainTab = "changes" | "log";
+
+export type DiffLineKind = "add" | "del" | "hunk" | "meta" | "context";
+
+export function diffLineKind(line: string): DiffLineKind {
+	if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ") || line.startsWith("\\")) {
+		return "meta";
+	}
+	if (line.startsWith("@@")) return "hunk";
+	if (line.startsWith("+")) return "add";
+	if (line.startsWith("-")) return "del";
+	return "context";
+}
+
+export type SideCell = {lineNo: number; text: string};
+
+export type SideBySideRow = {
+	left: SideCell | null;
+	right: SideCell | null;
+	changeId: number | null;
+};
+
+export type SideBySideDiff = {
+	beforePath: string | null;
+	afterPath: string | null;
+	rows: SideBySideRow[];
+};
+
+function displayPath(header: string): string | null {
+	const path = header.replace(/^(---|\+\+\+)\s+/, "").replace(/\t.*$/, "").trim();
+	if (!path || path === "/dev/null") return null;
+	return path.replace(/^[ab]\//, "");
+}
+
+/** Turn a unified diff into aligned rows. One changeId is one left/right highlight block. */
+export function parseSideBySideDiff(text: string): SideBySideDiff {
+	const lines = text.split("\n").map((line) => line.replace(/\r$/, ""));
+	const rows: SideBySideRow[] = [];
+	let beforePath: string | null = null;
+	let afterPath: string | null = null;
+	let leftNo = 0;
+	let rightNo = 0;
+	let nextChange = 1;
+	let i = 0;
+	while (i < lines.length) {
+		const line = lines[i];
+		if (line.startsWith("--- ")) {
+			beforePath = displayPath(line);
+			i++;
+			continue;
+		}
+		if (line.startsWith("+++ ")) {
+			afterPath = displayPath(line);
+			i++;
+			continue;
+		}
+		const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+		if (hunk) {
+			leftNo = Number(hunk[1]);
+			rightNo = Number(hunk[2]);
+			i++;
+			continue;
+		}
+		if (line.startsWith("-") || line.startsWith("+")) {
+			while (i < lines.length && (lines[i].startsWith("-") || lines[i].startsWith("+") || lines[i].startsWith("\\"))) {
+				const removed: string[] = [];
+				const added: string[] = [];
+				while (i < lines.length && (lines[i].startsWith("-") || lines[i].startsWith("\\"))) {
+					if (lines[i].startsWith("-")) removed.push(lines[i].slice(1));
+					i++;
+				}
+				while (i < lines.length && (lines[i].startsWith("+") || lines[i].startsWith("\\"))) {
+					if (lines[i].startsWith("+")) added.push(lines[i].slice(1));
+					i++;
+				}
+				if (removed.length === 0 && added.length === 0) break;
+				const changeId = nextChange++;
+				const count = Math.max(removed.length, added.length);
+				for (let row = 0; row < count; row++) {
+					const left = row < removed.length ? {lineNo: leftNo++, text: removed[row]} : null;
+					const right = row < added.length ? {lineNo: rightNo++, text: added[row]} : null;
+					rows.push({left, right, changeId});
+				}
+			}
+			continue;
+		}
+		if (line.startsWith(" ")) {
+			rows.push({
+				left: {lineNo: leftNo++, text: line.slice(1)},
+				right: {lineNo: rightNo++, text: line.slice(1)},
+				changeId: null
+			});
+			i++;
+			continue;
+		}
+		i++;
+	}
+	return {beforePath, afterPath, rows};
+}
 
 export const GIT_LOG_PAGE_SIZE = 200;
 

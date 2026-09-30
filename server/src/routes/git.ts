@@ -8,10 +8,14 @@ import {
 	renameGitRepo
 } from "../utils/git/repoStore.js";
 import {
+	readBranches,
 	readCommitFiles,
 	readFileDiff,
 	readLog,
-	readOverview
+	readOverview,
+	readWorkingDiff,
+	readWorkingFiles,
+	switchBranch
 } from "../utils/git/read.js";
 
 function handleError(err: unknown) {
@@ -64,6 +68,54 @@ export async function gitRoutes(fastify: FastifyInstance) {
 			const {id} = request.params as {id: string};
 			deleteGitRepo(id);
 			return Result.ok(null);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get("/repos/:id/branches", async (request) => {
+		try {
+			const {id} = request.params as {id: string};
+			const {worktree} = request.query as {worktree?: string};
+			const repo = getGitRepo(id);
+			return Result.ok(await readBranches(repo.path, worktree));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get("/repos/:id/changes", async (request) => {
+		try {
+			const {id} = request.params as {id: string};
+			const {worktree} = request.query as {worktree?: string};
+			const repo = getGitRepo(id);
+			return Result.ok(await readWorkingFiles(repo.path, worktree));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.get("/repos/:id/changes/diff", async (request) => {
+		try {
+			const {id} = request.params as {id: string};
+			const {worktree, path: filePath} = request.query as {worktree?: string; path?: string};
+			if (typeof filePath !== "string" || !filePath) throw fail(400, "path 必填");
+			const repo = getGitRepo(id);
+			const diff = await readWorkingDiff(repo.path, filePath, worktree);
+			return Result.ok(diff).setResult(diff);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/repos/:id/switch", async (request) => {
+		try {
+			const {id} = request.params as {id: string};
+			const {worktree} = request.query as {worktree?: string};
+			const {branch} = request.body as {branch?: string};
+			if (typeof branch !== "string") throw fail(400, "branch 必填");
+			const repo = getGitRepo(id);
+			return Result.ok(await switchBranch(repo.path, branch, worktree));
 		} catch (e) {
 			return handleError(e);
 		}

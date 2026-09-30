@@ -44,6 +44,12 @@ export type GitFileChange = {
 	oldPath?: string;
 };
 
+export type GitBranchList = {
+	current: string | null;
+	detached: boolean;
+	branches: string[];
+};
+
 function repoUrl(id: string, suffix = ""): string {
 	return BASE + `/repos/${encodeURIComponent(id)}${suffix}`;
 }
@@ -66,6 +72,31 @@ function deleteRepo(id: string) {
 
 function getOverview(id: string) {
 	return defaultInstance.get<GitOverview>(repoUrl(id, "/overview"));
+}
+
+function withWorktree(path: string, worktree?: string): string {
+	if (!worktree) return path;
+	const join = path.includes("?") ? "&" : "?";
+	return `${path}${join}worktree=${encodeURIComponent(worktree)}`;
+}
+
+function listBranches(id: string, worktree?: string) {
+	return defaultInstance.get<GitBranchList>(withWorktree(repoUrl(id, "/branches"), worktree));
+}
+
+function getChanges(id: string, worktree?: string) {
+	return defaultInstance.get<GitFileChange[]>(withWorktree(repoUrl(id, "/changes"), worktree));
+}
+
+function getChangeDiff(id: string, path: string, worktree?: string) {
+	const q = new URLSearchParams();
+	if (worktree) q.set("worktree", worktree);
+	q.set("path", path);
+	return defaultInstance.get<string>(repoUrl(id, `/changes/diff?${q.toString()}`));
+}
+
+function switchBranch(id: string, branch: string, worktree?: string) {
+	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/switch"), worktree), {branch});
 }
 
 function getLog(id: string, query: {worktree?: string; all?: boolean; skip?: number}) {
@@ -98,6 +129,10 @@ export default {
 	renameRepo,
 	deleteRepo,
 	getOverview,
+	listBranches,
+	getChanges,
+	getChangeDiff,
+	switchBranch,
 	getLog,
 	getCommitFiles,
 	getFileDiff

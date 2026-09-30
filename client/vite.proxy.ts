@@ -14,7 +14,8 @@ const SPA_HTML_ROUTES = new Set([
 	"/document-viewer",
 	"/vault",
 	"/quick-sql",
-	"/http-client"
+	"/http-client",
+	"/git"
 ]);
 
 function isBrowserPageNavigation(req: IncomingMessage): boolean {

@@ -133,4 +133,49 @@ describe("git read", () => {
 		assert.deepEqual(files, [{path: "feature.txt", status: "A"}]);
 		assert.match(diff, /from feature/);
 	});
+
+	it("lists local branches, working tree edits, and switches the checked out branch", async () => {
+		const root = path.join(tmp, "repo");
+		fs.mkdirSync(root);
+		git(root, ["init", "-b", "main"]);
+		git(root, ["config", "user.email", "t@example.com"]);
+		git(root, ["config", "user.name", "Test"]);
+		fs.writeFileSync(path.join(root, "a.txt"), "one\n");
+		git(root, ["add", "a.txt"]);
+		git(root, ["commit", "-m", "first"]);
+		git(root, ["checkout", "-b", "feature"]);
+		fs.writeFileSync(path.join(root, "feature.txt"), "feature\n");
+		git(root, ["add", "feature.txt"]);
+		git(root, ["commit", "-m", "feature"]);
+		git(root, ["checkout", "main"]);
+		fs.writeFileSync(path.join(root, "a.txt"), "changed\n");
+		fs.writeFileSync(path.join(root, "new.txt"), "untracked\n");
+
+		const read = await import("../src/utils/git/read.ts");
+		const before = await read.readBranches(root);
+		assert.equal(before.current, "main");
+		assert.equal(before.detached, false);
+		assert.deepEqual(before.branches.sort(), ["feature", "main"]);
+
+		const files = await read.readWorkingFiles(root);
+		assert.equal(files.some((file) => file.path === "a.txt" && file.status === "M"), true);
+		assert.equal(files.some((file) => file.path === "new.txt" && file.status === "A"), true);
+		const diff = await read.readWorkingDiff(root, "a.txt");
+		assert.match(diff, /changed/);
+		const added = await read.readWorkingDiff(root, "new.txt");
+		assert.match(added, /untracked/);
+
+		const after = await read.switchBranch(root, "feature");
+		assert.equal(after.current, "feature");
+		assert.equal(execFileSync("git", ["branch", "--show-current"], {cwd: root, encoding: "utf8"}).trim(), "feature");
+
+		await assert.rejects(read.switchBranch(root, "--output=/tmp/x"), (err: Error & {statusCode?: number}) => {
+			assert.equal(err.statusCode, 400);
+			return true;
+		});
+		await assert.rejects(read.switchBranch(root, "missing"), (err: Error & {statusCode?: number}) => {
+			assert.equal(err.statusCode, 400);
+			return true;
+		});
+	});
 });

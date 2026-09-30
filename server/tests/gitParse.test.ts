@@ -1,6 +1,6 @@
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
-import {parseGitLog, parseNameStatus, parseWorktreeList} from "../src/utils/git/parse.ts";
+import {parseGitLog, parseNameStatus, parseStatusPorcelain, parseWorktreeList} from "../src/utils/git/parse.ts";
 import {layoutCommitGraph} from "../src/utils/git/graph.ts";
 
 const RS = "\x1e";
@@ -18,6 +18,17 @@ describe("git parse", () => {
 		assert.deepEqual(files, [
 			{path: "src/a.ts", status: "M"},
 			{path: "new.ts", status: "R", oldPath: "old.ts"}
+		]);
+	});
+
+	it("parses working tree status, including renames and untracked paths", () => {
+		const text = [" M src/a.ts", "?? new file.txt", "R  old.ts", "new.ts", "D  gone.txt", "A  added.txt"].join("\0") + "\0";
+		assert.deepEqual(parseStatusPorcelain(text), [
+			{path: "src/a.ts", status: "M"},
+			{path: "new file.txt", status: "A"},
+			{path: "new.ts", status: "R", oldPath: "old.ts"},
+			{path: "gone.txt", status: "D"},
+			{path: "added.txt", status: "A"}
 		]);
 	});
 

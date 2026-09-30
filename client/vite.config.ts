@@ -34,6 +34,7 @@ export default defineConfig({
 			"/mysqlConn": apiProxy(),
 			"/dataShare": apiProxy(),
 			"/httpClient": apiProxy(),
+			"/git": apiProxy(),
 			"/assets/fonts": apiProxy()
 		}
 	}

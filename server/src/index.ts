@@ -116,6 +116,7 @@ if (fs.existsSync(clientDist)) {
 		"/document-viewer",
 		"/quick-sql",
 		"/http-client",
+		"/git",
 		"/vault",
 		"/lan-receive",
 		"/lan-upload"
@@ -135,6 +136,7 @@ if (fs.existsSync(clientDist)) {
 		"/mysqlConn",
 		"/dataShare",
 		"/httpClient",
+		"/git",
 		"/assets"
 	];
 

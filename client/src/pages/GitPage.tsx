@@ -13,7 +13,8 @@ import {
 	Tabs,
 	Tag,
 	Typography,
-	message
+	message,
+	theme
 } from "antd";
 import {
 	FolderOutlined,
@@ -31,14 +32,161 @@ import localFiles, {type HostFsBrowseResult} from "../http/localFiles.ts";
 import {
 	branchLabel,
 	nextSkip,
+	parseSideBySideDiff,
 	showWorktreeSelect,
-	type GitMainTab
+	type GitMainTab,
+	type SideBySideRow
 } from "../components/git/gitLogModel.ts";
 
 const {Text} = Typography;
 
-const DEGRADED_TEXT = "当前没有本机 Git，只能查看历史。Stash、三方合并和 SSH 需要安装本机 Git。";
+const DEGRADED_TEXT = "当前没有本机 Git，只能查看历史。未提交修改、切换分支、Stash、三方合并和 SSH 需要安装本机 Git。";
 const LANE_COLORS = ["#1677ff", "#52c41a", "#fa8c16", "#eb2f96", "#722ed1", "#13c2c2", "#faad14", "#f5222d"];
+const DIFF_BEFORE_BG = "rgba(180, 60, 70, 0.22)";
+const DIFF_AFTER_BG = "rgba(40, 130, 70, 0.22)";
+const DIFF_EMPTY_BG = "rgba(255, 255, 255, 0.04)";
+const DIFF_LINE_HEIGHT = 20;
+
+function changeSpan(rows: SideBySideRow[], index: number): number {
+	const id = rows[index].changeId;
+	if (id == null || (index > 0 && rows[index - 1].changeId === id)) return 0;
+	let count = 1;
+	while (index + count < rows.length && rows[index + count].changeId === id) count++;
+	return count;
+}
+
+function DiffView({text, loading}: {text: string; loading: boolean}) {
+	const {token} = theme.useToken();
+	const diff = text.length > 0 ? parseSideBySideDiff(text) : null;
+	const rows = diff?.rows ?? [];
+	return (
+		<div
+			style={{
+				flex: 1,
+				minHeight: 200,
+				margin: 0,
+				overflow: "auto",
+				border: `1px solid ${token.colorBorderSecondary}`,
+				borderRadius: token.borderRadius,
+				fontSize: 12,
+				lineHeight: `${DIFF_LINE_HEIGHT}px`,
+				background: token.colorFillQuaternary,
+				fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+			}}
+		>
+			{loading ? (
+				<div style={{padding: 8}}>加载中…</div>
+			) : rows.length === 0 ? (
+				<div style={{padding: 8}}>{text.trim() || "没有差异"}</div>
+			) : (
+				<table style={{width: "max-content", minWidth: "100%", borderCollapse: "collapse"}}>
+					<colgroup>
+						<col style={{width: 52}} />
+						<col />
+						<col style={{width: 36}} />
+						<col style={{width: 52}} />
+						<col />
+					</colgroup>
+					<thead>
+						<tr>
+							<th
+								colSpan={2}
+								style={{
+									position: "sticky",
+									top: 0,
+									zIndex: 1,
+									padding: "4px 8px",
+									textAlign: "left",
+									fontWeight: 500,
+									background: token.colorBgElevated,
+									borderBottom: `1px solid ${token.colorBorderSecondary}`
+								}}
+							>
+								修改前{diff?.beforePath ? `  ${diff.beforePath}` : ""}
+							</th>
+							<th style={{position: "sticky", top: 0, zIndex: 1, background: token.colorBgElevated}} />
+							<th
+								colSpan={2}
+								style={{
+									position: "sticky",
+									top: 0,
+									zIndex: 1,
+									padding: "4px 8px",
+									textAlign: "left",
+									fontWeight: 500,
+									background: token.colorBgElevated,
+									borderBottom: `1px solid ${token.colorBorderSecondary}`
+								}}
+							>
+								修改后{diff?.afterPath ? `  ${diff.afterPath}` : ""}
+							</th>
+						</tr>
+					</thead>
+					<tbody>
+						{rows.map((row, index) => {
+							const span = changeSpan(rows, index);
+							const changed = row.changeId != null;
+							const leftBg = changed ? (row.left ? DIFF_BEFORE_BG : DIFF_EMPTY_BG) : undefined;
+							const rightBg = changed ? (row.right ? DIFF_AFTER_BG : DIFF_EMPTY_BG) : undefined;
+							return (
+								<tr key={index} style={{height: DIFF_LINE_HEIGHT}}>
+									<td
+										style={{
+											padding: "0 8px",
+											textAlign: "right",
+											color: token.colorTextSecondary,
+											userSelect: "none",
+											background: leftBg,
+											boxShadow: changed && row.left ? "inset -3px 0 0 rgba(220, 80, 90, 0.9)" : undefined
+										}}
+									>
+										{row.left?.lineNo ?? ""}
+									</td>
+									<td style={{padding: "0 8px", whiteSpace: "pre", background: leftBg}}>{row.left?.text ?? ""}</td>
+									{span > 0 ? (
+										<td rowSpan={span} style={{padding: 0, verticalAlign: "top"}}>
+											<div
+												title="对应修改"
+												style={{
+													minHeight: span * DIFF_LINE_HEIGHT,
+													margin: "1px 4px",
+													border: "1px solid rgba(130, 170, 255, 0.55)",
+													borderRadius: 4,
+													display: "flex",
+													alignItems: "flex-start",
+													justifyContent: "center",
+													color: "#8ab4f8",
+													background: "rgba(130, 170, 255, 0.08)"
+												}}
+											>
+												»
+											</div>
+										</td>
+									) : row.changeId == null ? (
+										<td />
+									) : null}
+									<td
+										style={{
+											padding: "0 8px",
+											textAlign: "right",
+											color: token.colorTextSecondary,
+											userSelect: "none",
+											background: rightBg,
+											boxShadow: changed && row.right ? "inset 3px 0 0 rgba(60, 170, 90, 0.9)" : undefined
+										}}
+									>
+										{row.right?.lineNo ?? ""}
+									</td>
+									<td style={{padding: "0 8px", whiteSpace: "pre", background: rightBg}}>{row.right?.text ?? ""}</td>
+								</tr>
+							);
+						})}
+					</tbody>
+				</table>
+			)}
+		</div>
+	);
+}
 
 function shortHash(hash: string): string {
 	return hash.slice(0, 7);
@@ -52,7 +200,8 @@ function formatDate(iso: string): string {
 }
 
 export default function GitPage() {
-	const [tab, setTab] = useState<GitMainTab>("log");
+	const {token} = theme.useToken();
+	const [tab, setTab] = useState<GitMainTab>("changes");
 
 	const [repos, setRepos] = useState<GitRepo[]>([]);
 	const [reposLoading, setReposLoading] = useState(false);
@@ -77,6 +226,15 @@ export default function GitPage() {
 	const [diff, setDiff] = useState("");
 	const [diffLoading, setDiffLoading] = useState(false);
 
+	const [branches, setBranches] = useState<string[]>([]);
+	const [currentBranch, setCurrentBranch] = useState<string | null>(null);
+	const [switching, setSwitching] = useState(false);
+	const [changeFiles, setChangeFiles] = useState<GitFileChange[]>([]);
+	const [changesLoading, setChangesLoading] = useState(false);
+	const [selectedChangePath, setSelectedChangePath] = useState<string | null>(null);
+	const [changeDiff, setChangeDiff] = useState("");
+	const [changeDiffLoading, setChangeDiffLoading] = useState(false);
+
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const [pickerLoading, setPickerLoading] = useState(false);
 	const [browse, setBrowse] = useState<HostFsBrowseResult | null>(null);
@@ -87,6 +245,8 @@ export default function GitPage() {
 	const logSeq = useRef(0);
 	const filesSeq = useRef(0);
 	const diffSeq = useRef(0);
+	const workspaceSeq = useRef(0);
+	const changeDiffSeq = useRef(0);
 
 	const laneWidth = useMemo(
 		() => (commits.reduce((m, c) => Math.max(m, c.lane, ...c.parentLanes), 0) + 1) * 16,
@@ -202,6 +362,88 @@ export default function GitPage() {
 		resetLog();
 		void fetchLog(0);
 	}, [repoId, overviewRepoId, worktreeParam, allBranches, fetchLog, resetLog]);
+
+	useEffect(() => {
+		if (!repoId || overviewRepoId !== repoId) return;
+		if (degraded) {
+			setBranches([]);
+			setCurrentBranch(null);
+			setChangeFiles([]);
+			setSelectedChangePath(null);
+			setChangeDiff("");
+			return;
+		}
+		const seq = ++workspaceSeq.current;
+		setChangesLoading(true);
+		void (async () => {
+			try {
+				const [branchRes, changeRes] = await Promise.all([
+					gitApi.listBranches(repoId, worktreeParam),
+					gitApi.getChanges(repoId, worktreeParam)
+				]);
+				if (seq !== workspaceSeq.current) return;
+				if (branchRes.code === 200 && branchRes.result && Array.isArray(branchRes.result.branches)) {
+					setBranches(branchRes.result.branches);
+					setCurrentBranch(branchRes.result.current);
+				} else {
+					message.error(branchRes.message || "读取分支失败");
+				}
+				if (changeRes.code === 200 && Array.isArray(changeRes.result)) {
+					const files = changeRes.result;
+					setChangeFiles(files);
+					setSelectedChangePath((prev) =>
+						prev && files.some((file) => file.path === prev) ? prev : (files[0]?.path ?? null)
+					);
+				} else {
+					message.error(changeRes.message || "读取未提交修改失败");
+				}
+			} finally {
+				if (seq === workspaceSeq.current) setChangesLoading(false);
+			}
+		})();
+	}, [repoId, overviewRepoId, worktreeParam, degraded, reloadTick]);
+
+	useEffect(() => {
+		if (!repoId || !selectedChangePath || degraded) {
+			setChangeDiff("");
+			setChangeDiffLoading(false);
+			return;
+		}
+		const seq = ++changeDiffSeq.current;
+		const path = selectedChangePath;
+		setChangeDiffLoading(true);
+		void (async () => {
+			try {
+				const res = await gitApi.getChangeDiff(repoId, path, worktreeParam);
+				if (seq !== changeDiffSeq.current) return;
+				if (res.code === 200 && typeof res.result === "string") setChangeDiff(res.result);
+				else if (res.code === 200) setChangeDiff("");
+				else message.error(res.message || "读取未提交差异失败");
+			} finally {
+				if (seq === changeDiffSeq.current) setChangeDiffLoading(false);
+			}
+		})();
+	}, [repoId, selectedChangePath, worktreeParam, degraded, reloadTick]);
+
+	const switchTo = useCallback(
+		async (branch: string) => {
+			if (!repoId || branch === currentBranch) return;
+			setSwitching(true);
+			try {
+				const res = await gitApi.switchBranch(repoId, branch, worktreeParam);
+				if (res.code === 200 && res.result) {
+					setCurrentBranch(res.result.current);
+					setBranches(res.result.branches);
+					setReloadTick((n) => n + 1);
+				} else {
+					message.error(res.message || "切换分支失败");
+				}
+			} finally {
+				setSwitching(false);
+			}
+		},
+		[repoId, currentBranch, worktreeParam]
+	);
 
 	const selectFile = useCallback(
 		async (hash: string, path: string) => {
@@ -326,7 +568,7 @@ export default function GitPage() {
 									gap: 8,
 									padding: "4px 8px",
 									cursor: "pointer",
-									background: c.hash === selectedHash ? "#e6f4ff" : undefined
+									background: c.hash === selectedHash ? token.colorPrimaryBg : undefined
 								}}
 							>
 								<span style={{display: "inline-block", width: laneWidth, flexShrink: 0}}>
@@ -385,7 +627,7 @@ export default function GitPage() {
 							<List.Item
 								style={{
 									cursor: "pointer",
-									background: f.path === selectedFile ? "#e6f4ff" : undefined
+									background: f.path === selectedFile ? token.colorPrimaryBg : undefined
 								}}
 								onClick={() => selectedHash && void selectFile(selectedHash, f.path)}
 							>
@@ -398,22 +640,48 @@ export default function GitPage() {
 							</List.Item>
 						)}
 					/>
-				<pre
-					style={{
-						flex: 1,
-						minHeight: 200,
-						margin: 0,
-						padding: 8,
-						overflow: "auto",
-						border: "1px solid #f0f0f0",
-						borderRadius: 6,
-						fontSize: 12,
-						whiteSpace: "pre"
-					}}
-				>
-					{diffLoading ? "加载中…" : diff}
-				</pre>
+				<DiffView text={diff} loading={diffLoading} />
 			</Flex>
+		</Flex>
+	);
+
+	const changesPane = (
+		<Flex gap={12} style={{flex: 1, minHeight: 0}}>
+			<div
+				style={{
+					width: 320,
+					flexShrink: 0,
+					minHeight: 0,
+					overflow: "auto",
+					border: `1px solid ${token.colorBorderSecondary}`,
+					borderRadius: token.borderRadius
+				}}
+			>
+				{changeFiles.length === 0 && !changesLoading ? (
+					<Empty style={{marginTop: 48}} description={repoId ? "没有未提交的修改" : "请先添加仓库"} />
+				) : (
+					changeFiles.map((file) => (
+						<div
+							key={file.path}
+							onClick={() => setSelectedChangePath(file.path)}
+							style={{
+								display: "flex",
+								alignItems: "center",
+								gap: 8,
+								padding: "6px 8px",
+								cursor: "pointer",
+								background: file.path === selectedChangePath ? token.colorPrimaryBg : undefined
+							}}
+						>
+							<Tag style={{margin: 0}}>{file.status}</Tag>
+							<Text ellipsis title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
+								{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+							</Text>
+						</div>
+					))
+				)}
+			</div>
+			<DiffView text={changeDiff} loading={changeDiffLoading} />
 		</Flex>
 	);
 
@@ -428,6 +696,26 @@ export default function GitPage() {
 					onChange={(v) => setRepoId(v)}
 					options={repos.map((r) => ({value: r.id, label: r.name, title: r.path}))}
 					notFoundContent="尚未添加仓库"
+				/>
+				<Select
+					style={{minWidth: 180}}
+					placeholder={
+						activeWorktree
+							? branchLabel({
+									detached: activeWorktree.detached,
+									branch: activeWorktree.branch,
+									shortHash: activeWorktree.shortHash
+								})
+							: "分支"
+					}
+					loading={switching}
+					disabled={!repoId || degraded || switching || branches.length === 0}
+					value={currentBranch ?? undefined}
+					showSearch
+					optionFilterProp="label"
+					onChange={(name) => void switchTo(name)}
+					options={branches.map((name) => ({value: name, label: name}))}
+					notFoundContent="没有本地分支"
 				/>
 				<Button icon={<PlusOutlined />} onClick={openPicker}>
 					添加仓库
@@ -450,15 +738,6 @@ export default function GitPage() {
 						options={worktrees.map((w) => ({value: w.path, label: w.path}))}
 					/>
 				)}
-				{activeWorktree && (
-					<Text strong>
-						{branchLabel({
-							detached: activeWorktree.detached,
-							branch: activeWorktree.branch,
-							shortHash: activeWorktree.shortHash
-						})}
-					</Text>
-				)}
 				<Flex align="center" gap={4}>
 					<Switch size="small" checked={allBranches} onChange={setAllBranches} disabled={!repoId} />
 					<Text>所有分支</Text>
@@ -475,9 +754,13 @@ export default function GitPage() {
 			<Tabs
 				activeKey={tab}
 				onChange={(k) => setTab(k as GitMainTab)}
-				items={[{key: "log", label: "提交记录"}]}
+				items={[
+					{key: "changes", label: changeFiles.length > 0 ? `当前修改 (${changeFiles.length})` : "当前修改"},
+					{key: "log", label: "提交记录"}
+				]}
 				tabBarStyle={{margin: 0}}
 			/>
+			{tab === "changes" && changesPane}
 			{tab === "log" && logPane}
 
 			<Modal

@@ -6,7 +6,7 @@ import git from "isomorphic-git";
 import {createTwoFilesPatch} from "diff";
 import {detectDriver} from "./driver.js";
 import {assertRepoFilePath} from "./paths.js";
-import {parseGitLog, parseNameStatus, parseWorktreeList, type GitFileChange} from "./parse.js";
+import {parseGitLog, parseNameStatus, parseStatusPorcelain, parseWorktreeList, type GitFileChange} from "./parse.js";
 import {layoutCommitGraph, type GraphCommit} from "./graph.js";
 import {redactGitText} from "./redact.js";
 
@@ -19,6 +19,8 @@ export type GitOverview = {
 };
 
 export type GitLogPage = {commits: GraphCommit[]; hasMore: boolean};
+
+export type GitBranchList = {current: string | null; detached: boolean; branches: string[]};
 
 function fail(statusCode: number, message: string): Error {
 	return Object.assign(new Error(message), {statusCode});
@@ -42,12 +44,14 @@ function isEmptyRepoStderr(stderr: string): boolean {
 	);
 }
 
-async function gitOut(args: string[], opts?: {emptyRepoOk?: boolean}): Promise<string> {
+async function gitOut(args: string[], opts?: {emptyRepoOk?: boolean; okExit1?: boolean}): Promise<string> {
 	try {
 		const {stdout} = await execFileAsync("git", args, {timeout: 20000, windowsHide: true, maxBuffer: 20 * 1024 * 1024});
 		return stdout;
 	} catch (err) {
-		const stderr = redactGitText(String((err as {stderr?: string}).stderr ?? (err as Error).message ?? ""));
+		const execErr = err as {stderr?: string; stdout?: string; code?: number | string};
+		if (opts?.okExit1 && execErr.code === 1) return String(execErr.stdout ?? "");
+		const stderr = redactGitText(String(execErr.stderr ?? (err as Error).message ?? ""));
 		if (opts?.emptyRepoOk && isEmptyRepoStderr(stderr)) return "";
 		throw fail(400, stderr.trim() || "Git 命令失败");
 	}
@@ -224,6 +228,78 @@ export async function readCommitFiles(repoPath: string, hash: string, worktreePa
 		"--diff-merges=first-parent", "--no-commit-id", "--name-status", "-r", "-M", hash
 	]);
 	return parseNameStatus(text);
+}
+
+function assertBranchName(name: string): void {
+	if (!name || name.startsWith("-") || name.includes("..") || /[\0\s~^:?*\[\\]/.test(name) || name.endsWith("/") || name.endsWith(".lock")) {
+		throw fail(400, "分支名不合法");
+	}
+}
+
+function needsSystemGit(): never {
+	throw fail(400, "查看未提交修改和切换分支需要本机 Git");
+}
+
+async function systemBranches(worktree: string): Promise<GitBranchList> {
+	const current = (await gitOut(["-C", worktree, "branch", "--show-current"], {emptyRepoOk: true})).trim();
+	const names = (await gitOut(["-C", worktree, "for-each-ref", "--format=%(refname:short)", "refs/heads"], {emptyRepoOk: true}))
+		.split("\n")
+		.map((line) => line.trim())
+		.filter(Boolean);
+	return {current: current || null, detached: current.length === 0, branches: names};
+}
+
+export async function readBranches(repoPath: string, worktreePath?: string): Promise<GitBranchList> {
+	if ((await detectDriver()) === "isomorphic") needsSystemGit();
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	return systemBranches(worktree);
+}
+
+export async function readWorkingFiles(repoPath: string, worktreePath?: string): Promise<GitFileChange[]> {
+	if ((await detectDriver()) === "isomorphic") needsSystemGit();
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	const text = await gitOut(["-C", worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+	return parseStatusPorcelain(text);
+}
+
+function worktreeFile(worktree: string, filePath: string): string {
+	const abs = path.resolve(worktree, filePath);
+	const relative = path.relative(worktree, abs);
+	if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) throw fail(400, "路径不合法");
+	return abs;
+}
+
+export async function readWorkingDiff(repoPath: string, filePath: string, worktreePath?: string): Promise<string> {
+	const safe = assertRepoFilePath(filePath);
+	if ((await detectDriver()) === "isomorphic") needsSystemGit();
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	const abs = worktreeFile(worktree, safe);
+	let diff = "";
+	try {
+		diff = await gitOut(
+			["-C", worktree, "diff", "-M", "--no-ext-diff", "--unified=3", "HEAD", "--", safe],
+			{okExit1: true}
+		);
+	} catch (err) {
+		const message = (err as Error).message;
+		if (!/bad revision|unknown revision|does not have any commits yet|Needed a single revision/i.test(message)) throw err;
+	}
+	if (diff.trim()) return diff;
+	if (!fs.existsSync(abs)) return diff;
+	const buf = fs.readFileSync(abs);
+	if (buf.includes(0)) return `Binary file ${safe}\n`;
+	return createTwoFilesPatch("/dev/null", safe, "", buf.toString("utf8"), "", "", {context: 3});
+}
+
+export async function switchBranch(repoPath: string, branch: string, worktreePath?: string): Promise<GitBranchList> {
+	assertBranchName(branch);
+	if ((await detectDriver()) === "isomorphic") needsSystemGit();
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	const listed = await systemBranches(worktree);
+	if (!listed.branches.includes(branch)) throw fail(400, "分支不存在");
+	if (listed.current === branch) return listed;
+	await gitOut(["-C", worktree, "switch", "--", branch]);
+	return systemBranches(worktree);
 }
 
 export async function readFileDiff(repoPath: string, hash: string, filePath: string, worktreePath?: string): Promise<string> {
