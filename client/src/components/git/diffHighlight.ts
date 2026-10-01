@@ -41,6 +41,19 @@ export function pathExtension(filePath: string): string | null {
 	return base.slice(dot + 1).toLowerCase();
 }
 
+export function languageIdFromGlobKey(file: string): string | null {
+	const path = file.split("?")[0] ?? "";
+	if (!path.endsWith(".js")) return null;
+	const base = path.split(/[/\\]/).pop() ?? "";
+	const id = base.slice(0, -".js".length);
+	return id.length > 0 ? id : null;
+}
+
+export function globKeyMatchesLanguage(file: string, id: string): boolean {
+	const path = file.split("?")[0] ?? "";
+	return path.endsWith(`/${id}.js`);
+}
+
 export function languageIdForExtension(ext: string, knownLanguageIds: ReadonlySet<string>): string | null {
 	const alias = EXTENSION_ALIASES[ext];
 	if (alias) return alias;

@@ -5,7 +5,9 @@ import kotlin from "highlight.js/lib/languages/kotlin";
 import type {SideBySideRow} from "./gitLogModel.ts";
 import {
 	assembleSide,
+	globKeyMatchesLanguage,
 	languageIdForExtension,
+	languageIdFromGlobKey,
 	linesFromHighlightHtml,
 	pathExtension
 } from "./diffHighlight.ts";
@@ -24,6 +26,18 @@ function row(hunkId: number, left: string | null, right: string | null): SideByS
 }
 
 describe("diffHighlight", () => {
+	it("reads a language id from a Vite glob key", () => {
+		assert.equal(languageIdFromGlobKey("../../../node_modules/highlight.js/lib/languages/kotlin.js"), "kotlin");
+		assert.equal(languageIdFromGlobKey("../../../node_modules/highlight.js/lib/languages/kotlin.js?v=fab47be4"), "kotlin");
+		assert.equal(languageIdFromGlobKey("../../../node_modules/highlight.js/lib/languages/kotlin.ts?v=fab47be4"), null);
+	});
+
+	it("matches a language file when Vite adds a query string", () => {
+		assert.equal(globKeyMatchesLanguage("../../../node_modules/highlight.js/lib/languages/kotlin.js?v=abc", "kotlin"), true);
+		assert.equal(globKeyMatchesLanguage("../../../node_modules/highlight.js/lib/languages/kotlin.js", "kotlin"), true);
+		assert.equal(globKeyMatchesLanguage("../../../node_modules/highlight.js/lib/languages/javascript.js?v=abc", "kotlin"), false);
+	});
+
 	it("maps extensions to highlight.js language ids", () => {
 		assert.equal(pathExtension("dir/File.gradle.kts"), "kts");
 		assert.equal(languageIdForExtension("kt", known), "kotlin");

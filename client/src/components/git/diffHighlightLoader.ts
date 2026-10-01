@@ -2,7 +2,9 @@ import hljs from "highlight.js/lib/core";
 import type {SideBySideRow} from "./gitLogModel.ts";
 import {
 	assembleSide,
+	globKeyMatchesLanguage,
 	languageIdForExtension,
+	languageIdFromGlobKey,
 	linesFromHighlightHtml,
 	pathExtension,
 	type HighlightLine
@@ -14,7 +16,7 @@ const languageModules = import.meta.glob<LanguageModule>("../../../node_modules/
 
 const knownLanguageIds = new Set(
 	Object.keys(languageModules)
-		.map((file) => /\/([^/]+)\.js$/.exec(file)?.[1])
+		.map((file) => languageIdFromGlobKey(file))
 		.filter((id): id is string => Boolean(id))
 );
 
@@ -24,7 +26,7 @@ function loadLanguage(id: string): Promise<boolean> {
 	const cached = loaded.get(id);
 	if (cached) return cached;
 	const pending = (async () => {
-		const key = Object.keys(languageModules).find((file) => file.endsWith(`/${id}.js`));
+		const key = Object.keys(languageModules).find((file) => globKeyMatchesLanguage(file, id));
 		if (!key) return false;
 		try {
 			const mod = await languageModules[key]();
