@@ -17,6 +17,7 @@ import {
 	readLanReceiveToken,
 	writeLanReceiveToken
 } from "../utils/lanReceiveToken.ts";
+import {readLanUploadKey, stripLanUploadKey} from "../utils/lanReceiveUrl.ts";
 import {INBOX_CHUNK_SIZE, chunkCountForSize, planInboxUploads} from "../utils/inboxUploadPlan.ts";
 import {
 	fillInboxWorkSlots,
@@ -138,6 +139,8 @@ export default function LanReceivePage() {
 	const queueRef = useRef<QueueItem[]>([]);
 	const abortRef = useRef<AbortController | null>(null);
 	const phaseRef = useRef<UploadPhase>("idle");
+	const urlKeyRef = useRef("");
+	const autoLoginTriedRef = useRef(false);
 
 	const replaceQueue = (next: QueueItem[]) => {
 		queueRef.current = next;
@@ -193,6 +196,15 @@ export default function LanReceivePage() {
 	useEffect(() => {
 		void loadStatus();
 	}, [loadStatus]);
+
+	useEffect(() => {
+		const key = readLanUploadKey(window.location.search);
+		if (!key) return;
+		urlKeyRef.current = key;
+		setPassword(key);
+		const nextSearch = stripLanUploadKey(window.location.search);
+		window.history.replaceState(null, "", `${window.location.pathname}${nextSearch}${window.location.hash}`);
+	}, []);
 
 	const showPassword = Boolean(status?.enabled && status.hasPassword && needsPasswordGate(status));
 	const showUpload = Boolean(status?.enabled && !showPassword);
@@ -284,10 +296,10 @@ export default function LanReceivePage() {
 		addItems(collected);
 	};
 
-	const handleLogin = async () => {
+	const handleLogin = async (pwd = password) => {
 		setLoginLoading(true);
 		try {
-			const res = await inboxLogin({password});
+			const res = await inboxLogin({password: pwd});
 			if (res.code === 200 && res.result) {
 				writeLanReceiveToken({token: res.result.token, expiresAt: res.result.expiresAt});
 				setPassword("");
@@ -303,6 +315,14 @@ export default function LanReceivePage() {
 			setLoginLoading(false);
 		}
 	};
+
+	useEffect(() => {
+		if (!status?.enabled || !status.hasPassword || !needsPasswordGate(status)) return;
+		const key = urlKeyRef.current;
+		if (!key || autoLoginTriedRef.current) return;
+		autoLoginTriedRef.current = true;
+		void handleLogin(key);
+	}, [status]);
 
 	const rowVirtualizer = useVirtualizer({
 		count: queue.length,

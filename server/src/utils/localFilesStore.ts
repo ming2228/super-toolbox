@@ -1,5 +1,4 @@
 import fs from "fs";
-import os from "os";
 import path from "path";
 import crypto from "crypto";
 import {loadConfigFile, saveConfigFileMutate} from "./configStore.js";
@@ -274,21 +273,7 @@ function parentDir(absPath: string): string | null {
 	return path.dirname(resolved);
 }
 
-/** 本机非内部 IPv4，供局域网分享链接使用 */
-export function listLanIpv4Addresses(): string[] {
-	const nets = os.networkInterfaces();
-	const addresses: string[] = [];
-	for (const entries of Object.values(nets)) {
-		if (!entries) continue;
-		for (const ent of entries) {
-			const family = ent.family as string | number;
-			const isV4 = family === "IPv4" || family === 4;
-			if (!isV4 || ent.internal) continue;
-			addresses.push(ent.address);
-		}
-	}
-	return addresses;
-}
+export {listLanIpv4Addresses} from "./lanAddresses.js";
 
 /** 浏览本机目录（仅子目录），供配置页选择访问根路径 */
 export function browseHostDirectory(inputPath?: string): HostFsBrowseResult {

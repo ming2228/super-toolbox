@@ -3,7 +3,7 @@ import path from "path";
 import crypto from "crypto";
 import {spawn} from "child_process";
 import {loadConfigFile, saveConfigFileMutate} from "./configStore.js";
-import {listLanIpv4Addresses} from "./localFilesStore.js";
+import {listLanIpv4Addresses} from "./lanAddresses.js";
 import type {LocalFilesInbox} from "../types/config.js";
 import {reservedDestBasenames} from "./lanReceiveInboxChunks.js";
 
