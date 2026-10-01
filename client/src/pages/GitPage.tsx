@@ -38,6 +38,9 @@ import {
 	type GitMainTab,
 	type SideBySideRow
 } from "../components/git/gitLogModel.ts";
+import {highlightDiffSides} from "../components/git/diffHighlightLoader.ts";
+import type {HighlightLine} from "../components/git/diffHighlight.ts";
+import "../components/git/diffHighlight.css";
 
 const {Text} = Typography;
 
@@ -56,11 +59,37 @@ function changeSpan(rows: SideBySideRow[], index: number): number {
 	return count;
 }
 
+function renderDiffText(text: string, tokens: HighlightLine | null | undefined) {
+	if (!tokens) return text;
+	return tokens.map((token, index) =>
+		token.className ? (
+			<span key={index} className={token.className}>{token.text}</span>
+		) : (
+			<span key={index}>{token.text}</span>
+		)
+	);
+}
+
 function DiffView({text, loading, added}: {text: string; loading: boolean; added: boolean}) {
 	const {token} = theme.useToken();
 	const diff = text.length > 0 ? parseSideBySideDiff(text) : null;
 	const rows = diff?.rows ?? [];
 	const showBefore = !added;
+	const [sideTokens, setSideTokens] = useState<{
+		left: Array<HighlightLine | null> | null;
+		right: Array<HighlightLine | null> | null;
+	}>({left: null, right: null});
+	useEffect(() => {
+		let cancelled = false;
+		setSideTokens({left: null, right: null});
+		if (!diff || diff.rows.length === 0) return;
+		void highlightDiffSides(diff.rows, diff.beforePath, diff.afterPath).then((result) => {
+			if (!cancelled) setSideTokens(result);
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [text]);
 	return (
 		<div
 			style={{
@@ -171,7 +200,7 @@ function DiffView({text, loading, added}: {text: string; loading: boolean; added
 												background: leftBg
 											}}
 										>
-											{row.left?.text ?? ""}
+											{renderDiffText(row.left?.text ?? "", sideTokens.left?.[index])}
 										</td>
 									)}
 									{showBefore && span > 0 ? (
@@ -226,7 +255,7 @@ function DiffView({text, loading, added}: {text: string; loading: boolean; added
 											background: rightBg
 										}}
 									>
-										{row.right?.text ?? ""}
+										{renderDiffText(row.right?.text ?? "", sideTokens.right?.[index])}
 									</td>
 								</tr>
 							);
