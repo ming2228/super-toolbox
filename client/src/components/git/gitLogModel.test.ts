@@ -1,6 +1,6 @@
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
-import {branchLabel, diffLineKind, nextSkip, parseSideBySideDiff, showWorktreeSelect} from "./gitLogModel.ts";
+import {branchLabel, diffLineKind, hunkSource, nextSkip, parseSideBySideDiff, showWorktreeSelect} from "./gitLogModel.ts";
 
 describe("gitLogModel", () => {
 	it("hides the worktree select unless there are several", () => {
@@ -73,5 +73,26 @@ describe("gitLogModel", () => {
 	it("pages 200 commits at a time", () => {
 		assert.equal(nextSkip(0, true), 200);
 		assert.equal(nextSkip(200, false), null);
+	});
+
+	it("keeps hunk text inside one @@ block", () => {
+		const text = [
+			"--- a/A.kt",
+			"+++ b/A.kt",
+			"@@ -1,2 +1,2 @@",
+			" stay",
+			"-old",
+			"+new",
+			"@@ -20,1 +20,1 @@",
+			"-tail"
+		].join("\n");
+		const diff = parseSideBySideDiff(text);
+		assert.equal(diff.rows[0].hunkId, 0);
+		assert.equal(diff.rows[1].hunkId, 0);
+		assert.equal(diff.rows[2].hunkId, 1);
+		assert.equal(hunkSource(diff.rows, 0, "left"), "stay\nold");
+		assert.equal(hunkSource(diff.rows, 0, "right"), "stay\nnew");
+		assert.equal(hunkSource(diff.rows, 1, "left"), "tail");
+		assert.equal(hunkSource(diff.rows, 1, "right"), "");
 	});
 });

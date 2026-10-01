@@ -18,6 +18,7 @@ export type SideBySideRow = {
 	left: SideCell | null;
 	right: SideCell | null;
 	changeId: number | null;
+	hunkId: number;
 };
 
 export type SideBySideDiff = {
@@ -41,6 +42,7 @@ export function parseSideBySideDiff(text: string): SideBySideDiff {
 	let leftNo = 0;
 	let rightNo = 0;
 	let nextChange = 1;
+	let hunkId = -1;
 	let i = 0;
 	while (i < lines.length) {
 		const line = lines[i];
@@ -56,6 +58,7 @@ export function parseSideBySideDiff(text: string): SideBySideDiff {
 		}
 		const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
 		if (hunk) {
+			hunkId++;
 			leftNo = Number(hunk[1]);
 			rightNo = Number(hunk[2]);
 			i++;
@@ -79,7 +82,7 @@ export function parseSideBySideDiff(text: string): SideBySideDiff {
 				for (let row = 0; row < count; row++) {
 					const left = row < removed.length ? {lineNo: leftNo++, text: removed[row]} : null;
 					const right = row < added.length ? {lineNo: rightNo++, text: added[row]} : null;
-					rows.push({left, right, changeId});
+					rows.push({left, right, changeId, hunkId});
 				}
 			}
 			continue;
@@ -88,7 +91,8 @@ export function parseSideBySideDiff(text: string): SideBySideDiff {
 			rows.push({
 				left: {lineNo: leftNo++, text: line.slice(1)},
 				right: {lineNo: rightNo++, text: line.slice(1)},
-				changeId: null
+				changeId: null,
+				hunkId
 			});
 			i++;
 			continue;
@@ -96,6 +100,16 @@ export function parseSideBySideDiff(text: string): SideBySideDiff {
 		i++;
 	}
 	return {beforePath, afterPath, rows};
+}
+
+export function hunkSource(rows: SideBySideRow[], hunkId: number, side: "left" | "right"): string {
+	const parts: string[] = [];
+	for (const row of rows) {
+		if (row.hunkId !== hunkId) continue;
+		const cell = row[side];
+		if (cell) parts.push(cell.text);
+	}
+	return parts.join("\n");
 }
 
 export const GIT_LOG_PAGE_SIZE = 200;
