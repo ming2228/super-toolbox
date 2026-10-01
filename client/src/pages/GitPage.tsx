@@ -4,6 +4,7 @@ import {
 	Button,
 	Empty,
 	Flex,
+	Input,
 	List,
 	Modal,
 	Popconfirm,
@@ -55,17 +56,20 @@ function changeSpan(rows: SideBySideRow[], index: number): number {
 	return count;
 }
 
-function DiffView({text, loading}: {text: string; loading: boolean}) {
+function DiffView({text, loading, added}: {text: string; loading: boolean; added: boolean}) {
 	const {token} = theme.useToken();
 	const diff = text.length > 0 ? parseSideBySideDiff(text) : null;
 	const rows = diff?.rows ?? [];
+	const showBefore = !added;
 	return (
 		<div
 			style={{
 				flex: 1,
+				minWidth: 0,
 				minHeight: 200,
 				margin: 0,
-				overflow: "auto",
+				overflowX: "hidden",
+				overflowY: "auto",
 				border: `1px solid ${token.colorBorderSecondary}`,
 				borderRadius: token.borderRadius,
 				fontSize: 12,
@@ -79,16 +83,42 @@ function DiffView({text, loading}: {text: string; loading: boolean}) {
 			) : rows.length === 0 ? (
 				<div style={{padding: 8}}>{text.trim() || "没有差异"}</div>
 			) : (
-				<table style={{width: "max-content", minWidth: "100%", borderCollapse: "collapse"}}>
+				<table style={{width: "100%", tableLayout: "fixed", borderCollapse: "collapse"}}>
 					<colgroup>
-						<col style={{width: 52}} />
-						<col />
-						<col style={{width: 36}} />
+						{showBefore && (
+							<>
+								<col style={{width: 52}} />
+								<col />
+								<col style={{width: 36}} />
+							</>
+						)}
 						<col style={{width: 52}} />
 						<col />
 					</colgroup>
 					<thead>
 						<tr>
+							{showBefore && (
+								<th
+									colSpan={2}
+									style={{
+										position: "sticky",
+										top: 0,
+										zIndex: 1,
+										padding: "4px 8px",
+										textAlign: "left",
+										fontWeight: 500,
+										whiteSpace: "normal",
+										overflowWrap: "anywhere",
+										background: token.colorBgElevated,
+										borderBottom: `1px solid ${token.colorBorderSecondary}`
+									}}
+								>
+									修改前{diff?.beforePath ? `  ${diff.beforePath}` : ""}
+								</th>
+							)}
+							{showBefore && (
+								<th style={{position: "sticky", top: 0, zIndex: 1, background: token.colorBgElevated}} />
+							)}
 							<th
 								colSpan={2}
 								style={{
@@ -98,77 +128,87 @@ function DiffView({text, loading}: {text: string; loading: boolean}) {
 									padding: "4px 8px",
 									textAlign: "left",
 									fontWeight: 500,
+									whiteSpace: "normal",
+									overflowWrap: "anywhere",
 									background: token.colorBgElevated,
 									borderBottom: `1px solid ${token.colorBorderSecondary}`
 								}}
 							>
-								修改前{diff?.beforePath ? `  ${diff.beforePath}` : ""}
-							</th>
-							<th style={{position: "sticky", top: 0, zIndex: 1, background: token.colorBgElevated}} />
-							<th
-								colSpan={2}
-								style={{
-									position: "sticky",
-									top: 0,
-									zIndex: 1,
-									padding: "4px 8px",
-									textAlign: "left",
-									fontWeight: 500,
-									background: token.colorBgElevated,
-									borderBottom: `1px solid ${token.colorBorderSecondary}`
-								}}
-							>
-								修改后{diff?.afterPath ? `  ${diff.afterPath}` : ""}
+								{added ? (diff?.afterPath ?? "") : `修改后${diff?.afterPath ? `  ${diff.afterPath}` : ""}`}
 							</th>
 						</tr>
 					</thead>
 					<tbody>
 						{rows.map((row, index) => {
-							const span = changeSpan(rows, index);
+							const span = showBefore ? changeSpan(rows, index) : 0;
 							const changed = row.changeId != null;
 							const leftBg = changed ? (row.left ? DIFF_BEFORE_BG : DIFF_EMPTY_BG) : undefined;
 							const rightBg = changed ? (row.right ? DIFF_AFTER_BG : DIFF_EMPTY_BG) : undefined;
 							return (
-								<tr key={index} style={{height: DIFF_LINE_HEIGHT}}>
-									<td
-										style={{
-											padding: "0 8px",
-											textAlign: "right",
-											color: token.colorTextSecondary,
-											userSelect: "none",
-											background: leftBg,
-											boxShadow: changed && row.left ? "inset -3px 0 0 rgba(220, 80, 90, 0.9)" : undefined
-										}}
-									>
-										{row.left?.lineNo ?? ""}
-									</td>
-									<td style={{padding: "0 8px", whiteSpace: "pre", background: leftBg}}>{row.left?.text ?? ""}</td>
-									{span > 0 ? (
-										<td rowSpan={span} style={{padding: 0, verticalAlign: "top"}}>
+								<tr key={index}>
+									{showBefore && (
+										<td
+											style={{
+												padding: "0 8px",
+												textAlign: "right",
+												verticalAlign: "top",
+												color: token.colorTextSecondary,
+												userSelect: "none",
+												background: leftBg,
+												boxShadow: changed && row.left ? "inset -3px 0 0 rgba(220, 80, 90, 0.9)" : undefined
+											}}
+										>
+											{row.left?.lineNo ?? ""}
+										</td>
+									)}
+									{showBefore && (
+										<td
+											style={{
+												padding: "0 8px",
+												whiteSpace: "pre-wrap",
+												overflowWrap: "anywhere",
+												verticalAlign: "top",
+												background: leftBg
+											}}
+										>
+											{row.left?.text ?? ""}
+										</td>
+									)}
+									{showBefore && span > 0 ? (
+										<td rowSpan={span} style={{padding: 0, position: "relative", verticalAlign: "top"}}>
 											<div
 												title="对应修改"
 												style={{
-													minHeight: span * DIFF_LINE_HEIGHT,
-													margin: "1px 4px",
+													position: "absolute",
+													inset: "1px 4px",
 													border: "1px solid rgba(130, 170, 255, 0.55)",
 													borderRadius: 4,
 													display: "flex",
-													alignItems: "flex-start",
+													alignItems: "center",
 													justifyContent: "center",
 													color: "#8ab4f8",
 													background: "rgba(130, 170, 255, 0.08)"
 												}}
 											>
-												»
+												<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+													<path
+														d="M3 8h9M8.5 4.5 12.5 8 8.5 11.5"
+														stroke="currentColor"
+														strokeWidth="1.6"
+														strokeLinecap="round"
+														strokeLinejoin="round"
+													/>
+												</svg>
 											</div>
 										</td>
-									) : row.changeId == null ? (
+									) : showBefore && row.changeId == null ? (
 										<td />
 									) : null}
 									<td
 										style={{
 											padding: "0 8px",
 											textAlign: "right",
+											verticalAlign: "top",
 											color: token.colorTextSecondary,
 											userSelect: "none",
 											background: rightBg,
@@ -177,7 +217,17 @@ function DiffView({text, loading}: {text: string; loading: boolean}) {
 									>
 										{row.right?.lineNo ?? ""}
 									</td>
-									<td style={{padding: "0 8px", whiteSpace: "pre", background: rightBg}}>{row.right?.text ?? ""}</td>
+									<td
+										style={{
+											padding: "0 8px",
+											whiteSpace: "pre-wrap",
+											overflowWrap: "anywhere",
+											verticalAlign: "top",
+											background: rightBg
+										}}
+									>
+										{row.right?.text ?? ""}
+									</td>
 								</tr>
 							);
 						})}
@@ -234,6 +284,9 @@ export default function GitPage() {
 	const [selectedChangePath, setSelectedChangePath] = useState<string | null>(null);
 	const [changeDiff, setChangeDiff] = useState("");
 	const [changeDiffLoading, setChangeDiffLoading] = useState(false);
+	const [commitTitle, setCommitTitle] = useState("");
+	const [commitBody, setCommitBody] = useState("");
+	const [committing, setCommitting] = useState(false);
 
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const [pickerLoading, setPickerLoading] = useState(false);
@@ -540,6 +593,33 @@ export default function GitPage() {
 		}
 	};
 
+	const submitCommit = async () => {
+		if (!repoId || committing) return;
+		const title = commitTitle.trim();
+		if (!title) {
+			message.warning("请填写标题");
+			return;
+		}
+		if (changeFiles.length === 0) {
+			message.warning("没有可提交的修改");
+			return;
+		}
+		setCommitting(true);
+		try {
+			const res = await gitApi.commitChanges(repoId, {title, description: commitBody}, worktreeParam);
+			if (res.code === 200) {
+				setCommitTitle("");
+				setCommitBody("");
+				setReloadTick((n) => n + 1);
+				message.success("已提交");
+			} else {
+				message.error(res.message || "提交失败");
+			}
+		} finally {
+			setCommitting(false);
+		}
+	};
+
 	const removeRepo = async () => {
 		if (!repoId) return;
 		const res = await gitApi.deleteRepo(repoId);
@@ -551,10 +631,12 @@ export default function GitPage() {
 		}
 	};
 
+	const selectedCommit = commits.find((c) => c.hash === selectedHash) ?? null;
+
 	const logPane = (
 		<Flex gap={12} style={{flex: 1, minHeight: 0}}>
-			<Flex vertical style={{flex: 1, minWidth: 0, border: "1px solid #f0f0f0", borderRadius: 6}}>
-				<div style={{flex: 1, minHeight: 0, overflow: "auto"}}>
+			<Flex vertical style={{flex: "1 1 0", minWidth: 0, maxWidth: "16.5%", border: "1px solid #f0f0f0", borderRadius: 6}}>
+				<div style={{flex: 1, minHeight: 0, overflowX: "hidden", overflowY: "auto"}}>
 					{commits.length === 0 && !logLoading ? (
 						<Empty style={{marginTop: 48}} description={repoId ? "没有提交记录" : "请先添加仓库"} />
 					) : (
@@ -564,9 +646,11 @@ export default function GitPage() {
 								onClick={() => void selectCommit(c.hash)}
 								style={{
 									display: "flex",
+									flexWrap: "wrap",
 									alignItems: "center",
 									gap: 8,
 									padding: "4px 8px",
+									minWidth: 0,
 									cursor: "pointer",
 									background: c.hash === selectedHash ? token.colorPrimaryBg : undefined
 								}}
@@ -615,12 +699,13 @@ export default function GitPage() {
 					</Button>
 				</Flex>
 			</Flex>
-			<Flex vertical gap={12} style={{flex: 1, minWidth: 0}}>
-				<List
-					loading={filesLoading}
-					size="small"
-					bordered
-					style={{height: 200, overflow: "auto"}}
+			<Flex vertical gap={12} style={{flex: "2 1 0", minWidth: 0}}>
+				<Flex gap={12} style={{height: 220, flexShrink: 0, minHeight: 0}}>
+					<List
+						loading={filesLoading}
+						size="small"
+						bordered
+						style={{flex: 1, minWidth: 0, height: "100%", overflow: "auto"}}
 						locale={{emptyText: selectedHash ? "没有文件变更" : "选择一个提交"}}
 						dataSource={files}
 						renderItem={(f) => (
@@ -631,7 +716,7 @@ export default function GitPage() {
 								}}
 								onClick={() => selectedHash && void selectFile(selectedHash, f.path)}
 							>
-								<Flex gap={8} style={{minWidth: 0}}>
+								<Flex gap={8} style={{minWidth: 0, width: "100%"}}>
 									<Tag style={{margin: 0}}>{f.status}</Tag>
 									<Text ellipsis title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
 										{f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
@@ -640,48 +725,115 @@ export default function GitPage() {
 							</List.Item>
 						)}
 					/>
-				<DiffView text={diff} loading={diffLoading} />
+					<Flex
+						vertical
+						gap={6}
+						style={{
+							flex: 1,
+							minWidth: 0,
+							overflow: "auto",
+							padding: 8,
+							border: `1px solid ${token.colorBorderSecondary}`,
+							borderRadius: token.borderRadius
+						}}
+					>
+						{selectedCommit ? (
+							<>
+								<Text type="secondary">标题</Text>
+								<div style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{selectedCommit.subject}</div>
+								<Text type="secondary">详情</Text>
+								<div style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>
+									{selectedCommit.body ? (
+										selectedCommit.body
+									) : (
+										<Text type="secondary">无</Text>
+									)}
+								</div>
+							</>
+						) : (
+							<Text type="secondary">选择一个提交</Text>
+						)}
+					</Flex>
+				</Flex>
+				<DiffView
+					text={diff}
+					loading={diffLoading}
+					added={files.find((file) => file.path === selectedFile)?.status === "A"}
+				/>
 			</Flex>
 		</Flex>
 	);
 
 	const changesPane = (
 		<Flex gap={12} style={{flex: 1, minHeight: 0}}>
-			<div
+			<Flex
+				vertical
 				style={{
 					width: 320,
 					flexShrink: 0,
 					minHeight: 0,
-					overflow: "auto",
 					border: `1px solid ${token.colorBorderSecondary}`,
 					borderRadius: token.borderRadius
 				}}
 			>
-				{changeFiles.length === 0 && !changesLoading ? (
-					<Empty style={{marginTop: 48}} description={repoId ? "没有未提交的修改" : "请先添加仓库"} />
-				) : (
-					changeFiles.map((file) => (
-						<div
-							key={file.path}
-							onClick={() => setSelectedChangePath(file.path)}
-							style={{
-								display: "flex",
-								alignItems: "center",
-								gap: 8,
-								padding: "6px 8px",
-								cursor: "pointer",
-								background: file.path === selectedChangePath ? token.colorPrimaryBg : undefined
-							}}
-						>
-							<Tag style={{margin: 0}}>{file.status}</Tag>
-							<Text ellipsis title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
-								{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-							</Text>
-						</div>
-					))
-				)}
-			</div>
-			<DiffView text={changeDiff} loading={changeDiffLoading} />
+				<div style={{flex: 1, minHeight: 0, overflow: "auto"}}>
+					{changeFiles.length === 0 && !changesLoading ? (
+						<Empty style={{marginTop: 48}} description={repoId ? "没有未提交的修改" : "请先添加仓库"} />
+					) : (
+						changeFiles.map((file) => (
+							<div
+								key={file.path}
+								onClick={() => setSelectedChangePath(file.path)}
+								style={{
+									display: "flex",
+									alignItems: "center",
+									gap: 8,
+									padding: "6px 8px",
+									cursor: "pointer",
+									background: file.path === selectedChangePath ? token.colorPrimaryBg : undefined
+								}}
+							>
+								<Tag style={{margin: 0}}>{file.status}</Tag>
+								<Text ellipsis title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
+									{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+								</Text>
+							</div>
+						))
+					)}
+				</div>
+				<Flex vertical gap={6} style={{flexShrink: 0, padding: 8, borderTop: `1px solid ${token.colorBorderSecondary}`}}>
+					<Text type="secondary">标题</Text>
+					<Input
+						value={commitTitle}
+						placeholder="提交标题"
+						disabled={!repoId || degraded || committing}
+						onChange={(e) => setCommitTitle(e.target.value)}
+					/>
+					<Text type="secondary">描述</Text>
+					<Input.TextArea
+						value={commitBody}
+						placeholder="提交描述"
+						rows={3}
+						disabled={!repoId || degraded || committing}
+						onChange={(e) => setCommitBody(e.target.value)}
+					/>
+					<Button
+						type="primary"
+						block
+						autoInsertSpace={false}
+						loading={committing}
+						disabled={!repoId || degraded || changeFiles.length === 0 || commitTitle.trim() === ""}
+						onClick={() => void submitCommit()}
+					>
+						提交
+					</Button>
+				</Flex>
+			</Flex>
+			<DiffView
+				text={changeDiff}
+				loading={changeDiffLoading}
+				added={changeFiles.find((file) => file.path === selectedChangePath)?.status === "A"}
+			/>
 		</Flex>
 	);
 
