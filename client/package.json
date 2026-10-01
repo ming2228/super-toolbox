@@ -21,6 +21,7 @@
     "antd": "^6.3.4",
     "axios": "^1.13.6",
     "codemirror": "^6.0.2",
+    "highlight.js": "^11.12.0",
     "mammoth": "^1.12.0",
     "pdfjs-dist": "5.4.296",
     "plyr": "^3.8.4",
