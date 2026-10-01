@@ -1,7 +1,9 @@
 packages:
   - client
 allowBuilds:
-  better-sqlite3: true
+  # v13 ships prebuilds and sets gypfile:false. Approving the build runs node-gyp
+  # and fails on machines without Python and a C++ toolchain.
+  better-sqlite3: false
   core-js: true
   esbuild: true
   ffmpeg-static: true
