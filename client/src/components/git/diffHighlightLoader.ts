@@ -12,7 +12,7 @@ import {
 
 type LanguageModule = {default: (api: typeof hljs) => unknown};
 
-const languageModules = import.meta.glob<LanguageModule>("../../../node_modules/highlight.js/lib/languages/*.js");
+const languageModules = import.meta.glob<LanguageModule>("../../../node_modules/highlight.js/es/languages/*.js");
 
 const knownLanguageIds = new Set(
 	Object.keys(languageModules)
