@@ -75,6 +75,22 @@ describe("gitLogModel", () => {
 		assert.equal(nextSkip(200, false), null);
 	});
 
+	it("ignores content lines before the first hunk header", () => {
+		const text = [
+			"--- a/f.txt",
+			"+++ b/f.txt",
+			" stray",
+			"+early",
+			"@@ -1,1 +1,1 @@",
+			" in-hunk"
+		].join("\n");
+		const diff = parseSideBySideDiff(text);
+		assert.equal(diff.rows.length, 1);
+		assert.equal(diff.rows[0].hunkId, 0);
+		assert.equal(diff.rows[0].left?.text, "in-hunk");
+		assert.equal(diff.rows[0].right?.text, "in-hunk");
+	});
+
 	it("keeps hunk text inside one @@ block", () => {
 		const text = [
 			"--- a/A.kt",

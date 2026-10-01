@@ -77,23 +77,27 @@ export function parseSideBySideDiff(text: string): SideBySideDiff {
 					i++;
 				}
 				if (removed.length === 0 && added.length === 0) break;
-				const changeId = nextChange++;
-				const count = Math.max(removed.length, added.length);
-				for (let row = 0; row < count; row++) {
-					const left = row < removed.length ? {lineNo: leftNo++, text: removed[row]} : null;
-					const right = row < added.length ? {lineNo: rightNo++, text: added[row]} : null;
-					rows.push({left, right, changeId, hunkId});
+				if (hunkId >= 0) {
+					const changeId = nextChange++;
+					const count = Math.max(removed.length, added.length);
+					for (let row = 0; row < count; row++) {
+						const left = row < removed.length ? {lineNo: leftNo++, text: removed[row]} : null;
+						const right = row < added.length ? {lineNo: rightNo++, text: added[row]} : null;
+						rows.push({left, right, changeId, hunkId});
+					}
 				}
 			}
 			continue;
 		}
 		if (line.startsWith(" ")) {
-			rows.push({
-				left: {lineNo: leftNo++, text: line.slice(1)},
-				right: {lineNo: rightNo++, text: line.slice(1)},
-				changeId: null,
-				hunkId
-			});
+			if (hunkId >= 0) {
+				rows.push({
+					left: {lineNo: leftNo++, text: line.slice(1)},
+					right: {lineNo: rightNo++, text: line.slice(1)},
+					changeId: null,
+					hunkId
+				});
+			}
 			i++;
 			continue;
 		}
