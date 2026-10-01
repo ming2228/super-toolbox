@@ -27,8 +27,50 @@ export type SideBySideDiff = {
 	rows: SideBySideRow[];
 };
 
+function unquoteGitCStylePath(path: string): string {
+	if (path.length < 2 || path[0] !== '"' || path[path.length - 1] !== '"') {
+		return path;
+	}
+	const inner = path.slice(1, -1);
+	const bytes: number[] = [];
+	for (let i = 0; i < inner.length; ) {
+		if (inner[i] === "\\" && i + 1 < inner.length) {
+			const next = inner[i + 1];
+			if (next >= "0" && next <= "7") {
+				let value = 0;
+				let count = 0;
+				let j = i + 1;
+				while (j < inner.length && count < 3 && inner[j] >= "0" && inner[j] <= "7") {
+					value = (value << 3) + (inner.charCodeAt(j) - 48);
+					j++;
+					count++;
+				}
+				bytes.push(value);
+				i = j;
+				continue;
+			}
+			const mapped = next === "n" ? 0x0a : next === "t" ? 0x09 : next === "\\" ? 0x5c : next === '"' ? 0x22 : null;
+			if (mapped !== null) {
+				bytes.push(mapped);
+				i += 2;
+				continue;
+			}
+		}
+		const code = inner.charCodeAt(i);
+		if (code <= 0xff) {
+			bytes.push(code);
+		} else {
+			const encoded = new TextEncoder().encode(inner[i]);
+			for (const byte of encoded) bytes.push(byte);
+		}
+		i++;
+	}
+	return new TextDecoder("utf-8").decode(Uint8Array.from(bytes));
+}
+
 function displayPath(header: string): string | null {
-	const path = header.replace(/^(---|\+\+\+)\s+/, "").replace(/\t.*$/, "").trim();
+	let path = header.replace(/^(---|\+\+\+)\s+/, "").replace(/\t.*$/, "").trim();
+	path = unquoteGitCStylePath(path);
 	if (!path || path === "/dev/null") return null;
 	return path.replace(/^[ab]\//, "");
 }

@@ -91,6 +91,20 @@ describe("gitLogModel", () => {
 		assert.equal(diff.rows[0].right?.text, "in-hunk");
 	});
 
+	it("unquotes C-style Git paths so a quoted .kt file keeps its extension", () => {
+		const text = [
+			'--- "a/\\344\\275\\240.kt"',
+			'+++ "b/\\344\\275\\240.kt"',
+			"@@ -1,1 +1,1 @@",
+			" fun"
+		].join("\n");
+		const diff = parseSideBySideDiff(text);
+		assert.equal(diff.beforePath?.endsWith(".kt"), true);
+		assert.equal(diff.afterPath?.endsWith(".kt"), true);
+		assert.equal(diff.beforePath?.includes('"'), false);
+		assert.equal(diff.afterPath?.endsWith('kt"'), false);
+	});
+
 	it("keeps hunk text inside one @@ block", () => {
 		const text = [
 			"--- a/A.kt",
