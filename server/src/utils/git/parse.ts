@@ -4,6 +4,7 @@ export type GitCommitRow = {
 	author: string;
 	date: string;
 	subject: string;
+	body: string;
 	refs: string[];
 };
 
@@ -17,14 +18,15 @@ export function parseGitLog(text: string): GitCommitRow[] {
 		.map((record) => record.trim())
 		.filter(Boolean)
 		.map((record) => {
-			const [hash, parents, author, date, refs, subject] = record.split("\x1f");
+			const [hash, parents, author, date, refs, subject, body] = record.split("\x1f");
 			return {
 				hash: hash ?? "",
 				parents: (parents ?? "").split(" ").filter(Boolean),
 				author: author ?? "",
 				date: date ?? "",
 				refs: (refs ?? "").split(", ").filter(Boolean),
-				subject: subject ?? ""
+				subject: (subject ?? "").trim(),
+				body: (body ?? "").trim()
 			};
 		})
 		.filter((row) => row.hash.length > 0);

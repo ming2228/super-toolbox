@@ -13,6 +13,7 @@ import {
 	readFileDiff,
 	readLog,
 	readOverview,
+	commitWorkingChanges,
 	readWorkingDiff,
 	readWorkingFiles,
 	switchBranch
@@ -103,6 +104,20 @@ export async function gitRoutes(fastify: FastifyInstance) {
 			const repo = getGitRepo(id);
 			const diff = await readWorkingDiff(repo.path, filePath, worktree);
 			return Result.ok(diff).setResult(diff);
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
+	fastify.post("/repos/:id/commit", async (request) => {
+		try {
+			const {id} = request.params as {id: string};
+			const {worktree} = request.query as {worktree?: string};
+			const {title, description} = request.body as {title?: string; description?: string};
+			if (typeof title !== "string") throw fail(400, "标题必填");
+			if (description !== undefined && typeof description !== "string") throw fail(400, "描述不合法");
+			const repo = getGitRepo(id);
+			return Result.ok(await commitWorkingChanges(repo.path, title, description ?? "", worktree));
 		} catch (e) {
 			return handleError(e);
 		}

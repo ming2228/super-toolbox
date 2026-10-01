@@ -28,6 +28,7 @@ export type GitCommit = {
 	author: string;
 	date: string;
 	subject: string;
+	body: string;
 	refs: string[];
 	lane: number;
 	parentLanes: number[];
@@ -95,6 +96,10 @@ function getChangeDiff(id: string, path: string, worktree?: string) {
 	return defaultInstance.get<string>(repoUrl(id, `/changes/diff?${q.toString()}`));
 }
 
+function commitChanges(id: string, body: {title: string; description: string}, worktree?: string) {
+	return defaultInstance.post<{hash: string}>(withWorktree(repoUrl(id, "/commit"), worktree), body);
+}
+
 function switchBranch(id: string, branch: string, worktree?: string) {
 	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/switch"), worktree), {branch});
 }
@@ -132,6 +137,7 @@ export default {
 	listBranches,
 	getChanges,
 	getChangeDiff,
+	commitChanges,
 	switchBranch,
 	getLog,
 	getCommitFiles,

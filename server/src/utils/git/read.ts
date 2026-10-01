@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import {execFile} from "node:child_process";
+import {execFile, spawn} from "node:child_process";
 import {promisify} from "node:util";
 import git from "isomorphic-git";
 import {createTwoFilesPatch} from "diff";
@@ -57,6 +57,58 @@ async function gitOut(args: string[], opts?: {emptyRepoOk?: boolean; okExit1?: b
 	}
 }
 
+function gitIn(args: string[], input: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const child = spawn("git", args, {windowsHide: true, stdio: ["pipe", "pipe", "pipe"]});
+		let stdout = "";
+		let stderr = "";
+		let settled = false;
+		const finish = (fn: () => void) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			fn();
+		};
+		const timer = setTimeout(() => {
+			child.kill();
+			finish(() => reject(fail(400, "Git 命令超时")));
+		}, 20000);
+		child.stdout.setEncoding("utf8");
+		child.stderr.setEncoding("utf8");
+		child.stdout.on("data", (chunk) => {
+			stdout += chunk;
+		});
+		child.stderr.on("data", (chunk) => {
+			stderr += chunk;
+		});
+		child.stdin.on("error", () => {});
+		child.on("error", (err) => finish(() => reject(fail(400, err.message))));
+		child.on("close", (code) => {
+			finish(() => {
+				if (code === 0) resolve(stdout);
+				else {
+					const text = redactGitText(stderr).trim();
+					if (/tell me who you are|user\.email|user\.name/i.test(text)) {
+						reject(fail(400, "请先在该仓库配置 Git 用户名和邮箱"));
+						return;
+					}
+					reject(fail(400, text || "Git 命令失败"));
+				}
+			});
+		});
+		child.stdin.end(input);
+	});
+}
+
+function commitMessage(title: string, description: string): string {
+	const subject = title.trim();
+	if (!subject) throw fail(400, "标题不能为空");
+	if (/[\0\r\n]/.test(subject)) throw fail(400, "标题只能是一行");
+	const body = description.replace(/\r\n/g, "\n").trim();
+	if (body.includes("\0")) throw fail(400, "描述不合法");
+	return body ? `${subject}\n\n${body}\n` : `${subject}\n`;
+}
+
 async function commonDir(dir: string): Promise<string> {
 	const raw = (await gitOut(["-C", dir, "rev-parse", "--git-common-dir"])).trim();
 	return path.resolve(dir, raw);
@@ -79,7 +131,7 @@ function pageOf(rows: ReturnType<typeof parseGitLog>): GitLogPage {
 async function systemLog(worktree: string, all: boolean, skip: number): Promise<GitLogPage> {
 	const args = [
 		"-C", worktree, "log", "-n", String(LOG_PAGE_SIZE + 1), `--skip=${skip}`, "--date=iso-strict",
-		"--pretty=format:%H%x1f%P%x1f%an%x1f%aI%x1f%D%x1f%s%x1e",
+		"--pretty=format:%H%x1f%P%x1f%an%x1f%aI%x1f%D%x1f%s%x1f%b%x1e",
 		all ? "--all" : "HEAD"
 	];
 	const out = await gitOut(args, {emptyRepoOk: true});
@@ -189,14 +241,19 @@ async function isoLog(dir: string, all: boolean, skip: number): Promise<GitLogPa
 	}
 	const ordered = [...byOid.values()].sort((a, b) => b.timestamp - a.timestamp);
 	const slice = ordered.slice(skip, skip + LOG_PAGE_SIZE + 1);
-	const rows = slice.map((item) => ({
-		hash: item.oid,
-		parents: item.parent,
-		author: item.name,
-		date: new Date(item.timestamp * 1000).toISOString(),
-		subject: item.message.split("\n")[0] ?? "",
-		refs: []
-	}));
+	const rows = slice.map((item) => {
+		const normalized = item.message.replace(/\r\n/g, "\n");
+		const splitAt = normalized.indexOf("\n");
+		return {
+			hash: item.oid,
+			parents: item.parent,
+			author: item.name,
+			date: new Date(item.timestamp * 1000).toISOString(),
+			subject: splitAt === -1 ? normalized : normalized.slice(0, splitAt),
+			body: splitAt === -1 ? "" : normalized.slice(splitAt + 1).trim(),
+			refs: []
+		};
+	});
 	return pageOf(rows);
 }
 
@@ -289,6 +346,23 @@ export async function readWorkingDiff(repoPath: string, filePath: string, worktr
 	const buf = fs.readFileSync(abs);
 	if (buf.includes(0)) return `Binary file ${safe}\n`;
 	return createTwoFilesPatch("/dev/null", safe, "", buf.toString("utf8"), "", "", {context: 3});
+}
+
+export async function commitWorkingChanges(
+	repoPath: string,
+	title: string,
+	description: string,
+	worktreePath?: string
+): Promise<{hash: string}> {
+	if ((await detectDriver()) === "isomorphic") needsSystemGit();
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	const message = commitMessage(title, description);
+	const files = await readWorkingFiles(repoPath, worktreePath);
+	if (files.length === 0) throw fail(400, "没有可提交的修改");
+	await gitOut(["-C", worktree, "add", "-A"]);
+	await gitIn(["-C", worktree, "commit", "-F", "-"], message);
+	const hash = (await gitOut(["-C", worktree, "rev-parse", "HEAD"])).trim();
+	return {hash};
 }
 
 export async function switchBranch(repoPath: string, branch: string, worktreePath?: string): Promise<GitBranchList> {

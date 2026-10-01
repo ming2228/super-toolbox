@@ -177,5 +177,27 @@ describe("git read", () => {
 			assert.equal(err.statusCode, 400);
 			return true;
 		});
+
+		const committed = await read.commitWorkingChanges(root, "修复下载", "补上临时目录清理");
+		assert.match(committed.hash, /^[0-9a-f]{40}$/i);
+		const message = execFileSync("git", ["log", "-1", "--format=%B"], {cwd: root, encoding: "utf8"}).replace(/\r\n/g, "\n").trim();
+		assert.equal(message, "修复下载\n\n补上临时目录清理");
+		const logged = await read.readLog(root, {all: false, skip: 0});
+		assert.equal(logged.commits[0].subject, "修复下载");
+		assert.equal(logged.commits[0].body, "补上临时目录清理");
+		assert.deepEqual(await read.readWorkingFiles(root), []);
+		const names = execFileSync("git", ["show", "--name-only", "--format=", "HEAD"], {cwd: root, encoding: "utf8"});
+		assert.match(names, /a\.txt/);
+		assert.match(names, /new\.txt/);
+		await assert.rejects(read.commitWorkingChanges(root, "  ", ""), (err: Error & {statusCode?: number}) => {
+			assert.equal(err.statusCode, 400);
+			assert.equal(err.message, "标题不能为空");
+			return true;
+		});
+		await assert.rejects(read.commitWorkingChanges(root, "再次提交", ""), (err: Error & {statusCode?: number}) => {
+			assert.equal(err.statusCode, 400);
+			assert.equal(err.message, "没有可提交的修改");
+			return true;
+		});
 	});
 });

@@ -145,4 +145,47 @@ describe("git routes", () => {
 			await app.close();
 		}
 	});
+
+	it("commits the working tree through the route", async () => {
+		const root = path.join(tmp, "repo");
+		fs.mkdirSync(root);
+		git(root, ["init", "-b", "main"]);
+		git(root, ["config", "user.email", "t@example.com"]);
+		git(root, ["config", "user.name", "Test"]);
+		fs.writeFileSync(path.join(root, "a.txt"), "one\n", "utf8");
+		git(root, ["add", "a.txt"]);
+		git(root, ["commit", "-m", "first"]);
+		fs.writeFileSync(path.join(root, "a.txt"), "two\n", "utf8");
+
+		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
+		const {gitRoutes} = await import("../src/routes/git.js");
+		ensureVaultDb();
+		const app = Fastify();
+		await app.register(gitRoutes);
+
+		try {
+			const missingTitle = parse(await app.inject({
+				method: "POST",
+				url: "/repos/missing/commit",
+				payload: {}
+			}));
+			assert.equal(missingTitle.success, false);
+			assert.equal(missingTitle.message, "标题必填");
+
+			const created = parse(await app.inject({method: "POST", url: "/repos", payload: {path: root}}));
+			const committed = parse(await app.inject({
+				method: "POST",
+				url: `/repos/${created.result.id}/commit`,
+				payload: {title: "更新说明", description: "第二行"}
+			}));
+			assert.equal(committed.success, true);
+			assert.match(committed.result.hash, /^[0-9a-f]{40}$/i);
+			const subject = execFileSync("git", ["log", "-1", "--format=%s"], {cwd: root, encoding: "utf8"}).trim();
+			assert.equal(subject, "更新说明");
+			const body = execFileSync("git", ["log", "-1", "--format=%b"], {cwd: root, encoding: "utf8"}).replace(/\r\n/g, "\n").trim();
+			assert.equal(body, "第二行");
+		} finally {
+			await app.close();
+		}
+	});
 });

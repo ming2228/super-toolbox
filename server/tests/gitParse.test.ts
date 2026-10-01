@@ -8,12 +8,13 @@ const US = "\x1f";
 
 describe("git parse", () => {
 	it("parses log records and name-status including renames", () => {
-		const log = [`aaa`, `bbb ccc`, `Ann`, `2026-09-29T00:00:00+08:00`, `HEAD -> main, origin/main`, `subject one`].join(US) + RS;
+		const log = [`aaa`, `bbb ccc`, `Ann`, `2026-09-29T00:00:00+08:00`, `HEAD -> main, origin/main`, `subject one`, `first line\nsecond line`].join(US) + RS;
 		const rows = parseGitLog(log);
 		assert.equal(rows.length, 1);
 		assert.deepEqual(rows[0].parents, ["bbb", "ccc"]);
 		assert.deepEqual(rows[0].refs, ["HEAD -> main", "origin/main"]);
 		assert.equal(rows[0].subject, "subject one");
+		assert.equal(rows[0].body, "first line\nsecond line");
 		const files = parseNameStatus("M\tsrc/a.ts\nR100\told.ts\tnew.ts\n");
 		assert.deepEqual(files, [
 			{path: "src/a.ts", status: "M"},
@@ -52,9 +53,9 @@ describe("git parse", () => {
 
 	it("keeps the first parent in the commit lane and opens a lane for the second parent", () => {
 		const rows = layoutCommitGraph([
-			{hash: "m", parents: ["a", "b"], author: "", date: "", subject: "merge", refs: []},
-			{hash: "a", parents: [], author: "", date: "", subject: "a", refs: []},
-			{hash: "b", parents: [], author: "", date: "", subject: "b", refs: []}
+			{hash: "m", parents: ["a", "b"], author: "", date: "", subject: "merge", body: "", refs: []},
+			{hash: "a", parents: [], author: "", date: "", subject: "a", body: "", refs: []},
+			{hash: "b", parents: [], author: "", date: "", subject: "b", body: "", refs: []}
 		]);
 		assert.equal(rows[0].lane, 0);
 		assert.equal(rows[1].lane, 0);
@@ -63,10 +64,10 @@ describe("git parse", () => {
 
 	it("joins a shared ancestor into the lane that already holds it", () => {
 		const rows = layoutCommitGraph([
-			{hash: "m", parents: ["a", "c"], author: "", date: "", subject: "merge", refs: []},
-			{hash: "a", parents: ["b"], author: "", date: "", subject: "a", refs: []},
-			{hash: "c", parents: ["b"], author: "", date: "", subject: "c", refs: []},
-			{hash: "b", parents: [], author: "", date: "", subject: "b", refs: []},
+			{hash: "m", parents: ["a", "c"], author: "", date: "", subject: "merge", body: "", refs: []},
+			{hash: "a", parents: ["b"], author: "", date: "", subject: "a", body: "", refs: []},
+			{hash: "c", parents: ["b"], author: "", date: "", subject: "c", body: "", refs: []},
+			{hash: "b", parents: [], author: "", date: "", subject: "b", body: "", refs: []},
 		]);
 		assert.equal(rows[0].lane, 0);
 		assert.deepEqual(rows[0].parentLanes, [0, 1]);
