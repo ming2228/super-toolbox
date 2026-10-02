@@ -88,12 +88,12 @@ export function parseSideBySideDiff(text: string): SideBySideDiff {
 	let i = 0;
 	while (i < lines.length) {
 		const line = lines[i];
-		if (line.startsWith("--- ")) {
+		if (hunkId < 0 && line.startsWith("--- ")) {
 			beforePath = displayPath(line);
 			i++;
 			continue;
 		}
-		if (line.startsWith("+++ ")) {
+		if (hunkId < 0 && line.startsWith("+++ ")) {
 			afterPath = displayPath(line);
 			i++;
 			continue;

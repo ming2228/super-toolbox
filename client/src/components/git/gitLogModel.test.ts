@@ -125,4 +125,19 @@ describe("gitLogModel", () => {
 		assert.equal(hunkSource(diff.rows, 1, "left"), "tail");
 		assert.equal(hunkSource(diff.rows, 1, "right"), "");
 	});
+	it("preserves content resembling file headers inside hunks", () => {
+		for (const text of [
+			["--- a/f.txt", "+++ b/f.txt", "@@ -1,2 +1,2 @@", "--- old", "+++ new", " tail"],
+			["--- a/f.txt", "+++ b/f.txt", "@@ -1,2 +1,2 @@", " keep", "--- old", "+++ new"]
+		]) {
+			const diff = parseSideBySideDiff(text.join("\n"));
+			assert.equal(diff.beforePath, "f.txt");
+			assert.equal(diff.afterPath, "f.txt");
+			const row = diff.rows.find((r) => r.changeId !== null);
+			assert.equal(row?.left?.text, "-- old");
+			assert.equal(row?.right?.text, "++ new");
+			assert.equal(row?.left?.lineNo, text[3] === " keep" ? 2 : 1);
+		}
+	});
+
 });

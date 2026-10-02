@@ -200,4 +200,83 @@ describe("git read", () => {
 			return true;
 		});
 	});
+	it("roundtrips Unicode, tabs and newlines in historical file paths", async () => {
+		const root = path.join(tmp, "repo");
+		fs.mkdirSync(root);
+		git(root, ["init", "-b", "main"]);
+		const names = ["中文.txt", "with\ttab.txt", "with\nnewline.txt"];
+		for (const name of names) fs.writeFileSync(path.join(root, name), "original content\n");
+		git(root, ["add", "."]);
+		git(root, ["-c", "user.email=t@example.com", "-c", "user.name=Test", "commit", "-m", "paths"]);
+		const read = await import("../src/utils/git/read.ts");
+		const page = await read.readLog(root, {all: false, skip: 0});
+		const files = await read.readCommitFiles(root, page.commits[0].hash);
+		assert.deepEqual(files.map((f) => f.path).sort(), names.sort());
+		for (const file of files) assert.match(await read.readFileDiff(root, page.commits[0].hash, file.path), /original content/);
+	});
+
+	it("shows the original and new paths in working and historical rename diffs", async () => {
+		const root = path.join(tmp, "repo");
+		fs.mkdirSync(root);
+		git(root, ["init", "-b", "main"]);
+		git(root, ["config", "user.email", "t@example.com"]);
+		git(root, ["config", "user.name", "Test"]);
+		fs.writeFileSync(path.join(root, "old.txt"), "rename content\n");
+		git(root, ["add", "."]);
+		git(root, ["commit", "-m", "initial"]);
+		git(root, ["mv", "old.txt", "new.txt"]);
+		const read = await import("../src/utils/git/read.ts");
+		assert.deepEqual(await read.readWorkingFiles(root), [{path: "new.txt", status: "R", oldPath: "old.txt"}]);
+		const diff = await read.readWorkingDiff(root, "new.txt");
+		assert.match(diff, /rename from old.txt/);
+		assert.match(diff, /rename to new.txt/);
+		assert.doesNotMatch(diff, /new file mode|deleted file mode/);
+		const {hash} = await read.commitWorkingChanges(root, "rename", "");
+		const historical = await read.readFileDiff(root, hash, "new.txt");
+		assert.match(historical, /rename from old.txt/);
+		assert.match(historical, /rename to new.txt/);
+	});
+
+	it("shows untracked symlink targets without reading external content, including broken links", async () => {
+		const root = path.join(tmp, "repo");
+		fs.mkdirSync(root);
+		git(root, ["init", "-b", "main"]);
+		const outside = path.join(tmp, "outside.txt");
+		fs.writeFileSync(outside, "PRIVATE_TARGET_CONTENT");
+		fs.symlinkSync(outside, path.join(root, "link.txt"));
+		const read = await import("../src/utils/git/read.ts");
+		const diff = await read.readWorkingDiff(root, "link.txt");
+		assert.doesNotMatch(diff, /PRIVATE_TARGET_CONTENT/);
+		assert.match(diff, /outside.txt/);
+		fs.unlinkSync(outside);
+		assert.match(await read.readWorkingDiff(root, "link.txt"), /outside.txt/);
+	});
+
+	it("rejects files reached through a directory symlink outside the repository", async () => {
+		const root = path.join(tmp, "repo");
+		const outside = path.join(tmp, "outside");
+		fs.mkdirSync(root);
+		fs.mkdirSync(outside);
+		git(root, ["init", "-b", "main"]);
+		fs.writeFileSync(path.join(outside, "secret.txt"), "PRIVATE_TARGET_CONTENT");
+		fs.symlinkSync(outside, path.join(root, "linked-dir"));
+		const read = await import("../src/utils/git/read.ts");
+		await assert.rejects(read.readWorkingDiff(root, "linked-dir/secret.txt"), (err: Error & {statusCode?: number}) => {
+			assert.equal(err.statusCode, 400);
+			return true;
+		});
+	});
+
+	it("keeps deletion diffs when the whole parent directory was removed", async () => {
+		const root = path.join(tmp, "repo");
+		fs.mkdirSync(path.join(root, "nested"), {recursive: true});
+		git(root, ["init", "-b", "main"]);
+		fs.writeFileSync(path.join(root, "nested/a.txt"), "deleted content\n");
+		git(root, ["add", "."]);
+		git(root, ["-c", "user.email=t@example.com", "-c", "user.name=Test", "commit", "-m", "initial"]);
+		fs.rmSync(path.join(root, "nested"), {recursive: true});
+		const read = await import("../src/utils/git/read.ts");
+		assert.match(await read.readWorkingDiff(root, "nested/a.txt"), /-deleted content/);
+	});
+
 });

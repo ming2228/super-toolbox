@@ -39,7 +39,7 @@ function foldStatus(indexStatus: string, worktreeStatus: string): GitFileChange[
 	return "M";
 }
 
-/** `git status --porcelain=v1 -z`: rename records are `R  old\\0new\\0`. */
+/** `git status --porcelain=v1 -z`: rename records are `R  new\\0old\\0`. */
 export function parseStatusPorcelain(text: string): GitFileChange[] {
 	const parts = text.split("\0");
 	if (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
@@ -54,7 +54,7 @@ export function parseStatusPorcelain(text: string): GitFileChange[] {
 		if (indexStatus === "R" || indexStatus === "C") {
 			const nextPath = parts[++i];
 			if (!nextPath) continue;
-			out.push({path: nextPath, status: "R", oldPath: filePath});
+			out.push({path: filePath, status: "R", oldPath: nextPath});
 			continue;
 		}
 		out.push({path: filePath, status: foldStatus(indexStatus, worktreeStatus)});
@@ -62,16 +62,19 @@ export function parseStatusPorcelain(text: string): GitFileChange[] {
 	return out;
 }
 
+/** Parse `git diff-tree --name-status -z` without quoting or delimiter ambiguity. */
 export function parseNameStatus(text: string): GitFileChange[] {
+	const parts = text.split("\0");
 	const out: GitFileChange[] = [];
-	for (const line of text.split("\n")) {
-		if (!line.trim()) continue;
-		const [status, ...rest] = line.split("\t");
-		const code = status[0] as GitFileChange["status"];
-		if (code === "R" && rest.length >= 2) {
-			out.push({status: "R", oldPath: rest[0], path: rest[1]});
-		} else if (rest[0] && (code === "A" || code === "M" || code === "D")) {
-			out.push({status: code, path: rest[0]});
+	for (let i = 0; i < parts.length; ) {
+		const code = parts[i++][0];
+		if (!code) continue;
+		const firstPath = parts[i++];
+		if (code === "R" || code === "C") {
+			const nextPath = parts[i++];
+			if (firstPath && nextPath) out.push({status: "R", oldPath: firstPath, path: nextPath});
+		} else if (firstPath && (code === "A" || code === "M" || code === "D")) {
+			out.push({status: code, path: firstPath});
 		}
 	}
 	return out;

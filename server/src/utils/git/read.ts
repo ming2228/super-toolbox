@@ -282,7 +282,7 @@ export async function readCommitFiles(repoPath: string, hash: string, worktreePa
 	const worktree = await resolveWorktree(repoPath, worktreePath);
 	const text = await gitOut([
 		"-C", worktree, "diff-tree", "--root", "-m", "--first-parent",
-		"--diff-merges=first-parent", "--no-commit-id", "--name-status", "-r", "-M", hash
+		"--diff-merges=first-parent", "--no-commit-id", "--name-status", "-z", "-r", "-M", hash
 	]);
 	return parseNameStatus(text);
 }
@@ -331,10 +331,19 @@ export async function readWorkingDiff(repoPath: string, filePath: string, worktr
 	if ((await detectDriver()) === "isomorphic") needsSystemGit();
 	const worktree = await resolveWorktree(repoPath, worktreePath);
 	const abs = worktreeFile(worktree, safe);
+	// A lexical path check does not protect against symlinked parent directories.
+	let existingParent = path.dirname(abs);
+	while (!fs.existsSync(existingParent)) existingParent = path.dirname(existingParent);
+	const parentRelative = path.relative(fs.realpathSync.native(worktree), fs.realpathSync.native(existingParent));
+	if (parentRelative === ".." || parentRelative.startsWith(`..${path.sep}`) || path.isAbsolute(parentRelative)) {
+		throw fail(400, "路径不合法");
+	}
+	const renamed = (await readWorkingFiles(repoPath, worktreePath)).find((file) => file.path === safe && file.oldPath);
+	const paths = renamed?.oldPath ? [renamed.oldPath, safe] : [safe];
 	let diff = "";
 	try {
 		diff = await gitOut(
-			["-C", worktree, "diff", "-M", "--no-ext-diff", "--unified=3", "HEAD", "--", safe],
+			["-C", worktree, "diff", "-M", "--no-ext-diff", "--unified=3", "HEAD", "--", ...paths],
 			{okExit1: true}
 		);
 	} catch (err) {
@@ -342,7 +351,17 @@ export async function readWorkingDiff(repoPath: string, filePath: string, worktr
 		if (!/bad revision|unknown revision|does not have any commits yet|Needed a single revision/i.test(message)) throw err;
 	}
 	if (diff.trim()) return diff;
-	if (!fs.existsSync(abs)) return diff;
+	let stat: fs.Stats;
+	try {
+		stat = fs.lstatSync(abs);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return diff;
+		throw err;
+	}
+	if (stat.isSymbolicLink()) {
+		return createTwoFilesPatch("/dev/null", safe, "", fs.readlinkSync(abs), "", "", {context: 3});
+	}
+	if (!stat.isFile()) throw fail(400, "路径不是普通文件");
 	const buf = fs.readFileSync(abs);
 	if (buf.includes(0)) return `Binary file ${safe}\n`;
 	return createTwoFilesPatch("/dev/null", safe, "", buf.toString("utf8"), "", "", {context: 3});
@@ -387,8 +406,10 @@ export async function readFileDiff(repoPath: string, hash: string, filePath: str
 		return createTwoFilesPatch(safe, safe, before, after, "", "", {context: 3});
 	}
 	const worktree = await resolveWorktree(repoPath, worktreePath);
+	const renamed = (await readCommitFiles(repoPath, hash, worktreePath)).find((file) => file.path === safe && file.oldPath);
+	const paths = renamed?.oldPath ? [renamed.oldPath, safe] : [safe];
 	return gitOut([
-		"-C", worktree, "show", "-m", "--first-parent", "--diff-merges=first-parent",
-		"--format=", "--unified=3", hash, "--", safe
+		"-C", worktree, "show", "-M", "-m", "--first-parent", "--diff-merges=first-parent",
+		"--format=", "--unified=3", hash, "--", ...paths
 	]);
 }

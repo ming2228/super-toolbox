@@ -15,7 +15,7 @@ describe("git parse", () => {
 		assert.deepEqual(rows[0].refs, ["HEAD -> main", "origin/main"]);
 		assert.equal(rows[0].subject, "subject one");
 		assert.equal(rows[0].body, "first line\nsecond line");
-		const files = parseNameStatus("M\tsrc/a.ts\nR100\told.ts\tnew.ts\n");
+		const files = parseNameStatus("M\0src/a.ts\0R100\0old.ts\0new.ts\0");
 		assert.deepEqual(files, [
 			{path: "src/a.ts", status: "M"},
 			{path: "new.ts", status: "R", oldPath: "old.ts"}
@@ -23,7 +23,7 @@ describe("git parse", () => {
 	});
 
 	it("parses working tree status, including renames and untracked paths", () => {
-		const text = [" M src/a.ts", "?? new file.txt", "R  old.ts", "new.ts", "D  gone.txt", "A  added.txt"].join("\0") + "\0";
+		const text = [" M src/a.ts", "?? new file.txt", "R  new.ts", "old.ts", "D  gone.txt", "A  added.txt"].join("\0") + "\0";
 		assert.deepEqual(parseStatusPorcelain(text), [
 			{path: "src/a.ts", status: "M"},
 			{path: "new file.txt", status: "A"},
