@@ -52,6 +52,7 @@ import {
 } from "../utils/cosImageConvert.ts";
 import {buildCosUploadExportResults} from "../utils/cosUploadExport.ts";
 import {downloadJsonFile} from "../utils/jsonFile.ts";
+import StaticSiteUploadModal from "../components/tencentCos/StaticSiteUploadModal.tsx";
 
 const ITEM_HEIGHT = 56;
 const ITEM_GAP = 10;
@@ -250,6 +251,7 @@ export default function TencentCosPage() {
 
 	// 上传弹窗相关
 	const [uploadModalVisible, setUploadModalVisible] = useState(false);
+	const [staticSiteOpen, setStaticSiteOpen] = useState(false);
 	const [renamePrefix, setRenamePrefix] = useState("");
 	const [globalConvert, setGlobalConvert] = useState<ImageConvertConfig>(DEFAULT_IMAGE_CONVERT_CONFIG);
 	const convertSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1196,6 +1198,11 @@ export default function TencentCosPage() {
 					</Button>
 				)}
 				{currentBucket && (
+					<Button type="primary" disabled={loading} onClick={() => void withVaultUnlock(async () => {setStaticSiteOpen(true);})}>
+						上传静态网站
+					</Button>
+				)}
+				{currentBucket && (
 					<Button type="primary" onClick={openCreateFolderModal} disabled={loading}>
 						新建文件夹
 					</Button>
@@ -1932,6 +1939,10 @@ export default function TencentCosPage() {
 					</div>
 				)}
 			</Modal>
+
+			<StaticSiteUploadModal open={staticSiteOpen} onClose={() => setStaticSiteOpen(false)} connectionId={activeId}
+				bucket={currentBucket} region={currentRegion} initialPrefix={prefix}
+				onUploaded={() => loadFiles(activeId, currentBucket, currentRegion, prefix, true, undefined, searchKeyword)}/>
 
 			{/* 图片预览弹窗 */}
 			<Modal

@@ -1,5 +1,6 @@
 import {FastifyInstance} from "fastify";
 import COS from "cos-nodejs-sdk-v5";
+import {cosStaticSiteRoutes} from "./cosStaticSite.js";
 import {Result} from "../entity/Result.js";
 import {
 	createCosAccount,
@@ -162,6 +163,7 @@ function getFiles(cos: COS, params: CustomGetObjectUrlParams) {
 }
 
 export async function tencentCosRoutes(fastify: FastifyInstance) {
+	await fastify.register(cosStaticSiteRoutes, {prefix: "/staticSite"});
 	fastify.get("/connections", async () => {
 		try {
 			return Result.ok(listCosAccounts());
