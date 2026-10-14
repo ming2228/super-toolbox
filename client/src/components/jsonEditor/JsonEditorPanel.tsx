@@ -1,11 +1,12 @@
 import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from "react";
-import {Alert, Button, Flex, InputNumber, Segmented, Space, Typography, message} from "antd";
+import {Alert, Button, Flex, InputNumber, Space, Typography, message} from "antd";
 import {CopyOutlined, DownloadOutlined, VerticalAlignMiddleOutlined} from "@ant-design/icons";
 import {
 	Mode,
 	createJSONEditor,
 	type Content,
 	type JsonEditor,
+	type OnRenderMenu,
 	isContentParseError,
 	isContentValidationErrors,
 	isTextContent
@@ -18,6 +19,12 @@ import {
 	validateJson
 } from "../../utils/jsonFile.ts";
 import {JSON_PREVIEW_INLINE_LIMIT, parseJsonImportAsync} from "../../utils/jsonFormatAsync.ts";
+import {
+	analyzeJsonEditorContent,
+	convertJsonEditorContent,
+	restrictJsonViewMenu,
+	type JsonEditorConversion
+} from "../../utils/jsonEditorContent.ts";
 
 export type EditorViewMode = "tree" | "text";
 
@@ -38,6 +45,7 @@ interface Props {
 }
 
 function resolveStartMode(content: string, initialMode?: EditorViewMode): Mode {
+	if (!analyzeJsonEditorContent(content).structured) return Mode.text;
 	if (initialMode === "text") return Mode.text;
 	if (initialMode === "tree") return Mode.tree;
 	if (isLargeJson(content) || !content.trim().includes("\n")) return Mode.text;
@@ -57,6 +65,10 @@ function toTextContent(text: string): Content {
 	return {text};
 }
 
+function renderMenuForContent(structured: boolean): OnRenderMenu {
+	return (items, context) => context.modal ? items : restrictJsonViewMenu(items, structured);
+}
+
 const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEditorPanel(
 	{fileId, fileName, initialContent, initialMode, onChange},
 	ref
@@ -66,9 +78,8 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	const onChangeRef = useRef(onChange);
 	onChangeRef.current = onChange;
 
-	const [mode, setMode] = useState<EditorViewMode>(
-		resolveStartMode(initialContent, initialMode) === Mode.text ? "text" : "tree"
-	);
+	const modeRef = useRef<Mode>(Mode.text);
+	const [contentState, setContentState] = useState(() => analyzeJsonEditorContent(initialContent));
 	const [indentSpace, setIndentSpace] = useState(2);
 	const [validationError, setValidationError] = useState("");
 
@@ -85,8 +96,10 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	const setExactTextInEditor = (content: string, preferTextMode = false) => {
 		const editor = editorRef.current;
 		if (!editor) return;
-		if (preferTextMode && mode !== "text") {
-			setMode("text");
+		const nextState = analyzeJsonEditorContent(content);
+		setContentState(nextState);
+		if ((preferTextMode || !nextState.structured) && modeRef.current !== Mode.text) {
+			modeRef.current = Mode.text;
 			editor.updateProps({mode: Mode.text});
 		}
 		editor.set(toTextContent(content));
@@ -100,7 +113,9 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	useEffect(() => {
 		if (!containerRef.current) return;
 		const startMode = resolveStartMode(initialContent, initialMode);
-		setMode(startMode === Mode.text ? "text" : "tree");
+		modeRef.current = startMode;
+		const initialState = analyzeJsonEditorContent(initialContent);
+		setContentState(initialState);
 
 		const editor = createJSONEditor({
 			target: containerRef.current,
@@ -111,7 +126,10 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 				navigationBar: true,
 				statusBar: true,
 				askToFormat: false,
+				onRenderMenu: renderMenuForContent(initialState.structured),
 				onChange: (content: Content, _prev: Content, status: JsonEditorChangeStatus) => {
+					const text = contentToText(content);
+					setContentState(analyzeJsonEditorContent(text));
 					setValidationError("");
 					const errors = status.contentErrors;
 					if (errors) {
@@ -121,10 +139,10 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 							setValidationError(errors.validationErrors.map((e) => e.message).join("; "));
 						}
 					}
-					onChangeRef.current?.(contentToText(content));
+					onChangeRef.current?.(text);
 				},
 				onChangeMode: (next: Mode) => {
-					setMode(next === Mode.text ? "text" : "tree");
+					modeRef.current = next;
 				},
 				onError: (err: Error) => {
 					message.error(err.message || "编辑器错误");
@@ -140,10 +158,15 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- recreate when file changes
 	}, [fileId]);
 
-	const switchMode = (next: EditorViewMode) => {
-		setMode(next);
-		editorRef.current?.updateProps({mode: next === "text" ? Mode.text : Mode.tree});
-	};
+	useEffect(() => {
+		const editor = editorRef.current;
+		if (!editor) return;
+		editor.updateProps({onRenderMenu: renderMenuForContent(contentState.structured)});
+		if (!contentState.structured && modeRef.current !== Mode.text) {
+			modeRef.current = Mode.text;
+			editor.updateProps({mode: Mode.text});
+		}
+	}, [contentState.structured]);
 
 	const runValidate = async () => {
 		const content = getContentFromEditor();
@@ -182,6 +205,17 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		}
 	};
 
+	const applyConversion = (conversion: JsonEditorConversion) => {
+		try {
+			const next = convertJsonEditorContent(getContentFromEditor(), conversion, indentSpace);
+			setExactTextInEditor(next, true);
+			onChangeRef.current?.(next, {immediate: true});
+			setValidationError("");
+		} catch (e) {
+			message.error(e instanceof Error ? e.message : "转换失败");
+		}
+	};
+
 	const handleCopy = async () => {
 		const content = getContentFromEditor();
 		try {
@@ -201,14 +235,11 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 			<Flex align="center" justify="space-between" wrap="wrap" gap="small">
 				<Typography.Text strong>{fileName}</Typography.Text>
 				<Space wrap>
-					<Segmented
-						value={mode}
-						onChange={(v) => switchMode(v as EditorViewMode)}
-						options={[
-							{label: "树形", value: "tree"},
-							{label: "文本", value: "text"}
-						]}
-					/>
+					{contentState.conversion && (
+						<Button onClick={() => applyConversion(contentState.conversion!)}>
+							{contentState.conversion === "to-json" ? "转换成 JSON" : "转换成 JSON 字符串"}
+						</Button>
+					)}
 					<Button onClick={() => void runValidate()}>校验</Button>
 					<Space.Compact>
 						<InputNumber

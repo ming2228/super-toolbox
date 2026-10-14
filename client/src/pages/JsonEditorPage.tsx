@@ -5,7 +5,6 @@ import JsonEditorPanel, {type JsonEditorPanelHandle} from "../components/jsonEdi
 import {
 	createNewFile,
 	downloadJsonFile,
-	isLargeJson,
 	parseImportJson,
 	resolveUniqueFileName,
 	type JsonEditorFile
@@ -292,11 +291,7 @@ export default function JsonEditorPage() {
 						fileId={activeFile.id}
 						fileName={activeFile.name}
 						initialContent={activeFile.content}
-						initialMode={
-							isLargeJson(activeFile.content) || !activeFile.content.trim().includes("\n")
-								? "text"
-								: "tree"
-						}
+						initialMode="text"
 						onChange={handleEditorChange}
 					/>
 				) : (
