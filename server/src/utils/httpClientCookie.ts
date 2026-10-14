@@ -1,5 +1,6 @@
 import {nextSnowflakeId} from "./snowflake.js";
 import {getVaultDb} from "./vaultDb.js";
+import {setRequestHeader} from "./httpClientHeaders.js";
 
 export type HttpCookie = {
 	id: string;
@@ -66,7 +67,7 @@ export function applyStoredCookies(environmentId: string, url: string, headers: 
 	if (pairs.length === 0) return headers;
 	const extra = pairs.join("; ");
 	const existing = headers.get("cookie");
-	headers.set("cookie", existing ? `${existing}; ${extra}` : extra);
+	setRequestHeader(headers, "cookie", existing ? `${existing}; ${extra}` : extra);
 	return headers;
 }
 

@@ -1,4 +1,5 @@
 import {applyStoredCookies, storeSetCookie} from "./httpClientCookie.js";
+import {setRequestHeader} from "./httpClientHeaders.js";
 import {runAssertions, resolveOps, runOps, type OpsRuntime} from "./httpClientOps.js";
 import {applyPathParams, splitUrlQuery} from "./httpClientUrlParams.js";
 import {mockThenInterpolate} from "./httpClientMockJs.js";
@@ -146,13 +147,13 @@ function headerRecord(headers: Headers): Record<string, string> {
 export function applyAuth(headers: Headers, authMode: HttpAuthMode, auth: HttpAuth, vars: Record<string, string>): void {
 	if (authMode === "bearer") {
 		const token = mockThenInterpolate(auth.token ?? "", vars);
-		headers.set("authorization", `Bearer ${token}`);
+		setRequestHeader(headers, "authorization", `Bearer ${token}`);
 		return;
 	}
 	if (authMode === "basic") {
 		const username = mockThenInterpolate(auth.username ?? "", vars);
 		const password = mockThenInterpolate(auth.password ?? "", vars);
-		headers.set("authorization", `Basic ${Buffer.from(`${username}:${password}`, "utf8").toString("base64")}`);
+		setRequestHeader(headers, "authorization", `Basic ${Buffer.from(`${username}:${password}`, "utf8").toString("base64")}`);
 	}
 }
 
@@ -648,7 +649,7 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 	const headers = new Headers();
 	for (const [key, value] of Object.entries(headerMap)) {
 		if (!key) continue;
-		headers.set(mockThenInterpolate(key, state.vars), mockThenInterpolate(value, state.vars));
+		setRequestHeader(headers, mockThenInterpolate(key, state.vars), mockThenInterpolate(value, state.vars));
 	}
 	applyAuth(headers, input.authMode, input.auth, state.vars);
 	if (input.environmentId) {

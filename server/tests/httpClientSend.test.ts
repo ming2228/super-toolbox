@@ -60,6 +60,104 @@ async function listen(
 }
 
 describe("httpClientSend", () => {
+	it("identifies the header and Unicode position without exposing its value", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(
+			() => sendHttp(base({
+				url: "http://127.0.0.1:1/",
+				headers: [{key: "X-Token", value: "a".repeat(37) + "失败"}]
+			})),
+			(e: Error & {statusCode?: number}) => {
+				assert.equal(e.statusCode, 400);
+				assert.match(e.message, /X-Token/);
+				assert.match(e.message, /38/);
+				assert.match(e.message, /失|U\+5931/);
+				assert.equal(e.message.includes("a".repeat(37)), false);
+				return true;
+			}
+		);
+	});
+
+	it("validates header values after variable interpolation", async () => {
+		const {putCollectionVar} = await import("../src/utils/httpClientStore.js");
+		putCollectionVar({collectionId: colId, key: "token", value: "失败", isSecret: false});
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(
+			() => sendHttp(base({url: "http://127.0.0.1:1/", headers: [{key: "X-Token", value: "{{token}}"}]})),
+			(e: Error & {statusCode?: number}) => e.statusCode === 400 && /X-Token/.test(e.message)
+		);
+	});
+
+	it("identifies invalid bearer tokens as an authorization header error", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(
+			() => sendHttp(base({url: "http://127.0.0.1:1/", authMode: "bearer", auth: {token: "失败"}})),
+			(e: Error & {statusCode?: number}) => e.statusCode === 400 && /authorization/.test(e.message)
+		);
+	});
+
+	it("identifies invalid automatic cookies as a cookie header error", async () => {
+		const {createEnvironment, setEnvironmentCookieAuto} = await import("../src/utils/httpClientStore.js");
+		const {createCookie} = await import("../src/utils/httpClientCookie.js");
+		const env = createEnvironment("test");
+		setEnvironmentCookieAuto(env.id, true);
+		createCookie(env.id, {name: "session", value: "失败", domain: "127.0.0.1", path: "/"});
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		await assert.rejects(
+			() => sendHttp(base({url: "http://127.0.0.1:1/", environmentId: env.id})),
+			(e: Error & {statusCode?: number}) => e.statusCode === 400 && /cookie/.test(e.message)
+		);
+	});
+
+	it("reports malformed header names and values as input errors", async () => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		for (const header of [
+			{key: "中文", value: "ok"},
+			{key: "Bad Name", value: "ok"},
+			{key: "X-Token", value: "private-token\ninvalid"},
+			{key: "X-Token", value: "private-token\u0001invalid"},
+			{key: "X-Token", value: "private-token\u007finvalid"}
+		]) {
+			await assert.rejects(
+				() => sendHttp(base({url: "http://127.0.0.1:1/", headers: [header]})),
+				(e: Error & {statusCode?: number}) => {
+					assert.equal(e.statusCode, 400);
+					assert.match(e.message, /请求头/);
+					assert.equal(e.message.includes("private-token"), false);
+					return true;
+				}
+			);
+		}
+	});
+
+	it("sends Chinese URL params and JSON body with valid headers unchanged", async () => {
+		const {port, close} = await listen(async (req, res) => {
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(chunk as Buffer);
+			res.end(JSON.stringify({url: req.url, token: req.headers["x-token"], body: Buffer.concat(chunks).toString("utf8")}));
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const r = await sendHttp(base({
+				url: `http://127.0.0.1:${port}/中文`,
+				method: "POST",
+				query: [{key: "搜索", value: "失败"}],
+				headers: [{key: "X-Token", value: "valid-token"}, {key: "Disabled", value: "失败", enabled: false}],
+				bodyMode: "json",
+				bodyText: '{"message":"失败"}'
+			}));
+			assert.equal(r.status, 200);
+			const echoed = JSON.parse(r.body);
+			assert.equal(echoed.token, "valid-token");
+			assert.equal(echoed.body, '{"message":"失败"}');
+			const url = new URL(echoed.url, "http://localhost");
+			assert.equal(decodeURIComponent(url.pathname), "/中文");
+			assert.equal(url.searchParams.get("搜索"), "失败");
+		} finally {
+			await close();
+		}
+	});
+
 	it("GET json from local server", async () => {
 		const {port, close} = await listen((_req, res) => {
 			res.writeHead(201, {"content-type": "application/json"});
