@@ -13,6 +13,8 @@ import {
 	listLanIpv4Addresses,
 	listLocalFilesProjects,
 	resolveProjectLocation,
+	requireLocalFilesProjectEnabled,
+	setLocalFilesProjectEnabled,
 	updateLocalFilesProject
 } from "../utils/localFilesStore.js";
 import {
@@ -35,6 +37,7 @@ import {
 	finalizeZipJobDownload,
 	getZipJob,
 	getZipJobFilePath,
+	getZipJobProjectId,
 	markZipJobDownloading,
 	sweepExpiredZipJobs
 } from "../utils/lanShareZipJobs.js";
@@ -464,6 +467,7 @@ function resolveProjectRef(projectRef: string) {
 	if (!project) {
 		throw Object.assign(new Error("项目不存在"), {statusCode: 404});
 	}
+	requireLocalFilesProjectEnabled(project);
 	return project;
 }
 
@@ -791,6 +795,15 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 		}
 	});
 
+	fastify.post<{Params: {id: string}}>("/projects/:id/enabled", async (request) => {
+		try {
+			const body = request.body as {enabled?: boolean} | undefined;
+			return Result.ok(setLocalFilesProjectEnabled(request.params.id, body?.enabled as boolean));
+		} catch (err) {
+			return wrapError(err);
+		}
+	});
+
 	fastify.get("/fs/browse", async (request) => {
 		try {
 			const q = request.query as {path?: string};
@@ -1019,8 +1032,15 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 			if (!fs.existsSync(coverPath)) {
 				return reply.code(404).send(Result.error(404, "封面不存在"));
 			}
+			// 封面按内容哈希共用，至少需要一个启用的分享项目仍引用该内容。
+			const shared = listLocalFilesProjects().some(
+				(project) => project.enabled && getMediaItem(project.id, contentMd5.toLowerCase())
+			);
+			if (!shared) {
+				return reply.code(403).send(Result.error(403, "该内容的分享项目未启用或已删除"));
+			}
 			reply.type("image/jpeg");
-			reply.header("Cache-Control", "private, max-age=86400");
+			reply.header("Cache-Control", "no-store");
 			return reply.send(fs.createReadStream(coverPath));
 		} catch (err) {
 			const e = err as Error & {statusCode?: number};
@@ -1230,6 +1250,7 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 			return Result.ok(
 				createOrReuseZipJob({
 					projectRoute,
+					projectId: project.id,
 					relPath,
 					absDir: located.absPath,
 					items
@@ -1290,6 +1311,8 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 
 	fastify.get<{Params: {jobId: string}}>("/zip-jobs/:jobId", async (request) => {
 		try {
+			const projectId = getZipJobProjectId(request.params.jobId);
+			if (projectId) resolveProjectRef(projectId);
 			const job = getZipJob(request.params.jobId);
 			if (!job) return Result.error(404, "Zip job not found");
 			return Result.ok(job);
@@ -1301,6 +1324,8 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 	fastify.get<{Params: {jobId: string}}>("/zip-jobs/:jobId/file", async (request, reply) => {
 		try {
 			const jobId = request.params.jobId;
+			const projectId = getZipJobProjectId(jobId);
+			if (projectId) resolveProjectRef(projectId);
 			const {absZipPath, filename} = getZipJobFilePath(jobId);
 			markZipJobDownloading(jobId);
 			const st = await fs.promises.stat(absZipPath);

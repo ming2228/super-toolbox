@@ -23,6 +23,7 @@ export interface LocalFilesFolderInput {
 export interface LocalFilesProject {
 	id: string;
 	name: string;
+	enabled: boolean;
 	route: string;
 	folders: LocalFilesFolder[];
 	createdAt: string;
@@ -89,6 +90,10 @@ export function updateProject(id: string, input: LocalFilesProjectInput) {
 
 export function deleteProject(id: string) {
 	return defaultInstance.post<{ok: boolean}>(BASE + `/projects/${id}/delete`, {});
+}
+
+export function setProjectEnabled(id: string, enabled: boolean) {
+	return defaultInstance.post<LocalFilesProject>(BASE + `/projects/${id}/enabled`, {enabled});
 }
 
 export function browseHostFs(dirPath?: string) {
@@ -394,6 +399,7 @@ export default {
 	listProjects,
 	createProject,
 	updateProject,
+	setProjectEnabled,
 	deleteProject,
 	browseHostFs,
 	getLanAddresses,

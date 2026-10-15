@@ -32,10 +32,11 @@ describe("localFilesStore", () => {
 			createLocalFilesProject,
 			listLocalFilesProjects,
 			resolveProjectLocation,
+			setLocalFilesProjectEnabled,
 			getLocalFilesProjectByRoute
 		} = await import("../src/utils/localFilesStore.js");
 
-		const project = createLocalFilesProject({
+		const created = createLocalFilesProject({
 			name: "Demo",
 			route: "demo",
 			folders: [
@@ -43,6 +44,7 @@ describe("localFilesStore", () => {
 				{name: "文档", alias: "docs", rootPath: mediaRoot2}
 			]
 		});
+		const project = setLocalFilesProjectEnabled(created.id, true);
 		assert.equal(project.folders.length, 2);
 		assert.equal(listLocalFilesProjects().length, 1);
 		assert.ok(getLocalFilesProjectByRoute("demo"));
@@ -106,5 +108,28 @@ describe("localFilesStore", () => {
 		);
 		assert.equal(listLocalFilesProjects().length, 0);
 		assert.equal(getLocalFilesProjectByRoute("any"), undefined);
+	});
+
+	it("creates disabled shares and persists toggles without changing them on edit", async () => {
+		const store = await import("../src/utils/localFilesStore.js");
+		const input = {name: "Demo", route: "demo", folders: [{name: "文件", alias: "files", rootPath: mediaRoot}]};
+		const project = store.createLocalFilesProject(input);
+		assert.equal(project.enabled, false);
+		assert.equal(store.getLocalFilesProjectById(project.id)?.enabled, false);
+		assert.equal(store.setLocalFilesProjectEnabled(project.id, true).enabled, true);
+		assert.equal(store.updateLocalFilesProject(project.id, {...input, name: "Renamed"}).enabled, true);
+		assert.equal(store.setLocalFilesProjectEnabled(project.id, false).enabled, false);
+		assert.equal(store.updateLocalFilesProject(project.id, input).enabled, false);
+		assert.equal(store.getLocalFilesProjectById(project.id)?.enabled, false);
+		assert.throws(() => store.setLocalFilesProjectEnabled(project.id, "false" as unknown as boolean), /布尔/);
+		assert.throws(() => store.setLocalFilesProjectEnabled("missing", true), /不存在/);
+	});
+
+	it("keeps legacy shares enabled when the flag is absent", async () => {
+		const {normalizeProject} = await import("../src/utils/localFilesStore.js");
+		const legacy = {id: "old", name: "Old", route: "old", folders: [], createdAt: "", updatedAt: ""};
+		assert.equal(normalizeProject(legacy).enabled, true);
+		assert.equal(normalizeProject({...legacy, rootPath: mediaRoot}).enabled, true);
+		assert.equal(normalizeProject({...legacy, folders: [{id: "f", name: "Files", alias: "files", rootPath: mediaRoot}]}).enabled, true);
 	});
 });

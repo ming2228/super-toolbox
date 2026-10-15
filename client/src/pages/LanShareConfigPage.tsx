@@ -81,6 +81,7 @@ const ALIAS_RULE = {
 export default function LanShareConfigPage() {
 	const keepAliveActive = useKeepAliveActive();
 	const [projects, setProjects] = useState<LocalFilesProject[]>([]);
+	const [togglingProjectIds, setTogglingProjectIds] = useState<Set<string>>(new Set());
 	const [loading, setLoading] = useState(false);
 	const [modalOpen, setModalOpen] = useState(false);
 	const [editing, setEditing] = useState<LocalFilesProject | null>(null);
@@ -325,7 +326,7 @@ export default function LanShareConfigPage() {
 			? await localFiles.updateProject(editing.id, payload)
 			: await localFiles.createProject(payload);
 		if (res.code === 200) {
-			message.success(editing ? "已更新" : "已创建");
+			message.success(editing ? "已更新" : "已创建，默认未启用");
 			setModalOpen(false);
 			await load();
 		} else {
@@ -340,6 +341,28 @@ export default function LanShareConfigPage() {
 			await load();
 		} else {
 			message.error(res.message || "删除失败");
+		}
+	};
+
+	const handleToggleProject = async (id: string, enabled: boolean) => {
+		setTogglingProjectIds((prev) => new Set(prev).add(id));
+		try {
+			const res = await localFiles.setProjectEnabled(id, enabled);
+			const updated = res.result;
+			if (res.code === 200 && updated) {
+				setProjects((prev) => prev.map((project) => project.id === id ? updated : project));
+				message.success(enabled ? "分享已启用" : "分享已关闭");
+			} else {
+				message.error(res.message || "切换失败");
+			}
+		} catch {
+			message.error("切换失败");
+		} finally {
+			setTogglingProjectIds((prev) => {
+				const next = new Set(prev);
+				next.delete(id);
+				return next;
+			});
 		}
 	};
 
@@ -702,7 +725,7 @@ export default function LanShareConfigPage() {
 					message="按项目配置多个访问文件夹"
 					description={
 						<Paragraph style={{marginBottom: 0}}>
-							未创建项目时，任何文件都不可访问。每个项目可挂载多个文件夹；浏览页路径为{" "}
+							新建项目默认不启用，启用后才可访问，关闭后分享链接停止访问。每个项目可挂载多个文件夹；浏览页路径为{" "}
 							<Text code>/share/&#123;项目路由&#125;/&#123;文件夹别名&#125;/...</Text>
 						</Paragraph>
 					}
@@ -746,6 +769,18 @@ export default function LanShareConfigPage() {
 								)
 						},
 						{
+							title: "是否启用",
+							width: 120,
+							render: (_, row) => (
+								<Switch
+									aria-label={`启用分享 ${row.name}`}
+									checked={row.enabled}
+									loading={togglingProjectIds.has(row.id)}
+									onChange={(enabled) => void handleToggleProject(row.id, enabled)}
+								/>
+							)
+						},
+						{
 							title: "操作",
 							width: 280,
 							render: (_, row) => {
@@ -756,6 +791,7 @@ export default function LanShareConfigPage() {
 											size="small"
 											icon={<LinkOutlined />}
 											href={sharePath}
+											disabled={!row.enabled}
 											target="_blank"
 										>
 											打开

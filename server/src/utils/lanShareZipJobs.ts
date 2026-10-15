@@ -16,6 +16,7 @@ export interface ZipJobPublic {
 
 interface ZipJob {
 	jobId: string;
+	projectId?: string;
 	status: ZipJobStatus;
 	progress: {filesDone: number; bytesWritten: number};
 	error?: string;
@@ -149,12 +150,13 @@ function runZip(job: ZipJob): void {
 
 export function createOrReuseZipJob(input: {
 	projectRoute: string;
+	projectId?: string;
 	relPath: string;
 	absDir: string;
 	ttlMs?: number;
 	items?: string[];
 }): ZipJobPublic {
-	const reuseKey = `${input.projectRoute}\0${normalizeRelPath(input.relPath)}`;
+	const reuseKey = `${input.projectId ?? input.projectRoute}\0${normalizeRelPath(input.relPath)}`;
 	const existingId = jobsByKey.get(reuseKey);
 	if (existingId) {
 		const existing = jobsById.get(existingId);
@@ -170,6 +172,7 @@ export function createOrReuseZipJob(input: {
 	const jobId = randomUUID();
 	const job: ZipJob = {
 		jobId,
+		projectId: input.projectId,
 		status: "pending",
 		progress: {filesDone: 0, bytesWritten: 0},
 		absZipPath: path.join(os.tmpdir(), `lan-share-zip-${jobId}.zip`),
@@ -188,6 +191,11 @@ export function createOrReuseZipJob(input: {
 export function getZipJob(jobId: string): ZipJobPublic | null {
 	const job = jobsById.get(jobId);
 	return job ? toPublic(job) : null;
+}
+
+/** 分享任务绑定项目 ID；接收文件的任务不属于分享项目。 */
+export function getZipJobProjectId(jobId: string): string | undefined {
+	return jobsById.get(jobId)?.projectId;
 }
 
 /** Stream path for ready jobs; throws with statusCode if not ready */

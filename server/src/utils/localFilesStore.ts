@@ -77,16 +77,19 @@ function normalizeFolders(inputs: LocalFilesFolderInput[] | undefined): LocalFil
 }
 
 /** 兼容旧版单 rootPath 配置 */
-export function normalizeProject(raw: LocalFilesProject): LocalFilesProject {
+export function normalizeProject(raw: Omit<LocalFilesProject, "enabled"> & {enabled?: boolean}): LocalFilesProject {
+	// 旧配置没有开关时保留原有可访问行为；新项目显式保存 false。
+	const enabled = raw.enabled === undefined ? true : raw.enabled === true;
 	if (Array.isArray(raw.folders) && raw.folders.length > 0) {
 		const {rootPath: _drop, ...rest} = raw;
-		return {...rest, folders: raw.folders};
+		return {...rest, enabled, folders: raw.folders};
 	}
 	if (raw.rootPath) {
 		const base = path.basename(raw.rootPath) || "root";
 		return {
 			id: raw.id,
 			name: raw.name,
+			enabled,
 			route: raw.route,
 			folders: [
 				{
@@ -103,6 +106,7 @@ export function normalizeProject(raw: LocalFilesProject): LocalFilesProject {
 	return {
 		id: raw.id,
 		name: raw.name,
+		enabled,
 		route: raw.route,
 		folders: [],
 		createdAt: raw.createdAt,
@@ -139,6 +143,7 @@ export function createLocalFilesProject(input: LocalFilesProjectInput): LocalFil
 		id: crypto.randomUUID(),
 		name,
 		route,
+		enabled: false,
 		folders,
 		createdAt: now,
 		updatedAt: now
@@ -168,6 +173,7 @@ export function updateLocalFilesProject(id: string, input: LocalFilesProjectInpu
 	const prev = projects[idx];
 	const next: LocalFilesProject = {
 		id: prev.id,
+		enabled: prev.enabled,
 		name,
 		route,
 		folders,
@@ -191,6 +197,28 @@ export function deleteLocalFilesProject(id: string) {
 		if (!cfg.localFiles) cfg.localFiles = {projects: []};
 		cfg.localFiles.projects = cfg.localFiles.projects.filter((p) => p.id !== id);
 	});
+}
+
+export function setLocalFilesProjectEnabled(id: string, enabled: boolean): LocalFilesProject {
+	if (typeof enabled !== "boolean") {
+		throw Object.assign(new Error("是否启用必须为布尔值"), {statusCode: 400});
+	}
+	const project = getLocalFilesProjectById(id);
+	if (!project) {
+		throw Object.assign(new Error("项目不存在"), {statusCode: 404});
+	}
+	const next = {...project, enabled, updatedAt: new Date().toISOString()};
+	saveConfigFileMutate((cfg) => {
+		const projects = cfg.localFiles!.projects;
+		projects[projects.findIndex((p) => p.id === id)] = next;
+	});
+	return next;
+}
+
+export function requireLocalFilesProjectEnabled(project: LocalFilesProject): void {
+	if (!project.enabled) {
+		throw Object.assign(new Error("该分享项目未启用"), {statusCode: 403});
+	}
 }
 
 /** 将目录内相对路径解析为绝对路径；禁止越出根目录 */
@@ -219,6 +247,7 @@ export function resolveProjectLocation(
 	project: LocalFilesProject,
 	relPath: string
 ): ResolvedProjectLocation | {kind: "root"} {
+	requireLocalFilesProjectEnabled(project);
 	const trimmed = (relPath || "").replace(/^[/\\]+/, "").replace(/\\/g, "/");
 	if (!trimmed) {
 		return {kind: "root"};

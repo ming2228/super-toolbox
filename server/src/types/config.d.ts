@@ -18,6 +18,7 @@ export interface LocalFilesFolderInput {
 export interface LocalFilesProject {
 	id: string;
 	name: string;
+	enabled: boolean;
 	/** URL 段，对应 /localFiles/{route}/... */
 	route: string;
 	folders: LocalFilesFolder[];
