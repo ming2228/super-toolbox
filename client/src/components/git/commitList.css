@@ -1,0 +1,105 @@
+.git-commit-list {
+	flex: 0 0 clamp(340px, 28%, 440px);
+	min-width: 0;
+	overflow: hidden;
+}
+
+.git-commit-list-heading {
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--commit-divider);
+}
+
+.git-commit-row {
+	display: flex;
+	gap: 10px;
+	width: 100%;
+	padding: 12px 12px 12px 9px;
+	border: 0;
+	border-left: 3px solid transparent;
+	border-bottom: 1px solid var(--commit-divider);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.git-commit-row:hover {
+	background: var(--commit-hover-bg);
+}
+
+.git-commit-row[aria-pressed="true"] {
+	border-left-color: var(--commit-selected-border);
+	background: var(--commit-selected-bg);
+}
+
+.git-commit-row:focus-visible {
+	outline: 2px solid var(--commit-selected-border);
+	outline-offset: -2px;
+}
+
+.git-commit-lane {
+	flex-shrink: 0;
+	padding-top: 3px;
+}
+
+.git-commit-content {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+
+.git-commit-subject {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	font-size: 13px;
+	font-weight: 500;
+	line-height: 20px;
+}
+
+.git-commit-refs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.git-commit-refs .ant-tag {
+	max-width: 100%;
+	margin: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 11px;
+	line-height: 18px;
+}
+
+.git-commit-meta {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto;
+	align-items: center;
+	gap: 8px;
+	color: var(--commit-secondary);
+	font-size: 11px;
+	line-height: 18px;
+	white-space: nowrap;
+}
+
+.git-commit-author {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.git-commit-meta code {
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1100px) {
+	.git-commit-list { flex-basis: 320px; }
+	.git-commit-meta { gap: 6px; }
+}

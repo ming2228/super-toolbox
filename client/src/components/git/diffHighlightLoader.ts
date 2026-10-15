@@ -73,3 +73,12 @@ export async function highlightDiffSides(
 	]);
 	return {left, right};
 }
+
+export async function highlightSource(source: string, filePath: string): Promise<HighlightLine[] | null> {
+	const ext = pathExtension(filePath);
+	const id = ext ? languageIdForExtension(ext, knownLanguageIds) : null;
+	if (!id || !await loadLanguage(id)) return null;
+	try {
+		return linesFromHighlightHtml(hljs.highlight(source, {language: id, ignoreIllegals: true}).value, source.split("\n").length);
+	} catch {return null;}
+}

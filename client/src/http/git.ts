@@ -47,9 +47,23 @@ export type GitFileChange = {
 
 export type GitBranchList = {
 	current: string | null;
+	head?: string;
 	detached: boolean;
 	branches: string[];
+	merge?: {conflicts: string[]};
+	revert?: {commit: string; conflicts: string[]; empty?: boolean};
 };
+export type RevertGuard = {branch: string; head: string; commit?: string};
+export type ResetMode = "soft" | "mixed" | "hard";
+export type GitRevertResult = GitBranchList & {status: "reverted" | "conflicts"};
+
+export type GitMergeResult = GitBranchList & {status: "merged" | "conflicts"};
+export type ConflictSide = {text: string | null; mode: string; size: number};
+export type GitConflict = {
+	path: string; version: string; working: string | null; markerSize: number; baseMerge?: string | null;
+	base: ConflictSide | null; ours: ConflictSide | null; theirs: ConflictSide | null;
+};
+export type ConflictResolution = {path: string; version: string; choice: "manual" | "ours" | "theirs"; content?: string};
 
 function repoUrl(id: string, suffix = ""): string {
 	return BASE + `/repos/${encodeURIComponent(id)}${suffix}`;
@@ -104,6 +118,22 @@ function switchBranch(id: string, branch: string, worktree?: string) {
 	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/switch"), worktree), {branch});
 }
 
+function mergeBranch(id: string, branch: string, targetBranch: string, worktree?: string) {
+	return defaultInstance.post<GitMergeResult>(withWorktree(repoUrl(id, "/merge"), worktree), {branch, targetBranch});
+}
+
+function abortMerge(id: string, targetBranch: string, worktree?: string) {
+	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/merge/abort"), worktree), {targetBranch});
+}
+
+function readConflict(id: string, path: string, worktree?: string) {
+	return defaultInstance.get<GitConflict>(withWorktree(repoUrl(id, `/conflict?path=${encodeURIComponent(path)}`), worktree));
+}
+
+function resolveConflict(id: string, body: ConflictResolution, worktree?: string) {
+	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/conflict/resolve"), worktree), body);
+}
+
 function getLog(id: string, query: {worktree?: string; all?: boolean; skip?: number}) {
 	const q = new URLSearchParams();
 	if (query.worktree) q.set("worktree", query.worktree);
@@ -128,6 +158,26 @@ function getFileDiff(id: string, hash: string, path: string, worktree?: string) 
 	);
 }
 
+function getCommitPatch(id: string, hash: string, worktree?: string) {
+	return defaultInstance.get<{text: string | null; base64: string}>(withWorktree(repoUrl(id, `/commits/${encodeURIComponent(hash)}/patch`), worktree));
+}
+
+function revertCommit(id: string, hash: string, guard: RevertGuard, worktree?: string) {
+	return defaultInstance.post<GitRevertResult>(withWorktree(repoUrl(id, "/revert"), worktree), {...guard, hash});
+}
+
+function continueRevert(id: string, guard: RevertGuard, worktree?: string) {
+	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/revert/continue"), worktree), guard);
+}
+
+function abortRevert(id: string, guard: RevertGuard, worktree?: string) {
+	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/revert/abort"), worktree), guard);
+}
+
+function resetBranch(id: string, hash: string, mode: ResetMode, guard: RevertGuard, discardChanges: boolean, worktree?: string) {
+	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/reset"), worktree), {...guard, hash, mode, discardChanges});
+}
+
 export default {
 	listRepos,
 	addRepo,
@@ -139,7 +189,16 @@ export default {
 	getChangeDiff,
 	commitChanges,
 	switchBranch,
+	mergeBranch,
+	abortMerge,
+	readConflict,
+	resolveConflict,
 	getLog,
 	getCommitFiles,
-	getFileDiff
+	getFileDiff,
+	getCommitPatch,
+	revertCommit,
+	continueRevert,
+	abortRevert,
+	resetBranch
 };

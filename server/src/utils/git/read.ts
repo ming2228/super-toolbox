@@ -20,7 +20,18 @@ export type GitOverview = {
 
 export type GitLogPage = {commits: GraphCommit[]; hasMore: boolean};
 
-export type GitBranchList = {current: string | null; detached: boolean; branches: string[]};
+export type GitBranchList = {
+	current: string | null;
+	head?: string;
+	detached: boolean;
+	branches: string[];
+	merge?: {conflicts: string[]};
+	revert?: {commit: string; conflicts: string[]; empty?: boolean};
+};
+export type GitMergeResult = GitBranchList & {status: "merged" | "conflicts"};
+export type GitRevertResult = GitBranchList & {status: "reverted" | "conflicts"};
+export type RevertGuard = {branch: string; head: string; commit?: string};
+export type ResetMode = "soft" | "mixed" | "hard";
 
 function fail(statusCode: number, message: string): Error {
 	return Object.assign(new Error(message), {statusCode});
@@ -114,7 +125,7 @@ async function commonDir(dir: string): Promise<string> {
 	return path.resolve(dir, raw);
 }
 
-async function resolveWorktree(repoPath: string, worktreePath?: string): Promise<string> {
+export async function resolveWorktree(repoPath: string, worktreePath?: string): Promise<string> {
 	const requested = path.resolve(worktreePath ?? repoPath);
 	const [repoCommon, requestedCommon] = await Promise.all([commonDir(repoPath), commonDir(requested)]);
 	if (fs.realpathSync.native(repoCommon) !== fs.realpathSync.native(requestedCommon)) {
@@ -299,11 +310,41 @@ function needsSystemGit(): never {
 
 async function systemBranches(worktree: string): Promise<GitBranchList> {
 	const current = (await gitOut(["-C", worktree, "branch", "--show-current"], {emptyRepoOk: true})).trim();
-	const names = (await gitOut(["-C", worktree, "for-each-ref", "--format=%(refname:short)", "refs/heads"], {emptyRepoOk: true}))
+	const names = (await gitOut(["-C", worktree, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"], {emptyRepoOk: true}))
 		.split("\n")
 		.map((line) => line.trim())
 		.filter(Boolean);
-	return {current: current || null, detached: current.length === 0, branches: names};
+	const result: GitBranchList = {current: current || null, detached: current.length === 0, branches: names};
+	const merge = await mergeState(worktree);
+	if (merge) result.merge = merge;
+	result.head = (await gitOut(["-C", worktree, "rev-parse", "--verify", "HEAD"], {emptyRepoOk: true})).trim();
+	const revertHead = await operationFile(worktree, "REVERT_HEAD");
+	if (fs.existsSync(revertHead)) {
+		result.revert = {commit: fs.readFileSync(revertHead, "utf8").trim(), conflicts: await unmergedPaths(worktree)};
+		if (!result.revert.conflicts.length && !(await gitOut(["-C", worktree, "diff", "--cached", "--name-only", "-z"])).length) result.revert.empty = true;
+	}
+	return result;
+}
+
+async function operationFile(worktree: string, name: string): Promise<string> {
+	return path.resolve(worktree, (await gitOut(["-C", worktree, "rev-parse", "--git-path", name])).trim());
+}
+
+async function assertNoOperation(worktree: string): Promise<void> {
+	for (const name of ["MERGE_HEAD", "REVERT_HEAD", "CHERRY_PICK_HEAD", "rebase-merge", "rebase-apply", "sequencer"]) {
+		if (fs.existsSync(await operationFile(worktree, name))) throw fail(400, "已有进行中的合并、撤销或变基操作，请先完成或中止");
+	}
+}
+
+async function mergeState(worktree: string): Promise<GitBranchList["merge"]> {
+	const mergeHead = (await gitOut(["-C", worktree, "rev-parse", "--git-path", "MERGE_HEAD"])).trim();
+	if (!fs.existsSync(path.resolve(worktree, mergeHead))) return undefined;
+	return {conflicts: await unmergedPaths(worktree)};
+}
+
+async function unmergedPaths(worktree: string): Promise<string[]> {
+	return (await gitOut(["-C", worktree, "diff", "--name-only", "--diff-filter=U", "-z"]))
+		.split("\0").filter(Boolean);
 }
 
 export async function readBranches(repoPath: string, worktreePath?: string): Promise<GitBranchList> {
@@ -376,8 +417,11 @@ export async function commitWorkingChanges(
 	if ((await detectDriver()) === "isomorphic") needsSystemGit();
 	const worktree = await resolveWorktree(repoPath, worktreePath);
 	const message = commitMessage(title, description);
+	if (fs.existsSync(await operationFile(worktree, "REVERT_HEAD"))) throw fail(400, "撤销尚未完成，请使用继续撤销提交");
+	const merge = await mergeState(worktree);
+	if ((await unmergedPaths(worktree)).length) throw fail(400, "存在未解决的合并冲突，请先解决并暂存冲突文件，或中止合并");
 	const files = await readWorkingFiles(repoPath, worktreePath);
-	if (files.length === 0) throw fail(400, "没有可提交的修改");
+	if (files.length === 0 && !merge) throw fail(400, "没有可提交的修改");
 	await gitOut(["-C", worktree, "add", "-A"]);
 	await gitIn(["-C", worktree, "commit", "-F", "-"], message);
 	const hash = (await gitOut(["-C", worktree, "rev-parse", "HEAD"])).trim();
@@ -391,7 +435,179 @@ export async function switchBranch(repoPath: string, branch: string, worktreePat
 	const listed = await systemBranches(worktree);
 	if (!listed.branches.includes(branch)) throw fail(400, "分支不存在");
 	if (listed.current === branch) return listed;
+	await assertNoOperation(worktree);
 	await gitOut(["-C", worktree, "switch", "--", branch]);
+	return systemBranches(worktree);
+}
+
+export async function mergeBranch(
+	repoPath: string, branch: string, targetBranch: string, worktreePath?: string
+): Promise<GitMergeResult> {
+	assertBranchName(branch);
+	assertBranchName(targetBranch);
+	if ((await detectDriver()) === "isomorphic") needsSystemGit();
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	const listed = await systemBranches(worktree);
+	if (!listed.current || listed.current !== targetBranch) throw fail(400, "当前分支已变化，请刷新后重新确认合并方向");
+	await assertNoOperation(worktree);
+	if (branch === listed.current) throw fail(400, "不能合并分支自身");
+	if (!listed.branches.includes(branch)) throw fail(400, "分支不存在");
+	if ((await readWorkingFiles(repoPath, worktreePath)).length) {
+		throw fail(400, "存在未提交修改，请先提交或暂存到 Stash 后再合并");
+	}
+	try {
+		await gitOut(["-C", worktree, "merge", "--no-edit", "--no-autostash", "--no-squash", "--commit", "--", `refs/heads/${branch}`]);
+	} catch (err) {
+		const state = await systemBranches(worktree);
+		if (state.merge?.conflicts.length) return {...state, status: "conflicts"};
+		throw err;
+	}
+	return {...await systemBranches(worktree), status: "merged"};
+}
+
+export async function abortMerge(repoPath: string, targetBranch: string, worktreePath?: string): Promise<GitBranchList> {
+	assertBranchName(targetBranch);
+	if ((await detectDriver()) === "isomorphic") needsSystemGit();
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	const state = await systemBranches(worktree);
+	if (state.current !== targetBranch) throw fail(400, "当前分支已变化，请刷新后重试");
+	if (!state.merge) throw fail(400, "当前没有进行中的合并");
+	await gitOut(["-C", worktree, "merge", "--abort"]);
+	return systemBranches(worktree);
+}
+
+export async function readCommitPatch(repoPath: string, hash: string, worktreePath?: string): Promise<{text: string | null; base64: string}> {
+	assertCommitHash(hash);
+	if ((await detectDriver()) === "isomorphic") throw fail(400, "导出完整补丁需要本机 Git");
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	const oid = (await gitOut(["-C", worktree, "rev-parse", "--verify", `${hash}^{commit}`])).trim();
+	try {
+		const {stdout} = await execFileAsync("git", ["-c", "core.quotepath=true", "-C", worktree, "show", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--root", "--format=", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "-M", "--diff-merges=first-parent", oid, "--"], {encoding: "buffer", timeout: 20000, windowsHide: true, maxBuffer: 20 * 1024 * 1024});
+		let text: string | null = null;
+		try {text = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(stdout);} catch { /* Keep original bytes for download. */ }
+		return {text, base64: stdout.toString("base64")};
+	} catch (err) {throw fail(400, redactGitText(String((err as {stderr?: Buffer}).stderr || (err as Error).message)));}
+}
+
+async function assertNoLocalPathCollision(hash: string, worktree: string) {
+	// Read raw paths: the display parser intentionally omits some statuses (e.g. type changes).
+	// Disable rename detection so both the old and new path are checked.
+	const names = await gitOut(["-C", worktree, "diff-tree", "--root", "--no-commit-id", "--diff-merges=first-parent", "--no-renames", "--name-only", "-z", "-r", hash, "--"]);
+	const candidates = new Set(names.split("\0").filter(Boolean));
+	const tracked = new Set((await gitOut(["-C", worktree, "ls-files", "-z"])).split("\0").filter(Boolean));
+	for (const name of candidates) {
+		const parts = name.split("/");
+		for (let count = 1; count <= parts.length; count++) {
+			const relative = parts.slice(0, count).join("/");
+			try {
+				const stat = fs.lstatSync(path.join(worktree, relative));
+				const isFilePath = count === parts.length;
+				if (!tracked.has(relative) && (isFilePath || !stat.isDirectory())) throw fail(400, `撤销会覆盖本地文件 ${relative}，请先移走该文件（包含被 Git 忽略的文件）`);
+			} catch (err) {if ((err as NodeJS.ErrnoException).code === "ENOENT") break; throw err;}
+		}
+	}
+}
+
+async function assertRevertGuard(worktree: string, guard: RevertGuard, continuing = false): Promise<GitBranchList> {
+	if (!guard || typeof guard.branch !== "string" || typeof guard.head !== "string") throw fail(400, "当前分支和版本必填");
+	assertBranchName(guard.branch);
+	assertCommitHash(guard.head);
+	const state = await systemBranches(worktree);
+	if (!state.current || state.current !== guard.branch) throw fail(409, "当前分支已变化，请刷新后重试");
+	if (state.head !== guard.head) throw fail(409, "当前提交已变化，请刷新后重试");
+	if (continuing) {
+		if (!state.revert) throw fail(409, "当前没有进行中的撤销");
+		if (state.revert.commit !== guard.commit) throw fail(409, "撤销操作已变化，请刷新后重试");
+	}
+	return state;
+}
+
+export async function revertCommit(repoPath: string, hash: string, guard: RevertGuard, worktreePath?: string): Promise<GitRevertResult> {
+	assertCommitHash(hash);
+	if ((await detectDriver()) === "isomorphic") throw fail(400, "撤销提交需要本机 Git");
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	await assertRevertGuard(worktree, guard);
+	await assertNoOperation(worktree);
+	if ((await readWorkingFiles(repoPath, worktreePath)).length) throw fail(400, "存在未提交修改，请先提交后再撤销");
+	const oid = (await gitOut(["-C", worktree, "rev-parse", "--verify", `${hash}^{commit}`])).trim();
+	await assertNoLocalPathCollision(oid, worktree);
+	const parents = (await gitOut(["-C", worktree, "rev-list", "--parents", "-n", "1", oid])).trim().split(/\s+/);
+	// Fail before touching the worktree when no commit identity is configured.
+	await gitOut(["-C", worktree, "var", "GIT_AUTHOR_IDENT"]);
+	await gitOut(["-C", worktree, "var", "GIT_COMMITTER_IDENT"]);
+	try {
+		await gitOut(["-C", worktree, "revert", "--no-edit", "--no-rerere-autoupdate", ...(parents.length > 2 ? ["-m", "1"] : []), oid]);
+	} catch (err) {
+		const state = await systemBranches(worktree);
+		if (state.revert) return {...state, status: "conflicts"};
+		throw err;
+	}
+	return {...await systemBranches(worktree), status: "reverted"};
+}
+
+export async function continueRevert(repoPath: string, guard: RevertGuard, worktreePath?: string): Promise<GitBranchList> {
+	if ((await detectDriver()) === "isomorphic") throw fail(400, "撤销提交需要本机 Git");
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	const state = await assertRevertGuard(worktree, guard, true);
+	if (state.revert!.conflicts.length) throw fail(400, "存在未解决的冲突，请先处理并保存");
+	if (state.revert!.empty) throw fail(400, "解决结果与当前版本相同，没有需要撤销的改动，请中止此次撤销");
+	if ((await gitOut(["-C", worktree, "diff", "--name-only", "-z"])).length) throw fail(400, "存在尚未保存并暂存的修改，请先处理后继续撤销");
+	await gitOut(["-C", worktree, "revert", "--continue", "--no-edit"]);
+	return systemBranches(worktree);
+}
+
+export async function abortRevert(repoPath: string, guard: RevertGuard, worktreePath?: string): Promise<GitBranchList> {
+	if ((await detectDriver()) === "isomorphic") throw fail(400, "撤销提交需要本机 Git");
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	await assertRevertGuard(worktree, guard, true);
+	await gitOut(["-C", worktree, "revert", "--abort"]);
+	return systemBranches(worktree);
+}
+
+async function assertHardResetPaths(worktree: string, target: string) {
+	// A valid worktree scope can be a subdirectory; Git reset still affects the repository root.
+	worktree = (await gitOut(["-C", worktree, "rev-parse", "--show-toplevel"])).trim();
+	const names = await gitOut(["-C", worktree, "ls-tree", "-rz", "--name-only", target]);
+	const index = await gitOut(["-C", worktree, "ls-files", "-z"]);
+	if (names.includes("\uFFFD") || index.includes("\uFFFD")) throw fail(400, "文件路径编码无法安全检查，不能执行 Hard 重置");
+	const tracked = new Set(index.split("\0").filter(Boolean));
+	for (const name of names.split("\0").filter(Boolean)) {
+		const parts = name.split("/");
+		for (let count = 1; count <= parts.length; count++) {
+			const relative = parts.slice(0, count).join("/");
+			let stat: fs.Stats;
+			try {stat = fs.lstatSync(path.join(worktree, relative));}
+			catch (err) {if ((err as NodeJS.ErrnoException).code === "ENOENT") break; throw err;}
+			if (tracked.has(relative) && !stat.isDirectory()) {
+				// Git replaces a tracked file/symlink before restoring descendants; never follow it.
+				if (count < parts.length) break;
+				continue;
+			}
+			if (stat.isDirectory()) {
+				if (count < parts.length) continue;
+				// No exclusions: include both ordinary and ignored untracked files in this directory.
+				const others = await gitOut(["--literal-pathspecs", "-C", worktree, "ls-files", "--others", "-z", "--", relative]);
+				if (!others.length) continue;
+			}
+			throw fail(400, `重置会覆盖本地文件 ${relative}，请先移走该文件（包含被 Git 忽略的文件）`);
+		}
+	}
+}
+
+export async function resetBranch(
+	repoPath: string, hash: string, mode: ResetMode, guard: RevertGuard, discardChanges = false, worktreePath?: string
+): Promise<GitBranchList> {
+	assertCommitHash(hash);
+	if (!["soft", "mixed", "hard"].includes(mode)) throw fail(400, "重置模式不合法");
+	if (mode === "hard" && discardChanges !== true) throw fail(400, "请确认 Hard 重置会丢弃已跟踪文件的改动");
+	if ((await detectDriver()) === "isomorphic") throw fail(400, "重置分支需要本机 Git");
+	const worktree = await resolveWorktree(repoPath, worktreePath);
+	await assertRevertGuard(worktree, guard);
+	await assertNoOperation(worktree);
+	if ((await unmergedPaths(worktree)).length) throw fail(400, "存在未解决的冲突，请先完成或中止当前操作");
+	const oid = (await gitOut(["-C", worktree, "rev-parse", "--verify", `${hash}^{commit}`])).trim();
+	if (mode === "hard") await assertHardResetPaths(worktree, oid);
+	await gitOut(["-C", worktree, "reset", `--${mode}`, "--no-recurse-submodules", oid, "--"]);
 	return systemBranches(worktree);
 }
 
