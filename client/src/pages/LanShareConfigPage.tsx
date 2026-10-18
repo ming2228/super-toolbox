@@ -44,6 +44,7 @@ import localFiles, {
 } from "../http/localFiles.ts";
 import {copyToClipboard, startBrowserDownload} from "../utils/utils.ts";
 import {buildLanUploadUrl} from "../utils/lanReceiveUrl.ts";
+import LanProjectShare from "../components/LanProjectShare.tsx";
 
 function buildShareUrl(host: string, sharePath: string): string {
 	const {protocol, port} = window.location;
@@ -93,7 +94,7 @@ export default function LanShareConfigPage() {
 	const [pickerMode, setPickerMode] = useState<"project" | "inbox">("project");
 	const [browse, setBrowse] = useState<HostFsBrowseResult | null>(null);
 	const [lanAddresses, setLanAddresses] = useState<string[]>([]);
-	const [copyPopoverKey, setCopyPopoverKey] = useState<string | null>(null);
+	const [sharingProjectId, setSharingProjectId] = useState<string | null>(null);
 
 	const [inboxStatus, setInboxStatus] = useState<InboxStatus | null>(null);
 	const [inboxEntries, setInboxEntries] = useState<InboxEntry[]>([]);
@@ -370,14 +371,9 @@ export default function LanShareConfigPage() {
 		try {
 			await copyToClipboard(text);
 			message.success("已复制");
-			setCopyPopoverKey(null);
 		} catch {
 			message.error("复制失败");
 		}
-	};
-
-	const copyLocalLink = (sharePath: string) => {
-		void copyText(buildShareUrl("localhost", sharePath));
 	};
 
 	const copyLanLink = async (sharePath: string) => {
@@ -796,25 +792,13 @@ export default function LanShareConfigPage() {
 										>
 											打开
 										</Button>
-										<Popover
-											trigger="click"
-											open={copyPopoverKey === row.id}
-											onOpenChange={(open) => setCopyPopoverKey(open ? row.id : null)}
-											content={
-												<Space>
-													<Button size="small" onClick={() => copyLocalLink(sharePath)}>
-														本地
-													</Button>
-													<Button size="small" onClick={() => void copyLanLink(sharePath)}>
-														局域网
-													</Button>
-												</Space>
-											}
-										>
-											<Button size="small" icon={<CopyOutlined />}>
-												复制链接
-											</Button>
-										</Popover>
+										<LanProjectShare
+											name={row.name}
+											sharePath={sharePath}
+											enabled={row.enabled}
+											open={sharingProjectId === row.id}
+											onOpenChange={(open) => setSharingProjectId(open ? row.id : null)}
+										/>
 										<Button size="small" icon={<EditOutlined />} onClick={() => openEdit(row)}>
 											编辑
 										</Button>
