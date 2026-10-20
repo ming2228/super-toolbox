@@ -100,6 +100,8 @@ function uploadFile(params: {
 	Region: string;
 	Prefix: string;
 	renamePrefix?: string;
+	randomName?: boolean;
+	overwrite?: boolean;
 	urlConfig?: {
 		Sign?: boolean;
 		Expires?: number;
@@ -107,7 +109,7 @@ function uploadFile(params: {
 		Domain?: string;
 	};
 	convert?: ImageConvertConfig;
-}): Promise<AppClient.Result<TencentCos.UploadFileResult>> {
+}): Promise<AppClient.Result<TencentCos.UploadFileResult & {conflict?: {key: string; name: string}}>> {
 	if (!params.files.length) {
 		return Promise.resolve({
 			code: 500,
@@ -122,6 +124,8 @@ function uploadFile(params: {
 	formData.append("Bucket", params.Bucket);
 	formData.append("Region", params.Region);
 	formData.append("Prefix", params.Prefix);
+	formData.append("randomName", String(params.randomName !== false));
+	if (params.overwrite === true) formData.append("overwrite", "true");
 	params.renamePrefix && formData.append("renamePrefix", params.renamePrefix);
 	params.urlConfig && formData.append("urlConfig", JSON.stringify(params.urlConfig));
 	if (params.convert) {
@@ -132,7 +136,7 @@ function uploadFile(params: {
 		formData.append("file", file);
 	}
 
-	return defaultInstance.post<TencentCos.UploadFileResult>(BASE_URL + "/upload", formData);
+	return defaultInstance.post<TencentCos.UploadFileResult & {conflict?: {key: string; name: string}}>(BASE_URL + "/upload", formData);
 }
 
 /**

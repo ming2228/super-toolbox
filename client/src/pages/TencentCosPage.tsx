@@ -253,6 +253,8 @@ export default function TencentCosPage() {
 	const [uploadModalVisible, setUploadModalVisible] = useState(false);
 	const [staticSiteOpen, setStaticSiteOpen] = useState(false);
 	const [renamePrefix, setRenamePrefix] = useState("");
+	const [randomName, setRandomName] = useState(true);
+	const [uploadConfirm, uploadConfirmContext] = Modal.useModal();
 	const [globalConvert, setGlobalConvert] = useState<ImageConvertConfig>(DEFAULT_IMAGE_CONVERT_CONFIG);
 	const convertSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const [uploadFiles, setUploadFiles] = useState<UploadFileItem[]>([]);
@@ -796,16 +798,30 @@ export default function TencentCosPage() {
 			));
 
 			try {
-				const res = await tencentCos.uploadFile({
+				const uploadParams = {
 					connectionId: activeId,
 					Bucket: currentBucket,
 					Region: currentRegion,
 					Prefix: prefix,
 					files: [item.file],
 					renamePrefix: renamePrefix,
+					randomName,
 					urlConfig: buildUploadUrlConfig(),
 					convert: item.convert
-				});
+				};
+				let res = await tencentCos.uploadFile(uploadParams);
+				if (!randomName && res.code === 409 && res.result?.conflict) {
+					const overwrite = await uploadConfirm.confirm({
+						title: "目标目录中已存在同名文件",
+						content: <div><p>{res.result.conflict.key}</p><p>是否覆盖该文件？取消将跳过此文件，继续上传其他文件。</p></div>,
+						okText: "覆盖上传", cancelText: "跳过此文件", okButtonProps: {danger: true}, mask: {closable: false}
+					});
+					if (!overwrite) {
+						setUploadFiles(prev => prev.map(f => f.id === item.id ? {...f, status: "pending", progress: 0} : f));
+						continue;
+					}
+					res = await tencentCos.uploadFile({...uploadParams, overwrite: true});
+				}
 
 				if (res.success && res.result?.files?.[0]) {
 					setUploadFiles(prev => prev.map(f =>
@@ -1284,6 +1300,7 @@ export default function TencentCosPage() {
 
 	return (
 		<div className="redis-page">
+			{uploadConfirmContext}
 			<Flex justify="space-between" align="center" className="redis-page-header">
 				<Space>
 					<Typography.Title level={4} style={{margin: 0}}>腾讯 COS</Typography.Title>
@@ -1491,7 +1508,7 @@ export default function TencentCosPage() {
 			<Modal
 				title="上传文件"
 				open={uploadModalVisible}
-				onCancel={closeUploadModal}
+				onCancel={() => {if (!uploading) closeUploadModal();}}
 				width={640}
 				centered
 				styles={{
@@ -1504,7 +1521,7 @@ export default function TencentCosPage() {
 				}}
 				mask={{enabled: true, closable: false}}
 				footer={[
-					<Button key="close" onClick={closeUploadModal}>
+					<Button key="close" onClick={closeUploadModal} disabled={uploading}>
 						关闭
 					</Button>,
 					<Button
@@ -1624,9 +1641,16 @@ export default function TencentCosPage() {
 					display: "flex",
 					alignItems: "center"
 				}}>
+					<div style={{display: "flex", flexDirection: "column", gap: 10, width: "100%"}}>
+					<Checkbox checked={randomName} disabled={uploading} onChange={(event) => setRandomName(event.target.checked)}>随机命名</Checkbox>
+					<div style={{display: "flex", alignItems: "center"}}>
 					<Typography.Text style={{marginRight: 8, flexShrink: 0}}>随机命名前缀：</Typography.Text>
 					<Input value={renamePrefix} placeholder="文件上传后会随机命名，命名前缀可方便于文件搜索"
+								 disabled={!randomName || uploading}
 								 onChange={(e) => setRenamePrefix(e.target.value)}/>
+					</div>
+					{!randomName && <Typography.Text type="secondary">使用原文件名；转换图片格式时同步修改扩展名。遇到同名文件时会询问是否覆盖。</Typography.Text>}
+					</div>
 				</div>
 
 				<div style={{

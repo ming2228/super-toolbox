@@ -14,6 +14,7 @@ import {
 import {customDomainsToRules, getCosClient} from "../utils/cosClient.js";
 import {
 	buildConvertedObjectKey,
+	buildUploadObjectKey,
 	convertUploadImage,
 	originalExtension
 } from "../utils/convertUploadImage.js";
@@ -39,13 +40,13 @@ function requireConnectionId(connectionId: unknown): string | Result<never> {
 	return connectionId;
 }
 
-function resolveCos(connectionId: unknown): COS | Result<never> {
+function resolveCos(connectionId: unknown, createClient = getCosClient): COS | Result<never> {
 	const id = requireConnectionId(connectionId);
 	if (id instanceof Result) {
 		return id;
 	}
 	try {
-		return getCosClient(id);
+		return createClient(id);
 	} catch (e) {
 		return handleError(e) as Result<never>;
 	}
@@ -59,6 +60,8 @@ interface UploadParams {
 	renamePrefix?: string;
 	urlConfig?: string;
 	convert?: string;
+	randomName?: string;
+	overwrite?: string;
 }
 
 interface UploadFileItem {
@@ -69,6 +72,7 @@ interface UploadFileItem {
 	Region: string;
 	ContentLength: number;
 	ContentType: string;
+	Headers?: Record<string, string>;
 	ext?: string;
 }
 
@@ -79,7 +83,7 @@ function headObject(cos: COS, params: COS.HeadObjectParams): Promise<Result<COS.
 				return resolve(Result.ok(data));
 			}
 
-			resolve(Result.errorMsg(err?.statusCode === 404 ? "对象不存在" : err?.statusCode === 413 ? "没有该对象读权限" : void 0));
+			resolve(Result.error(err?.statusCode ?? 500, err?.statusCode === 404 ? "对象不存在" : err?.statusCode === 403 ? "没有该对象读权限" : err?.message));
 		});
 	});
 }
@@ -162,7 +166,7 @@ function getFiles(cos: COS, params: CustomGetObjectUrlParams) {
 	});
 }
 
-export async function tencentCosRoutes(fastify: FastifyInstance) {
+export async function tencentCosRoutes(fastify: FastifyInstance, options: {cosClient?: typeof getCosClient} = {}) {
 	await fastify.register(cosStaticSiteRoutes, {prefix: "/staticSite"});
 	fastify.get("/connections", async () => {
 		try {
@@ -311,6 +315,8 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 			}
 		}
 
+		const randomName = commonParams.randomName !== "false";
+		const overwrite = commonParams.overwrite === "true";
 		for (const fileItem of files) {
 			try {
 				const converted = await convertUploadImage({
@@ -326,14 +332,15 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 					fileItem.ContentLength = converted.body.length;
 				}
 				fileItem.ext = ext;
-				fileItem.Key = buildConvertedObjectKey(commonParams.Prefix, commonParams.renamePrefix, ext);
+				fileItem.Key = buildUploadObjectKey(commonParams.Prefix, commonParams.renamePrefix, fileItem.OriginalName, converted.skipped ? undefined : converted.ext, randomName);
 			} catch (err) {
 				const message = err instanceof Error ? err.message : "转换失败";
 				return Result.errorMsg(message.startsWith("转换失败") ? message : `转换失败：${message}`);
 			}
 		}
 
-		const cos = resolveCos(commonParams.connectionId);
+		if (!randomName && new Set(files.map(file => file.Key)).size !== files.length) return Result.error(400, "本次上传存在同名文件，请分别上传并确认是否覆盖");
+		const cos = resolveCos(commonParams.connectionId, options.cosClient);
 		if (cos instanceof Result) {
 			return cos;
 		}
@@ -344,6 +351,12 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 				Region: commonParams.Region,
 				Key: fileItem.Key
 			});
+			if (!randomName) {
+				if (queryObj.getCode() === 200 && !overwrite) return Result.error(409, "目标目录中已存在同名文件", {conflict: {key: fileItem.Key, name: fileItem.OriginalName}});
+				if (queryObj.getCode() !== 200 && queryObj.getCode() !== 404) return Result.error(queryObj.getCode(), queryObj.getMessage() || "检查同名文件失败");
+				if (!overwrite) fileItem.Headers = {"x-cos-forbid-overwrite": "true"};
+				continue;
+			}
 			while (queryObj.getCode() === 200) {
 				fileItem.Key = buildConvertedObjectKey(commonParams.Prefix, commonParams.renamePrefix, fileItem.ext);
 				queryObj = await headObject(cos, {
@@ -374,6 +387,13 @@ export async function tencentCosRoutes(fastify: FastifyInstance) {
 				files: files as unknown as Array<COS.UploadFileItemParams>,
 				SliceSize: 1024 * 1024 * 10
 			}, async (err, data) => {
+				if (!randomName && !overwrite) {
+					const conflict = data?.files?.find(file => file.error && "statusCode" in file.error && file.error.statusCode === 409);
+					if (conflict || err?.statusCode === 409) {
+						const file = conflict?.options ?? files[0];
+						return resolve(Result.error(409, "目标目录中已存在同名文件", {conflict: {key: file.Key, name: files.find(item => item.Key === file.Key)?.OriginalName ?? file.Key}}));
+					}
+				}
 				if (data) {
 					const newFiles = [];
 

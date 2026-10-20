@@ -12,6 +12,13 @@ export function buildConvertedObjectKey(prefix: string, renamePrefix: string | u
 	return prefix + utils.randomFileName(renamePrefix) + ext;
 }
 
+export function buildUploadObjectKey(prefix: string, renamePrefix: string | undefined, originalName: string, convertedExt?: string, randomName = true): string {
+	if (randomName) return buildConvertedObjectKey(prefix, renamePrefix, convertedExt ?? originalExtension(originalName));
+	const name = path.posix.basename(originalName.replace(/\\/g, "/"));
+	if (!name || name === "." || name === "..") throw new Error("文件名不合法");
+	return prefix + (convertedExt ? name.slice(0, name.length - path.posix.extname(name).length) + convertedExt : name);
+}
+
 const MIME = new Set([
 	"image/jpeg",
 	"image/png",
