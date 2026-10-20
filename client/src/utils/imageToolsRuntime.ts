@@ -17,10 +17,10 @@ type WasmPipelineMod = {
 };
 
 export type ImageToolsWorkerPort = {
-	postMessage: (message: unknown, transfer?: Transferable[]) => void;
+	postMessage: Worker["postMessage"];
 	terminate?: () => void;
 	onmessage: ((ev: MessageEvent<ImageToolsWorkerResult | ImageToolsWorkerError>) => void) | null;
-	onerror: ((ev: Event) => void) | null;
+	onerror: ((ev: ErrorEvent) => void) | null;
 };
 
 function transferCopy(bytes: Uint8ClampedArray): ArrayBuffer {

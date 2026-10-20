@@ -59,6 +59,8 @@ export interface LocalFilesListing {
 	project: string;
 	path: string;
 	entries: LocalFilesDirEntry[];
+	type?: "file";
+	isVideo?: boolean;
 }
 
 export interface HostFsBrowseResult {
@@ -180,7 +182,7 @@ export function needsRemuxPlayback(relPath: string): boolean {
  * 播放地址：普通视频直链；FLV 走 /remux 边转边播。
  * startSec>0 时作为续播/拖动起点（后端 -ss）。
  */
-export function playbackUrl(projectRoute: string, relPath: string, startSec = 0): string {
+export function playbackUrl(projectRoute: string, relPath: string, startSec = 0, forceTranscode = false): string {
 	const parts = relPath
 		.split("/")
 		.filter(Boolean)
@@ -189,7 +191,10 @@ export function playbackUrl(projectRoute: string, relPath: string, startSec = 0)
 	if (!needsRemuxPlayback(relPath)) {
 		return `${BASE}/${encodeURIComponent(projectRoute)}/${parts}`;
 	}
-	const q = startSec > 0.25 ? `?t=${encodeURIComponent(String(startSec))}` : "";
+	const query = new URLSearchParams();
+	if (startSec > 0.25) query.set("t", String(startSec));
+	if (forceTranscode) query.set("transcode", "1");
+	const q = query.size ? `?${query}` : "";
 	return `${BASE}/remux/${encodeURIComponent(projectRoute)}/${parts}${q}`;
 }
 

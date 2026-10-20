@@ -27,6 +27,7 @@ import mammoth from "mammoth";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {documentViewer} from "../http";
 import {md5File} from "../utils/md5File";
+import {browserHistory} from "../utils/browserHistory.ts";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 
@@ -521,7 +522,7 @@ export default function DocumentViewerPage() {
 	const flushProgress = async () => {
 		const cur = progressRef.current;
 		if (!cur.contentMd5 || !cur.docType || !cur.progressHydrated || !cur.fileName) return;
-		const res = await documentViewer.saveProgress({
+		const saved = browserHistory.saveReading({
 			contentMd5: cur.contentMd5,
 			fileName: cur.fileName,
 			docType: cur.docType,
@@ -530,8 +531,8 @@ export default function DocumentViewerPage() {
 			zoom: cur.zoom,
 			scrollRatio: cur.scrollRatio
 		});
-		if (res.code === 200 && res.result) {
-			setProgressSavedAt(res.result.updatedAt);
+		if (saved) {
+			setProgressSavedAt(saved.updatedAt);
 		}
 	};
 
@@ -544,8 +545,13 @@ export default function DocumentViewerPage() {
 	}, [contentMd5, docType, fileName, pageNumber, numPages, zoom, scrollRatio, progressHydrated, loading]);
 
 	useEffect(() => {
+		const onVisibilityChange = () => { if (document.visibilityState === "hidden") void flushProgress(); };
+		window.addEventListener("pagehide", flushProgress);
+		document.addEventListener("visibilitychange", onVisibilityChange);
 		return () => {
 			void flushProgress();
+			window.removeEventListener("pagehide", flushProgress);
+			document.removeEventListener("visibilitychange", onVisibilityChange);
 		};
 	}, []);
 
@@ -639,9 +645,7 @@ export default function DocumentViewerPage() {
 			setContentMd5(md5);
 
 			setLoadingTip("读取阅读进度…");
-			const progressRes = await documentViewer.getProgress(md5);
-			const saved =
-				progressRes.code === 200 && progressRes.result ? progressRes.result : null;
+			const saved = browserHistory.getReading(md5);
 
 			setLoadingTip("解析中…");
 			if (type === "pdf") {
@@ -778,7 +782,7 @@ export default function DocumentViewerPage() {
 								{progressHint && (
 									<Text type="secondary" style={{fontSize: 12}}>
 										{progressHint}
-										{progressSavedAt ? " · 已同步服务端" : ""}
+										{progressSavedAt ? " · 已保存到当前浏览器" : ""}
 									</Text>
 								)}
 							</Flex>

@@ -1,0 +1,41 @@
+.share-player-episode-menu.plyr__menu { position: static; }
+.share-player-episode-toggle { font-size: 13px; line-height: 18px; white-space: nowrap; }
+.share-player-episode-popup {
+	position: absolute;
+	right: 10px;
+	bottom: calc(100% + 10px);
+	width: min(340px, calc(100% - 20px));
+	padding: 8px;
+	border: 1px solid #444;
+	border-radius: 8px;
+	background: rgba(25, 25, 25, 0.97);
+	color: #eee;
+	box-shadow: 0 4px 24px #0008;
+	font-size: 13px;
+	line-height: 1.6;
+	z-index: 6;
+}
+.share-player-episode-heading { display: flex; justify-content: space-between; padding: 6px 10px 10px; border-bottom: 1px solid #444; }
+.share-player-episode-heading > :last-child { color: #aaa; }
+.share-player-episode-list { max-height: min(45vh, 330px); overflow-y: auto; overscroll-behavior: contain; padding-top: 4px; }
+.share-player-episode-list button {
+	display: flex;
+	gap: 12px;
+	width: 100%;
+	min-height: 40px;
+	padding: 10px;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+	overflow-wrap: anywhere;
+}
+.share-player-episode-list button > :first-child { flex: 0 0 20px; color: #aaa; }
+.share-player-episode-list button:hover { background: #ffffff12; }
+.share-player-episode-list button[aria-current="true"] { background: #1677ff33; color: #69b1ff; }
+.share-player-episode-list button:focus-visible { outline: 2px solid #1677ff; outline-offset: -2px; }
+.share-player-episode-message { padding: 12px 10px; }
+.share-player-episode-message button { color: #69b1ff; background: transparent; border: 0; cursor: pointer; }

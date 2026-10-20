@@ -723,7 +723,9 @@ body {
   pointer-events: none !important;
 }
 
-.plyr-player-wrap .plyr__control {
+.plyr-player-wrap .plyr__controls > .plyr__control,
+.plyr-player-wrap .plyr__volume > .plyr__control,
+.plyr-player-wrap .plyr__menu > .plyr__control {
   padding: 7px !important;
 }
 
@@ -735,11 +737,6 @@ body {
 .plyr-player-wrap .plyr__control--overlaid {
   padding: 20px !important;
   background: var(--plyr-color-main) !important;
-}
-
-/* ????????????? */
-.plyr-player-wrap .plyr__control--back {
-  display: none !important;
 }
 
 .plyr-player-wrap {

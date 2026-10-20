@@ -30,7 +30,7 @@ import {
 	type MediaItemRow
 } from "../utils/mediaMetaStore.js";
 import {extractVideoFrame} from "../utils/extractVideoFrame.js";
-import {needsRemux, spawnRemuxToFmp4} from "../utils/streamRemux.js";
+import {needsRemux, probePlaybackInfo, spawnRemuxToFmp4} from "../utils/streamRemux.js";
 import {isImage, isVideo} from "../utils/localFilesMedia.js";
 import {
 	createOrReuseZipJob,
@@ -837,6 +837,11 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 				size: st.size,
 				mtimeMs: Math.trunc(st.mtimeMs)
 			});
+			if (needsRemux(lastPath)) {
+				// fMP4 pipes may report Infinity or only the buffered duration in the browser.
+				const info = await probePlaybackInfo(located.absPath);
+				return Result.ok({...withCoverUrl(row), duration: info.duration ?? row.duration});
+			}
 			return Result.ok(withCoverUrl(row));
 		} catch (err) {
 			return wrapError(err);
@@ -1141,7 +1146,7 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 	const serveRemux = async (
 		request: FastifyRequest<{
 			Params: {project: string; "*": string} | {project: string};
-			Querystring: {t?: string};
+			Querystring: {t?: string; transcode?: string};
 		}>,
 		reply: FastifyReply
 	) => {
@@ -1175,8 +1180,9 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 				return reply.code(200).send();
 			}
 
-			const child = spawnRemuxToFmp4(located.absPath, startSec);
-			let started = false;
+			const controller = new AbortController();
+			reply.raw.once("close", () => controller.abort());
+			const child = await spawnRemuxToFmp4(located.absPath, startSec, request.query?.transcode === "1", controller.signal);
 			const kill = () => {
 				try {
 					if (!child.killed) child.kill("SIGKILL");
@@ -1185,27 +1191,34 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 				}
 			};
 
-			request.raw.on("close", kill);
+			request.raw.on("aborted", kill);
 			reply.raw.on("close", kill);
 
-			child.stderr?.on("data", () => {
-				// drain
+			let stderr = "";
+			child.stderr.on("data", chunk => {
+				stderr = (stderr + chunk.toString()).slice(-2000);
 			});
 
-			child.on("error", (err) => {
-				kill();
-				if (!started && !reply.sent) {
-					void reply.code(500).send(Result.error(500, `ffmpeg 启动失败：${err.message}`));
-				}
+			// Don't commit a successful response before FFmpeg has produced any media.
+			await new Promise<void>((resolve, reject) => {
+				const timeout = setTimeout(() => { kill(); reject(new Error("FFmpeg 准备播放超时")); }, 30000);
+				child.stdout.once("readable", () => {
+					if (child.stdout.readableLength > 0) { clearTimeout(timeout); resolve(); }
+				});
+				child.on("error", err => { clearTimeout(timeout); reject(err); });
+				child.on("close", code => {
+					clearTimeout(timeout);
+					if (code !== 0) {
+						const err = new Error(`FFmpeg 转换失败：${stderr.slice(-600) || code}`);
+						if (!controller.signal.aborted) request.log.error(err);
+						reject(err);
+						if (reply.sent) child.stdout.destroy(err);
+					} else if (!child.stdout.readableLength && !reply.sent) {
+						reject(new Error("FFmpeg 未输出视频数据"));
+					}
+				});
 			});
 
-			child.on("close", (code) => {
-				if (!started && code !== 0 && !reply.sent) {
-					void reply.code(500).send(Result.error(500, "ffmpeg remux 失败"));
-				}
-			});
-
-			started = true;
 			reply.header("Content-Type", "video/mp4");
 			reply.header("Cache-Control", "no-store");
 			reply.header("Connection", "keep-alive");
@@ -1217,7 +1230,7 @@ export async function localFilesRoutes(fastify: FastifyInstance) {
 		}
 	};
 
-	fastify.get<{Params: {project: string; "*": string}; Querystring: {t?: string}}>(
+	fastify.get<{Params: {project: string; "*": string}; Querystring: {t?: string; transcode?: string}}>(
 		"/remux/:project/*",
 		serveRemux
 	);

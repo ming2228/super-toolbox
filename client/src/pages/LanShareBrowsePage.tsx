@@ -1,21 +1,20 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import type {ReactNode} from "react";
-import {Link, useNavigate, useParams} from "react-router-dom";
+import {Link, useParams} from "react-router-dom";
 import {
 	Breadcrumb,
 	Button,
 	Empty,
 	Flex,
-	List,
 	Modal,
 	Space,
 	Spin,
-	Table,
 	Typography,
 	message
 } from "antd";
 import {
 	FileOutlined,
+	FileImageOutlined,
 	FolderOutlined,
 	HomeOutlined,
 	PlayCircleOutlined,
@@ -33,14 +32,15 @@ import localFiles, {
 	downloadUrl,
 	fileUrl,
 	getZipJob,
-	playbackUrl,
 	mediaCoverUrl,
 	sharePagePath,
 	zipJobFileUrl,
 	type SelectedItem
 } from "../http/localFiles.ts";
-import PlyrPlayer from "../components/PlyrPlayer.tsx";
+import ShareVideoModal from "../components/lanShare/ShareVideoModal.tsx";
 import FolderTreeSelectModal from "../components/lanShare/FolderTreeSelectModal.tsx";
+import "./LanShareBrowsePage.css";
+import {browserHistory, playbackLinkValidity} from "../utils/browserHistory.ts";
 
 const {Title, Text} = Typography;
 
@@ -185,6 +185,57 @@ function CoverThumb({meta}: {meta?: MediaMeta}) {
 
 type DirDownloadStatus = "packing" | "downloading";
 
+function ShareFileCard({name, subtitle, preview, hint, to, onOpen, details, actions}: {
+	name: string;
+	subtitle?: string;
+	preview: ReactNode;
+	hint?: string;
+	to?: string;
+	onOpen?: () => void;
+	details?: ReactNode;
+	actions?: ReactNode;
+}) {
+	const content = (
+		<>
+			<div className="lan-share-card-preview">{preview}</div>
+			<div className="lan-share-card-info">
+				<span className="lan-share-card-name" title={name}>{name}</span>
+				{subtitle ? <span className="lan-share-card-subtitle" title={subtitle}>{subtitle}</span> : null}
+				{hint ? <span className="lan-share-card-progress">{hint}</span> : null}
+			</div>
+		</>
+	);
+	return (
+		<article className="lan-share-file-card" aria-label={name}>
+			{to ? (
+				<Link className="lan-share-card-main" to={to}>{content}</Link>
+			) : (
+				<button className="lan-share-card-main" type="button" onClick={onOpen}>{content}</button>
+			)}
+			{details || actions ? (
+				<div className="lan-share-card-footer">
+					<div className="lan-share-card-details">{details}</div>
+					<div className="lan-share-card-actions">{actions}</div>
+				</div>
+			) : null}
+		</article>
+	);
+}
+
+function EntryPreview({isDir, isVideo, isImage, meta}: {
+	isDir?: boolean;
+	isVideo?: boolean;
+	isImage?: boolean;
+	meta?: MediaMeta;
+}) {
+	if (isVideo) return <CoverThumb meta={meta} />;
+	return (
+		<div className={`lan-share-cover-placeholder${isDir ? " lan-share-cover-dir" : ""}`}>
+			{isDir ? <FolderOutlined /> : isImage ? <FileImageOutlined /> : <FileOutlined />}
+		</div>
+	);
+}
+
 function dirDownloadLabel(status?: DirDownloadStatus): string {
 	if (status === "packing") return "打包中";
 	if (status === "downloading") return "下载中";
@@ -292,7 +343,6 @@ function EntryActionButtons({
 }
 
 export default function LanShareBrowsePage() {
-	const navigate = useNavigate();
 	const params = useParams();
 	const project = params.project ?? "";
 	const splat = params["*"] ?? "";
@@ -333,8 +383,24 @@ export default function LanShareBrowsePage() {
 	const [treeModalOpen, setTreeModalOpen] = useState(false);
 	const [selectedFolderPath, setSelectedFolderPath] = useState<string>("");
 	const pageAliveRef = useRef(true);
+	const loadVersionRef = useRef(0);
 	const dirDownloadByPathRef = useRef(dirDownloadByPath);
 	dirDownloadByPathRef.current = dirDownloadByPath;
+	const syncLocalProgress = useCallback(() => {
+		setRecent(previous => browserHistory.listPlayback(project).slice(0, 12).map(item => {
+			const cover = previous.find(old => old.contentMd5 === item.contentMd5 && old.hasCover);
+			return cover ? {...item, hasCover: true, coverUrl: cover.coverUrl} : item;
+		}));
+		setMetaByPath(previous => Object.fromEntries(Object.entries(previous).map(([path, meta]) => [path, browserHistory.withPlayback(project, meta)])));
+	}, [project]);
+	useEffect(() => {
+		window.addEventListener("playback-history-change", syncLocalProgress);
+		window.addEventListener("storage", syncLocalProgress);
+		return () => {
+			window.removeEventListener("playback-history-change", syncLocalProgress);
+			window.removeEventListener("storage", syncLocalProgress);
+		};
+	}, [syncLocalProgress]);
 
 	const clearDirDownload = useCallback((rel: string) => {
 		setDirDownloadByPath((prev) => {
@@ -347,6 +413,8 @@ export default function LanShareBrowsePage() {
 
 	const load = useCallback(async () => {
 		if (!project) return;
+		const version = ++loadVersionRef.current;
+		const active = () => pageAliveRef.current && version === loadVersionRef.current;
 		setLoading(true);
 		setError("");
 		setPlaying(null);
@@ -355,8 +423,26 @@ export default function LanShareBrowsePage() {
 		setMetaByPath({});
 		setRecent([]);
 		try {
+			await browserHistory.prunePlayback(project, async item => playbackLinkValidity(await localFiles.listDir(project, item.lastPath)));
+			if (!active()) return;
+			setRecent(browserHistory.listPlayback(project).slice(0, 12));
 			const res = await localFiles.listDir(project, relPath);
+			if (!active()) return;
 			if (res.code === 200 && res.result) {
+				if (!relPath) {
+					const ownRecent = browserHistory.listPlayback(project).slice(0, 12);
+					if (ownRecent.length) {
+						const covers = await localFiles.batchMediaMeta(project, ownRecent.map(item => item.lastPath));
+						if (!active()) return;
+						if (covers.code === 200 && Array.isArray(covers.result)) {
+							const metadata = covers.result;
+							setRecent(browserHistory.listPlayback(project).slice(0, 12).map(item => {
+								const meta = metadata.find(row => row.contentMd5 === item.contentMd5);
+								return meta ? {...item, hasCover: meta.hasCover, coverUrl: meta.coverUrl, duration: item.duration ?? meta.duration} : item;
+							}));
+						}
+					}
+				}
 				const data = res.result as {
 					entries?: LocalFilesDirEntry[];
 					type?: string;
@@ -389,9 +475,10 @@ export default function LanShareBrowsePage() {
 					let map: Record<string, MediaMeta> = {};
 					if (filePaths.length) {
 						const metaRes = await localFiles.batchMediaMeta(project, filePaths);
+						if (!active()) return;
 						if (metaRes.code === 200 && Array.isArray(metaRes.result)) {
 							for (const m of metaRes.result) {
-								if (m?.lastPath) map[m.lastPath] = m;
+								if (m?.lastPath) map[m.lastPath] = browserHistory.withPlayback(project, m);
 							}
 							setMetaByPath(map);
 						}
@@ -403,14 +490,16 @@ export default function LanShareBrowsePage() {
 						void (async () => {
 							const chunkSize = 8;
 							for (let i = 0; i < missingCover.length; i += chunkSize) {
+								if (!active()) return;
 								const chunk = missingCover.slice(i, i + chunkSize);
 								try {
 									const coverRes = await localFiles.ensureMediaCovers(project, chunk);
+									if (!active()) return;
 									if (coverRes.code !== 200 || !Array.isArray(coverRes.result)) continue;
 									setMetaByPath((prev) => {
 										const next = {...prev};
 										for (const m of coverRes.result!) {
-											if (m?.lastPath) next[m.lastPath] = m;
+											if (m?.lastPath) next[m.lastPath] = browserHistory.withPlayback(project, m);
 										}
 										return next;
 									});
@@ -421,28 +510,28 @@ export default function LanShareBrowsePage() {
 						})();
 					}
 
-					if (!relPath) {
-						const recentRes = await localFiles.listRecentMedia(project, 12);
-						if (recentRes.code === 200 && Array.isArray(recentRes.result)) {
-							setRecent(recentRes.result);
-						}
-					}
 				}
 			} else {
 				setEntries([]);
 				setError(res.message || "无法访问");
 			}
 		} catch {
+			if (!active()) return;
 			setEntries([]);
 			setError("请求失败");
 		} finally {
-			setLoading(false);
+			if (active()) setLoading(false);
 		}
 	}, [project, relPath]);
 
 	useEffect(() => {
 		void load();
+		return () => { loadVersionRef.current++; };
 	}, [load]);
+
+	useEffect(() => {
+		window.scrollTo(0, 0);
+	}, [project, relPath]);
 
 	useEffect(() => {
 		pageAliveRef.current = true;
@@ -453,31 +542,25 @@ export default function LanShareBrowsePage() {
 
 	const crumbs = useMemo(() => {
 		const parts = relPath ? relPath.split("/") : [];
-		const items: {title: ReactNode; onClick?: () => void}[] = [
+		const items: {title: ReactNode; href: string}[] = [
 			{
 				title: (
 					<span>
 						<HomeOutlined /> {project}
 					</span>
 				),
-				onClick: () => navigate(sharePagePath(project))
+				href: sharePagePath(project)
 			}
 		];
 		parts.forEach((part, i) => {
 			const path = parts.slice(0, i + 1).join("/");
 			items.push({
 				title: part,
-				onClick: () => navigate(sharePagePath(project, path))
+				href: sharePagePath(project, path)
 			});
 		});
 		return items;
-	}, [navigate, project, relPath]);
-
-	const openEntry = (row: LocalFilesDirEntry) => {
-		if (row.type === "dir") {
-			navigate(sharePagePath(project, joinPath(relPath, row.name)));
-		}
-	};
+	}, [project, relPath]);
 
 	const startDownloadFile = (rel: string) => {
 		window.location.href = downloadUrl(project, rel);
@@ -548,9 +631,9 @@ export default function LanShareBrowsePage() {
 	}
 
 	return (
-		<div className="page-container">
+		<div className="page-container lan-share-browse">
 			<Flex vertical gap="middle">
-				<Flex align="center" justify="space-between" wrap gap="middle">
+				<Flex className="lan-share-browse-header" align="center" justify="space-between" gap="middle">
 					<Title level={3} style={{margin: 0}}>
 						{project}
 					</Title>
@@ -560,10 +643,11 @@ export default function LanShareBrowsePage() {
 				</Flex>
 
 				<Breadcrumb
+					className="lan-share-breadcrumb"
 					items={crumbs.map((c, i) => ({
 						title:
 							i < crumbs.length - 1 ? (
-								<a onClick={c.onClick}>{c.title}</a>
+								<Link to={c.href}>{c.title}</Link>
 							) : (
 								<span>{c.title}</span>
 							)
@@ -587,174 +671,102 @@ export default function LanShareBrowsePage() {
 				) : (
 					<Spin spinning={loading}>
 						{singleFile ? (
-							<Flex vertical gap="small" align="flex-start">
-								<Text>
-									{singleFile.name}（{formatSize(singleFile.size)}）
-								</Text>
-								<EntryActionButtons
-									isDir={false}
-									isVideo={singleFile.isVideo}
-									isImage={singleFile.isImage}
-									path={singleFile.path}
-									onPlay={onPlay}
-									onView={onView}
-									onDownloadFile={startDownloadFile}
-									onDownloadDir={startFolderZip}
-								/>
-							</Flex>
-						) : null}
-
-						{!singleFile && !relPath && recent.length > 0 ? (
-							<Flex vertical gap="small" style={{marginBottom: 8}}>
-								<Title level={5} style={{margin: 0}}>
-									最近播放
-								</Title>
-								<List
-									size="small"
-									bordered
-									dataSource={recent}
-									renderItem={(item) => {
-										const hint = formatProgressHint(item);
-										const label = item.lastPath.split("/").filter(Boolean).pop() || item.lastPath;
-										return (
-											<List.Item
-												className="lan-share-recent-item"
-												onClick={() => navigate(sharePagePath(project, item.lastPath))}
-											>
-												<Flex align="center" gap={12} style={{width: "100%"}}>
-													<CoverThumb meta={item} />
-													<Flex vertical gap={0} style={{minWidth: 0, flex: 1}}>
-														<Text ellipsis={{tooltip: item.lastPath}}>{label}</Text>
-														{hint ? (
-															<Text type="secondary" style={{fontSize: 12}}>
-																{hint}
-															</Text>
-														) : (
-															<Text type="secondary" style={{fontSize: 12}} ellipsis>
-																{item.lastPath}
-															</Text>
-														)}
-													</Flex>
-												</Flex>
-											</List.Item>
-										);
-									}}
-								/>
-							</Flex>
-						) : null}
-
-						{!singleFile ? (
-							<Table
-								rowKey="name"
-								size="middle"
-								pagination={false}
-								dataSource={entries}
-								locale={{emptyText: loading ? "加载中…" : "空目录"}}
-								onRow={(row) =>
-									row.type === "dir"
-										? {
-												onClick: () => openEntry(row),
-												style: {cursor: "pointer"}
-											}
-										: {}
-								}
-								columns={[
-									{
-										title: "名称",
-										dataIndex: "name",
-										render: (name: string, row) => {
-											const path = joinPath(relPath, name);
-											const meta = row.type === "file" ? metaByPath[path] : undefined;
-											const progress = formatProgressHint(meta);
-											return (
-												<Flex align="center" gap={12}>
-													{row.type === "file" && row.isVideo ? (
-														<CoverThumb meta={meta} />
-													) : row.type === "dir" ? (
-														<div className="lan-share-cover-placeholder lan-share-cover-dir">
-															<FolderOutlined style={{color: "#faad14"}} />
-														</div>
-													) : (
-														<div className="lan-share-cover-placeholder">
-															<FileOutlined />
-														</div>
-													)}
-													<Flex vertical gap={0} style={{minWidth: 0}}>
-														<Text>{row.displayName || name}</Text>
-														{row.displayName && row.displayName !== name ? (
-															<Text type="secondary" style={{fontSize: 12}}>
-																{name}
-															</Text>
-														) : null}
-														{progress ? (
-															<Text type="secondary" style={{fontSize: 12}}>
-																{progress}
-															</Text>
-														) : null}
-													</Flex>
-												</Flex>
-											);
-										}
-									},
-									{
-										title: "大小",
-										dataIndex: "size",
-										width: 120,
-										render: (size: number, row) =>
-											row.type === "file" ? formatSize(size) : "—"
-									},
-									{
-										title: "修改时间",
-										dataIndex: "mtime",
-										width: 200,
-										render: (mtime: string) => new Date(mtime).toLocaleString()
-									},
-									{
-										title: "操作",
-										key: "actions",
-										width: 160,
-										render: (_: unknown, row) => {
-											const path = joinPath(relPath, row.name);
-											return (
-												<EntryActionButtons
-													isDir={row.type === "dir"}
-													isVideo={row.isVideo}
-													isImage={row.isImage}
-													path={path}
-													dirDownloadStatus={dirDownloadByPath[path]}
-													onPlay={onPlay}
-													onView={onView}
-													onDownloadFile={startDownloadFile}
-													onDownloadDir={startFolderZip}
-												/>
-											);
-										}
+							<div className="lan-share-single-file">
+								<ShareFileCard
+									name={singleFile.name}
+									preview={<EntryPreview isVideo={singleFile.isVideo} isImage={singleFile.isImage} />}
+									onOpen={() => singleFile.isVideo ? onPlay(singleFile.path) : singleFile.isImage ? onView(singleFile.path) : startDownloadFile(singleFile.path)}
+									details={formatSize(singleFile.size)}
+									actions={
+										<EntryActionButtons
+											isDir={false}
+											isVideo={singleFile.isVideo}
+											isImage={singleFile.isImage}
+											path={singleFile.path}
+											onPlay={onPlay}
+											onView={onView}
+											onDownloadFile={startDownloadFile}
+											onDownloadDir={startFolderZip}
+										/>
 									}
-								]}
-							/>
-						) : null}
+								/>
+							</div>
+						) : (
+							<>
+								{!relPath && recent.length > 0 ? (
+									<section className="lan-share-recent-section" aria-labelledby="lan-share-recent-title">
+										<div className="lan-share-section-header">
+											<Title level={5} id="lan-share-recent-title">最近播放</Title>
+											<Text type="secondary" className="lan-share-recent-hint">左右滑动查看</Text>
+										</div>
+										<div className="lan-share-card-grid lan-share-recent-grid">
+											{recent.map((item) => (
+												<ShareFileCard
+													key={item.contentMd5}
+													name={item.lastPath.split("/").filter(Boolean).pop() || item.lastPath}
+													subtitle={item.lastPath.split("/").slice(0, -1).join("/")}
+													preview={<CoverThumb meta={item} />}
+													hint={formatProgressHint(item)}
+													to={sharePagePath(project, item.lastPath)}
+													actions={<Link className="lan-share-continue" to={sharePagePath(project, item.lastPath)}><PlayCircleOutlined />继续播放</Link>}
+												/>
+											))}
+										</div>
+									</section>
+								) : null}
+								<section aria-labelledby="lan-share-files-title">
+									<div className="lan-share-section-header">
+										<Title level={5} id="lan-share-files-title">文件夹与文件</Title>
+										<Text type="secondary">{entries.length} 项</Text>
+									</div>
+									{entries.length ? (
+										<div className="lan-share-card-grid">
+											{entries.map((row) => {
+												const path = joinPath(relPath, row.name);
+												const isDir = row.type === "dir";
+												const meta = isDir ? undefined : metaByPath[path];
+												const kind = isDir ? "文件夹" : row.isVideo ? "视频" : row.isImage ? "图片" : "文件";
+												return (
+													<ShareFileCard
+														key={row.name}
+														name={row.displayName || row.name}
+														subtitle={row.displayName && row.displayName !== row.name ? row.name : undefined}
+														preview={<EntryPreview isDir={isDir} isVideo={row.isVideo} isImage={row.isImage} meta={meta} />}
+														hint={formatProgressHint(meta)}
+														to={isDir || (!row.isVideo && !row.isImage) ? sharePagePath(project, path) : undefined}
+														onOpen={() => row.isVideo ? onPlay(path) : onView(path)}
+														details={
+															<>
+																<span>{kind}{isDir ? "" : " · " + formatSize(row.size)}</span>
+																<time dateTime={row.mtime}>{new Date(row.mtime).toLocaleString()}</time>
+															</>
+														}
+														actions={
+															<EntryActionButtons
+																isDir={isDir}
+																isVideo={row.isVideo}
+																isImage={row.isImage}
+																path={path}
+																dirDownloadStatus={dirDownloadByPath[path]}
+																onPlay={onPlay}
+																onView={onView}
+																onDownloadFile={startDownloadFile}
+																onDownloadDir={startFolderZip}
+															/>
+														}
+													/>
+												);
+											})}
+										</div>
+									) : <Empty description={loading ? "加载中…" : "空目录"} />}
+								</section>
+							</>
+						)}
 					</Spin>
 				)}
 			</Flex>
 
-			<Modal
-				open={Boolean(playing)}
-				title={playing || "播放"}
-				footer={null}
-				width={960}
-				destroyOnHidden
-				onCancel={() => setPlaying(null)}
-			>
-				{playing ? (
-					<PlyrPlayer
-						key={playing}
-						src={playbackUrl(project, playing)}
-						autoPlay
-						projectId={project}
-						relPath={playing}
-					/>
-				) : null}
-			</Modal>
+			{playing ? <ShareVideoModal project={project} path={playing} onChange={setPlaying} onClose={() => setPlaying(null)} /> : null}
 
 			<ImagePreviewModal
 				open={Boolean(previewImage)}

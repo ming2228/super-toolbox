@@ -2,7 +2,6 @@ import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type
 import {createPortal} from "react-dom";
 import {
 	Button,
-	Checkbox,
 	ConfigProvider,
 	Descriptions,
 	Divider,

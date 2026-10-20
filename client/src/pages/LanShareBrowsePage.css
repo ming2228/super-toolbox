@@ -1,0 +1,219 @@
+.page-container.lan-share-browse {
+	width: 100%;
+	max-width: 1600px;
+	margin: 0 auto;
+	padding: 28px;
+}
+
+.lan-share-browse-header > h3 {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.lan-share-browse-header > button {
+	flex-shrink: 0;
+}
+
+.lan-share-breadcrumb li {
+	min-width: 0;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+
+.lan-share-section-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 12px;
+}
+
+.lan-share-section-header h5 {
+	margin: 0;
+}
+
+.lan-share-card-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+	gap: 16px;
+	min-width: 0;
+}
+
+.lan-share-file-card {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	background: #1b1b1b;
+	border: 1px solid #303030;
+	border-radius: 10px;
+	overflow: hidden;
+	transition: border-color 0.15s;
+}
+
+.lan-share-file-card:hover {
+	border-color: #595959;
+}
+
+.lan-share-card-main {
+	display: flex;
+	align-items: flex-start;
+	gap: 14px;
+	width: 100%;
+	min-width: 0;
+	padding: 16px;
+	border: 0;
+	background: transparent;
+	color: rgba(255, 255, 255, 0.88);
+	font: inherit;
+	text-align: left;
+	text-decoration: none;
+	cursor: pointer;
+	flex: 1;
+}
+
+.lan-share-card-main:hover {
+	color: #69b1ff;
+	background: rgba(255, 255, 255, 0.025);
+}
+
+.lan-share-card-main:focus-visible {
+	outline: 2px solid #1677ff;
+	outline-offset: -3px;
+}
+
+.lan-share-card-preview {
+	flex: 0 0 72px;
+}
+
+.lan-share-card-preview .lan-share-cover-thumb,
+.lan-share-card-preview .lan-share-cover-placeholder {
+	width: 72px;
+	height: 80px;
+	border-radius: 6px;
+}
+
+.lan-share-card-preview .lan-share-cover-dir {
+	color: #faad14;
+	background: rgba(250, 173, 20, 0.06);
+}
+
+.lan-share-card-info {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+
+.lan-share-card-name {
+	font-size: 14px;
+	font-weight: 500;
+	line-height: 1.6;
+	white-space: normal;
+	word-break: normal;
+	overflow-wrap: anywhere;
+}
+
+.lan-share-card-subtitle,
+.lan-share-card-progress,
+.lan-share-card-details {
+	color: rgba(255, 255, 255, 0.45);
+	font-size: 12px;
+	line-height: 1.6;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.lan-share-card-progress {
+	color: #91caff;
+}
+
+.lan-share-card-footer {
+	display: flex;
+	align-items: flex-end;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 12px;
+	padding: 12px 16px;
+	border-top: 1px solid #303030;
+}
+
+.lan-share-card-details {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.lan-share-card-actions {
+	margin-left: auto;
+}
+
+.lan-share-card-actions .ant-btn {
+	height: 34px;
+	padding-inline: 12px;
+}
+
+.lan-share-recent-section {
+	margin-bottom: 24px;
+}
+
+.lan-share-recent-hint {
+	display: none;
+}
+
+.lan-share-continue {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 34px;
+}
+
+.lan-share-single-file {
+	max-width: 720px;
+}
+
+@media (max-width: 600px) {
+	.page-container.lan-share-browse {
+		padding: 20px 14px;
+	}
+
+	.lan-share-card-grid {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 12px;
+	}
+
+	.lan-share-recent-grid {
+		grid-template-columns: none;
+		grid-auto-flow: column;
+		grid-auto-columns: calc(100% - 24px);
+		overflow-x: auto;
+		scroll-snap-type: x proximity;
+		padding-bottom: 8px;
+	}
+
+	.lan-share-recent-grid > article {
+		scroll-snap-align: start;
+	}
+
+	.lan-share-recent-hint {
+		display: inline;
+	}
+
+	.lan-share-card-main {
+		gap: 12px;
+		padding: 14px;
+	}
+
+	.lan-share-card-footer {
+		padding: 10px 14px;
+	}
+
+	.lan-share-card-actions .ant-btn {
+		height: 44px;
+	}
+
+	.lan-share-browse-header > button,
+	.lan-share-continue {
+		min-height: 44px;
+	}
+}
