@@ -327,8 +327,8 @@ function snapshotToDraft(snap: HttpSendSnapshot): EditorDraft {
 		formItems,
 		bodyMode: snap.bodyMode === "multipart" ? "none" : snap.bodyMode,
 		bodyText: snap.body,
-		authMode: "none",
-		auth: {},
+		authMode: snap.authMode ?? "none",
+		auth: snap.auth ?? {},
 		preScript: "",
 		postScript: "",
 		description: "",
@@ -1221,7 +1221,9 @@ export default function HttpClientPage() {
 					url: displayUrl(draft.url, draft.query),
 					headers: kvToHeadersRecord(draft.headers),
 					body: draft.bodyText,
-					bodyMode: draft.bodyMode === "multipart" ? "none" : draft.bodyMode
+					bodyMode: draft.bodyMode === "multipart" ? "none" : draft.bodyMode,
+					authMode: draft.authMode,
+					auth: draft.auth
 				};
 				const res = await httpClient.sendSnapshot(
 					{snapshot, environmentId: activeEnvId},
@@ -2624,9 +2626,30 @@ export default function HttpClientPage() {
 														options={[
 															{value: "none", label: "none"},
 															{value: "bearer", label: "bearer"},
-															{value: "basic", label: "basic"}
+															{value: "basic", label: "basic"},
+														{value: "custom", label: "自定义"}
 														]}
 													/>
+													{draft.authMode === "custom" ? (
+														<>
+															<VarHintInput
+																placeholder="认证前缀，例如 MenuIntegration"
+																value={draft.auth.scheme ?? ""}
+																varNames={[]}
+																onChange={(scheme) => patchDraft({auth: {...draft.auth, scheme}})}
+															/>
+															<VarHintInput
+																password
+																placeholder="输入 Token 或 {{变量名}}"
+																value={draft.auth.token ?? ""}
+																varNames={varNames}
+																onChange={(token) => patchDraft({auth: {...draft.auth, token}})}
+															/>
+															<Text type="secondary">
+																{"发送格式：Authorization: 前缀 Token。支持直接输入 Token 或 {{变量名}}；直接输入的 Token 会加密保存。前缀和密钥均无需尖括号。"}
+															</Text>
+														</>
+													) : null}
 													{draft.authMode === "bearer" ? (
 														<VarHintInput
 															placeholder="Token"

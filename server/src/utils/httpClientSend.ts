@@ -1,4 +1,5 @@
 import {applyStoredCookies, storeSetCookie} from "./httpClientCookie.js";
+import {isAuthTokenReference} from "./httpClientAuth.js";
 import {setRequestHeader} from "./httpClientHeaders.js";
 import {runAssertions, resolveOps, runOps, type OpsRuntime} from "./httpClientOps.js";
 import {applyPathParams, splitUrlQuery} from "./httpClientUrlParams.js";
@@ -42,7 +43,7 @@ export type HttpSendInput = {
 	bodyMode: HttpBodyMode;
 	bodyText: string;
 	authMode: HttpAuthMode;
-	auth: {token?: string; username?: string; password?: string};
+	auth: HttpAuth;
 	timeoutMs?: number;
 	signal?: AbortSignal;
 	files?: {formItemId: string; filename: string; bytes: Buffer; contentType: string}[];
@@ -145,6 +146,16 @@ function headerRecord(headers: Headers): Record<string, string> {
 }
 
 export function applyAuth(headers: Headers, authMode: HttpAuthMode, auth: HttpAuth, vars: Record<string, string>): void {
+	if (authMode === "custom") {
+		const scheme = (auth.scheme ?? "").trim();
+		if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(scheme)) {
+			throw httpError(400, "自定义认证前缀不能为空，且只能包含合法的 HTTP 认证名称字符");
+		}
+		const token = mockThenInterpolate(auth.token ?? "", vars);
+		if (!token.trim() || token === "[REDACTED]") throw httpError(400, "自定义认证 Token 为空或已脱敏，请填写密钥变量引用");
+		setRequestHeader(headers, "authorization", `${scheme} ${token}`);
+		return;
+	}
 	if (authMode === "bearer") {
 		const token = mockThenInterpolate(auth.token ?? "", vars);
 		setRequestHeader(headers, "authorization", `Bearer ${token}`);
@@ -659,6 +670,14 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 	const logUrl = urlStr;
 	let body = buildRequestBody(input, state.vars, headers, method);
 	const actualRequest = snapshotActualRequest(logMethod, logUrl, headers, body, input);
+	let snapshotAuth: HttpAuth | undefined;
+	if (input.authMode === "custom") {
+		const scheme = input.auth.scheme!.trim();
+		// Hide credentials in previews and history; retain only a variable reference for replay.
+		actualRequest.headers.authorization = `${scheme} [REDACTED]`;
+		const tokenRef = input.auth.token ?? "";
+		snapshotAuth = {scheme, token: isAuthTokenReference(tokenRef) ? tokenRef : "[REDACTED]"};
+	}
 
 	try {
 		for (let redirects = 0; ; ) {
@@ -739,7 +758,8 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 					url: actualRequest.url,
 					headers: actualRequest.headers,
 					body: actualRequest.body,
-					bodyMode: input.bodyMode
+					bodyMode: input.bodyMode,
+					...(snapshotAuth ? {authMode: input.authMode, auth: snapshotAuth} : {})
 				}
 			});
 			return {
@@ -782,9 +802,12 @@ export async function sendSnapshot(
 	environmentId: string | null,
 	signal?: AbortSignal
 ): Promise<HttpSendResult> {
+	if (snap.authMode !== "custom" && Object.entries(snap.headers).some(([key, value]) => key.toLowerCase() === "authorization" && value.includes("[REDACTED]"))) {
+		throw httpError(400, "此记录的认证密钥已脱敏，请打开原请求并使用密钥变量重新发送");
+	}
 	// Drop Cookie from the logged actual request so sendHttp can re-apply once.
 	const headers = Object.entries(snap.headers)
-		.filter(([key]) => key.toLowerCase() !== "cookie")
+		.filter(([key]) => key.toLowerCase() !== "cookie" && !(snap.authMode === "custom" && key.toLowerCase() === "authorization"))
 		.map(([key, value]) => ({
 			key,
 			value,
@@ -802,8 +825,8 @@ export async function sendSnapshot(
 		formItems,
 		bodyMode: snap.bodyMode === "multipart" ? "none" : snap.bodyMode,
 		bodyText: snap.body,
-		authMode: "none",
-		auth: {},
+		authMode: snap.authMode ?? "none",
+		auth: snap.auth ?? {},
 		timeoutMs: 30000,
 		signal
 	});

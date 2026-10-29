@@ -2,7 +2,7 @@ export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "O
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 
 export type HttpBodyMode = "none" | "json" | "raw" | "urlencoded" | "multipart";
-export type HttpAuthMode = "none" | "bearer" | "basic";
+export type HttpAuthMode = "none" | "bearer" | "basic" | "custom";
 
 export type HttpKvItem = {key: string; value: string; enabled?: boolean; remark?: string};
 
@@ -14,7 +14,7 @@ export type HttpFormItem = {
 	kind: "text" | "file";
 };
 
-export type HttpAuth = {token?: string; username?: string; password?: string};
+export type HttpAuth = {scheme?: string; token?: string; username?: string; password?: string};
 
 export type HttpCollection = {
 	id: string;

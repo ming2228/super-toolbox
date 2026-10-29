@@ -28,6 +28,7 @@ type PostmanAuth = {
 	type?: string;
 	bearer?: PostmanKv[];
 	basic?: PostmanKv[];
+	apikey?: PostmanKv[];
 };
 type PostmanBody = {
 	mode?: string;
@@ -132,6 +133,11 @@ function parseAuth(auth: PostmanAuth | undefined): {
 	auth: PortableRequest["auth"];
 } {
 	const type = auth?.type ?? "noauth";
+	if (type === "apikey" && authKey(auth?.apikey, "in") === "header" && authKey(auth?.apikey, "key").toLowerCase() === "authorization") {
+		const value = authKey(auth?.apikey, "value");
+		const match = /^([!#$%&'*+.^_`|~0-9A-Za-z-]+) (.*)$/s.exec(value);
+		if (match) return {authMode: "custom", auth: {scheme: match[1], token: match[2]}};
+	}
 	if (type === "bearer") {
 		return {authMode: "bearer", auth: {token: authKey(auth?.bearer, "token")}};
 	}
@@ -238,6 +244,12 @@ function requestToPostman(req: PortableRequest): PostmanItem {
 			type: "bearer",
 			bearer: [{key: "token", value: req.auth.token ?? "", type: "string"}]
 		};
+	} else if (req.authMode === "custom") {
+		auth = {type: "apikey", apikey: [
+			{key: "in", value: "header", type: "string"},
+			{key: "key", value: "Authorization", type: "string"},
+			{key: "value", value: `${(req.auth.scheme ?? "").trim()} ${req.auth.token ?? ""}`, type: "string"}
+		]};
 	} else if (req.authMode === "basic") {
 		auth = {
 			type: "basic",

@@ -6,7 +6,7 @@ const BASE = apiUrl("/httpClient");
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 export type HttpBodyMode = "none" | "json" | "raw" | "urlencoded" | "multipart";
-export type HttpAuthMode = "none" | "bearer" | "basic";
+export type HttpAuthMode = "none" | "bearer" | "basic" | "custom";
 export type HttpKvItem = {key: string; value: string; enabled?: boolean; remark?: string};
 export type HttpFormItem = {
 	id: string;
@@ -15,7 +15,7 @@ export type HttpFormItem = {
 	enabled?: boolean;
 	kind: "text" | "file";
 };
-export type HttpAuth = {token?: string; username?: string; password?: string};
+export type HttpAuth = {scheme?: string; token?: string; username?: string; password?: string};
 
 export type HttpCollection = {
 	id: string;
@@ -275,6 +275,8 @@ export type HttpSendSnapshot = {
 	headers: Record<string, string>;
 	body: string;
 	bodyMode: HttpBodyMode;
+	authMode?: HttpAuthMode;
+	auth?: HttpAuth;
 };
 
 export type HttpSendLog = {

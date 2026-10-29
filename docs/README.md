@@ -92,6 +92,19 @@ node-tools/
 
 普通「上传文件」保留原流程，与静态网站上传独立。
 
+### HTTP 客户端自定义认证
+
+在请求的 `Auth` 页签选择「自定义」，填写认证前缀，Token 可以直接输入，也可以使用变量引用。例如调试安装授权接口：
+
+- 方法：`POST`
+- URL：`https://bi.bzgteam.com/api/electronic-menu/installation-grants`
+- 认证前缀：`MenuIntegration`
+- Token：`{{MENU_INTEGRATION_KEY}}`
+
+Token 可直接填写真实密钥，或先在工具内的环境变量或集合变量中保存 `MENU_INTEGRATION_KEY`，再引用 `{{MENU_INTEGRATION_KEY}}`；使用环境变量时需选择对应环境。直接输入的自定义 Token 和变量均使用 Vault 加密存储，并支持 Vault 密钥更换和重置清除。发送时会生成 `Authorization: MenuIntegration 密钥值`，无需填写尖括号，也不会添加 Bearer 前缀。
+
+自定义认证的请求预览和发送历史会隐藏密钥。使用变量引用的历史记录可重新解析变量后回放；直接填写密钥的记录脱敏后无法直接回放，需回到原请求重新发送。原生和 Postman 格式的导入导出保留自定义认证配置。该密钥仅供服务端使用，不应写入 APK、ADB 命令或共享日志。
+
 ### Vault 与敏感配置
 
 - 数据库：`.sqlite/app-store.db`

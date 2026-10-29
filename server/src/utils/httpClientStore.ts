@@ -1,4 +1,5 @@
 import {startHttpMock, stopHttpMock} from "./httpClientMock.js";
+import {clearStoredAuthJson, readStoredHttpAuth, reencryptStoredAuthJson, storedAuthJson} from "./httpClientAuth.js";
 import {nextSnowflakeId} from "./snowflake.js";
 import {vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {getVaultDb, unixNow} from "./vaultDb.js";
@@ -66,7 +67,7 @@ export {
 const NAME_MAX = 255;
 const APP_STATE_ID = "default";
 const BODY_MODES: HttpBodyMode[] = ["none", "json", "raw", "urlencoded", "multipart"];
-const AUTH_MODES: HttpAuthMode[] = ["none", "bearer", "basic"];
+const AUTH_MODES: HttpAuthMode[] = ["none", "bearer", "basic", "custom"];
 const DEFAULT_TIMEOUT_MS = 30000;
 const COLLECTION_COLUMNS =
 	"id, update_at, name, mock_enabled, mock_port, pre_ops_json, post_ops_json, headers_json, swagger_source_url, swagger_basic_username, swagger_basic_password_enc";
@@ -326,7 +327,7 @@ function requestRowToPublic(row: RequestRow): HttpRequest {
 		bodyMode: row.body_mode as HttpBodyMode,
 		bodyText: row.body_text,
 		authMode: row.auth_mode as HttpAuthMode,
-		auth: parseJson<HttpAuth>(row.auth_json, {}),
+		auth: readStoredHttpAuth(row.auth_json),
 		preScript: row.pre_script,
 		postScript: row.post_script,
 		description: row.description,
@@ -360,7 +361,7 @@ function caseRowToPublic(row: CaseRow): HttpRequestCase {
 		bodyMode: row.body_mode as HttpBodyMode,
 		bodyText: row.body_text,
 		authMode: row.auth_mode as HttpAuthMode,
-		auth: parseJson<HttpAuth>(row.auth_json, {}),
+		auth: readStoredHttpAuth(row.auth_json),
 		timeoutMs: row.timeout_ms,
 		preOps: hydrateOps(row.pre_ops_json, row.pre_script),
 		postOps: hydrateOps(row.post_ops_json, row.post_script),
@@ -864,7 +865,7 @@ export function createRequest(input: HttpRequestCreate & {skipDefaultCase?: bool
 			bodyMode,
 			input.bodyText ?? "",
 			authMode,
-			JSON.stringify(input.auth ?? {}),
+			storedAuthJson(input.auth ?? {}),
 			input.preScript ?? "",
 			input.postScript ?? "",
 			input.description ?? "",
@@ -956,7 +957,7 @@ function insertCaseRow(input: {
 			input.bodyMode,
 			input.bodyText,
 			input.authMode,
-			input.authJson,
+			storedAuthJson(parseJson<HttpAuth>(input.authJson, {})),
 			input.timeoutMs,
 			input.preOpsJson,
 			input.postOpsJson,
@@ -1020,7 +1021,7 @@ export function updateRequestCase(id: string, patch: HttpRequestCasePatch): Http
 	const nextBodyText = patch.bodyText !== undefined ? patch.bodyText : existing.body_text;
 	const nextAuthMode =
 		patch.authMode !== undefined ? assertAuthMode(patch.authMode) : existing.auth_mode;
-	const nextAuth = patch.auth !== undefined ? JSON.stringify(patch.auth) : existing.auth_json;
+	const nextAuth = storedAuthJson(patch.auth ?? parseJson<HttpAuth>(existing.auth_json, {}));
 	const nextTimeout = patch.timeoutMs !== undefined ? patch.timeoutMs : existing.timeout_ms;
 	const nextPreOps =
 		patch.preOps !== undefined ? JSON.stringify(patch.preOps) : existing.pre_ops_json;
@@ -1107,7 +1108,7 @@ export function updateRequest(id: string, patch: HttpRequestPatch): HttpRequest 
 	const nextBodyText = patch.bodyText !== undefined ? patch.bodyText : existing.body_text;
 	const nextAuthMode =
 		patch.authMode !== undefined ? assertAuthMode(patch.authMode) : existing.auth_mode;
-	const nextAuth = patch.auth !== undefined ? JSON.stringify(patch.auth) : existing.auth_json;
+	const nextAuth = storedAuthJson(patch.auth ?? parseJson<HttpAuth>(existing.auth_json, {}));
 	const nextPre =
 		patch.preScript !== undefined
 			? patch.preScript
@@ -1562,6 +1563,7 @@ export function reencryptAllHttpVars(fromKey: string, toKey: string): void {
 				row.id
 			);
 		}
+		transformStoredAuth((raw) => reencryptStoredAuthJson(raw, fromKey, toKey));
 	});
 	reencrypt();
 }
@@ -1572,6 +1574,19 @@ export function clearHttpVarSecrets(): void {
 	db.prepare(`UPDATE http_env_var_default SET value = '', value_enc = ''`).run();
 	db.prepare(`UPDATE http_collection_var SET value = '', value_enc = ''`).run();
 	db.prepare(`UPDATE http_collection SET swagger_basic_password_enc = ''`).run();
+	transformStoredAuth(clearStoredAuthJson);
+}
+
+function transformStoredAuth(transform: (raw: string) => string): void {
+	const db = getVaultDb();
+	for (const table of ["http_request", "http_request_case", "http_loadtest_step"] as const) {
+		const rows = db.prepare(`SELECT id, auth_json FROM ${table}`).all() as {id: string; auth_json: string}[];
+		const update = db.prepare(`UPDATE ${table} SET auth_json = ? WHERE id = ?`);
+		for (const row of rows) {
+			const next = transform(row.auth_json);
+			if (next !== row.auth_json) update.run(next, row.id);
+		}
+	}
 }
 
 const SEND_LOG_CAP = 100;
@@ -1583,6 +1598,8 @@ export type HttpSendSnapshot = {
 	headers: Record<string, string>;
 	body: string;
 	bodyMode: HttpBodyMode;
+	authMode?: HttpAuthMode;
+	auth?: HttpAuth;
 };
 
 type SendLogRow = {

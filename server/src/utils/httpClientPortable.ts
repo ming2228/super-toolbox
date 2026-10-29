@@ -60,7 +60,7 @@ export type PortableCase = {
 	bodyText: string;
 	bodyExample?: string;
 	authMode: string;
-	auth: {token?: string; username?: string; password?: string};
+	auth: {scheme?: string; token?: string; username?: string; password?: string};
 	preOps: unknown[];
 	postOps: unknown[];
 	assertions: unknown[];

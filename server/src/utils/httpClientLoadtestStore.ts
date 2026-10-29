@@ -1,8 +1,8 @@
 import {nextSnowflakeId} from "./snowflake.js";
+import {isAuthTokenReference, readStoredHttpAuth, storedAuthJson} from "./httpClientAuth.js";
 import {getVaultDb, unixNow} from "./vaultDb.js";
 import type {
 	HttpAssertion,
-	HttpAuth,
 	HttpAuthMode,
 	HttpBodyMode,
 	HttpFormItem,
@@ -177,7 +177,7 @@ function stepRowToPublic(row: StepRow): HttpLoadtestStep {
 		bodyMode: row.body_mode as HttpBodyMode,
 		bodyText: row.body_text,
 		authMode: row.auth_mode as HttpAuthMode,
-		auth: parseJson<HttpAuth>(row.auth_json, {}),
+		auth: readStoredHttpAuth(row.auth_json),
 		timeoutMs: row.timeout_ms,
 		preOps: parseJson<LoadtestLocalOp[]>(row.pre_ops_json, []),
 		assertions: parseJson<HttpAssertion[]>(row.assertions_json, []),
@@ -249,7 +249,7 @@ function insertStep(loadtestId: string, step: Partial<HttpLoadtestStep> & {kind:
 			step.bodyMode ?? "none",
 			step.bodyText ?? "",
 			step.authMode ?? "none",
-			JSON.stringify(step.auth ?? {}),
+			storedAuthJson(step.auth ?? {}),
 			step.timeoutMs ?? 30000,
 			JSON.stringify(step.preOps ?? []),
 			JSON.stringify(step.assertions ?? []),
@@ -356,6 +356,20 @@ export function deleteLoadtest(id: string): void {
 	else db.transaction(applyDelete)();
 }
 
+function redactReportAuth(snapshot: unknown): unknown {
+	if (!snapshot || typeof snapshot !== "object") return snapshot;
+	const config = snapshot as {steps?: unknown};
+	if (!Array.isArray(config.steps)) return snapshot;
+	return {...config, steps: config.steps.map((step) => {
+		if (!step || typeof step !== "object" || !step.auth || typeof step.auth !== "object") return step;
+		const {tokenEnc, ...auth} = step.auth;
+		if (tokenEnc || (typeof auth.token === "string" && auth.token && !isAuthTokenReference(auth.token))) {
+			return {...step, auth: {...auth, token: "[REDACTED]"}};
+		}
+		return step;
+	})};
+}
+
 export function insertReport(row: {
 	loadtestId: string;
 	status: LoadtestReportStatus;
@@ -384,7 +398,7 @@ export function insertReport(row: {
 			now,
 			row.status,
 			row.environmentName,
-			JSON.stringify(row.configSnapshot),
+			JSON.stringify(redactReportAuth(row.configSnapshot)),
 			JSON.stringify(row.summary),
 			JSON.stringify(row.series),
 			JSON.stringify(row.samples)
