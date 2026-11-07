@@ -55,42 +55,48 @@ function isBlank(
 	src: PixelBuffer,
 	x: number,
 	y: number,
-	ops: ImageOps,
+	trim: ImageOps["trim"],
 	t: number,
 	avg: [number, number, number] | null
 ): boolean {
 	const [r, g, b, a] = getPixel(src, x, y);
-	if (ops.trim.mode === "transparent") return a === 0;
-	if (ops.trim.mode === "nearWhite") {
+	if (trim.mode === "transparent") return a === 0;
+	if (trim.mode === "nearWhite") {
 		return 255 - r <= t && 255 - g <= t && 255 - b <= t;
+	}
+	if (trim.mode === "color") {
+		const color = trim.color;
+		if (!color) return false;
+		if (a === 0 && color.a === 0) return true;
+		return Math.abs(r - color.r) <= t && Math.abs(g - color.g) <= t && Math.abs(b - color.b) <= t && Math.abs(a - color.a) <= t;
 	}
 	if (!avg) return false;
 	return Math.abs(r - avg[0]) <= t && Math.abs(g - avg[1]) <= t && Math.abs(b - avg[2]) <= t;
 }
 
-function trimBounds(src: PixelBuffer, ops: ImageOps): {x: number; y: number; width: number; height: number} {
+export function imageTrimBounds(src: PixelBuffer, trim: ImageOps["trim"]): {x: number; y: number; width: number; height: number} {
 	const {width: w, height: h} = src;
-	const sides = ops.trim.sides;
-	if (!ops.trim.enabled || w < 1 || h < 1 || (!sides.top && !sides.bottom && !sides.left && !sides.right)) {
+	const sides = trim.sides;
+	if (!trim.enabled || w < 1 || h < 1 || (!sides.top && !sides.bottom && !sides.left && !sides.right)) {
 		return {x: 0, y: 0, width: w, height: h};
 	}
 
-	const t = (ops.trim.tolerance / 100) * 255;
+	const t = (trim.tolerance / 100) * 255;
 	let avg: [number, number, number] | null = null;
-	if (ops.trim.mode === "corner") {
+	if (trim.mode === "corner") {
 		avg = cornerAverage(src);
 		if (!avg) return {x: 0, y: 0, width: w, height: h};
 	}
 
 	const colBlank = (x: number, y0: number, y1: number) => {
 		for (let y = y0; y <= y1; y++) {
-			if (!isBlank(src, x, y, ops, t, avg)) return false;
+			if (!isBlank(src, x, y, trim, t, avg)) return false;
 		}
 		return true;
 	};
 	const rowBlank = (y: number, x0: number, x1: number) => {
 		for (let x = x0; x <= x1; x++) {
-			if (!isBlank(src, x, y, ops, t, avg)) return false;
+			if (!isBlank(src, x, y, trim, t, avg)) return false;
 		}
 		return true;
 	};
@@ -248,7 +254,7 @@ function applyColor(src: PixelBuffer, ops: ImageOps): PixelBuffer {
 export function applyImageOps(src: PixelBuffer, ops: ImageOps): PixelBuffer {
 	let cur = src;
 
-	const bounds = trimBounds(cur, ops);
+	const bounds = imageTrimBounds(cur, ops.trim);
 	if (bounds.width < 1 || bounds.height < 1) return emptyBuffer();
 	if (bounds.width !== cur.width || bounds.height !== cur.height || bounds.x !== 0 || bounds.y !== 0) {
 		cur = copyRect(cur, bounds.x, bounds.y, bounds.width, bounds.height);

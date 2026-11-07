@@ -1,6 +1,6 @@
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
-import {applyImageOps} from "./imageToolsPipeline.ts";
+import {applyImageOps, imageTrimBounds} from "./imageToolsPipeline.ts";
 import {createDefaultImageOps, type ImageOps, type PixelBuffer} from "./imageToolsTypes.ts";
 
 function buf(width: number, height: number, pixels: number[]): PixelBuffer {
@@ -56,6 +56,94 @@ describe("applyImageOps trim", () => {
 		}));
 		assert.equal(corner.width, 1);
 		assert.equal(corner.data[0], 255);
+	});
+});
+
+describe("RGBA color edge trim", () => {
+	for (const [alpha, contentAlpha] of [[0, 128], [128, 255], [255, 128]]) {
+		it(`matches alpha ${alpha} exactly and keeps alpha ${contentAlpha}`, () => {
+			const src = buf(3, 1, [
+				...rgba(23, 64, 178, alpha), ...rgba(23, 64, 178, contentAlpha), ...rgba(23, 64, 178, alpha)
+			]);
+			const out = applyImageOps(src, baseOps((o) => {
+				o.trim = {...o.trim, enabled: true, mode: "color", tolerance: 0, color: {r: 23, g: 64, b: 178, a: alpha}};
+			}));
+			assert.deepEqual(out, buf(1, 1, rgba(23, 64, 178, contentAlpha)));
+		});
+	}
+
+	it("ignores hidden RGB when both selected and sampled alpha are zero", () => {
+		const src = buf(3, 1, [...rgba(255, 0, 9, 0), ...rgba(23, 64, 178, 1), ...rgba(0, 255, 77, 0)]);
+		const out = applyImageOps(src, baseOps((o) => {
+			o.trim = {...o.trim, enabled: true, mode: "color", tolerance: 0, color: {r: 23, g: 64, b: 178, a: 0}};
+		}));
+		assert.deepEqual(out, buf(1, 1, rgba(23, 64, 178, 1)));
+	});
+
+	for (const [channel, content] of [
+		["red", [24, 64, 178, 255]],
+		["green", [23, 65, 178, 255]],
+		["blue", [23, 64, 179, 255]]
+	] as const) {
+		it(`keeps a pixel whose ${channel} differs from the selected nonwhite color`, () => {
+			const src = buf(3, 1, [...rgba(23, 64, 178), ...content, ...rgba(23, 64, 178)]);
+			const out = applyImageOps(src, baseOps((o) => {
+				o.trim = {...o.trim, enabled: true, mode: "color", tolerance: 0, color: {r: 23, g: 64, b: 178, a: 255}};
+			}));
+			assert.deepEqual(out, buf(1, 1, [...content]));
+		});
+	}
+
+	it("maps tolerance percent to a per-channel byte distance including alpha", () => {
+		const src = buf(4, 1, [
+			...rgba(45, 35, 203, 153), ...rgba(46, 64, 178, 128),
+			...rgba(23, 64, 178, 154), ...rgba(23, 64, 178, 153)
+		]);
+		const out = applyImageOps(src, baseOps((o) => {
+			o.trim = {...o.trim, enabled: true, mode: "color", tolerance: 10, color: {r: 20, g: 60, b: 178, a: 128}};
+		}));
+		assert.deepEqual(out, buf(2, 1, [...rgba(46, 64, 178, 128), ...rgba(23, 64, 178, 154)]));
+	});
+
+	it("removes only complete matching rows and columns on selected sides", () => {
+		const blue = rgba(23, 64, 178), red = rgba(255, 0, 0);
+		const src = buf(3, 3, [...blue, ...blue, ...blue, ...blue, ...red, ...blue, ...blue, ...blue, ...blue]);
+		const out = applyImageOps(src, baseOps((o) => {
+			o.trim = {
+				...o.trim, enabled: true, mode: "color", tolerance: 0, color: {r: 23, g: 64, b: 178, a: 255},
+				sides: {top: true, bottom: false, left: true, right: false}
+			};
+		}));
+		assert.deepEqual(out, buf(2, 2, [...red, ...blue, ...blue, ...blue]));
+	});
+
+	it("returns an empty image when every pixel matches", () => {
+		const src = buf(2, 1, [...rgba(23, 64, 178), ...rgba(23, 64, 178)]);
+		const out = applyImageOps(src, baseOps((o) => {
+			o.trim = {...o.trim, enabled: true, mode: "color", tolerance: 0, color: {r: 23, g: 64, b: 178, a: 255}};
+		}));
+		assert.deepEqual(out, buf(0, 0, []));
+	});
+
+	it("retains matching holes inside the content bounds", () => {
+		const blue = rgba(23, 64, 178), red = rgba(255, 0, 0);
+		const src = buf(5, 3, [
+			...blue, ...blue, ...blue, ...blue, ...blue,
+			...blue, ...red, ...blue, ...red, ...blue,
+			...blue, ...blue, ...blue, ...blue, ...blue
+		]);
+		const out = applyImageOps(src, baseOps((o) => {
+			o.trim = {...o.trim, enabled: true, mode: "color", tolerance: 0, color: {r: 23, g: 64, b: 178, a: 255}};
+		}));
+		assert.deepEqual(out, buf(3, 1, [...red, ...blue, ...red]));
+	});
+
+	it("exposes the same bounds for previewing and applying edge trim", () => {
+		const src = buf(3, 1, [...rgba(23, 64, 178), ...rgba(255, 0, 0), ...rgba(23, 64, 178)]);
+		const ops = baseOps((o) => {
+			o.trim = {...o.trim, enabled: true, mode: "color", tolerance: 0, color: {r: 23, g: 64, b: 178, a: 255}};
+		});
+		assert.deepEqual(imageTrimBounds(src, ops.trim), {x: 1, y: 0, width: 1, height: 1});
 	});
 });
 

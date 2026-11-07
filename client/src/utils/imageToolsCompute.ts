@@ -2,6 +2,16 @@ import type {ImageOps, PixelBuffer} from "./imageToolsTypes.ts";
 
 export type ApplyImageOpsFn = (src: PixelBuffer, ops: ImageOps) => PixelBuffer | Promise<PixelBuffer>;
 
+/** Serialize preview jobs and skip queued work superseded by a newer edit. */
+export function createImageJobQueue(): {enqueue: (job: () => Promise<void>, isCurrent: () => boolean) => Promise<void>} {
+	let tail = Promise.resolve();
+	return {enqueue(job, isCurrent) {
+		const result = tail.then(() => isCurrent() ? job() : undefined);
+		tail = result.catch(() => {});
+		return result;
+	}};
+}
+
 export function createImageComputeScheduler(opts: {
 	wasmApply?: ApplyImageOpsFn;
 	workerApply?: ApplyImageOpsFn;
@@ -11,7 +21,8 @@ export function createImageComputeScheduler(opts: {
 	let toasted = false;
 	return {
 		async apply(src, ops) {
-			if (!wasmDead && opts.wasmApply) {
+			// Existing WASM builds cannot deserialize the new enum, even when trim is disabled.
+			if (ops.trim.mode !== "color" && !wasmDead && opts.wasmApply) {
 				try {
 					return await opts.wasmApply(src, ops);
 				} catch {
