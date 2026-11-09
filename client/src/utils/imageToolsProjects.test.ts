@@ -17,6 +17,7 @@ describe("image editing projects",()=>{
 		const project=createCanvasProject("p","新画布",200,300,null);
 		assert.equal(project.jpegMatte,"#ffffff");
 		assert.equal(project.trimTransparent,false);
+		assert.deepEqual(project.trimTransparentSides,{top:true,bottom:true,left:true,right:true});
 		const doc=addImageLayers(project.history.present,[image("a")]);
 		assert.equal(doc.canvas.width,200);assert.equal(doc.canvas.height,300);
 		assert.deepEqual(doc.layers[0].frame,{x:50,y:100,width:100,height:100});
@@ -42,7 +43,7 @@ describe("image editing projects",()=>{
 	it("keeps each project's editing history and export settings isolated when switching",()=>{
 		let workspace=appendImageProjects(createImageWorkspace(),createQuickImportProjects([image("a"),image("b")]));
 		const [a,b]=workspace.projects;
-		workspace=updateImageProject(workspace,a.id,p=>({...p,exportName:"a-output",format:"jpeg",quality:70,jpegMatte:"#ff0000",trimTransparent:true,history:commitDocument(p.history,patchLayer(p.history.present,"a",{visible:false}))}));
+		workspace=updateImageProject(workspace,a.id,p=>({...p,exportName:"a-output",format:"jpeg",quality:70,jpegMatte:"#ff0000",trimTransparent:true,trimTransparentSides:{top:true,bottom:false,left:false,right:false},history:commitDocument(p.history,patchLayer(p.history.present,"a",{visible:false}))}));
 		workspace=selectImageProject(workspace,b.id);
 		workspace=updateImageProject(workspace,b.id,p=>({...p,history:commitDocument(p.history,patchLayer(p.history.present,"b",{frame:{x:10,y:20,width:100,height:100}}))}));
 		workspace=updateImageProject(workspace,b.id,p=>({...p,history:undoDocument(p.history)}));
@@ -52,6 +53,8 @@ describe("image editing projects",()=>{
 		assert.equal(restored.history.past.length,1);
 		assert.equal(restored.exportName,"a-output");assert.equal(restored.format,"jpeg");assert.equal(restored.quality,70);
 		assert.equal(restored.jpegMatte,"#ff0000");assert.equal(restored.trimTransparent,true);
+		assert.deepEqual(restored.trimTransparentSides,{top:true,bottom:false,left:false,right:false});
+		assert.deepEqual(workspace.projects[1].trimTransparentSides,{top:true,bottom:true,left:true,right:true});
 		assert.equal(workspace.projects[1].jpegMatte,"#ffffff");assert.equal(workspace.projects[1].trimTransparent,false);
 		assert.equal(workspace.projects[1].history.present.layers[0].frame.x,0);
 		assert.equal(workspace.projects[1].history.future.length,1);

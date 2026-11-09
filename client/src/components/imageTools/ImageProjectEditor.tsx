@@ -151,7 +151,7 @@ export default function ImageProjectEditor({project, apply, shortcutsEnabled, on
     <Tooltip title="撤销（⌘/Ctrl+Z）"><Button aria-label="撤销" icon={<UndoOutlined/>} disabled={!history.past.length || !!cropLayer || saving} onClick={()=>setHistory(undoDocument)}>撤销</Button></Tooltip>
     <Tooltip title="重做（⌘/Ctrl+Shift+Z）"><Button aria-label="重做" icon={<RedoOutlined/>} disabled={!history.future.length || !!cropLayer || saving} onClick={()=>setHistory(redoDocument)}>重做</Button></Tooltip>
    </Space>
-   <Space><Typography.Text type="secondary" className="image-tools-toolbar-hint">拖动图片移动 · 拉角缩放 · 滚轮查看 · Alt+拖动平移</Typography.Text>
+   <Space><Tooltip title="图层靠近画布边缘和中线时自动吸附；按住 Shift 临时关闭吸附"><Typography.Text type="secondary" className="image-tools-toolbar-hint">拖动吸附对齐 · 拉角缩放 · Alt+拖动平移</Typography.Text></Tooltip>
     <Button type="primary" loading={saving} disabled={!apply} onClick={()=>{setExportError("");setExportOpen(true);}}>导出图片</Button>
    </Space>
   </Flex>

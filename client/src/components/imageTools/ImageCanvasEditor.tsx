@@ -3,6 +3,7 @@ import {Button, Space, Tooltip} from "antd";
 import {ExpandOutlined, ZoomInOutlined, ZoomOutOutlined} from "@ant-design/icons";
 import {hitTestLayer, resizeLayerFrame, type ImageDocument, type ImageLayer, type LayerFrame, type ResizeCorner} from "../../utils/imageToolsDocument.ts";
 import {drawImageComposition} from "../../utils/imageToolsRender.ts";
+import {snapLayerFrame,type SnapGuides} from "../../utils/imageToolsSnap.ts";
 
 type View = {zoom: number; x: number; y: number};
 type Drag = {type: "move" | "resize" | "pan"; id: string; pointer: number; corner?: ResizeCorner;
@@ -25,6 +26,7 @@ export default function ImageCanvasEditor(props: Props) {
 	const [dragOver, setDragOver] = useState(false);
 	const [surface, setSurface] = useState({width: 1, height: 1});
 	const [cursor, setCursor] = useState("grab");
+	const [snapGuides,setSnapGuides]=useState<SnapGuides>({});
 	const selected = doc.layers.find(layer => layer.id === doc.selectedId && layer.visible);
 
 	useEffect(() => {
@@ -73,8 +75,11 @@ export default function ImageCanvasEditor(props: Props) {
 				ctx.strokeRect(cx-size/2,cy-size/2,size,size);
 			}
 		}
+		ctx.strokeStyle="#f759ab";ctx.lineWidth=1/view.zoom;ctx.setLineDash([5/view.zoom,4/view.zoom]);
+		if(snapGuides.x!==undefined) {ctx.beginPath();ctx.moveTo(snapGuides.x,0);ctx.lineTo(snapGuides.x,doc.canvas.height);ctx.stroke();}
+		if(snapGuides.y!==undefined) {ctx.beginPath();ctx.moveTo(0,snapGuides.y);ctx.lineTo(doc.canvas.width,snapGuides.y);ctx.stroke();}
 		ctx.restore();
-	}, [doc, view, surface, selected, imageForLayer, previewVersion]);
+	}, [doc, view, surface, selected, imageForLayer, previewVersion,snapGuides]);
 
 	const point = (clientX: number, clientY: number) => {
 		const canvas = canvasRef.current!;
@@ -106,6 +111,7 @@ export default function ImageCanvasEditor(props: Props) {
 	const endDrag = (event: React.PointerEvent<HTMLCanvasElement>) => {
 		if (!dragRef.current || dragRef.current.pointer !== event.pointerId) return;
 		dragRef.current = null;
+		setSnapGuides({});
 		if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
 		onGestureEnd();
 	};
@@ -139,12 +145,17 @@ export default function ImageCanvasEditor(props: Props) {
 				const dx=(p.x-drag.startX)/drag.view.zoom,dy=(p.y-drag.startY)/drag.view.zoom;
 				if (drag.type === "pan") setView({...drag.view,x:drag.view.x+p.x-drag.startX,y:drag.view.y+p.y-drag.startY});
 				else {
-					const frame = drag.type === "resize" ? resizeLayerFrame(drag.frame,drag.corner!,dx,dy,lockAspect) :
+					let frame = drag.type === "resize" ? resizeLayerFrame(drag.frame,drag.corner!,dx,dy,lockAspect) :
 						{...drag.frame,x:Math.round(drag.frame.x+dx),y:Math.round(drag.frame.y+dy)};
+					if(drag.type==="move") {
+						const snapped=event.shiftKey ? {frame,guides:{}} : snapLayerFrame(frame,doc.canvas,6*(window.devicePixelRatio || 1)/drag.view.zoom);
+						frame=snapped.frame;
+						setSnapGuides(previous=>previous.x===snapped.guides.x && previous.y===snapped.guides.y ? previous : snapped.guides);
+					}
 					onFrameChange(drag.id,frame,`pointer:${drag.id}:${drag.pointer}`);
 				}
 			}}
-			onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={event => {if (dragRef.current?.pointer === event.pointerId) {dragRef.current=null; onGestureEnd();}}}
+			onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={event => {if (dragRef.current?.pointer === event.pointerId) {dragRef.current=null;setSnapGuides({}); onGestureEnd();}}}
 		/>
 		<div className="image-tools-canvas-info">{doc.canvas.width} × {doc.canvas.height} px · {doc.layers.length} 个图层</div>
 		<Space className="image-tools-zoom">

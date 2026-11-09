@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from "react";
-import {Alert, Button, ColorPicker, Flex, Input, InputNumber, Modal, Typography, message} from "antd";
+import {Alert, Button, ColorPicker, Flex, Input, InputNumber, Modal, Segmented, Typography, message} from "antd";
+import ImageBatchPanel from "../components/imageTools/ImageBatchPanel.tsx";
 import {FileImageOutlined, PlusOutlined, UploadOutlined} from "@ant-design/icons";
 import ImageProjectEditor from "../components/imageTools/ImageProjectEditor.tsx";
 import {useImageCompute} from "../components/imageTools/useImageCompute.ts";
@@ -13,6 +14,7 @@ import {
 const ACCEPT = "image/jpeg,image/png,image/webp,image/gif,image/bmp,image/tiff,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff";
 
 export default function ImageToolsPage() {
+	const [mode,setMode]=useState<'single'|'batch'>('single');
 	const [workspace, setWorkspace] = useState(createImageWorkspace);
 	const [creating, setCreating] = useState(false);
 	const [quickImporting, setQuickImporting] = useState(false);
@@ -61,7 +63,10 @@ export default function ImageToolsPage() {
 		setCreating(false);
 	};
 
-	return <Flex className="image-tools-page image-tools-projects-page" gap={12}>
+	return <Flex vertical className="image-tools-mode-page" gap={12}>
+	 <Segmented aria-label="图片处理模式" options={[{value:'single',label:'单图编辑'},{value:'batch',label:'批量处理'}]} value={mode} onChange={(value:'single'|'batch')=>setMode(value)}/>
+	 <div className="image-tools-mode-content" style={{display:mode==='single'?'flex':'none'}}>
+	 <Flex className="image-tools-page image-tools-projects-page" gap={12}>
 		<Flex vertical className="image-tools-left image-tools-project-list-panel" gap={12}>
 			<Button block icon={<PlusOutlined/>} onClick={() => {setName("");setWidth(800);setHeight(600);setBackground(null);setCreating(true);}}>创建画布</Button>
 			<Button block icon={<UploadOutlined/>} loading={quickImporting} onClick={() => quickInput.current?.click()}>快速导入</Button>
@@ -86,7 +91,7 @@ export default function ImageToolsPage() {
 		</Flex>
 		<Flex vertical flex={1} className="image-tools-project-main" gap={12}>
 			{error && <Alert type="error" title={error} showIcon/>}
-			{active ? <ImageProjectEditor key={active.id} project={active} apply={apply} shortcutsEnabled={!creating} onUpdate={updateProject}/> :
+			{active ? <ImageProjectEditor key={active.id} project={active} apply={apply} shortcutsEnabled={!creating && mode==='single'} onUpdate={updateProject}/> :
 				<div className="image-tools-start"><FileImageOutlined/><Typography.Title level={4}>开始图片编辑</Typography.Title>
 					<Typography.Paragraph type="secondary">创建指定尺寸的画布，或快速导入图片。</Typography.Paragraph>
 					<Typography.Text type="secondary">快速导入时，每张图片都会创建一个独立项目。</Typography.Text>
@@ -107,5 +112,8 @@ export default function ImageToolsPage() {
 				<Typography.Text type="secondary">创建后导入图片只添加图层，不改变画布尺寸。</Typography.Text>
 			</Flex>
 		</Modal>
+	 </Flex>
+	 </div>
+	 <div className="image-tools-mode-content" style={{display:mode==='batch'?'flex':'none'}}><ImageBatchPanel visible={mode==='batch'}/></div>
 	</Flex>;
 }

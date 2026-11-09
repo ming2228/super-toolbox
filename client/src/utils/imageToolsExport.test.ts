@@ -87,6 +87,31 @@ describe("transparentContentBounds", () => {
 });
 
 describe("prepareImageExportCanvas", () => {
+	for(const [side,width,height,contentX,contentY] of [
+		["top",7,5,2,0],["bottom",7,4,2,1],["left",5,6,0,1],["right",5,6,2,1]
+	] as const) {
+		it(`trims only the selected ${side} transparent edge`,()=>{
+			const source=new PixelCanvas(7,6);source.setPixel(2,1,[10,20,30,128]);source.setPixel(4,3,[40,50,60,255]);
+			const result=prepareImageExportCanvas(source.canvas,{format:'png',jpegMatte:'#ffffff',trimTransparent:true,trimTransparentSides:{top:side==='top',bottom:side==='bottom',left:side==='left',right:side==='right'}},createCanvas);
+			assert.deepEqual([result.width,result.height],[width,height]);
+			assert.deepEqual(pixels(result).pixel(contentX,contentY),[10,20,30,128]);
+			assert.deepEqual([source.width,source.height],[7,6]);
+		});
+	}
+	it("supports selected edges before applying the JPEG matte",()=>{
+		const source=new PixelCanvas(7,6);source.setPixel(2,1,[200,100,0,128]);source.setPixel(4,3,[0,0,0,255]);
+		const result=prepareImageExportCanvas(source.canvas,{format:'jpeg',jpegMatte:'#ffffff',trimTransparent:true,trimTransparentSides:{top:true,bottom:false,left:true,right:false}},createCanvas);
+		assert.deepEqual([result.width,result.height],[5,5]);
+		assert.deepEqual(pixels(result).pixel(0,0),[227,177,127,255]);
+		assert.deepEqual(pixels(result).pixel(4,4),[255,255,255,255]);
+	});
+	it("keeps the full canvas when no trim directions are selected, including a blank canvas",()=>{
+		const source=new PixelCanvas(4,3);source.readError=true;
+		const trimTransparentSides={top:false,bottom:false,left:false,right:false};
+		assert.equal(prepareImageExportCanvas(source.canvas,{format:'png',jpegMatte:'#ffffff',trimTransparent:true,trimTransparentSides},createCanvas),source.canvas);
+		const jpeg=prepareImageExportCanvas(source.canvas,{format:'jpeg',jpegMatte:'#ffffff',trimTransparent:true,trimTransparentSides},createCanvas);
+		assert.deepEqual([jpeg.width,jpeg.height],[4,3]);assert.deepEqual(pixels(jpeg).pixel(0,0),[255,255,255,255]);
+	});
 	for (const format of ["png", "webp"] satisfies ExportFormat[]) {
 		it(`keeps the full original ${format} canvas and alpha when transparent trimming is off`, () => {
 			const source = new PixelCanvas(5, 4);

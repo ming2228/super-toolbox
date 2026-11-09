@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useMemo, useRef, useState} from "react";
 import {Alert, Button, Checkbox, ColorPicker, Flex, Modal, Select, Slider, Space, Spin, Typography} from "antd";
 import {BgColorsOutlined} from "@ant-design/icons";
 import type {ImageLayer, LayerFrame} from "../../utils/imageToolsDocument.ts";
@@ -16,28 +16,35 @@ type Props = {layer: ImageLayer; apply: ApplyImageOpsFn; onCancel: () => void; o
 
 export default function ImageCropModal({layer, apply, onCancel, onApply}: Props) {
  const [settings,setSettings]=useState(()=>createCropSettings(layer.source,layer.ops));
- const [rect,setRect]=useState(()=>cropRectForSettings(layer.source,settings));
+ const [autoRect,setAutoRect]=useState(()=>cropRectForSettings(layer.source,settings));
+ // Free crop is already stored in settings; copying it into state in an effect
+ // creates a second update chain through all four controlled number inputs.
+ const rect=useMemo(()=>settings.mode==="free" ? cropRectForSettings(layer.source,settings) : autoRect,[layer.source,settings,autoRect]);
  const [computing,setComputing]=useState(false);
  const [saving,setSaving]=useState(false);
  const [picking,setPicking]=useState(false);
  const [colorCleared,setColorCleared]=useState(false);
  const [error,setError]=useState("");
- const canvasRef=useRef<HTMLCanvasElement>(null);
+ // Modal mounts its children lazily, after this component's initial effects.
+ // Track the actual canvas attachment so its first draw cannot be missed.
+ const [previewCanvas,setPreviewCanvas]=useState<HTMLCanvasElement | null>(null);
  const sourceCanvas=useRef<HTMLCanvasElement | null>(null);
  const drag=useRef<{x:number;y:number;pointer:number} | null>(null);
  const mounted=useRef(true);
  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
 
  useEffect(()=>{
-  setError("");
   if(settings.mode==="free") {
-   setRect(cropRectForSettings(layer.source,settings));setComputing(false);return;
+   if(error) setError("");
+   if(computing) setComputing(false);
+   return;
   }
+  setError("");
   setComputing(true);
   const timer=setTimeout(()=>{
    try {
     const next=cropRectForSettings(layer.source,settings);
-    setRect(next);
+    setAutoRect(next);
     if(!next.width || !next.height) setError("边缘裁切后没有剩余图片，请调整颜色、容差或裁切方向");
    } catch(reason) {setError(reason instanceof Error ? reason.message : "预览失败");}
    finally {setComputing(false);}
@@ -54,7 +61,7 @@ export default function ImageCropModal({layer, apply, onCancel, onApply}: Props)
   return ()=>{sourceCanvas.current=null;canvas.width=0;canvas.height=0;};
  },[layer.source]);
  useEffect(()=>{
-  const canvas=canvasRef.current,original=sourceCanvas.current;
+  const canvas=previewCanvas,original=sourceCanvas.current;
   if(!canvas || !original) return;
   canvas.width=original.width;canvas.height=original.height;
   const ctx=canvas.getContext("2d");if(!ctx) return;
@@ -66,11 +73,15 @@ export default function ImageCropModal({layer, apply, onCancel, onApply}: Props)
   ctx.fillRect(0,y,x,height);ctx.fillRect(x+width,y,canvas.width-x-width,height);
   ctx.strokeStyle="#4096ff";ctx.lineWidth=Math.max(1,canvas.width/700*2);
   ctx.strokeRect(x,y,width,height);
- },[layer.source,rect,picking]);
+ },[previewCanvas,layer.source,rect,picking]);
 
- const point=(event:React.PointerEvent<HTMLCanvasElement>)=>{
-  const box=event.currentTarget.getBoundingClientRect();
-  return {x:(event.clientX-box.left)*event.currentTarget.width/box.width,y:(event.clientY-box.top)*event.currentTarget.height/box.height};
+ const point=(event:React.PointerEvent<HTMLDivElement>)=>{
+  if(!previewCanvas) return null;
+  const box=previewCanvas.getBoundingClientRect();
+  if(!box.width || !box.height) return null;
+  // Keep coordinates relative to the image, including when a drag starts in
+  // the surrounding checkerboard. cropRectFromDrag clips them to its edges.
+  return {x:(event.clientX-box.left)*previewCanvas.width/box.width,y:(event.clientY-box.top)*previewCanvas.height/box.height};
  };
  const setCropNumber=(key:keyof CropRect,value:number)=>{
   const crop={...rect,[key]:Math.round(value)};
@@ -123,19 +134,23 @@ export default function ImageCropModal({layer, apply, onCancel, onApply}: Props)
      <Button disabled={saving} onClick={()=>setSettings(previous=>({...previous,freeCrop:null}))}>清除框选裁剪</Button>
     </>}
    </Flex>
-   <div className="image-crop-preview"><Spin spinning={computing || saving}>
-    <canvas ref={canvasRef} aria-label="裁剪预览" style={{cursor:picking || !auto ? "crosshair":"default",width:`${45*layer.source.width/layer.source.height}vh`}}
+   <div className="image-crop-preview" style={{cursor:picking || !auto ? "crosshair":"default"}}
      onPointerDown={event=>{
-      if(saving || event.button!==0) return;
+      if(saving || event.button!==0 || drag.current) return;
       const p=point(event);
+      if(!p) return;
       if(picking) {const color=sampleImageColor(layer.source,p.x,p.y);if(color) {setColorCleared(false);setSettings(previous=>({...previous,color}));setPicking(false);}return;}
       if(auto) return;
       event.currentTarget.setPointerCapture(event.pointerId);drag.current={...p,pointer:event.pointerId};
      }}
-     onPointerMove={event=>{if(!drag.current || drag.current.pointer!==event.pointerId || auto || saving) return;const p=point(event);const freeCrop=cropRectFromDrag(drag.current.x,drag.current.y,p.x,p.y,layer.source.width,layer.source.height);if(freeCrop) setSettings(previous=>({...previous,freeCrop}));}}
-     onPointerUp={event=>{drag.current=null;if(event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);}}
-     onPointerCancel={()=>{drag.current=null;}}/>
-   </Spin></div>
+     onPointerMove={event=>{if(!drag.current || drag.current.pointer!==event.pointerId || auto || saving) return;const p=point(event);if(!p) return;const freeCrop=cropRectFromDrag(drag.current.x,drag.current.y,p.x,p.y,layer.source.width,layer.source.height);if(freeCrop) setSettings(previous=>({...previous,freeCrop}));}}
+     onPointerUp={event=>{if(drag.current?.pointer!==event.pointerId) return;drag.current=null;if(event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);}}
+     onPointerCancel={event=>{if(drag.current?.pointer===event.pointerId) drag.current=null;}}
+     onLostPointerCapture={event=>{if(drag.current?.pointer===event.pointerId) drag.current=null;}}>
+    <Spin spinning={computing || saving}>
+     <canvas ref={setPreviewCanvas} aria-label="裁剪预览" style={{width:`${45*layer.source.width/layer.source.height}vh`}}/>
+    </Spin>
+   </div>
   </Flex>
   {error && <Alert type="error" showIcon title={error} style={{marginTop:16}}/>}
  </Modal>;

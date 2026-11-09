@@ -2,11 +2,13 @@ import {
 	addImageLayers, createDocumentHistory, createImageDocument, endHistoryGroup,
 	updateCanvas, validCanvasSize, type DocumentHistory, type ImageLayer
 } from "./imageToolsDocument.ts";
-import type {ExportFormat} from "./imageToolsTypes.ts";
+import type {ExportFormat,TrimSides} from "./imageToolsTypes.ts";
+import {DEFAULT_EXPORT_TRIM_SIDES} from "./imageToolsExport.ts";
 
 export type ImageProjectExportSettings = {
 	format: ExportFormat; quality: number; exportName: string;
 	jpegMatte: string; trimTransparent: boolean;
+	trimTransparentSides: TrimSides;
 };
 export type ImageProject = ImageProjectExportSettings & {
 	id: string; name: string; history: DocumentHistory; lockAspect: boolean;
@@ -21,7 +23,7 @@ export function createCanvasProject(id: string, name: string, width: number, hei
 	if (!validCanvasSize(width, height)) throw new Error("画布单边最多 16384 像素，总像素最多 3200 万");
 	const document = updateCanvas(createImageDocument(), {width, height, background});
 	return {id, name, history: createDocumentHistory(document), format: "png", quality: 95, exportName: name,
-		jpegMatte: "#ffffff", trimTransparent: false, lockAspect: true};
+		jpegMatte: "#ffffff", trimTransparent: false, trimTransparentSides:{...DEFAULT_EXPORT_TRIM_SIDES}, lockAspect: true};
 }
 
 export function createQuickImportProjects(layers: ImageLayer[]): ImageProject[] {

@@ -571,6 +571,33 @@ body {
   overflow: hidden;
 }
 
+.image-tools-mode-page { height: 100%; min-height: 0; padding: 16px; overflow: hidden; }
+.image-tools-mode-page > .ant-segmented { align-self: flex-start; flex-shrink: 0; }
+.image-tools-mode-content { flex: 1; min-height: 0; min-width: 0; }
+.image-tools-mode-content > .image-tools-page { padding: 0; }
+.image-batch-panel { width: 100%; min-height: 0; min-width: 0; }
+.image-batch-form { width: 340px; min-height: 0; flex-shrink: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid #303030; border-radius: 8px; background: #1f1f1f; }
+.image-batch-form-scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px; }
+.image-batch-actions { flex-shrink: 0; padding: 14px 18px 18px; border-top: 1px solid #34383f; background: #1f1f1f; }
+.image-batch-settings > section + section { border-top: 1px solid #34383f; padding-top: 16px; }
+.image-batch-settings .ant-typography-secondary { font-size: 12px; }
+.image-batch-number-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.image-batch-axis-crop { border-top: 1px solid #34383f; padding-top: 12px; }
+.image-batch-main { min-width: 0; flex: 1; overflow: auto; padding-right: 4px; }
+.image-batch-intro h4 { margin: 0 0 6px; }
+.image-batch-drop { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 24px; border: 1px dashed #4a5a70; border-radius: 8px; background: #151b24; }
+.image-batch-drop > .anticon { font-size: 30px; color: #6ca9fa; }
+.image-batch-drop.disabled { opacity: .6; }
+.image-batch-progress { padding: 16px; border: 1px solid #303b4b; border-radius: 8px; background: #151b24; }
+.image-batch-directory-list { min-height: 180px; max-height: 320px; overflow: auto; }
+.image-batch-directory-list .ant-btn { justify-content: flex-start; }
+@media (max-width: 1000px) {
+ .image-batch-panel { flex-direction: column; overflow: auto; }
+ .image-batch-form { width: 100%; overflow: visible; }
+ .image-batch-form-scroll { flex: none; overflow: visible; }
+ .image-batch-main { overflow: visible; flex: none; }
+}
+
 .image-tools-page {
   padding: 16px;
   height: 100%;
@@ -626,7 +653,7 @@ body {
 .image-tools-number-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .image-tools-number-row .ant-input-number { width: 130px; }
 .image-crop-settings { width: 210px; flex-shrink: 0; }
-.image-crop-preview { min-width: 0; flex: 1; display: flex; align-items: center; justify-content: center; min-height: 300px; padding: 12px; background-color: #292d35; background-image: conic-gradient(#363b45 25%, transparent 0 50%, #363b45 0 75%, transparent 0); background-size: 20px 20px; border-radius: 6px; overflow: hidden; }
+.image-crop-preview { min-width: 0; flex: 1; display: flex; align-items: center; justify-content: center; min-height: 300px; padding: 12px; background-color: #292d35; background-image: conic-gradient(#363b45 25%, transparent 0 50%, #363b45 0 75%, transparent 0); background-size: 20px 20px; border-radius: 6px; overflow: hidden; touch-action: none; user-select: none; }
 .image-crop-preview canvas { max-width: 100%; max-height: 50vh; width: auto; height: auto; display: block; touch-action: none; }
 .image-crop-preview .ant-spin-nested-loading { width: 100%; max-width: 100%; }
 .image-crop-preview .ant-spin-container { width: 100%; }
