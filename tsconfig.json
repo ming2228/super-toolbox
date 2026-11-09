@@ -7,7 +7,7 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "outDir": "./dist",
-    "rootDir": "./server/src",
+    "rootDir": ".",
     "declaration": true
   },
   "include": ["server/src/**/*"],

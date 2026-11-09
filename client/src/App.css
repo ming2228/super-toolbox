@@ -571,11 +571,104 @@ body {
   overflow: hidden;
 }
 
+.image-tools-mode-page { height: 100%; min-height: 0; padding: 16px; overflow: hidden; }
+.image-tools-mode-page > .ant-segmented { align-self: flex-start; flex-shrink: 0; }
+.image-tools-mode-content { flex: 1; min-height: 0; min-width: 0; }
+.image-tools-mode-content > .image-tools-page { padding: 0; }
+.image-batch-panel { width: 100%; min-height: 0; min-width: 0; }
+.image-batch-form { width: 340px; min-height: 0; flex-shrink: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid #303030; border-radius: 8px; background: #1f1f1f; }
+.image-batch-form-scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px; }
+.image-batch-actions { flex-shrink: 0; padding: 14px 18px 18px; border-top: 1px solid #34383f; background: #1f1f1f; }
+.image-batch-settings > section + section { border-top: 1px solid #34383f; padding-top: 16px; }
+.image-batch-settings .ant-typography-secondary { font-size: 12px; }
+.image-batch-number-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.image-batch-axis-crop { border-top: 1px solid #34383f; padding-top: 12px; }
+.image-batch-main { min-width: 0; flex: 1; overflow: auto; padding-right: 4px; }
+.image-batch-intro h4 { margin: 0 0 6px; }
+.image-batch-drop { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 24px; border: 1px dashed #4a5a70; border-radius: 8px; background: #151b24; }
+.image-batch-drop > .anticon { font-size: 30px; color: #6ca9fa; }
+.image-batch-drop.disabled { opacity: .6; }
+.image-batch-progress { padding: 16px; border: 1px solid #303b4b; border-radius: 8px; background: #151b24; }
+.image-batch-directory-list { min-height: 180px; max-height: 320px; overflow: auto; }
+.image-batch-directory-list .ant-btn { justify-content: flex-start; }
+@media (max-width: 1000px) {
+ .image-batch-panel { flex-direction: column; overflow: auto; }
+ .image-batch-form { width: 100%; overflow: visible; }
+ .image-batch-form-scroll { flex: none; overflow: visible; }
+ .image-batch-main { overflow: visible; flex: none; }
+}
+
 .image-tools-page {
   padding: 16px;
   height: 100%;
   width: 100%;
   overflow: hidden;
+}
+
+.image-tools-toolbar { flex-shrink: 0; }
+.image-tools-left.image-tools-project-list-panel { width: 240px; }
+.image-tools-project-list-heading { margin-top: 8px; padding-top: 16px; border-top: 1px solid #30343c; }
+.image-tools-project-list { display: flex; flex-direction: column; gap: 6px; }
+.image-tools-project-entry { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px 10px; background: transparent; color: #b9c0cc; border: 1px solid transparent; border-radius: 6px; cursor: pointer; text-align: left; font: inherit; }
+.image-tools-project-entry:hover { background: #282d36; }
+.image-tools-project-entry.active { color: #e6f1ff; border-color: #3d78c0; background: #172c48; }
+.image-tools-project-entry:focus-visible { outline: 2px solid #4096ff; outline-offset: 1px; }
+.image-tools-project-entry-text { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.image-tools-project-entry-text > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.image-tools-project-entry-text > small { color: #929aaa; font-size: 11px; }
+.image-tools-project-main, .image-tools-project-editor { min-width: 0; min-height: 0; flex: 1; }
+.image-tools-project-editor > .image-tools-toolbar > .ant-space:first-child { min-width: 0; }
+.image-tools-project-editor > .image-tools-toolbar > .ant-space:first-child > .ant-space-item:first-child { min-width: 0; max-width: 260px; }
+.image-tools-properties.image-tools-project-inspector { width: 280px; padding-top: 0; }
+.image-tools-project-inspector > .ant-collapse { min-width: 0; width: 100%; }
+.image-tools-project-inspector > .ant-collapse > .ant-collapse-item { border-bottom: 1px solid #30343c; }
+.image-tools-project-inspector > .ant-collapse > .ant-collapse-item:last-child { border-bottom: 0; }
+.image-tools-project-inspector .image-tools-panel-section { border-bottom: 0; padding-bottom: 0; }
+.image-tools-project-inspector .image-tools-layers-section { flex: none; }
+.image-tools-start { flex: 1; display: flex; align-items: center; justify-content: center; flex-direction: column; background: #111318; border: 1px solid #303030; border-radius: 6px; padding: 32px; text-align: center; }
+.image-tools-start > .anticon { font-size: 40px; color: #4d6d98; margin-bottom: 12px; }
+.image-tools-toolbar-hint { font-size: 12px; }
+.image-tools-workspace { flex: 1; min-height: 0; }
+.image-tools-panel-section { padding-bottom: 16px; border-bottom: 1px solid #30343c; }
+.image-tools-panel-section:last-child { border-bottom: 0; padding-bottom: 0; }
+.image-tools-field { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 0; }
+.image-tools-field > span { font-size: 12px; color: #9ba1ad; }
+.image-tools-field .ant-input-number { width: 100%; }
+.image-tools-layers-section { flex: 1; min-height: 150px; }
+.image-tools-layer-list { margin-top: 8px; }
+.image-tools-layer { display: flex; align-items: center; gap: 4px; border: 1px solid transparent; padding: 8px 4px; border-radius: 6px; cursor: pointer; margin-bottom: 4px; }
+.image-tools-layer:hover { background: #282d36; }
+.image-tools-layer.active { background: #172c48; border-color: #3d78c0; }
+.image-tools-layer.hidden .image-tools-layer-name { opacity: .45; }
+.image-tools-layer-name { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.image-tools-layer-name > span:last-child { color: #929aaa; font-size: 11px; }
+.image-tools-layer-actions { display: flex; flex-direction: column; }
+.image-tools-properties { width: 248px; flex-shrink: 0; padding: 16px; overflow: auto; background: #1f1f1f; border: 1px solid #303030; border-radius: 6px; }
+.image-tools-frame-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; }
+.image-layer-editor { flex: 1; }
+.image-tools-preview-status { position: absolute; left: 12px; right: 12px; bottom: 44px; pointer-events: none; }
+.image-layer-editor.drag-over { border-color: #4096ff; }
+.image-layer-empty { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #b2bac9; pointer-events: none; text-align: center; background: #14181ed9; padding: 16px 20px; border-radius: 6px; }
+.image-tools-canvas-info { position: absolute; left: 12px; bottom: 12px; padding: 4px 8px; background: #14181ed9; color: #b2bac9; font-size: 12px; pointer-events: none; border-radius: 4px; }
+.image-tools-number-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.image-tools-number-row .ant-input-number { width: 130px; }
+.image-crop-settings { width: 210px; flex-shrink: 0; }
+.image-crop-preview { min-width: 0; flex: 1; display: flex; align-items: center; justify-content: center; min-height: 300px; padding: 12px; background-color: #292d35; background-image: conic-gradient(#363b45 25%, transparent 0 50%, #363b45 0 75%, transparent 0); background-size: 20px 20px; border-radius: 6px; overflow: hidden; touch-action: none; user-select: none; }
+.image-crop-preview canvas { max-width: 100%; max-height: 50vh; width: auto; height: auto; display: block; touch-action: none; }
+.image-crop-preview .ant-spin-nested-loading { width: 100%; max-width: 100%; }
+.image-crop-preview .ant-spin-container { width: 100%; }
+.image-crop-preview canvas { margin: auto; }
+@media (max-width: 1250px) {
+  .image-tools-toolbar-hint { display: none; }
+  .image-tools-properties { width: 224px; padding: 12px; }
+  .image-tools-workspace > .image-tools-left { width: 224px; }
+}
+@media (max-width: 850px) {
+  .image-tools-page { overflow: auto; }
+  .image-tools-workspace { min-width: 720px; min-height: 500px; }
+  .image-crop-body { flex-direction: column; }
+  .image-crop-settings { width: 100%; }
+  .image-tools-projects-page { min-width: 940px; }
 }
 
 .image-tools-left {
@@ -603,6 +696,7 @@ body {
 }
 
 .image-tools-right {
+  position: relative;
   min-width: 0;
   min-height: 0;
 }
@@ -621,6 +715,7 @@ body {
   height: 100%;
   display: block;
   cursor: grab;
+  touch-action: none;
 }
 
 .image-tools-canvas.cropping {

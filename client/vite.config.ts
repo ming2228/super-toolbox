@@ -20,6 +20,7 @@ export default defineConfig({
 		// 监听所有网卡，便于局域网用本机 IP 访问（复制链接「局域网」）
 		host: true,
 		proxy: {
+			"/imageTools": apiProxy(),
 			"/redis": apiProxy(),
 			"/iconfont": apiProxy(),
 			"/json": apiProxy(),

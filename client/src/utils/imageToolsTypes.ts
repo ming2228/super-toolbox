@@ -1,10 +1,12 @@
-export type TrimMode = "transparent" | "nearWhite" | "corner";
+/** Each RGBA channel uses a byte value from 0 to 255. */
+export type RgbaColor = {r: number; g: number; b: number; a: number};
+export type TrimMode = "transparent" | "nearWhite" | "corner" | "color";
 export type TrimSides = {top: boolean; bottom: boolean; left: boolean; right: boolean};
 export type ExportFormat = "jpeg" | "png" | "webp";
 export type SourceKind = "jpeg" | "png" | "webp" | "gif" | "bmp" | "tiff" | "unknown";
 
 export type ImageOps = {
-	trim: {enabled: boolean; mode: TrimMode; tolerance: number; sides: TrimSides};
+	trim: {enabled: boolean; mode: TrimMode; tolerance: number; sides: TrimSides; color?: RgbaColor};
 	crop: {x: number; y: number; width: number; height: number} | null;
 	rotateQuarterTurns: 0 | 1 | 2 | 3;
 	flipH: boolean;

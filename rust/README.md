@@ -2,6 +2,8 @@
 
 Rust pixel pipeline for image-tools. It consumes the same camelCase `ImageOps` JSON as `client/src/utils/imageToolsTypes.ts` and applies the same formulas as `client/src/utils/imageToolsPipeline.ts`.
 
+The RGBA `color` trim mode currently runs in the Worker pipeline. The compute scheduler routes this mode directly to the Worker, including when trim is disabled, so existing WASM builds can continue handling the legacy trim modes.
+
 WASM export:
 
 ```rust

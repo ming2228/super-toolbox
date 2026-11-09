@@ -1,12 +1,51 @@
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
-import {createImageComputeScheduler} from "./imageToolsCompute.ts";
+import {createImageComputeScheduler, createImageJobQueue} from "./imageToolsCompute.ts";
 import {createDefaultImageOps, type PixelBuffer} from "./imageToolsTypes.ts";
 
 const src: PixelBuffer = {data: new Uint8ClampedArray([1, 2, 3, 255]), width: 1, height: 1};
 const ops = createDefaultImageOps("png");
 
+it("runs only the latest pending preview after an in-flight task", async () => {
+	const queue=createImageJobQueue();
+	const calls:string[]=[];
+	let release!:()=>void;
+	const active=queue.enqueue(async()=>{calls.push("active");await new Promise<void>(resolve=>{release=resolve;});},()=>true);
+	await Promise.resolve();
+	let obsolete=false;
+	const stale=queue.enqueue(async()=>{calls.push("stale");},()=>!obsolete);
+	const latest=queue.enqueue(async()=>{calls.push("latest");},()=>true);
+	obsolete=true;
+	release();
+	await Promise.all([active,stale,latest]);
+	assert.deepEqual(calls,["active","latest"]);
+});
+
 describe("createImageComputeScheduler", () => {
+	for (const enabled of [true, false]) {
+		it(`routes color trim to worker with enabled=${enabled} and keeps wasm available`, async () => {
+			const used: string[] = [];
+			let toasts = 0;
+			const colorOps = createDefaultImageOps("png");
+			colorOps.trim = {...colorOps.trim, enabled, mode: "color", color: {r: 23, g: 64, b: 178, a: 128}};
+			const s = createImageComputeScheduler({
+				wasmApply: async () => {
+					used.push("wasm");
+					return {data: new Uint8ClampedArray([9, 0, 0, 255]), width: 1, height: 1};
+				},
+				workerApply: async () => {
+					used.push("worker");
+					return {data: new Uint8ClampedArray([7, 0, 0, 255]), width: 1, height: 1};
+				},
+				onFallback: () => { toasts++; }
+			});
+			assert.equal((await s.apply(src, colorOps)).data[0], 7);
+			assert.equal((await s.apply(src, ops)).data[0], 9);
+			assert.deepEqual(used, ["worker", "wasm"]);
+			assert.equal(toasts, 0);
+		});
+	}
+
 	it("uses wasm when it succeeds", async () => {
 		const used: string[] = [];
 		const s = createImageComputeScheduler({

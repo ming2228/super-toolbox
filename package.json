@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n \"server,client\" -c \"green,cyan\" \"npm run dev:server\" \"npm run dev:client:wait\"",
-    "dev:server": "nodemon --watch server/src --ext ts --exec tsx server/src/index.ts",
+    "dev:server": "nodemon --watch server/src --watch shared --ext ts --exec tsx server/src/index.ts",
     "dev:client": "npm run dev --prefix client",
     "dev:client:wait": "wait-on http-get://localhost:3000/localFiles/projects && npm run dev:client",
     "build": "npm run build --prefix client",
