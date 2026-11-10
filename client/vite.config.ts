@@ -21,6 +21,7 @@ export default defineConfig({
 		host: true,
 		proxy: {
 			"/imageTools": apiProxy(),
+			"/batchDownload": apiProxy(),
 			"/redis": apiProxy(),
 			"/iconfont": apiProxy(),
 			"/json": apiProxy(),

@@ -4,6 +4,7 @@ import JsonToolsPage from "../pages/JsonToolsPage";
 import JsonEditorPage from "../pages/JsonEditorPage";
 import TencentCosPage from "../pages/TencentCosPage";
 import ImageToolsPage from "../pages/ImageToolsPage";
+import BatchDownloadPage from "../pages/BatchDownloadPage";
 import IconfontPage from "../pages/IconfontPage";
 import RedisPage from "../pages/RedisPage";
 import CodeConvertPage from "../pages/CodeConvertPage";
@@ -23,6 +24,7 @@ export const KEEP_ALIVE_PAGES: Record<KeepAlivePath, ComponentType> = {
 	"/json-editor": keep(JsonEditorPage),
 	"/tencent-cos": keep(TencentCosPage),
 	"/image-tools": keep(ImageToolsPage),
+	"/batch-download": keep(BatchDownloadPage),
 	"/iconfont": keep(IconfontPage),
 	"/redis": keep(RedisPage),
 	"/code-convert": keep(CodeConvertPage),

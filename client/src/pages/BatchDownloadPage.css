@@ -1,0 +1,23 @@
+.batch-download-page { padding: 20px; max-width: 1440px; margin: 0 auto; width: 100%; box-sizing: border-box; }
+.batch-download-input.ant-input { min-height: 280px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.7; }
+.batch-download-settings { display: flex; flex-direction: column; gap: 16px; padding: 16px; border: 1px solid #303030; border-radius: 8px; background: #141414; }
+.batch-download-directory { display: flex; align-items: center; gap: 8px; }
+.batch-download-directory > .ant-btn { flex-shrink: 0; white-space: nowrap; }
+.batch-download-directory > .ant-input { flex: 1; min-width: 0; }
+.batch-download-progress { border: 1px solid #303030; border-radius: 8px; background: #141414; padding: 16px; }
+.batch-download-current { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-bottom: 1px solid #303030; margin-bottom: 10px; min-width: 0; }
+.batch-download-logs { height: 300px; overflow: auto; border: 1px solid #303030; border-radius: 8px; background: #101214; padding: 14px 16px; font: 13px/1.8 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.batch-download-log { display: flex; align-items: baseline; gap: 14px; padding: 3px 0; }
+.batch-download-log time { color: #8c8c8c; flex-shrink: 0; }
+.batch-download-log span { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.batch-download-log.info { color: #bfbfbf; }
+.batch-download-log.success { color: #95de64; }
+.batch-download-log.error { color: #ff7875; }
+.batch-download-log-empty { color: #8c8c8c; }
+@media (max-width: 640px) {
+ .batch-download-page { padding: 12px; }
+ .batch-download-input.ant-input { min-height: 240px; }
+ .batch-download-directory { flex-wrap: wrap; }
+ .batch-download-directory > .ant-input { flex-basis: 180px; }
+ .batch-download-log { gap: 8px; }
+}

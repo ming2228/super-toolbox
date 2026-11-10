@@ -3,7 +3,7 @@ import {Alert,Button,Flex,Input,Modal,Spin,Typography} from 'antd';
 import {ArrowUpOutlined,FolderOutlined} from '@ant-design/icons';
 import localFiles,{type HostFsBrowseResult} from '../../http/localFiles.ts';
 
-export default function ImageOutputDirectoryPicker({initial,onSelect,onCancel}:{initial:string;onSelect:(path:string)=>void;onCancel:()=>void}) {
+export default function ImageOutputDirectoryPicker({initial,onSelect,onCancel,title='选择图片输出目录'}:{initial:string;onSelect:(path:string)=>void;onCancel:()=>void;title?:string}) {
  const [browse,setBrowse]=useState<HostFsBrowseResult|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(false),[path,setPath]=useState(initial);
  const generation=useRef(0),started=useRef(false);
  const load=async(value:string)=>{
@@ -14,7 +14,7 @@ export default function ImageOutputDirectoryPicker({initial,onSelect,onCancel}:{
   setLoading(false);
  };
  // Initial fetching happens on the modal's first completed open, not in render.
- return <Modal open title="选择图片输出目录" width={620} okText="使用此目录" cancelText="取消" onCancel={onCancel}
+ return <Modal open title={title} width={620} okText="使用此目录" cancelText="取消" onCancel={onCancel}
   onOk={()=>{if(browse?.path)onSelect(browse.path);}} okButtonProps={{disabled:loading || !browse?.path}}
   afterOpenChange={open=>{if(open && !started.current){started.current=true;void load(initial);}}}>
   <Flex vertical gap={12} style={{marginTop:16}}>

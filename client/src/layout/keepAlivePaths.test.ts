@@ -15,6 +15,7 @@ describe("keepAlivePaths", () => {
 			"/json-editor",
 			"/tencent-cos",
 			"/image-tools",
+			"/batch-download",
 			"/iconfont",
 			"/redis",
 			"/code-convert",
