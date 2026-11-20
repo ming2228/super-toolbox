@@ -120,7 +120,7 @@ function effectiveAncestors(
 	);
 }
 
-export function resolveRequestInherit(requestId: string, caseId?: string | null): ResolvedInherit {
+export function resolveRequestInherit(requestId: string, caseId?: string | null, requestHeaders?: HttpKvItem[]): ResolvedInherit {
 	const req = getRequest(requestId);
 	const ancestors = listAncestorsForRequest(requestId);
 
@@ -150,8 +150,8 @@ export function resolveRequestInherit(requestId: string, caseId?: string | null)
 	];
 	const headerLayers: HttpKvItem[][] = [
 		...headerAncestors.map((a) => a.headers),
-		req.headers,
-		...(caseHeaders !== undefined ? [caseHeaders] : [])
+		caseHeaders !== undefined ? req.headers : (requestHeaders ?? req.headers),
+		...(caseHeaders !== undefined ? [requestHeaders ?? caseHeaders] : [])
 	];
 	return {
 		preOps,

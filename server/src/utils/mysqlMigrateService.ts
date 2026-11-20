@@ -745,12 +745,14 @@ export async function fetchPrimaryKeyColumns(
 export async function fetchTableColumnNames(
 	conn: Connection,
 	database: string,
-	table: string
+	table: string,
+	{excludeGenerated = false}: {excludeGenerated?: boolean} = {}
 ): Promise<string[]> {
 	const [rows] = await conn.query<RowDataPacket[]>(
 		`SELECT COLUMN_NAME AS name
 		 FROM INFORMATION_SCHEMA.COLUMNS
 		 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+		 ${excludeGenerated ? "AND EXTRA NOT REGEXP '(VIRTUAL|STORED) GENERATED'" : ""}
 		 ORDER BY ORDINAL_POSITION`,
 		[database, table]
 	);
@@ -820,9 +822,11 @@ async function migrateTableData(
 				continue;
 			}
 
-			const targetCols = await fetchTableColumnNames(targetConn, targetDb, name);
+			const targetCols = await fetchTableColumnNames(targetConn, targetDb, name, {
+				excludeGenerated: true
+			});
 			if (targetCols.length === 0) {
-				finishFail(jobId, `FAIL data ${name}: 目标表无列`, doneRef);
+				finishFail(jobId, `FAIL data ${name}: 目标表无可写字段`, doneRef);
 				continue;
 			}
 
@@ -841,7 +845,7 @@ async function migrateTableData(
 				targetCols
 			);
 			if (mappedToTarget.length === 0) {
-				finishFail(jobId, `FAIL data ${name}: 与目标表无共同字段`, doneRef);
+				finishFail(jobId, `FAIL data ${name}: 与目标表无共同可写字段`, doneRef);
 				continue;
 			}
 
@@ -858,7 +862,7 @@ async function migrateTableData(
 						jobLog(
 							jobId,
 							"warn",
-							`表 ${name} 源字段不在目标表中，已忽略: ${extraVsTarget.join(", ")}`
+							`表 ${name} 已忽略目标表缺失或为生成列的源字段: ${extraVsTarget.join(", ")}`
 						);
 					}
 					loggedColumnExtras = true;
@@ -868,7 +872,7 @@ async function migrateTableData(
 					.map((row) => filterRowToColumns(row as Record<string, unknown>, targetCols))
 					.filter((row) => Object.keys(row).length > 0);
 				if (filtered.length === 0) {
-					finishFail(jobId, `FAIL data ${name}: 与目标表无共同字段`, doneRef);
+					finishFail(jobId, `FAIL data ${name}: 与目标表无共同可写字段`, doneRef);
 					return "fail";
 				}
 

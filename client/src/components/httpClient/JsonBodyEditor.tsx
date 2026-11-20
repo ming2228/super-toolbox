@@ -1,3 +1,4 @@
+import {formatJsonTemplate} from "../../../../shared/httpClientLoopValues.ts";
 import {useEffect, useRef} from "react";
 import {Dropdown, message} from "antd";
 import {Compartment, EditorState} from "@codemirror/state";
@@ -65,15 +66,20 @@ function mockCompletion(): CompletionSource {
 export function JsonBodyEditor({
 	value,
 	onChange,
-	varNames
+	varNames,
+	templateMode = false,
+	disabled = false
 }: {
 	value: string;
 	onChange: (text: string) => void;
 	varNames: string[];
+ templateMode?: boolean;
+ disabled?: boolean;
 }) {
 	const parentRef = useRef<HTMLDivElement | null>(null);
 	const viewRef = useRef<EditorView | null>(null);
 	const hintComp = useRef(new Compartment()).current;
+	const editableComp = useRef(new Compartment()).current;
 	const onChangeRef = useRef(onChange);
 	const lastEmittedRef = useRef(value);
 	onChangeRef.current = onChange;
@@ -86,6 +92,7 @@ export function JsonBodyEditor({
 				doc: value,
 				extensions: [
 					basicSetup,
+					editableComp.of([EditorState.readOnly.of(disabled), EditorView.editable.of(!disabled)]),
 					oneDark,
 					json(),
 					hintComp.of(autocompletion({override: [varCompletion(varNames), mockCompletion()]})),
@@ -108,6 +115,10 @@ export function JsonBodyEditor({
 	}, []);
 
 	useEffect(() => {
+		viewRef.current?.dispatch({effects: editableComp.reconfigure([EditorState.readOnly.of(disabled),EditorView.editable.of(!disabled)])});
+	}, [disabled, editableComp]);
+
+	useEffect(() => {
 		viewRef.current?.dispatch({
 			effects: hintComp.reconfigure(autocompletion({override: [varCompletion(varNames), mockCompletion()]}))
 		});
@@ -122,11 +133,12 @@ export function JsonBodyEditor({
 	}, [value]);
 
 	const formatBody = () => {
+		if (disabled) return;
 		const view = viewRef.current;
 		if (!view) return;
 		const cur = view.state.doc.toString();
 		try {
-			const next = formatJson(cur, 2);
+			const next = templateMode ? formatJsonTemplate(cur, 2) : formatJson(cur, 2);
 			if (next === cur) return;
 			view.dispatch({
 				changes: {from: 0, to: cur.length, insert: next},

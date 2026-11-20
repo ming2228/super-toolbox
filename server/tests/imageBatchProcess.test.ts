@@ -2,10 +2,51 @@ import {describe,it} from "node:test";
 import assert from "node:assert/strict";
 import sharp from "sharp";
 import {batchLayout,createBatchSettings,resolveBatchCrop,validateBatchSettings,type BatchSettings} from "../../shared/imageBatch.ts";
-import {processBatchImage} from "../src/utils/imageBatchProcess.ts";
+import {analyzeBatchColorReference,processBatchImage} from "../src/utils/imageBatchProcess.ts";
 
 const settings=(patch:Partial<BatchSettings>={})=>({...createBatchSettings(),...patch});
 const image=(width:number,height:number)=>sharp({create:{width,height,channels:4,background:'#ff0000'}}).png().toBuffer();
+describe('batch color replacement', () => {
+ it('extracts exact semi-transparent RGB from PNG and TIFF using the same decode as batch processing', async () => {
+  const raw=Buffer.from([23,64,178,128, 23,64,178,64, 23,64,178,255]);
+  for(const format of ['png','tiff'] as const) {
+   const pipeline=sharp(raw,{raw:{width:3,height:1,channels:4}});
+   const input=await (format==='tiff'?pipeline.tiff({compression:'none'}):pipeline.png()).toBuffer();
+   const reference=await analyzeBatchColorReference(input);
+   assert.deepEqual(reference.palette.colors.map(entry=>entry.color),['#1740b2']);
+   assert.deepEqual(reference.preview.data,[...raw]);
+   const result=await processBatchImage(input,settings({operation:'colorReplace',colorReplace:{tolerance:0,rules:[{from:reference.palette.colors[0].color,to:'#00ff00'}]}}));
+   const out=await sharp(result.data).ensureAlpha().raw().toBuffer();
+   assert.deepEqual([...out],[0,255,0,128, 0,255,0,64, 0,255,0,255]);
+  }
+ });
+ it('replaces multiple source colors, preserves alpha and ignores other operation drafts', async () => {
+  const config = createBatchSettings();
+  const source = await sharp(Buffer.from([255,0,0,255, 0,0,255,128, 255,255,255,255]), {raw:{width:3,height:1,channels:4}}).png().toBuffer();
+  const result = await processBatchImage(source, settings({operation:'colorReplace',
+   crop:{...config.crop,mode:'free',x:1,width:1,height:1},resize:{...config.resize,mode:'width',width:100},
+   colorReplace:{tolerance:0,rules:[{from:'#ff0000',to:'#00ff00'},{from:'#0000ff',to:'#ff0000'}]}
+  }));
+  assert.deepEqual([result.width,result.height], [3,1]);
+  const pixels = await sharp(result.data).ensureAlpha().raw().toBuffer();
+  assert.deepEqual([...pixels], [0,255,0,255, 255,0,0,128, 255,255,255,255]);
+ });
+ it('leaves unmatched images alone and does not apply replacement when another operation is selected', async () => {
+  const mapping = {tolerance:0,rules:[{from:'#0000ff',to:'#00ff00'}]};
+  const unchanged = await processBatchImage(await image(2,1), settings({operation:'colorReplace',colorReplace:mapping}));
+  assert.deepEqual([...(await sharp(unchanged.data).raw().toBuffer()).subarray(0,4)], [255,0,0,255]);
+  const cropped = await processBatchImage(await image(2,1), settings({operation:'crop',colorReplace:{tolerance:0,rules:[{from:'#ff0000',to:'#00ff00'}]}}));
+  assert.deepEqual([...(await sharp(cropped.data).raw().toBuffer()).subarray(0,4)], [255,0,0,255]);
+ });
+ it('rejects missing and invalid replacement rules at the batch boundary', () => {
+  assert.throws(() => validateBatchSettings({operation:'colorReplace'}), /替换规则/);
+  assert.throws(() => validateBatchSettings({operation:'colorReplace',colorReplace:{rules:[{from:'bad',to:'#ffffff'}]}}), /颜色/);
+ });
+ it('ignores invalid inactive color drafts when the selected operation is crop or resize', () => {
+  assert.equal(validateBatchSettings({operation:'crop',colorReplace:{rules:[{from:'bad',to:'bad'}]}}).colorReplace.rules.length, 0);
+  assert.equal(validateBatchSettings({operation:'resize',colorReplace:{tolerance:-1}}).colorReplace.rules.length, 0);
+ });
+});
 describe("batch image geometry",()=>{
  it("rejects free crops for padding axes while retaining standalone pixel/percentage crop",()=>{
   const config=createBatchSettings();assert.equal(config.resize.axisCrop.mode,'none');

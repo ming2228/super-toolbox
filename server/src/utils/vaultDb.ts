@@ -304,6 +304,14 @@ function initSchema(database: Database.Database): void {
 			created_at INTEGER NOT NULL,
 			snapshot_json TEXT
 		);
+		CREATE TABLE IF NOT EXISTS http_loop_config (
+			id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+			request_id TEXT NOT NULL,
+			case_id TEXT,
+			config_version INTEGER NOT NULL DEFAULT 1,
+			config_enc TEXT NOT NULL,
+			update_at INTEGER NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS http_loadtest (
 			id TEXT PRIMARY KEY NOT NULL,
 			name TEXT NOT NULL,

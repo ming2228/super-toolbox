@@ -19,6 +19,7 @@ import ImageCropModal from "./ImageCropModal.tsx";
 import {useLayerPreviews} from "./useLayerPreviews.ts";
 import ImageNumberInput from "./ImageNumberInput.tsx";
 import ImageExportModal from "./ImageExportModal.tsx";
+import ImageColorReplaceModal from "./ImageColorReplaceModal.tsx";
 
 import type {ImageProject, ImageProjectExportSettings} from "../../utils/imageToolsProjects.ts";
 
@@ -34,6 +35,7 @@ export default function ImageProjectEditor({project, apply, shortcutsEnabled, on
  const lockAspect=project.lockAspect;
  const setLockAspect=(value:boolean)=>onUpdate(project.id,current=>({...current,lockAspect:value}));
  const [cropLayer,setCropLayer]=useState<ImageLayer | null>(null);
+ const [colorLayer,setColorLayer]=useState<ImageLayer | null>(null);
  const [saving,setSaving]=useState(false);
  const [importing,setImporting]=useState(false);
  const [exportOpen,setExportOpen]=useState(false);
@@ -83,7 +85,7 @@ export default function ImageProjectEditor({project, apply, shortcutsEnabled, on
 
  useEffect(()=>{
   const onKey=(event:KeyboardEvent)=>{
-   if(!shortcutsEnabled || exportOpen || cropLayer || saving || event.defaultPrevented || event.isComposing) return;
+   if(!shortcutsEnabled || exportOpen || cropLayer || colorLayer || saving || event.defaultPrevented || event.isComposing) return;
    const target=event.target as HTMLElement | null;
    if(target?.closest("input,textarea,select,[contenteditable=true],[role=slider],[role=spinbutton]")) return;
    const modifier=event.ctrlKey || event.metaKey;
@@ -93,7 +95,7 @@ export default function ImageProjectEditor({project, apply, shortcutsEnabled, on
   };
   window.addEventListener("keydown",onKey);
   return ()=>window.removeEventListener("keydown",onKey);
- },[shortcutsEnabled,exportOpen,cropLayer,saving,doc.selectedId,commit,setHistory]);
+ },[shortcutsEnabled,exportOpen,cropLayer,colorLayer,saving,doc.selectedId,commit,setHistory]);
 
  const setCanvasNumber=(key:"width"|"height",value:number | null)=>{
   if(value==null) return;
@@ -228,6 +230,10 @@ export default function ImageProjectEditor({project, apply, shortcutsEnabled, on
       <div><Typography.Text type="secondary">对比度 {selected.ops.contrast}</Typography.Text><Slider aria-label="对比度" min={-100} max={100} value={selected.ops.contrast} onChange={value=>changeOps(ops=>({...ops,contrast:value}),`contrast:${selected.id}`)} onChangeComplete={finish}/></div>
       <Space><Checkbox checked={selected.ops.grayscale} onChange={event=>changeOps(ops=>({...ops,grayscale:event.target.checked}))}>灰度</Checkbox><Checkbox checked={selected.ops.invert} onChange={event=>changeOps(ops=>({...ops,invert:event.target.checked}))}>反相</Checkbox></Space>
      </section>
+     <section className="image-tools-panel-section">
+      <Button block disabled={!apply} onClick={()=>setColorLayer(selected)}>颜色替换…</Button>
+      <Typography.Text type="secondary">{selected.ops.colorReplace?.rules.some(rule=>rule.from!==rule.to) ? '已设置颜色替换，可重新打开调整或清除。' : '分别替换单色、双色、三色图标中的颜色，保留透明度。'}</Typography.Text>
+     </section>
      <Button onClick={()=>commit(current=>patchLayer(current,selected.id,{ops:createDefaultImageOps(selected.kind),frame:{...selected.frame,width:selected.source.width,height:selected.source.height}}))}>重置当前图层</Button>
     </> : <Typography.Paragraph type="secondary">点击画布中的图片或上方图层，编辑它的位置、大小和效果。</Typography.Paragraph>}</Flex>}
     ]}/>
@@ -235,5 +241,9 @@ export default function ImageProjectEditor({project, apply, shortcutsEnabled, on
   </Flex>
   {exportOpen && <ImageExportModal settings={project} canvas={doc.canvas} saving={saving} error={exportError} onCancel={()=>setExportOpen(false)} onExport={handleSave}/> }
   {cropLayer && apply && <ImageCropModal key={cropLayer.id} layer={cropLayer} apply={apply} onCancel={()=>setCropLayer(null)} onApply={(ops,frame)=>{commit(current=>patchLayer(current,cropLayer.id,{ops,frame}));setCropLayer(null);}}/>}
+  {colorLayer && apply && <ImageColorReplaceModal key={colorLayer.id} layer={colorLayer} apply={apply} onCancel={()=>setColorLayer(null)} onApply={settings=>{
+   commit(current=>{const layer=current.layers.find(item=>item.id===colorLayer.id);return layer?patchLayer(current,layer.id,{ops:{...layer.ops,colorReplace:settings}}):current;});
+   setColorLayer(null);
+  }}/>}
  </Flex>;
 }

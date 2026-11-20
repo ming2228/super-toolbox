@@ -97,7 +97,7 @@ async function getClient(connectionId: string): Promise<Redis> {
 }
 
 export async function readRedisOverview(
-	client: {info: () => Promise<string>; config: (op: string, key: string) => Promise<unknown>}
+	client: {info: () => Promise<string>; config: (op: "GET", key: string) => Promise<unknown>}
 ): Promise<RedisOverview> {
 	const info = await client.info();
 	let databases: number | null = null;

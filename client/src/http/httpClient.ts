@@ -1,3 +1,4 @@
+import type {LoopConfig, LoopSavedConfig, LoopRunSnapshot, LoopResult, LoopResultsPage} from "../../../shared/httpClientLoop.ts";
 import defaultInstance from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 
@@ -794,7 +795,30 @@ function deleteLoadtestReport(id: string, reportId: string) {
 	);
 }
 
+function getLoopConfig() { return defaultInstance.get<LoopSavedConfig | null>(BASE + "/loop/config"); }
+function saveLoopConfig(config: LoopConfig) { return defaultInstance.put<LoopSavedConfig>(BASE + "/loop/config", config); }
+function startLoop(config: LoopConfig, files?: {id: string; file: File}[]) {
+ if (files?.length) {
+  const body = new FormData(); body.append("payload", JSON.stringify({config}));
+  for (const {id,file} of files) body.append(`__file_${id}`,file,file.name);
+  return defaultInstance.post<LoopRunSnapshot>(BASE + "/loop/start",body);
+ }
+ return defaultInstance.post<LoopRunSnapshot>(BASE + "/loop/start", {config});
+}
+function currentLoop(requestId: string, caseId?: string | null) {
+ const query=new URLSearchParams({requestId,caseId:caseId??""});
+ return defaultInstance.get<LoopRunSnapshot | null>(BASE + "/loop/current?" + query);
+}
+function getLoopRun(id: string) { return defaultInstance.get<LoopRunSnapshot>(BASE + `/loop/runs/${encodeURIComponent(id)}`); }
+function stopLoop(id: string) { return defaultInstance.post<LoopRunSnapshot>(BASE + `/loop/runs/${encodeURIComponent(id)}/stop`); }
+function getLoopResult(id: string, iteration: number) { return defaultInstance.get<LoopResult>(BASE + `/loop/runs/${encodeURIComponent(id)}/results/${iteration}`); }
+function getLoopResults(id: string, page = 1, pageSize = 20) {
+ const query=new URLSearchParams({page:String(page),pageSize:String(pageSize)});
+ return defaultInstance.get<LoopResultsPage>(BASE + `/loop/runs/${encodeURIComponent(id)}/results?${query}`);
+}
+
 export default {
+ getLoopConfig, saveLoopConfig, startLoop, currentLoop, getLoopRun, stopLoop, getLoopResult, getLoopResults,
 	listCollections,
 	createCollection,
 	patchCollection,

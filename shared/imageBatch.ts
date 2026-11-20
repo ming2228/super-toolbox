@@ -1,9 +1,10 @@
+import {createColorReplaceSettings,validateColorReplaceSettings,type ColorReplaceSettings} from './imageColorReplace.js';
 export const MAX_BATCH_EDGE=16384;
 export const MAX_BATCH_PIXELS=32_000_000;
 export type BatchCrop={mode:'none'|'free'|'transparent'|'color';unit:'pixels'|'percent';x:number;y:number;width:number;height:number;color:{r:number;g:number;b:number;a:number};tolerance:number;sides:{top:boolean;bottom:boolean;left:boolean;right:boolean}};
 export type BatchAlignment='start'|'center'|'end'|'offset';
 export type BatchResize={mode:'none'|'width'|'height'|'padWidth'|'padHeight'|'padBoth';width:number;height:number;alignX:BatchAlignment;alignY:BatchAlignment;x:number;y:number;axisCrop:BatchCrop};
-export type BatchSettings={operation:'crop'|'resize';crop:BatchCrop;resize:BatchResize;background:string|null;format:'original'|'png'|'jpeg'|'webp';quality:number;jpegMatte:string};
+export type BatchSettings={operation:'crop'|'resize'|'colorReplace';crop:BatchCrop;resize:BatchResize;colorReplace:ColorReplaceSettings;background:string|null;format:'original'|'png'|'jpeg'|'webp';quality:number;jpegMatte:string};
 export type BatchFileResult={id:string;name:string;status:'pending'|'running'|'completed'|'failed'|'cancelled';outputName?:string;width?:number;height?:number;error?:string};
 export type ImageBatchJob={id:string;status:'uploading'|'queued'|'running'|'completed'|'cancelled';outputDirectory:string;files:BatchFileResult[];total:number;processed:number;succeeded:number;failed:number;cancelRequested:boolean;createdAt:number};
 
@@ -11,7 +12,7 @@ export function createBatchCrop():BatchCrop {
  return {mode:'none',unit:'pixels',x:0,y:0,width:800,height:600,color:{r:255,g:255,b:255,a:255},tolerance:10,sides:{top:true,bottom:true,left:true,right:true}};
 }
 export function createBatchSettings():BatchSettings {
- return {operation:'crop',crop:createBatchCrop(),resize:{mode:'none',width:800,height:600,alignX:'center',alignY:'center',x:0,y:0,axisCrop:createBatchCrop()},background:null,format:'original',quality:95,jpegMatte:'#ffffff'};
+ return {operation:'crop',crop:createBatchCrop(),resize:{mode:'none',width:800,height:600,alignX:'center',alignY:'center',x:0,y:0,axisCrop:createBatchCrop()},colorReplace:createColorReplaceSettings(),background:null,format:'original',quality:95,jpegMatte:'#ffffff'};
 }
 function record(value:unknown):Record<string,unknown> {
  if(value===undefined) return {};
@@ -54,7 +55,8 @@ export function validateBatchSettings(input:unknown):BatchSettings {
  const axisCrop=record(resize.axisCrop);
  if(axisCrop.mode==='free') throw new Error('单轴向裁切不支持自由裁切，请选择透明边缘或颜色边缘');
  const settings:BatchSettings={
-  operation:choice(value.operation,'crop',['crop','resize'],'处理功能'),crop:validateBatchCrop(value.crop),
+  operation:choice(value.operation,'crop',['crop','resize','colorReplace'],'处理功能'),crop:validateBatchCrop(value.crop),
+  colorReplace:value.operation==='colorReplace'?validateColorReplaceSettings(value.colorReplace):createColorReplaceSettings(),
   resize:{mode:choice(resize.mode,'none',['none','width','height','padWidth','padHeight','padBoth'],'尺寸模式'),width:number(resize.width,800,1,MAX_BATCH_EDGE,'目标宽度'),height:number(resize.height,600,1,MAX_BATCH_EDGE,'目标高度'),
    alignX:choice(resize.alignX,'center',['start','center','end','offset'],'水平位置'),alignY:choice(resize.alignY,'center',['start','center','end','offset'],'垂直位置'),x:number(resize.x,0,0,MAX_BATCH_EDGE,'固定X'),y:number(resize.y,0,0,MAX_BATCH_EDGE,'固定Y'),axisCrop:validateBatchCrop(axisCrop)},
   background:value.background===null || value.background===undefined?null:hex(value.background,'#ffffff'),
@@ -63,10 +65,15 @@ export function validateBatchSettings(input:unknown):BatchSettings {
  // The UI retains both drafts when switching functions; only the selected
  // operation may reach either the browser submission or the Node processor.
  if(settings.operation==='crop') {settings.resize.mode='none';settings.resize.axisCrop.mode='none';}
- else {
+ else if(settings.operation==='resize') {
   settings.crop.mode='none';
   if(settings.resize.mode!=='padWidth' && settings.resize.mode!=='padHeight') settings.resize.axisCrop.mode='none';
  }
+ else {
+  settings.crop.mode='none';settings.resize.mode='none';settings.resize.axisCrop.mode='none';
+  if(!settings.colorReplace.rules.length) throw new Error('请先添加颜色替换规则');
+ }
+ if(settings.operation!=='colorReplace') settings.colorReplace=createColorReplaceSettings();
  return settings;
 }
 export function assertBatchSize(width:number,height:number) {

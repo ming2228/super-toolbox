@@ -22,7 +22,8 @@ export function createImageComputeScheduler(opts: {
 	return {
 		async apply(src, ops) {
 			// Existing WASM builds cannot deserialize the new enum, even when trim is disabled.
-			if (ops.trim.mode !== "color" && !wasmDead && opts.wasmApply) {
+			// They also ignore color replacement fields, so use the worker whenever rules exist.
+			if (ops.trim.mode !== "color" && !ops.colorReplace?.rules.length && !wasmDead && opts.wasmApply) {
 				try {
 					return await opts.wasmApply(src, ops);
 				} catch {

@@ -5,6 +5,7 @@ import type {ConfigFile} from "../types/config.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DATA_DIR = path.join(__dirname, "../../data");
+type StoredConfigFile = ConfigFile & {redis?: unknown; security?: unknown};
 
 function getDataDir() {
 	return process.env.CONFIG_STORE_DIR || DEFAULT_DATA_DIR;
@@ -30,7 +31,7 @@ function ensureLocalFiles(cfg: ConfigFile): ConfigFile {
 	return cfg;
 }
 
-function stripLegacySections(cfg: Record<string, unknown>): boolean {
+function stripLegacySections(cfg: StoredConfigFile): boolean {
 	let changed = false;
 	if ("redis" in cfg) {
 		delete cfg.redis;
@@ -56,9 +57,9 @@ export function loadConfigFile(): ConfigFile {
 		fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), "utf8");
 		return cfg;
 	}
-	const raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>;
+	const raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as StoredConfigFile;
 	const changed = stripLegacySections(raw);
-	const cfg = ensureLocalFiles(raw as ConfigFile);
+	const cfg = ensureLocalFiles(raw);
 	if (changed) {
 		fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), "utf8");
 	}
@@ -68,7 +69,7 @@ export function loadConfigFile(): ConfigFile {
 function saveConfigFile(config: ConfigFile) {
 	ensureDataDir();
 	const cfg = ensureLocalFiles({...config});
-	stripLegacySections(cfg as unknown as Record<string, unknown>);
+	stripLegacySections(cfg);
 	fs.writeFileSync(getConfigPath(), JSON.stringify(cfg, null, 2), "utf8");
 }
 

@@ -1,12 +1,13 @@
 import {useEffect} from 'react';
-import {ColorPicker,Flex,Radio,Select,Slider,Typography,type RadioChangeEvent} from 'antd';
+import {ColorPicker,Flex,Select,Slider,Typography} from 'antd';
 import type {Color} from 'antd/es/color-picker';
 import {createBatchCrop,type BatchAlignment,type BatchResize,type BatchSettings} from '../../../../shared/imageBatch.ts';
 import ImageBatchCropSettings from './ImageBatchCropSettings.tsx';
 import NumberField from './ImageBatchNumberField.tsx';
+import ImageBatchColorReplaceSettings,{type ColorReferenceFile} from './ImageBatchColorReplaceSettings.tsx';
 
-type Props={value:BatchSettings;onChange:(value:BatchSettings)=>void;disabled:boolean};
-export default function ImageBatchSettings({value,onChange,disabled}:Props) {
+type Props={value:BatchSettings;onChange:(value:BatchSettings)=>void;disabled:boolean;colorFiles:ColorReferenceFile[]};
+export default function ImageBatchSettings({value,onChange,disabled,colorFiles}:Props) {
  const crop=value.crop,resize=value.resize;
  const operation=value.operation ?? 'crop';
  useEffect(()=>{
@@ -24,11 +25,12 @@ export default function ImageBatchSettings({value,onChange,disabled}:Props) {
   </Flex>;
  };
  return <Flex vertical gap={20} className="image-batch-settings">
-  <section><Typography.Title level={5}>处理功能</Typography.Title>
-   <Radio.Group aria-label="批量处理功能" optionType="button" buttonStyle="solid" block disabled={disabled} value={operation}
-    options={[{value:'crop',label:'裁切图片'},{value:'resize',label:'统一尺寸'}]}
-    onChange={(event:RadioChangeEvent)=>onChange({...value,operation:event.target.value as BatchSettings['operation']})}/>
-  </section>
+  <section><Flex align="center" gap={12}>
+   <Typography.Title level={5} style={{margin:0,whiteSpace:'nowrap'}}>处理功能</Typography.Title>
+   <Select aria-label="批量处理功能" style={{flex:1,minWidth:0}} disabled={disabled} value={operation}
+    options={[{value:'crop',label:'裁切图片'},{value:'resize',label:'统一尺寸'},{value:'colorReplace',label:'颜色替换'}]}
+    onChange={(operation:BatchSettings['operation'])=>onChange({...value,operation})}/>
+  </Flex></section>
   {operation==='crop' && <section><Typography.Title level={5}>裁切设置</Typography.Title>
    <ImageBatchCropSettings value={crop} onChange={next=>onChange({...value,crop:next})} disabled={disabled}/>
   </section>}
@@ -46,6 +48,9 @@ export default function ImageBatchSettings({value,onChange,disabled}:Props) {
    </Flex>}
    <Typography.Text type="secondary">{paddedX||paddedY?'补齐模式仅缩小超大图片，小图保持原尺寸；固定偏移自动限制到可放置范围。':'按指定尺寸等比缩放，另一边自适应，可放大或缩小。'}</Typography.Text>
    </Flex>}
+  </section>}
+  {operation==='colorReplace' && <section><Typography.Title level={5}>颜色替换</Typography.Title>
+   <ImageBatchColorReplaceSettings value={value.colorReplace} onChange={colorReplace=>onChange({...value,colorReplace})} files={colorFiles} disabled={disabled}/>
   </section>}
   <section><Typography.Title level={5}>输出设置</Typography.Title><Flex vertical gap={12}>
    <Flex justify="space-between" align="center"><Typography.Text>画布背景</Typography.Text><ColorPicker aria-label="批量画布背景" value={value.background ?? ''} disabledAlpha={value.background!==null} allowClear showText={value.background!==null} disabled={disabled} onChange={(color:Color)=>onChange({...value,background:color.cleared?null:color.toHexString()})} onClear={()=>onChange({...value,background:null})}/></Flex>

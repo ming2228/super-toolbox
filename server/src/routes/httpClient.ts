@@ -69,6 +69,7 @@ import {
 	updateCookie
 } from "../utils/httpClientCookie.js";
 import {registerHttpClientLoadtestRoutes} from "./httpClientLoadtest.js";
+import {registerHttpClientLoopRoutes} from "./httpClientLoop.js";
 
 function handleError(err: unknown) {
 	const e = err as Error & {statusCode?: number; vaultLocked?: boolean};
@@ -746,4 +747,5 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 	});
 
 	await registerHttpClientLoadtestRoutes(fastify);
+	await registerHttpClientLoopRoutes(fastify);
 }

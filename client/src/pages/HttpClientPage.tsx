@@ -1,9 +1,9 @@
+import {LoopExecutionModal} from "../components/httpClient/LoopExecutionModal.tsx";
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Key} from "react";
 import {createPortal} from "react-dom";
 import {
 	Button,
 	ConfigProvider,
-	Descriptions,
 	Divider,
 	Dropdown,
 	Empty,
@@ -42,6 +42,7 @@ import {
 } from "@ant-design/icons";
 import httpClient, {
 	HTTP_METHODS,
+	type HttpAssertion,
 	type HttpAuthMode,
 	type HttpBodyMode,
 	type HttpCollection,
@@ -112,9 +113,7 @@ import {
 	mergeExpandedKeys,
 	type SearchNode
 } from "../components/httpClient/treeSearch.ts";
-import {ActualRequestPanel} from "../components/httpClient/ActualRequestPanel.tsx";
-import {NestedSendList} from "../components/httpClient/NestedSendList.tsx";
-import {ResponseBodyView} from "../components/httpClient/ResponseBodyView.tsx";
+import {HttpResponsePanel} from "../components/httpClient/HttpResponsePanel.tsx";
 import {LoadtestPanel} from "../components/httpClient/LoadtestPanel.tsx";
 import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
@@ -129,6 +128,7 @@ type EditorDraft = HttpRequest & {
 	caseId?: string | null;
 	historyScratch?: boolean;
 	requestLayer?: {
+		assertions: HttpAssertion[];
 		id: string;
 		name: string;
 		preOps: HttpOp[];
@@ -238,6 +238,7 @@ function toDraft(req: HttpRequest, cse?: HttpRequestCase): EditorDraft {
 		skipInheritHeaders: req.skipInheritHeaders ?? [],
 		caseId: cse.id,
 		requestLayer: {
+			assertions: req.assertions ?? [],
 			id: req.id,
 			name: req.name,
 			preOps: req.preOps ?? [],
@@ -441,6 +442,9 @@ export default function HttpClientPage() {
 	const [envVarKeys, setEnvVarKeys] = useState<string[]>([]);
 	const [collectionVarKeys, setCollectionVarKeys] = useState<string[]>([]);
 	const [sending, setSending] = useState(false);
+	const [loopOpen, setLoopOpen] = useState(false);
+	const [loopRunning, setLoopRunning] = useState(false);
+	useEffect(() => { setLoopOpen(false); setLoopRunning(false); }, [draft?.id, draft?.caseId]);
 	const sendAbortRef = useRef<AbortController | null>(null);
 	const [response, setResponse] = useState<HttpSendResult | null>(null);
 	const [responseTabsKey, setResponseTabsKey] = useState(0);
@@ -1209,7 +1213,7 @@ export default function HttpClientPage() {
 	};
 
 	const handleSend = async () => {
-		if (!draft) return;
+		if (!draft || loopRunning) return;
 		const ac = new AbortController();
 		sendAbortRef.current = ac;
 		setSending(true);
@@ -2472,10 +2476,11 @@ export default function HttpClientPage() {
 											</Button>
 										</Popconfirm>
 									) : (
-										<Button type="primary" icon={<SendOutlined />} onClick={() => void handleSend()}>
-											Send
+										<Button type="primary" icon={<SendOutlined />} disabled={loopRunning} onClick={() => void handleSend()}>
+											发送
 										</Button>
 									)}
+									{!draft.historyScratch && <Button disabled={sending} onClick={() => setLoopOpen(true)}>{loopRunning ? "循环执行中" : "循环执行"}</Button>}
 								</Flex>
 								<Text type="secondary" style={{display: "block", marginBottom: 8}}>
 									{draft.historyScratch
@@ -2862,122 +2867,7 @@ export default function HttpClientPage() {
 					{draft ? (
 					<div className="http-client-response">
 						{response ? (
-							<>
-								<Flex className="http-client-response-head" justify="space-between" align="center">
-									<Descriptions size="small" column={3} style={{flex: 1}}>
-										<Descriptions.Item label="Status">{response.status}</Descriptions.Item>
-										<Descriptions.Item label="Time">{response.durationMs} ms</Descriptions.Item>
-										<Descriptions.Item label="Truncated">{response.truncated ? "yes" : "no"}</Descriptions.Item>
-									</Descriptions>
-									<Button
-										size="small"
-										disabled={Boolean(draft?.historyScratch)}
-										onClick={() => void handleSaveExample()}
-									>
-										保存为示例
-									</Button>
-								</Flex>
-								<Tabs
-									key={responseTabsKey}
-									size="small"
-									className="http-client-response-tabs"
-									defaultActiveKey="body"
-									items={[
-										{
-											key: "body",
-											label: "Body",
-											children: (
-												<div className="http-client-response-pane http-client-response-pane-body">
-													<ResponseBodyView body={response.body} />
-												</div>
-											)
-										},
-										{
-											key: "headers",
-											label: "Headers",
-											children: (
-												<div className="http-client-response-pane">
-													<pre className="http-client-code-block">
-														{JSON.stringify(response.headers, null, 2)}
-													</pre>
-												</div>
-											)
-										},
-										{
-											key: "assert",
-											label: `断言${response.tests.length ? ` (${response.tests.length})` : ""}`,
-											children: (
-												<div className="http-client-response-pane">
-													{response.tests.length > 0 ? (
-														<ul>
-															{response.tests.map((t, i) => (
-																<li key={i}>
-																	{t.passed ? "✓" : "✗"} {t.name}
-																	{t.error ? ` — ${t.error}` : ""}
-																</li>
-															))}
-														</ul>
-													) : (
-														<Empty description="暂无断言结果" />
-													)}
-												</div>
-											)
-										},
-										{
-											key: "print",
-											label: `打印${response.logs.length ? ` (${response.logs.length})` : ""}`,
-											children: (
-												<div className="http-client-response-pane">
-													<pre className="http-client-code-block">
-														{response.logs.length
-															? response.logs.join("\n")
-															: "暂无打印。可用前置/后置的「添加打印」输出调试文本，或在「发送请求」步骤里打印接口结果，也可在脚本中使用 pm.console.log。"}
-													</pre>
-												</div>
-											)
-										},
-										{
-											key: "actual",
-											label: "实际请求",
-											children: (
-												<div className="http-client-response-pane">
-													{response.actualRequest ? (
-														<ActualRequestPanel req={response.actualRequest} />
-													) : (
-														<Empty description="无实际请求数据" />
-													)}
-												</div>
-											)
-										},
-										...(response.preRequests?.length
-											? [
-													{
-														key: "preRequests",
-														label: `前置请求 (${response.preRequests.length})`,
-														children: (
-															<div className="http-client-response-pane">
-																<NestedSendList items={response.preRequests} />
-															</div>
-														)
-													}
-												]
-											: []),
-										...(response.postRequests?.length
-											? [
-													{
-														key: "postRequests",
-														label: `后置请求 (${response.postRequests.length})`,
-														children: (
-															<div className="http-client-response-pane">
-																<NestedSendList items={response.postRequests} />
-															</div>
-														)
-													}
-												]
-											: [])
-									]}
-								/>
-							</>
+							<HttpResponsePanel response={response} resetKey={responseTabsKey} saveAction={<Button size="small" disabled={Boolean(draft.historyScratch)} onClick={() => void handleSaveExample()}>保存为示例</Button>} />
 						) : (
 							<Empty description="响应" />
 						)}
@@ -3007,6 +2897,21 @@ export default function HttpClientPage() {
 						document.body
 					)
 				: null}
+
+   {draft && !draft.historyScratch && <LoopExecutionModal
+    key={`${draft.id}:${draft.caseId ?? ""}`} open={loopOpen} source={draft}
+    environments={environments} environmentId={activeEnvId} onClose={() => setLoopOpen(false)}
+    beforeStart={async () => {
+     await flushDraft();
+     await flushScope();
+     if (draftRef.current && persistKey(draftRef.current) !== lastSavedRef.current) throw new Error("源请求保存失败，循环未启动");
+     if (scopeRef.current && JSON.stringify(scopeRef.current) !== lastScopeKey.current) throw new Error("源处理器保存失败，循环未启动");
+    }} onRunningChange={setLoopRunning}
+    inheritedAssertions={draft.caseId ? draft.requestLayer?.assertions : undefined}
+    inheritedPreOps={buildInheritPreviewGroups(requestAncestors, "pre", skipFrom(draft)).filter(g => g.inherited).flatMap(g => g.ops ?? []).concat(draft.caseId && draft.requestLayer ? draft.requestLayer.preOps : [])}
+    inheritedPostOps={buildInheritPreviewGroups(requestAncestors, "post", skipFrom(draft)).filter(g => g.inherited).flatMap(g => g.ops ?? []).concat(draft.caseId && draft.requestLayer ? draft.requestLayer.postOps : [])}
+    requests={allRequests} varNames={varNames} sending={sending}
+   />}
 
 			<Modal
 				title={

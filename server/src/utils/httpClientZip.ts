@@ -49,7 +49,7 @@ async function readZip(
 ): Promise<{filename: string; text: string}[]> {
 	let reader: ZipReader<Blob> | undefined;
 	try {
-		reader = new ZipReader(new BlobReader(new Blob([bytes])), zipOptions(password));
+		reader = new ZipReader(new BlobReader(new Blob([new Uint8Array(bytes)])), zipOptions(password));
 		const entries = await reader.getEntries();
 		const files: {filename: string; text: string}[] = [];
 		for (const entry of entries) {

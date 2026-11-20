@@ -1,4 +1,7 @@
 import vm from "node:vm";
+import {createHash} from "node:crypto";
+import {cloneScriptBody, createScriptHeaders, type ScriptBody, type ScriptHeader} from "./httpClientScriptRequest.js";
+import {copyVariableTypes, writeVariable} from "../../../shared/httpClientLoopValues.js";
 
 const SCRIPT_TIMEOUT_MS = 3000;
 
@@ -7,6 +10,9 @@ export type ScriptCtx = {
 	url: string;
 	headers: Record<string, string>;
 	method: string;
+	body?: ScriptBody;
+	resolveBody?: (vars: Record<string, string>) => ScriptBody;
+	headerItems?: ScriptHeader[];
 	response?: {status: number; body: string};
 };
 
@@ -16,6 +22,8 @@ export type ScriptResult = {
 	vars: Record<string, string>;
 	url: string;
 	headers: Record<string, string>;
+	body?: ScriptBody;
+	headerItems: ScriptHeader[];
 };
 
 export type PmResponse = {
@@ -50,10 +58,15 @@ export async function runHttpScript(
 	const logs: string[] = [];
 	const tests: ScriptResult["tests"] = [];
 	const vars: Record<string, string> = {...ctx.vars};
+	copyVariableTypes(ctx.vars, vars);
+	const headerList = createScriptHeaders(ctx.headers, ctx.headerItems);
+	let body = ctx.body ? cloneScriptBody(ctx.body, vars) : undefined;
 	const request = {
 		url: ctx.url,
 		method: ctx.method,
-		headers: {...ctx.headers}
+		headers: headerList.facade,
+		get body(): ScriptBody {return body ??= ctx.resolveBody?.(vars) ?? {mode: "none"};},
+		set body(value: ScriptBody) {body = value;}
 	};
 	const response =
 		kind === "post" && ctx.response
@@ -77,7 +90,7 @@ export async function runHttpScript(
 		environment: {
 			get: (k: string) => vars[k],
 			set: (k: string, v: string) => {
-				vars[String(k)] = String(v);
+				writeVariable(vars, String(k), String(v));
 			}
 		},
 		request,
@@ -98,7 +111,15 @@ export async function runHttpScript(
 		console: consoleObj,
 		setTimeout,
 		clearTimeout,
-		Promise
+		Promise,
+		// Compatibility for the signing API used by imported scripts; never expose Node require.
+		require: (name: string) => {
+			if (name !== "crypto-js") throw httpError(400, `脚本不支持加载模块 ${String(name)}`);
+			return Object.freeze({SHA1: (value: string) => {
+				const hex = createHash("sha1").update(String(value), "utf8").digest("hex");
+				return Object.freeze({toString: () => hex});
+			}});
+		}
 	});
 	try {
 		const script = new vm.Script(`(async () => {\n${code}\n})()`, {
@@ -131,6 +152,8 @@ export async function runHttpScript(
 		tests,
 		vars,
 		url: String(request.url),
-		headers: asHeaderRecord(request.headers)
+		headers: asHeaderRecord(request.headers),
+		headerItems: request.headers === headerList.facade ? headerList.items : Object.entries(asHeaderRecord(request.headers)).map(([key, value]) => ({key, value})),
+		body
 	};
 }

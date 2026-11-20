@@ -6,6 +6,8 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import type {HttpSendInput} from "../src/utils/httpClientSend.js";
+import {createHash} from "node:crypto";
+import {markJsonVariables} from "../../shared/httpClientLoopValues.js";
 
 let tmp: string;
 let colId: string;
@@ -60,6 +62,163 @@ async function listen(
 }
 
 describe("httpClientScript", () => {
+	it("sends the exact JSON signed by the script, including late variables and one-time mock values", async () => {
+		const {port, close} = await listen(async (req, res) => {
+			let body = "";
+			for await (const chunk of req) body += chunk;
+			res.setHeader("content-type", "application/json");
+			res.end(JSON.stringify({body, headers: req.headers}));
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const result = await sendHttp(base({
+				url: `http://127.0.0.1:${port}/fixture`, method: "POST", bodyMode: "json",
+				bodyText: '{ "id": "{{late}}", "nonce": "@guid" }',
+				headers: [{key: "x-sign", value: "old", enabled: false}, {key: "x-legacy", value: "old"}],
+				preOps: [{type: "script", code: `
+					pm.environment.set("late", "ready");
+					if (pm.request.body.mode !== "raw") throw new Error("wrong mode");
+					const payload = JSON.parse(pm.request.body.raw);
+					payload.literal = "@guid";
+					pm.request.body.raw = JSON.stringify(payload);
+					const crypto = require("crypto-js");
+					const sign = crypto.SHA1("fixture:" + pm.request.body.raw).toString();
+					let found = false;
+					for (const head of pm.request.headers.all()) {
+						if (head.key === "x-sign") { head.disabled = false; head.value = sign; found = true; }
+					}
+					if (!found) throw new Error("disabled header missing");
+					pm.request.headers.add({key: "x-added", value: "yes"});
+					pm.request.headers["x-legacy"] = "updated";
+				`}, {type: "script", code: `
+					if (pm.request.headers["x-added"] !== "yes") throw new Error("header write lost");
+					if (JSON.parse(pm.request.body.raw).literal !== "@guid") throw new Error("body rendered twice");
+				`}],
+				postScript: 'pm.test("actual body", () => { if (pm.request.body.raw !== pm.response.json().body) throw new Error("body mismatch"); });'
+			}));
+			const echoed = JSON.parse(result.body);
+			const payload = JSON.parse(echoed.body);
+			assert.equal(payload.id, "ready");
+			assert.notEqual(payload.nonce, "@guid");
+			assert.equal(payload.literal, "@guid");
+			assert.equal(echoed.headers["x-sign"], createHash("sha1").update("fixture:" + echoed.body).digest("hex"));
+			assert.equal(echoed.headers["x-added"], "yes");
+			assert.equal(echoed.headers["x-legacy"], "updated");
+			assert.equal(echoed.headers.all, undefined);
+			assert.equal(echoed.headers.add, undefined);
+			assert.equal(result.actualRequest.body, echoed.body);
+			assert.deepEqual(result.tests.map(t => t.passed), [true]);
+		} finally { await close(); }
+	});
+
+	it("supports SHA1's default hex result and keeps arbitrary require unavailable", async () => {
+		const {runHttpScript} = await import("../src/utils/httpClientScript.js");
+		const ctx = {vars: {}, url: "http://example.invalid", headers: {}, method: "GET"};
+		const result = await runHttpScript("pre", 'pm.environment.set("hash", require("crypto-js").SHA1("abc").toString());', ctx);
+		assert.equal(result.vars.hash, "a9993e364706816aba3e25717850c26c9cd0d89d");
+		await assert.rejects(() => runHttpScript("pre", 'require("node:fs")', ctx), /不支持|不允许/);
+	});
+
+	it("preserves dictionary header presence checks, deletion, and live HeaderList edits", async () => {
+		const {runHttpScript} = await import("../src/utils/httpClientScript.js");
+		const result = await runHttpScript("pre", `
+			if (!("x-token" in pm.request.headers)) throw new Error("missing existing header");
+			if (Object.prototype.hasOwnProperty.call(pm.request.headers, "absent")) throw new Error("false own header");
+			if (!pm.request.headers.hasOwnProperty("x-token")) throw new Error("dictionary method missing");
+			delete pm.request.headers["x-token"];
+			if ("x-token" in pm.request.headers) throw new Error("delete failed");
+			pm.request.headers.add({key:"x-new",value:"before"});
+			const head = pm.request.headers.all().find(h => h.key === "x-new");
+			head.key = "x-renamed";head.value = "after";
+		`, {vars:{},url:"http://example.invalid",method:"GET",headers:{"x-token":"old"}});
+		assert.deepEqual(result.headers, {"x-renamed":"after"});
+	});
+
+	it("writes urlencoded and multipart script edits to the outgoing body and preserves files", async () => {
+		const {port, close} = await listen(async (req, res) => {
+			let body = ""; for await (const chunk of req) body += chunk;
+			res.end(JSON.stringify({body, contentType: req.headers["content-type"]}));
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			for (const bodyMode of ["urlencoded", "multipart"] as const) {
+				const prop = bodyMode === "multipart" ? "formdata" : "urlencoded";
+				const result = await sendHttp(base({
+					url: `http://127.0.0.1:${port}/form`, method: "POST", bodyMode,
+					formItems: [{id: "text", key: "name", value: "old", kind: "text"}, {id: "off", key: "off", value: "hidden", kind: "text", enabled: false},
+						...(bodyMode === "multipart" ? [{id: "upload", key: "file", value: "", kind: "file" as const}] : [])],
+					files: bodyMode === "multipart" ? [{formItemId: "upload", filename: "fixture.txt", bytes: Buffer.from("file-fixture"), contentType: "text/plain"}] : [],
+					preScript: `
+						if (pm.request.body.mode !== "${prop}") throw new Error("wrong mode");
+						pm.request.body.${prop}[0].value = "changed";
+						pm.request.body.${prop}.push({key: "added", value: "yes", type: "text"});
+					`
+				}));
+				const echoed = JSON.parse(result.body);
+				if (bodyMode === "urlencoded") assert.equal(echoed.body, "name=changed&added=yes");
+				else {
+					assert.match(echoed.body, /name="name"\r\n\r\nchanged/);
+					assert.match(echoed.body, /name="added"\r\n\r\nyes/);
+					assert.match(echoed.body, /filename="fixture.txt"/);
+					assert.match(echoed.body, /file-fixture/);
+					assert.doesNotMatch(echoed.body, /name="off"/);
+				}
+			}
+		} finally { await close(); }
+	});
+
+	it("allows raw body replacement and provides a safe none mode", async () => {
+		const {port, close} = await listen(async (req, res) => {
+			let body = ""; for await (const chunk of req) body += chunk; res.end(body || "empty");
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const result = await sendHttp(base({url: `http://127.0.0.1:${port}/`, method: "POST", bodyMode: "raw", bodyText: "original",
+				preScript: 'pm.request.body.raw = "changed @guid";'}));
+			assert.equal(result.body, "changed @guid");
+			const none = await sendHttp(base({url: `http://127.0.0.1:${port}/`, preScript: 'if (pm.request.body.mode !== "none") throw new Error("mode");'}));
+			assert.equal(none.body, "empty");
+		} finally { await close(); }
+	});
+
+	it("HEAD still skips an unused body containing unavailable variables", async () => {
+		const {port, close} = await listen((_req, res) => {res.end();});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const result = await sendHttp(base({url: `http://127.0.0.1:${port}/`, method: "HEAD", bodyMode: "json", bodyText: '{"unused":"{{missing}}"}'}));
+			assert.equal(result.status, 200);assert.equal(result.actualRequest.body, "");
+		} finally {await close();}
+	});
+
+	it("body reads preserve typed loop paths and JSON string escaping after script variable writes", async () => {
+		const {port, close} = await listen(async (req, res) => {
+			let body = "";for await (const chunk of req) body += chunk;res.end(body);
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const vars = {data: '{"users":[{"name":"Alice"}]}', i: "0", note: "old", index: "old"};
+			markJsonVariables(vars, ["data", "i"]);
+			const result = await sendHttp(base({url: `http://127.0.0.1:${port}/`, method: "POST", bodyMode: "json", runtimeVars: vars,
+				bodyText: '{"name":"{{data.users[i].name}}","user":{{data.users[i]}},"note":"{{note}}","index":{{index}}}',
+				preScript: 'pm.environment.set("note", \'a"b\'); pm.environment.set("index", "text"); if (pm.request.body.mode !== "raw") throw new Error("mode"); JSON.parse(pm.request.body.raw);'}));
+			assert.equal(result.body, '{"name":"Alice","user":{"name":"Alice"},"note":"a\\"b","index":"text"}');
+		} finally {await close();}
+	});
+
+	it("renders original form values once when scripts enable a field or complete its key", async () => {
+		const {port, close} = await listen(async (req, res) => {
+			let body="";for await(const chunk of req)body+=chunk;res.end(body);
+		});
+		try {
+			const {sendHttp} = await import("../src/utils/httpClientSend.js");
+			const result = await sendHttp(base({url:`http://127.0.0.1:${port}/`,method:"POST",bodyMode:"urlencoded",runtimeVars:{name:"Alice"},
+				formItems:[{id:"off",key:"name",value:"{{name}}",kind:"text",enabled:false},{id:"blank",key:"",value:"{{name}}",kind:"text"},
+					{id:"unused",key:"unused",value:"{{missing}}",kind:"text",enabled:false}],
+				preOps:[{type:"script",code:'if(pm.request.body.mode !== "urlencoded") throw new Error("mode");'},
+					{type:"script",code:'pm.request.body.urlencoded[0].disabled=false;pm.request.body.urlencoded[1].key="blank";pm.request.body.urlencoded.push({key:"literal",value:"@guid"});'}]}));
+			assert.equal(result.body,"name=Alice&blank=Alice&literal=%40guid");
+		} finally {await close();}
+	});
 	it("pre script can change url via environment set", async () => {
 		const {port, close} = await listen((_req, res) => {
 			res.writeHead(200);

@@ -1,6 +1,7 @@
 import {imageTrimBounds} from "../../../shared/imageTrim.ts";
 export {imageTrimBounds} from "../../../shared/imageTrim.ts";
 import type {ImageOps, PixelBuffer} from "./imageToolsTypes.ts";
+import {replaceImageColors} from "../../../shared/imageColorReplace.ts";
 
 function emptyBuffer(): PixelBuffer {
 	return {data: new Uint8ClampedArray(0), width: 0, height: 0};
@@ -181,5 +182,6 @@ export function applyImageOps(src: PixelBuffer, ops: ImageOps): PixelBuffer {
 	cur = applyFlip(cur, ops.flipH, ops.flipV);
 	cur = applyResize(cur, ops.resize);
 	cur = applyColor(cur, ops);
+	if (ops.colorReplace) cur = replaceImageColors(cur, ops.colorReplace);
 	return cur;
 }

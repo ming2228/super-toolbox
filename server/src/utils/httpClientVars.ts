@@ -5,9 +5,10 @@ import {
 	readEnvVarDefaults,
 	readEnvVarRecords
 } from "./httpClientStore.js";
+import {readVariable} from "../../../shared/httpClientLoopValues.js";
 
 function httpError(statusCode: number, message: string): Error {
-	return Object.assign(new Error(message), {statusCode});
+	return Object.assign(new Error(message), {statusCode, variableError: true});
 }
 
 const TEMPLATE_RE = /\{\{\s*([^}]+?)\s*\}\}/g;
@@ -21,14 +22,26 @@ function expandTemplates(input: string, layers: Record<string, string>[], stack:
 		for (let i = 0; i < layers.length; i++) {
 			if (Object.prototype.hasOwnProperty.call(layers[i], name)) {
 				from = i;
-				raw = layers[i]![name] ?? "";
+				const value = readVariable(name, layers[i]!);
+				raw = typeof value === "string" ? value : JSON.stringify(value);
+				break;
+			}
+		}
+		if (from < 0) {
+			const root = name.split(/[.[]/, 1)[0]!;
+			for (let i = 0; i < layers.length; i++) {
+				if (!Object.prototype.hasOwnProperty.call(layers[i], root)) continue;
+				const value = readVariable(name, layers[i]!);
+				from = i;
+				raw = typeof value === "string" ? value : JSON.stringify(value);
 				break;
 			}
 		}
 		if (from < 0) {
 			let extra = "";
 			try {
-				if (listEnvVarKeys().includes(name)) {
+				const envKeys = listEnvVarKeys();
+				if (envKeys.includes(name) || envKeys.includes(name.split(/[.[]/, 1)[0]!)) {
 					extra = "。这是环境变量，请先在顶部选择环境";
 				}
 			} catch {

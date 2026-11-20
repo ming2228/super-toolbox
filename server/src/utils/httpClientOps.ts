@@ -1,5 +1,9 @@
 import {runHttpScript, type PmSendRequestFn, type ScriptResult} from "./httpClientScript.js";
+import type {ScriptBody, ScriptHeader} from "./httpClientScriptRequest.js";
+import {copyVariableTypes} from "../../../shared/httpClientLoopValues.js";
 import {interpolateTemplates} from "./httpClientVars.js";
+import {hasJsonVariables, readVariable, writeVariable} from "../../../shared/httpClientLoopValues.js";
+import type {LoopValue} from "../../../shared/httpClientLoop.js";
 import {getRequest, putCollectionVar, putEnvVar} from "./httpClientStore.js";
 import type {
 	HttpAssertion,
@@ -57,6 +61,9 @@ export type HttpResponseSnap = {
 };
 
 export type OpsRuntime = {
+	body?: ScriptBody;
+	resolveBody?: (vars: Record<string, string>) => ScriptBody;
+	headerItems?: ScriptHeader[];
 	vars: Record<string, string>;
 	url: string;
 	headers: Record<string, string>;
@@ -158,7 +165,10 @@ export function evalCondition(cond: HttpCondition, runtime: OpsRuntime, response
 		got = conditionUrl(runtime);
 	} else if (cond.source === "var") {
 		const k = (cond.key ?? "").trim();
-		got = k && k in runtime.vars ? runtime.vars[k] : undefined;
+		if (hasJsonVariables(runtime.vars) && k) {
+			try { got = readVariable(k, runtime.vars); }
+			catch (err) { if (cond.op !== "exists" && cond.op !== "notExists") throw err; }
+		} else got = k && k in runtime.vars ? runtime.vars[k] : undefined;
 	} else if (cond.source === "header") {
 		const headers = response ? (runtime.lastResponse ?? response).headers : runtime.headers;
 		got = lookupHeader(headers, cond.key ?? "");
@@ -215,7 +225,8 @@ function applyScopedVar(
 	runtime: OpsRuntime,
 	key: string,
 	value: string,
-	scope: "env" | "collection" | "temp" = "temp"
+	scope: "env" | "collection" | "temp" = "temp",
+	typedValue: LoopValue = value
 ): void {
 	const k = key.trim();
 	if (!k) throw httpError(400, "变量名不能为空");
@@ -225,9 +236,13 @@ function applyScopedVar(
 	if (scope === "collection" && runtime.allowCollectionSet === false) {
 		throw httpError(400, "手填步骤不能设置集合变量");
 	}
+	const assignRuntime = () => {
+		if (hasJsonVariables(runtime.vars)) writeVariable(runtime.vars, k, typedValue);
+		else runtime.vars[k] = value;
+	};
 	if (scope === "temp") {
 		runtime.tempKeys.add(k);
-		runtime.vars[k] = value;
+		assignRuntime();
 		return;
 	}
 	if (scope === "env") {
@@ -237,7 +252,7 @@ function applyScopedVar(
 			putEnvVar({environmentId: runtime.environmentId, key: k, value});
 		}
 		runtime.envKeys.add(k);
-		if (!runtime.tempKeys.has(k) && !runtime.collectionKeys.has(k)) runtime.vars[k] = value;
+		if (!runtime.tempKeys.has(k) && !runtime.collectionKeys.has(k)) assignRuntime();
 		return;
 	}
 	(runtime.collectionWrites ??= {})[k] = value;
@@ -245,18 +260,32 @@ function applyScopedVar(
 		putCollectionVar({collectionId: runtime.collectionId, key: k, value});
 	}
 	runtime.collectionKeys.add(k);
-	if (!runtime.tempKeys.has(k)) runtime.vars[k] = value;
+	if (!runtime.tempKeys.has(k)) assignRuntime();
+}
+
+function templateValue(text: string, runtime: OpsRuntime): LoopValue {
+	const full = /^\{\{\s*([^}]+?)\s*\}\}$/.exec(text.trim());
+	return hasJsonVariables(runtime.vars) && full ? readVariable(full[1], runtime.vars) : interpolateTemplates(text, runtime.vars);
 }
 
 function applyExtract(extract: HttpExtract, runtime: OpsRuntime, response: HttpResponseSnap): void {
 	if (extract.source === "custom") {
+		const value = templateValue(extract.value ?? "", runtime);
 		applyScopedVar(
 			runtime,
 			extract.varKey,
-			interpolateTemplates(extract.value ?? "", runtime.vars),
-			extract.scope ?? "temp"
+			stringifyExtract(value),
+			extract.scope ?? "temp",
+			value
 		);
 		return;
+	}
+	if (hasJsonVariables(runtime.vars) && (extract.scope ?? "temp") === "temp" && extract.source === "body" && extract.expr !== "regex") {
+		const value = evalJsonPath(JSON.parse(response.body), extract.path ?? "$");
+		if (value !== undefined) {
+			applyScopedVar(runtime, extract.varKey, stringifyExtract(value), "temp", value as LoopValue);
+			return;
+		}
 	}
 	applyScopedVar(runtime, extract.varKey, extractValue(extract, response), extract.scope ?? "temp");
 }
@@ -411,13 +440,19 @@ async function runScriptOp(
 			url: runtime.url,
 			headers: runtime.headers,
 			method: runtime.method,
+			body: runtime.body,
+			resolveBody: runtime.resolveBody,
+			headerItems: runtime.headerItems,
 			response: response ? {status: response.status, body: response.body} : undefined
 		},
 		runtime.sendRequest
 	);
 	Object.assign(runtime.vars, result.vars);
+	copyVariableTypes(result.vars, runtime.vars);
 	runtime.url = result.url;
 	runtime.headers = result.headers;
+	runtime.headerItems = result.headerItems;
+	if (result.body) runtime.body = result.body;
 	runtime.logs.push(...result.logs);
 	runtime.tests.push(...result.tests);
 }
@@ -471,7 +506,8 @@ export async function runOps(
 			continue;
 		}
 		if (op.type === "setVar") {
-			applyScopedVar(runtime, op.key, interpolateTemplates(op.value, runtime.vars), op.scope);
+			const value = templateValue(op.value, runtime);
+			applyScopedVar(runtime, op.key, stringifyExtract(value), op.scope, value);
 			continue;
 		}
 		if (op.type === "setHeader") {

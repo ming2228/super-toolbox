@@ -358,7 +358,7 @@ export async function tencentCosRoutes(fastify: FastifyInstance, options: {cosCl
 				continue;
 			}
 			while (queryObj.getCode() === 200) {
-				fileItem.Key = buildConvertedObjectKey(commonParams.Prefix, commonParams.renamePrefix, fileItem.ext);
+				fileItem.Key = buildConvertedObjectKey(commonParams.Prefix, commonParams.renamePrefix, fileItem.ext ?? originalExtension(fileItem.OriginalName));
 				queryObj = await headObject(cos, {
 					Bucket: commonParams.Bucket,
 					Region: commonParams.Region,

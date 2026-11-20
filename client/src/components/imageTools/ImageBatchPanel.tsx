@@ -96,7 +96,7 @@ export default function ImageBatchPanel({visible}:{visible:boolean}) {
  const percent=uploading?Math.round((uploaded+filePercent/100)/Math.max(1,files.length)*100):Math.round((job?.processed ?? 0)/Math.max(1,job?.total ?? 0)*100);
  return <Flex className="image-batch-panel" gap={16}>
   <div className="image-batch-form">
-   <div className="image-batch-form-scroll"><ImageBatchSettings value={settings} onChange={setSettings} disabled={busy}/></div>
+   <div className="image-batch-form-scroll"><ImageBatchSettings value={settings} onChange={setSettings} disabled={busy} colorFiles={files}/></div>
    <Flex vertical gap={10} className="image-batch-actions">
     <Flex vertical gap={8} className="image-batch-output-directory">
      <label htmlFor="image-batch-output-directory"><Typography.Text strong>输出目录</Typography.Text></label>
@@ -104,13 +104,13 @@ export default function ImageBatchPanel({visible}:{visible:boolean}) {
      <Button block icon={<FolderOpenOutlined/>} disabled={busy} onClick={()=>setPickerOpen(true)}>选择输出目录</Button>
      <Typography.Text type="secondary">输出到运行本工具的电脑；保留原文件，重名自动编号。</Typography.Text>
     </Flex>
-    <Typography.Text type="secondary">当前功能：{settings.operation==='resize'?'统一尺寸':'裁切图片'}</Typography.Text>
-    <Button type="primary" block disabled={busy||!files.length||!directory.trim()} onClick={()=>void start()}>{settings.operation==='resize'?'开始统一尺寸':'开始批量裁切'}</Button>
+    <Typography.Text type="secondary">当前功能：{settings.operation==='resize'?'统一尺寸':settings.operation==='colorReplace'?'颜色替换':'裁切图片'}</Typography.Text>
+    <Button type="primary" block disabled={busy||!files.length||!directory.trim()} onClick={()=>void start()}>{settings.operation==='resize'?'开始统一尺寸':settings.operation==='colorReplace'?'开始批量替色':'开始批量裁切'}</Button>
     {busy && <Button danger block loading={cancelling} onClick={()=>void cancel()}>取消任务</Button>}
    </Flex>
   </div>
   <Flex vertical gap={16} className="image-batch-main">
-   <div className="image-batch-intro"><Typography.Title level={4}>批量处理图片</Typography.Title><Typography.Text type="secondary">选择裁切图片或统一尺寸，每次执行一种处理，直接保存到指定目录。单张失败不影响其他图片。</Typography.Text></div>
+   <div className="image-batch-intro"><Typography.Title level={4}>批量处理图片</Typography.Title><Typography.Text type="secondary">选择裁切图片、统一尺寸或颜色替换，每次执行一种处理，直接保存到指定目录。单张失败不影响其他图片。</Typography.Text></div>
    <div className={`image-batch-drop${busy?' disabled':''}`} onDragOver={(event:DragEvent)=>event.preventDefault()} onDrop={(event:DragEvent)=>{event.preventDefault();addFiles(Array.from(event.dataTransfer.files));}}>
     <UploadOutlined/><Typography.Text>拖入图片，或选择多个文件</Typography.Text><Button icon={<UploadOutlined/>} disabled={busy} onClick={()=>input.current?.click()}>选择批量图片</Button>
     <Typography.Text type="secondary">JPEG / PNG / WebP / GIF / TIFF；最多1000张，单张64 MiB，动图仅处理首帧。</Typography.Text>

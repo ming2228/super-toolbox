@@ -1,3 +1,4 @@
+import {createColorReplaceSettings, type ColorReplaceSettings} from '../../../shared/imageColorReplace.ts';
 /** Each RGBA channel uses a byte value from 0 to 255. */
 export type RgbaColor = {r: number; g: number; b: number; a: number};
 export type TrimMode = "transparent" | "nearWhite" | "corner" | "color";
@@ -16,6 +17,7 @@ export type ImageOps = {
 	contrast: number;
 	grayscale: boolean;
 	invert: boolean;
+	colorReplace?: ColorReplaceSettings;
 	export: {format: ExportFormat; jpegQuality: number; webpLossless: boolean; webpQuality: number};
 };
 
@@ -73,6 +75,7 @@ export function createDefaultImageOps(kind: SourceKind): ImageOps {
 		contrast: 0,
 		grayscale: false,
 		invert: false,
+		colorReplace: createColorReplaceSettings(),
 		export: {
 			format: defaultExportFormat(kind),
 			jpegQuality: 100,

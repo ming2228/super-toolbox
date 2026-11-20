@@ -3,9 +3,10 @@ import {isAuthTokenReference} from "./httpClientAuth.js";
 import {setRequestHeader} from "./httpClientHeaders.js";
 import {runAssertions, resolveOps, runOps, type OpsRuntime} from "./httpClientOps.js";
 import {applyPathParams, splitUrlQuery} from "./httpClientUrlParams.js";
-import {mockThenInterpolate} from "./httpClientMockJs.js";
+import {mockThenInterpolate, applyMockJs as applyLoopMock} from "./httpClientMockJs.js";
 import {referencedEnvVarNames, resolveMergedVars} from "./httpClientVars.js";
 import type {PmResponse, PmSendRequestFn} from "./httpClientScript.js";
+import {prepareScriptBody, applyScriptBody} from "./httpClientScriptRequest.js";
 import {resolveRequestInherit} from "./httpClientInherit.js";
 import {
 	appendSendLog,
@@ -30,6 +31,7 @@ import type {
 import http from "node:http";
 import https from "node:https";
 import {Readable} from "node:stream";
+import {hasJsonVariables, interpolateJsonTemplate} from "../../../shared/httpClientLoopValues.js";
 
 export type HttpSendInput = {
 	collectionId: string;
@@ -55,6 +57,11 @@ export type HttpSendInput = {
 	requestId?: string;
 	caseId?: string | null;
 	skipProcessors?: boolean;
+	/** Server-owned loop context; never accepted directly from HTTP payloads. */
+	runtimeVars?: Record<string, string>;
+	runtimeTempKeys?: Set<string>;
+	onPrepared?: (request: HttpActualRequest, vars: Record<string, string>) => void;
+	onPartialResult?: (result: Partial<HttpSendResult>) => void;
 };
 
 export type HttpActualRequest = {
@@ -178,7 +185,8 @@ export function buildRequestBody(
 	input: HttpSendInput,
 	vars: Record<string, string>,
 	headers: Headers,
-	method: string
+	method: string,
+	prepared = false
 ): BodyInit | undefined {
 	if (method === "HEAD") return undefined;
 	if (input.bodyMode === "none") return undefined;
@@ -197,7 +205,7 @@ export function buildRequestBody(
 				const blob = new Blob([new Uint8Array(file.bytes)], {type: file.contentType});
 				form.append(item.key, blob, file.filename);
 			} else {
-				const value = mockThenInterpolate(item.value, vars);
+				const value = prepared ? item.value : mockThenInterpolate(item.value, vars);
 				total += Buffer.byteLength(value, "utf8");
 				if (total > MAX_BODY_BYTES) throw httpError(400, "请求体超过 1GB 限制");
 				form.append(item.key, value);
@@ -215,11 +223,13 @@ export function buildRequestBody(
 			if (item.kind === "file") {
 				throw httpError(400, `urlencoded 不支持文件字段 ${item.key}`);
 			}
-			params.append(item.key, mockThenInterpolate(item.value, vars));
+			params.append(item.key, prepared ? item.value : mockThenInterpolate(item.value, vars));
 		}
 		return capUtf8(params.toString());
 	}
-	const text = capUtf8(mockThenInterpolate(input.bodyText, vars));
+	const text = capUtf8(prepared ? input.bodyText : input.bodyMode === "json" && hasJsonVariables(vars)
+		? interpolateJsonTemplate(input.bodyText, vars, applyLoopMock)
+		: mockThenInterpolate(input.bodyText, vars));
 	if (input.bodyMode === "json" && !headers.has("content-type")) {
 		headers.set("content-type", "application/json");
 	}
@@ -262,7 +272,7 @@ export function methodAfterRedirect(status: number, method: string): string {
 	return method;
 }
 
-export async function readLimitedBody(res: Response): Promise<{body: string; truncated: boolean}> {
+export async function readLimitedBody(res: Response, maxBytes = MAX_BODY_BYTES): Promise<{body: string; truncated: boolean}> {
 	if (!res.body) return {body: "", truncated: false};
 	const reader = res.body.getReader();
 	const chunks: Buffer[] = [];
@@ -272,8 +282,8 @@ export async function readLimitedBody(res: Response): Promise<{body: string; tru
 		const {done, value} = await reader.read();
 		if (done) break;
 		if (!value?.length) continue;
-		if (total + value.length > MAX_BODY_BYTES) {
-			chunks.push(Buffer.from(value.subarray(0, MAX_BODY_BYTES - total)));
+		if (total + value.length > maxBytes) {
+			chunks.push(Buffer.from(value.subarray(0, maxBytes - total)));
 			truncated = true;
 			await reader.cancel();
 			break;
@@ -370,10 +380,12 @@ async function dispatchRequest(
 function persistScriptEnvVars(
 	environmentId: string | null,
 	original: Record<string, string>,
-	next: Record<string, string>
+	next: Record<string, string>,
+	excluded?: Set<string>
 ): void {
 	if (!environmentId) return;
 	for (const row of readEnvVarRecords(environmentId)) {
+		if (excluded?.has(row.key)) continue;
 		if (!(row.key in next)) continue;
 		if (next[row.key] === original[row.key]) continue;
 		try {
@@ -501,17 +513,17 @@ function sendTemplateTexts(input: HttpSendInput): string[] {
 }
 
 export async function sendHttp(input: HttpSendInput, chain?: ChainState): Promise<HttpSendResult> {
-	const environmentId = input.environmentId || getActiveEnvironmentId();
+	const environmentId = input.runtimeVars || chain ? input.environmentId : input.environmentId || getActiveEnvironmentId();
 	if (environmentId !== input.environmentId) {
 		input = {...input, environmentId};
 	}
-	if (!input.environmentId) {
+	if (!input.environmentId && !input.runtimeVars && !chain) {
 		const used = referencedEnvVarNames(input.collectionId, sendTemplateTexts(input));
 		if (used.length) {
 			throw httpError(400, `未选择环境，但请求引用了环境变量 ${used.join("、")}`);
 		}
 	}
-	const vars = chain?.vars ?? resolveMergedVars(input.collectionId, input.environmentId);
+	const vars = chain?.vars ?? input.runtimeVars ?? resolveMergedVars(input.collectionId, input.environmentId);
 	const envKeys =
 		chain?.envKeys ??
 		new Set(
@@ -522,7 +534,7 @@ export async function sendHttp(input: HttpSendInput, chain?: ChainState): Promis
 	const collectionKeys =
 		chain?.collectionKeys ??
 		new Set(readCollectionVarRecords(input.collectionId).map((row) => row.key));
-	const tempKeys = chain?.tempKeys ?? new Set<string>();
+	const tempKeys = chain?.tempKeys ?? input.runtimeTempKeys ?? new Set<string>();
 	const state: ChainState = chain ?? {
 		depth: 0,
 		path: [],
@@ -564,7 +576,7 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 	}
 
 	const sendNested = (next: HttpSendInput): Promise<HttpSendResult> =>
-		sendHttp({...next, signal: input.signal}, {...state, depth: state.depth + 1});
+		sendHttp({...next, signal: input.signal, ...(input.runtimeVars ? {runtimeVars: state.vars, runtimeTempKeys: state.tempKeys} : {})}, {...state, depth: state.depth + 1});
 
 	const sendSaved = async (requestId: string, caseId?: string | null) => {
 		mergeCollectionVars(
@@ -617,6 +629,8 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 	};
 
 	const runtime: OpsRuntime = {
+		resolveBody: vars => prepareScriptBody(input, vars),
+		headerItems: input.headers.filter(h => h.key).map(h => ({key: h.key, value: h.value, disabled: h.enabled === false})),
 		vars: state.vars,
 		url: urlStr,
 		headers: headerMap,
@@ -632,6 +646,7 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 		sendSaved,
 		signal: input.signal
 	};
+	input.onPartialResult?.({tests: state.tests, logs: state.logs, preRequests: state.preRequests, postRequests: state.postRequests});
 
 	if (state.depth === 0) state.nestedPhase = "pre";
 	if (!input.skipProcessors) {
@@ -645,7 +660,7 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 	urlStr = mockThenInterpolate(urlStr, state.vars);
 	const pathRows = (input.path ?? []).map((p) => ({
 		...p,
-		value: mockThenInterpolate(p.value, state.vars)
+		value: input.runtimeVars ? encodeURIComponent(mockThenInterpolate(p.value, state.vars)) : mockThenInterpolate(p.value, state.vars)
 	}));
 	const {pathUrl} = splitUrlQuery(urlStr);
 	urlStr = applyPathParams(pathUrl, pathRows);
@@ -668,7 +683,10 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 	}
 	const logMethod = method;
 	const logUrl = urlStr;
-	let body = buildRequestBody(input, state.vars, headers, method);
+	// Freeze resolved bytes before signing/sending; do not render script output a second time.
+	runtime.body = method === "HEAD" ? {mode: "none"} : runtime.body ?? prepareScriptBody(input, state.vars);
+	input = {...input, ...applyScriptBody(input, runtime.body)};
+	let body = buildRequestBody(input, state.vars, headers, method, true);
 	const actualRequest = snapshotActualRequest(logMethod, logUrl, headers, body, input);
 	let snapshotAuth: HttpAuth | undefined;
 	if (input.authMode === "custom") {
@@ -678,6 +696,8 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 		const tokenRef = input.auth.token ?? "";
 		snapshotAuth = {scheme, token: isAuthTokenReference(tokenRef) ? tokenRef : "[REDACTED]"};
 	}
+	input.onPrepared?.(actualRequest, state.vars);
+	input.onPartialResult?.({actualRequest});
 
 	try {
 		for (let redirects = 0; ; ) {
@@ -718,6 +738,7 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 				body: limited.body,
 				durationMs
 			};
+			input.onPartialResult?.({status: res.status, headers: snap.headers, body: limited.body, durationMs, truncated: limited.truncated});
 			if (state.depth > 0) {
 				const nested: HttpNestedSend = {
 					actualRequest,
@@ -738,12 +759,15 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 						await runAssertions(input.assertions ?? [], runtime, snap);
 					}
 				} catch (postErr) {
+					if (input.signal?.aborted) throw postErr;
+					if (input.runtimeVars && (postErr as {variableError?: boolean}).variableError) throw postErr;
 					const msg = postErr instanceof Error ? postErr.message : String(postErr);
 					if (/循环|深度|判断块/.test(msg)) throw postErr;
 					state.logs.push(msg);
+					if (input.runtimeVars) state.tests.push({name: "后置处理", passed: false, error: msg});
 				}
 			}
-			persistScriptEnvVars(input.environmentId, state.originalVars, state.vars);
+			persistScriptEnvVars(input.environmentId, state.originalVars, state.vars, input.runtimeVars ? state.tempKeys : undefined);
 			if (input.environmentId) {
 				storeSetCookie(input.environmentId, urlStr, res.headers.getSetCookie());
 			}

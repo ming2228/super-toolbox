@@ -205,9 +205,7 @@ async function svgPathsToSvgFont(
 		const fontStream = new SVGIcons2SVGFontStream({
 			fontName: options.fontName,
 			fontHeight: options.fontHeight,
-			normalize: options.normalize,
-			log: () => {
-			}
+			normalize: options.normalize
 		});
 
 		let content = "";

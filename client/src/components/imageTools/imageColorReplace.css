@@ -1,0 +1,14 @@
+.image-color-rule-editor { min-width: 0; }
+.image-color-rule, .image-color-rule-head { display: grid; grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr) 24px; gap: 5px; align-items: center; }
+.image-color-rule .ant-color-picker-trigger { padding: 4px; min-width: 0; }
+.image-color-rule .ant-color-picker-trigger-text { margin-inline-start: 4px; font-size: 11px; }
+.image-color-rule .ant-color-picker-color-block { width: 18px; height: 18px; }
+.image-color-rule .ant-btn { padding: 0; }
+.image-color-preview-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.image-color-preview-tile { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.image-color-preview-checker { display: flex; align-items: center; justify-content: center; min-height: 140px; padding: 12px; border: 1px solid #303030; border-radius: 6px; background-color: #292929; background-image: conic-gradient(#3c3c3c 25%, transparent 0 50%, #3c3c3c 0 75%, transparent 0); background-size: 16px 16px; }
+.image-color-preview-checker canvas { display: block; }
+.image-color-modal-body { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 24px; max-height: 65vh; overflow: auto; }
+.image-batch-settings .image-color-preview-pair { gap: 6px; }
+.image-batch-settings .image-color-preview-checker { min-height: 90px; padding: 6px; }
+@media (max-width: 760px) { .image-color-modal-body { grid-template-columns: minmax(0, 1fr); } }
