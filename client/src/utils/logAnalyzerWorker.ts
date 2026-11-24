@@ -1,0 +1,181 @@
+import {rankLogTimeCandidates, type LogPage, type LogProgress, type LogQuery, type LogSearch, type LogSearchRow, type LogTimeCandidate} from "./logAnalyzer";
+
+const LOG_WORKER_COUNT = 6;
+
+type LogMethods = {
+	page: {args: [fileId: number, page: number, query?: LogQuery]; result: LogPage};
+	search: {args: [fileIds: number[], query: LogQuery]; result: LogSearch};
+	searchRows: {args: [search: LogSearch, offset: number, limit: number]; result: LogSearchRow[]};
+	locate: {args: [fileIds: number[], input: string, rangeMinutes: number | null]; result: LogTimeCandidate[]};
+};
+
+type Method = keyof LogMethods;
+export type LogWorkerRequest = {files: File[]; directory: FileSystemDirectoryHandle} | {
+	[K in Method]: {id: number; method: K; args: LogMethods[K]["args"]};
+}[Method];
+export type LogWorkerResponse = {id: number} & (
+	{progress: number} | {error: string} | {result: unknown}
+);
+
+type PendingRequest = {
+	resolve: (value: unknown) => void;
+	reject: (error: Error) => void;
+	progress?: LogProgress;
+};
+
+class LogWorker {
+	private readonly worker: Worker;
+	private readonly pending = new Map<number, PendingRequest>();
+	private nextId = 0;
+	private error?: Error;
+
+	constructor(files: File[], directory: FileSystemDirectoryHandle) {
+		this.worker = new Worker(new URL("../workers/logAnalyzer.worker.ts", import.meta.url), {type: "module"});
+		this.worker.onmessage = ({data}: MessageEvent<LogWorkerResponse>) => {
+			const request = this.pending.get(data.id);
+			if (!request) return;
+			if ("progress" in data) {
+				request.progress?.(data.progress);
+				return;
+			}
+			this.pending.delete(data.id);
+			if ("error" in data) request.reject(new Error(data.error));
+			else request.resolve(data.result);
+		};
+		this.worker.onerror = () => this.close(new Error("日志读取线程已中断，请重新打开文件"));
+		try {
+			this.worker.postMessage({files, directory} satisfies LogWorkerRequest);
+		} catch (error) {
+			this.worker.terminate();
+			throw error;
+		}
+	}
+
+	request<K extends Method>(
+		method: K,
+		args: LogMethods[K]["args"],
+		progress?: LogProgress,
+	): Promise<LogMethods[K]["result"]> {
+		if (this.error) return Promise.reject(this.error);
+		const id = ++this.nextId;
+		return new Promise((resolve, reject) => {
+			this.pending.set(id, {resolve: value => resolve(value as LogMethods[K]["result"]), reject, progress});
+			try {
+				this.worker.postMessage({id, method, args});
+			} catch (error) {
+				this.pending.delete(id);
+				reject(error);
+			}
+		});
+	}
+
+	close(error: Error = new DOMException("日志读取已停止", "AbortError")) {
+		this.error = error;
+		this.worker.terminate();
+		for (const request of this.pending.values()) request.reject(error);
+		this.pending.clear();
+	}
+}
+
+export class LogAnalyzerWorker {
+	private readonly files: File[];
+	private readonly directory: FileSystemDirectoryHandle;
+	private readonly slots = new Map<number, LogWorker>();
+	private readonly assignment: number[];
+	private closed = false;
+
+	constructor(files: File[], directory: FileSystemDirectoryHandle) {
+		this.files = files;
+		this.directory = directory;
+		this.assignment = new Array<number>(files.length);
+		const loads = new Array<number>(Math.min(LOG_WORKER_COUNT, files.length)).fill(0);
+		const largestFirst = files.map((file, id) => ({id, size: file.size})).sort((a, b) => b.size - a.size);
+		// Stable assignment lets later requests reuse each worker's page and MD5 indexes.
+		for (const {id, size} of largestFirst) {
+			const slot = loads.indexOf(Math.min(...loads));
+			loads[slot] += Math.max(size, 1);
+			this.assignment[id] = slot;
+		}
+	}
+
+	private worker(slot: number): LogWorker {
+		if (this.closed) throw new DOMException("日志读取已停止", "AbortError");
+		let worker = this.slots.get(slot);
+		if (!worker) {
+			worker = new LogWorker(this.files, this.directory);
+			this.slots.set(slot, worker);
+		}
+		return worker;
+	}
+
+	private async runChunks<T>(
+		fileIds: number[],
+		run: (worker: LogWorker, ids: number[], report: LogProgress) => Promise<T>,
+		progress?: LogProgress,
+	): Promise<T[]> {
+		const chunks = new Map<number, {ids: number[]; bytes: number; percent: number}>();
+		for (const id of fileIds) {
+			const slot = this.assignment[id];
+			let chunk = chunks.get(slot);
+			if (!chunk) {
+				chunk = {ids: [], bytes: 0, percent: 0};
+				chunks.set(slot, chunk);
+			}
+			chunk.ids.push(id);
+			chunk.bytes += Math.max(1, this.files[id].size);
+		}
+		const allChunks = [...chunks.values()];
+		const totalBytes = allChunks.reduce((sum, chunk) => sum + chunk.bytes, 0);
+		let lastPercent = -1;
+		const results = await Promise.allSettled([...chunks].map(async ([slot, chunk]) => {
+			return run(this.worker(slot), chunk.ids, percent => {
+				chunk.percent = percent;
+				const totalPercent = Math.floor(allChunks.reduce((sum, item) => sum + item.bytes * item.percent, 0) / totalBytes);
+				if (totalPercent !== lastPercent) {
+					lastPercent = totalPercent;
+					progress?.(totalPercent);
+				}
+			});
+		}));
+		return results.map(result => {
+			if (result.status === "rejected") throw result.reason;
+			return result.value;
+		});
+	}
+
+	async page(fileId: number, page: number, query?: LogQuery): Promise<LogPage> {
+		return this.worker(this.assignment[fileId]).request("page", [fileId, page, query]);
+	}
+
+	async search(fileIds: number[], query: LogQuery, progress?: LogProgress): Promise<LogSearch> {
+		const parts = await this.runChunks(fileIds, (worker, ids, report) => worker.request("search", [ids, query], report), progress);
+		return {
+			query,
+			files: parts.flatMap(part => part.files).sort((a, b) => a.fileId - b.fileId),
+			total: parts.reduce((sum, part) => sum + part.total, 0),
+			cachedFiles: parts.reduce((sum, part) => sum + part.cachedFiles, 0),
+		};
+	}
+
+	async searchRows(search: LogSearch, offset: number, limit: number): Promise<LogSearchRow[]> {
+		let remaining = offset;
+		for (const file of search.files) {
+			if (remaining < file.count) {
+				return this.worker(this.assignment[file.fileId]).request("searchRows", [search, offset, limit]);
+			}
+			remaining -= file.count;
+		}
+		return [];
+	}
+
+	async locate(fileIds: number[], input: string, rangeMinutes: number | null, progress?: LogProgress): Promise<LogTimeCandidate[]> {
+		const parts = await this.runChunks(fileIds, (worker, ids, report) => worker.request("locate", [ids, input, rangeMinutes], report), progress);
+		return rankLogTimeCandidates(parts.flat());
+	}
+
+	close() {
+		this.closed = true;
+		for (const worker of this.slots.values()) worker.close();
+		this.slots.clear();
+	}
+}

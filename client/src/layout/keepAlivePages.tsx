@@ -11,6 +11,7 @@ import CodeConvertPage from "../pages/CodeConvertPage";
 import DbMigratePage from "../pages/DbMigratePage";
 import LanShareConfigPage from "../pages/LanShareConfigPage";
 import DocumentViewerPage from "../pages/DocumentViewerPage";
+import LogAnalyzerPage from "../pages/LogAnalyzerPage";
 import QuickSqlPage from "../pages/QuickSqlPage";
 import HttpClientPage from "../pages/HttpClientPage";
 import GitPage from "../pages/GitPage";
@@ -31,6 +32,7 @@ export const KEEP_ALIVE_PAGES: Record<KeepAlivePath, ComponentType> = {
 	"/db-migrate": keep(DbMigratePage),
 	"/lan-share": keep(LanShareConfigPage),
 	"/document-viewer": keep(DocumentViewerPage),
+	"/log-analyzer": keep(LogAnalyzerPage),
 	"/quick-sql": keep(QuickSqlPage),
 	"/http-client": keep(HttpClientPage),
 	"/git": keep(GitPage),

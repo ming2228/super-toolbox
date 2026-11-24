@@ -119,6 +119,7 @@ if (fs.existsSync(clientDist)) {
 		"/db-migrate",
 		"/lan-share",
 		"/document-viewer",
+		"/log-analyzer",
 		"/quick-sql",
 		"/http-client",
 		"/git",

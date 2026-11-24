@@ -22,6 +22,7 @@ describe("keepAlivePaths", () => {
 			"/db-migrate",
 			"/lan-share",
 			"/document-viewer",
+			"/log-analyzer",
 			"/quick-sql",
 			"/http-client",
 			"/git",
