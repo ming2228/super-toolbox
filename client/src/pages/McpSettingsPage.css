@@ -1,0 +1,35 @@
+.mcp-settings-page {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 16px;
+}
+
+.mcp-settings-heading {
+	margin-bottom: 16px;
+}
+
+.mcp-settings-heading h4.ant-typography {
+	margin: 0;
+}
+
+.mcp-settings-unlock {
+	max-width: 420px;
+}
+
+.mcp-settings-address {
+	width: min(100%, 620px);
+	display: flex;
+	margin-bottom: 8px;
+}
+
+.mcp-settings-address > .ant-select {
+	flex: 1;
+	min-width: 0;
+}
+
+.mcp-settings-permissions {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+	gap: 8px 12px;
+}

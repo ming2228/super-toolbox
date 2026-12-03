@@ -170,6 +170,13 @@ export async function scanKeys(connectionId: string, pattern = "*", cursor = "0"
 	};
 }
 
+export async function scanKeyPage(connectionId: string, pattern: string, cursor: string, count: number): Promise<ScanResult> {
+	const client = await getClient(connectionId);
+	// Preserve the entire SCAN reply. Redis may return more keys than its COUNT hint.
+	const [next, keys] = await client.scan(cursor, "MATCH", normalizeScanPattern(pattern), "COUNT", count);
+	return {cursor: next, keys, hasMore: next !== "0"};
+}
+
 function detectEncoding(buf: Buffer): "utf8" | "binary" {
 	try {
 		const text = buf.toString("utf8");

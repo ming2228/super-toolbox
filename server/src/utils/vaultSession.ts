@@ -1,24 +1,47 @@
+import {randomBytes, timingSafeEqual} from "node:crypto";
+
 let sessionKeyMaterial: string | null = null;
 let sessionExpiresAt = 0;
 let sessionIdleTimeoutMs = 0;
 let unlockFailCount = 0;
+let browserToken: string | null = null;
+
+const VAULT_COOKIE_NAME = "node_tools_vault_session";
 
 export function clearVaultSession(): void {
 	sessionKeyMaterial = null;
 	sessionExpiresAt = 0;
 	sessionIdleTimeoutMs = 0;
+	browserToken = null;
 }
 
 export function setVaultSession(keyMaterial: string, idleTimeoutMs: number): void {
 	sessionKeyMaterial = keyMaterial;
 	sessionIdleTimeoutMs = idleTimeoutMs;
 	sessionExpiresAt = Date.now() + idleTimeoutMs;
+	browserToken = randomBytes(32).toString("base64url");
+}
+
+export function vaultBrowserCookie(secure: boolean): string {
+	const token = browserToken ?? "";
+	const expires = token ? "" : "; Max-Age=0";
+	return `${VAULT_COOKIE_NAME}=${token}; Path=/mcpSettings; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}${expires}`;
+}
+
+export function getVaultBrowserSessionExpiry(cookies: string | undefined, touch = false): number | null {
+	const supplied = cookies?.split(";").map((item) => item.trim())
+		.find((item) => item.startsWith(`${VAULT_COOKIE_NAME}=`))?.slice(VAULT_COOKIE_NAME.length + 1);
+	if (!browserToken || !supplied || !/^[A-Za-z0-9_-]{43}$/.test(supplied) || Date.now() >= sessionExpiresAt ||
+		!timingSafeEqual(Buffer.from(browserToken), Buffer.from(supplied))) return null;
+	if (touch) getVaultSessionKey();
+	return sessionExpiresAt;
 }
 
 export function getVaultSessionKey(): string | null {
 	if (!sessionKeyMaterial || Date.now() >= sessionExpiresAt) {
 		sessionKeyMaterial = null;
 		sessionExpiresAt = 0;
+		browserToken = null;
 		return null;
 	}
 	sessionExpiresAt = Date.now() + sessionIdleTimeoutMs;

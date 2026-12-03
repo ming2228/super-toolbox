@@ -95,6 +95,16 @@ function initSchema(database: Database.Database): void {
 			update_at INTEGER NOT NULL,
 			ciphertext TEXT NOT NULL
 		);
+
+		CREATE TABLE IF NOT EXISTS mcp_key (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			hint TEXT NOT NULL,
+			token_hash TEXT NOT NULL UNIQUE,
+			enabled INTEGER NOT NULL,
+			permissions TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS redis_account (
 			id TEXT PRIMARY KEY NOT NULL,
 			update_at INTEGER NOT NULL,

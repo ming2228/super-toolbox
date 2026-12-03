@@ -5,6 +5,7 @@ import {deleteAllRedisAccounts, reencryptAllRedisAccounts} from "./redisAccountS
 import {clearSqlProjectSecrets, reencryptAllSqlProjectSecrets} from "./sqlProjectStore.js";
 import {clearHttpClientSecrets, reencryptHttpClientSecrets} from "./httpClientStore.js";
 import {clearLoopConfig, reencryptLoopConfig} from "./httpClientLoopStore.js";
+import {clearMcpSettings} from "./mcpSettingsStore.js";
 import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {
 	CIPHER_ID_CANARY,
@@ -252,6 +253,7 @@ export function resetToDefaultKey(input: {oldKey: string}): void {
 	clearSqlProjectSecrets();
 	clearHttpClientSecrets();
 	clearLoopConfig();
+	clearMcpSettings();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();
 	clearVaultSession();
@@ -269,6 +271,7 @@ export function wipeResetAfterFailures(): void {
 	clearSqlProjectSecrets();
 	clearHttpClientSecrets();
 	clearLoopConfig();
+	clearMcpSettings();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();
 	clearVaultSession();

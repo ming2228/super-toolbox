@@ -1,7 +1,7 @@
 import {FastifyInstance} from "fastify";
 import {Result} from "../entity/Result.js";
 import * as vaultService from "../utils/vaultService.js";
-import {clearVaultSession} from "../utils/vaultSession.js";
+import {clearVaultSession, vaultBrowserCookie} from "../utils/vaultSession.js";
 import type {IdleUnit} from "../utils/vaultService.js";
 
 function wrap(err: unknown) {
@@ -44,7 +44,7 @@ export async function vaultRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.post("/set-key", async (request) => {
+	fastify.post("/set-key", async (request, reply) => {
 		try {
 			const {key, confirmKey, idleTimeout, idleUnit, hint} = request.body as {
 				key: string;
@@ -54,6 +54,7 @@ export async function vaultRoutes(fastify: FastifyInstance) {
 				hint?: string;
 			};
 			vaultService.setUserKey({key, confirmKey, idleTimeout, idleUnit, hint});
+			reply.header("Set-Cookie", vaultBrowserCookie(request.protocol === "https"));
 			return Result.ok(null);
 		} catch (e) {
 			return wrap(e);
@@ -70,7 +71,7 @@ export async function vaultRoutes(fastify: FastifyInstance) {
 		}
 	});
 
-	fastify.post("/unlock", async (request) => {
+	fastify.post("/unlock", async (request, reply) => {
 		try {
 			const {key, idleTimeout, idleUnit} = request.body as {
 				key: string;
@@ -78,13 +79,14 @@ export async function vaultRoutes(fastify: FastifyInstance) {
 				idleUnit: IdleUnit;
 			};
 			vaultService.unlockUserKey({key, idleTimeout, idleUnit});
+			reply.header("Set-Cookie", vaultBrowserCookie(request.protocol === "https"));
 			return Result.ok(null);
 		} catch (e) {
 			return wrap(e);
 		}
 	});
 
-	fastify.post("/modify-key", async (request) => {
+	fastify.post("/modify-key", async (request, reply) => {
 		try {
 			const {oldKey, newKey, confirmNewKey, hint} = request.body as {
 				oldKey: string;
@@ -93,33 +95,37 @@ export async function vaultRoutes(fastify: FastifyInstance) {
 				hint?: string;
 			};
 			vaultService.modifyUserKey({oldKey, newKey, confirmNewKey, hint});
+			reply.header("Set-Cookie", vaultBrowserCookie(request.protocol === "https"));
 			return Result.ok(null);
 		} catch (e) {
 			return wrap(e);
 		}
 	});
 
-	fastify.post("/reset-to-default", async (request) => {
+	fastify.post("/reset-to-default", async (request, reply) => {
 		try {
 			const {oldKey} = request.body as {oldKey: string};
 			vaultService.resetToDefaultKey({oldKey});
+			reply.header("Set-Cookie", vaultBrowserCookie(request.protocol === "https"));
 			return Result.ok(null);
 		} catch (e) {
 			return wrap(e);
 		}
 	});
 
-	fastify.post("/wipe-reset", async () => {
+	fastify.post("/wipe-reset", async (request, reply) => {
 		try {
 			vaultService.wipeResetAfterFailures();
+			reply.header("Set-Cookie", vaultBrowserCookie(request.protocol === "https"));
 			return Result.ok(null);
 		} catch (e) {
 			return wrap(e);
 		}
 	});
 
-	fastify.post("/lock", async () => {
+	fastify.post("/lock", async (request, reply) => {
 		clearVaultSession();
+		reply.header("Set-Cookie", vaultBrowserCookie(request.protocol === "https"));
 		return Result.ok(null);
 	});
 

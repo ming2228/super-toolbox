@@ -14,6 +14,7 @@ export const KEEP_ALIVE_PATHS = [
 	"/log-analyzer",
 	"/quick-sql",
 	"/http-client",
+	"/mcp-settings",
 	"/git",
 ] as const;
 

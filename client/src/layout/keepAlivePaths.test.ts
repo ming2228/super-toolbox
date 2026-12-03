@@ -26,6 +26,7 @@ describe("keepAlivePaths", () => {
 			"/log-analyzer",
 			"/quick-sql",
 			"/http-client",
+			"/mcp-settings",
 			"/git",
 		]);
 		assert.equal(DEFAULT_ROUTE, "/json-tools");
@@ -34,7 +35,9 @@ describe("keepAlivePaths", () => {
 	it("isKeepAlivePath accepts whitelist only", () => {
 		assert.equal(isKeepAlivePath("/redis"), true);
 		assert.equal(isKeepAlivePath("/http-client"), true);
+		assert.equal(isKeepAlivePath("/mcp-settings"), true);
 		assert.equal(isKeepAlivePath("/mind-map"), true);
+		assert.equal(isKeepAlivePath("/mcp"), false);
 		assert.equal(isKeepAlivePath("/vault"), false);
 		assert.equal(isKeepAlivePath("/share/demo"), false);
 		assert.equal(isKeepAlivePath("/lan-receive"), false);

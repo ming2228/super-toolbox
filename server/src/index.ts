@@ -22,6 +22,8 @@ import {httpClientRoutes} from "./routes/httpClient.js";
 import {gitRoutes} from "./routes/git.js";
 import {imageToolsRoutes} from "./routes/imageTools.js";
 import {batchDownloadRoutes} from "./routes/batchDownload.js";
+import {mcpRoutes} from "./routes/mcp.js";
+import {mcpSettingsRoutes} from "./routes/mcpSettings.js";
 import {ensureSqliteDir} from "./utils/sqlitePath.js";
 import {ensureVaultDb} from "./utils/vaultDb.js";
 import {isLoopbackProxyAddress} from "./utils/lanReceiveInbox.js";
@@ -81,6 +83,8 @@ await fastify.register(httpClientRoutes, {prefix: "/httpClient"});
 await fastify.register(gitRoutes, {prefix: "/git"});
 await fastify.register(imageToolsRoutes, {prefix: "/imageTools"});
 await fastify.register(batchDownloadRoutes, {prefix: "/batchDownload"});
+await fastify.register(mcpSettingsRoutes, {prefix: "/mcpSettings"});
+await fastify.register(mcpRoutes);
 
 // 服务端公共资源目录：挂载为 /static/（先于 client SPA 静态目录注册）
 const serverAssetsDir = path.join(__dirname, "assets");
@@ -125,6 +129,7 @@ if (fs.existsSync(clientDist)) {
 		"/log-analyzer",
 		"/quick-sql",
 		"/http-client",
+		"/mcp-settings",
 		"/git",
 		"/vault",
 		"/lan-receive",
@@ -146,6 +151,8 @@ if (fs.existsSync(clientDist)) {
 		"/mysqlConn",
 		"/dataShare",
 		"/httpClient",
+		"/mcp",
+		"/mcpSettings",
 		"/imageTools",
 		"/batchDownload",
 		"/git",
