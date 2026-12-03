@@ -124,6 +124,13 @@ function initSchema(database: Database.Database): void {
 			json_text TEXT NOT NULL
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_json_edit_name ON json_edit(name);
+		CREATE TABLE IF NOT EXISTS mind_map (
+			id TEXT PRIMARY KEY NOT NULL,
+			name TEXT NOT NULL,
+			topics_json TEXT NOT NULL,
+			revision INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS sql_project (
 			id TEXT PRIMARY KEY NOT NULL,
 			update_at INTEGER NOT NULL,

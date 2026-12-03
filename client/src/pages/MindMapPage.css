@@ -1,0 +1,236 @@
+.mind-map-page {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	flex-direction: column;
+	gap: 12px;
+	padding: 14px;
+}
+
+.mind-map-heading h4.ant-typography {
+	margin: 0;
+}
+
+.mind-map-workspace {
+	display: grid;
+	grid-template-columns: clamp(138px, 21vw, 224px) minmax(0, 1fr);
+	flex: 1;
+	gap: 12px;
+	min-height: 0;
+}
+
+.mind-map-documents, .mind-map-document-content {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+}
+
+.mind-map-documents {
+	gap: 8px;
+	padding: 8px;
+	border: 1px solid #303841;
+	border-radius: 8px;
+	background: #151b24;
+}
+
+.mind-map-document-list {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+}
+
+.mind-map-document {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin-bottom: 3px;
+	padding: 2px 4px;
+	border-radius: 5px;
+}
+
+.mind-map-document:hover {
+	background: #202a38;
+}
+
+.mind-map-document.is-current {
+	background: #223d59;
+}
+
+.mind-map-document-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	padding: 6px 4px;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.mind-map-document-content > .ant-empty {
+	margin: auto;
+}
+
+.mind-map-editor {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.mind-map-canvas {
+	flex: 1;
+	min-height: 160px;
+	overflow: hidden;
+	border: 1px solid #303841;
+	border-radius: 8px;
+	background: #10151c;
+}
+
+.mind-map-canvas .react-flow {
+	color-scheme: dark;
+	--xy-controls-button-background-color: #1c2633;
+	--xy-controls-button-background-color-hover: #27364a;
+	--xy-controls-button-border-color: #354254;
+	--xy-controls-button-color: #d8e4ef;
+}
+
+.mind-map-topic {
+	position: relative;
+	display: flex;
+	width: 100%;
+	height: 100%;
+	box-sizing: border-box;
+	align-items: center;
+	justify-content: center;
+	padding: 6px 12px;
+	border: 1px solid color-mix(in srgb, var(--mind-map-color) 72%, #253b56);
+	border-radius: 8px;
+	background: #192332;
+	color: #f1f5fa;
+	font-size: 13px;
+	font-weight: 500;
+}
+
+.mind-map-topic.is-root {
+	border-width: 2px;
+	background: #153539;
+	font-size: 15px;
+	font-weight: 650;
+}
+
+.mind-map-topic.is-selected {
+	border-color: var(--mind-map-color);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--mind-map-color) 40%, transparent);
+}
+
+.mind-map-label {
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	line-height: 1.3;
+	overflow-wrap: anywhere;
+	text-align: center;
+}
+
+.mind-map-fold,
+.mind-map-quick-add {
+	position: absolute;
+	z-index: 1;
+	top: 50%;
+	display: grid;
+	width: 22px;
+	height: 22px;
+	place-items: center;
+	padding: 0;
+	transform: translateY(-50%);
+	border: 1px solid #39485c;
+	border-radius: 50%;
+	background: #1b2634;
+	color: #aab8c9;
+	font-size: 9px;
+	cursor: pointer;
+}
+
+.mind-map-fold.is-left {
+	right: calc(100% + 6px);
+}
+
+.mind-map-fold.is-right {
+	left: calc(100% + 6px);
+}
+
+.mind-map-fold:hover,
+.mind-map-fold:focus-visible,
+.mind-map-quick-add:enabled:hover,
+.mind-map-quick-add:enabled:focus-visible {
+	border-color: var(--mind-map-color);
+	color: #fff;
+}
+
+.mind-map-quick-add {
+	font-size: 12px;
+}
+
+.mind-map-quick-add.is-sibling {
+	top: 100%;
+	left: 50%;
+	transform: translate(-50%, -50%);
+}
+
+.mind-map-quick-add.is-child {
+	left: 100%;
+	transform: translate(-50%, -50%);
+}
+
+.mind-map-topic:has(.is-sibling) .mind-map-label {
+	transform: translateY(-3px);
+}
+
+.mind-map-quick-add:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.mind-map-context-menu {
+	position: fixed;
+	z-index: 1200;
+	width: min(198px, 100vw);
+	max-height: 100dvh;
+	overflow-y: auto;
+	padding: 3px;
+	border: 1px solid #39485c;
+	border-radius: 7px;
+	background: #172130;
+	box-shadow: 0 8px 24px #0008;
+}
+
+.mind-map-context-menu .ant-menu {
+	border-inline-end: 0;
+	background: transparent;
+}
+
+.mind-map-context-menu .ant-menu-item {
+	height: 32px;
+	line-height: 32px;
+}
+
+@media (max-width: 700px) {
+	.mind-map-workspace {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: auto minmax(0, 1fr);
+	}
+
+	.mind-map-document-list {
+		max-height: 120px;
+	}
+}

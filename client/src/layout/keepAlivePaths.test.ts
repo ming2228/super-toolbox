@@ -22,6 +22,7 @@ describe("keepAlivePaths", () => {
 			"/db-migrate",
 			"/lan-share",
 			"/document-viewer",
+			"/mind-map",
 			"/log-analyzer",
 			"/quick-sql",
 			"/http-client",
@@ -33,6 +34,7 @@ describe("keepAlivePaths", () => {
 	it("isKeepAlivePath accepts whitelist only", () => {
 		assert.equal(isKeepAlivePath("/redis"), true);
 		assert.equal(isKeepAlivePath("/http-client"), true);
+		assert.equal(isKeepAlivePath("/mind-map"), true);
 		assert.equal(isKeepAlivePath("/vault"), false);
 		assert.equal(isKeepAlivePath("/share/demo"), false);
 		assert.equal(isKeepAlivePath("/lan-receive"), false);

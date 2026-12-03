@@ -32,6 +32,7 @@ export default defineConfig({
 			"/documentViewer": apiProxy(),
 			"/vault": apiProxy(),
 			"/jsonEditor": apiProxy(),
+			"/mindMap": apiProxy(),
 			"/quickSql": apiProxy(),
 			"/mysqlConn": apiProxy(),
 			"/dataShare": apiProxy(),

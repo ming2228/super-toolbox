@@ -14,6 +14,7 @@ import {localFilesRoutes} from "./routes/localFiles.js";
 import {documentViewerRoutes} from "./routes/documentViewer.js";
 import {vaultRoutes} from "./routes/vault.js";
 import {jsonEditorRoutes} from "./routes/jsonEditor.js";
+import {mindMapRoutes} from "./routes/mindMap.js";
 import {quickSqlRoutes} from "./routes/quickSql.js";
 import {mysqlConnRoutes} from "./routes/mysqlConn.js";
 import {dataShareRoutes} from "./routes/dataShare.js";
@@ -72,6 +73,7 @@ await fastify.register(localFilesRoutes, {prefix: "/localFiles"});
 await fastify.register(documentViewerRoutes, {prefix: "/documentViewer"});
 await fastify.register(vaultRoutes, {prefix: "/vault"});
 await fastify.register(jsonEditorRoutes, {prefix: "/jsonEditor"});
+await fastify.register(mindMapRoutes, {prefix: "/mindMap"});
 	await fastify.register(quickSqlRoutes, {prefix: "/quickSql"});
 	await fastify.register(mysqlConnRoutes, {prefix: "/mysqlConn"});
 await fastify.register(dataShareRoutes, {prefix: "/dataShare"});
@@ -119,6 +121,7 @@ if (fs.existsSync(clientDist)) {
 		"/db-migrate",
 		"/lan-share",
 		"/document-viewer",
+		"/mind-map",
 		"/log-analyzer",
 		"/quick-sql",
 		"/http-client",
@@ -130,6 +133,7 @@ if (fs.existsSync(clientDist)) {
 	const API_PREFIXES = [
 		"/json",
 		"/jsonEditor",
+		"/mindMap",
 		"/tencentCos",
 		"/iconfont",
 		"/redis",

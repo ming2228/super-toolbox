@@ -1,5 +1,6 @@
 import {
 	ApiOutlined,
+	ApartmentOutlined,
 	BranchesOutlined,
 	CodeOutlined,
 	CloudOutlined,
@@ -36,6 +37,7 @@ export const TOOL_MENU_ITEMS: ToolMenuItem[] = [
 	{path: "/db-migrate", title: "数据库迁移", icon: CloudSyncOutlined},
 	{path: "/lan-share", title: "局域网共享", icon: ShareAltOutlined},
 	{path: "/document-viewer", title: "文档阅读", icon: FileTextOutlined},
+	{path: "/mind-map", title: "脑图", icon: ApartmentOutlined},
 	{path: "/log-analyzer", title: "日志分析", icon: FileSearchOutlined},
 	{path: "/quick-sql", title: "快速 SQL", icon: ConsoleSqlOutlined},
 	{path: "/http-client", title: "HTTP 客户端", icon: ApiOutlined},

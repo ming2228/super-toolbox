@@ -10,6 +10,7 @@ export const KEEP_ALIVE_PATHS = [
 	"/db-migrate",
 	"/lan-share",
 	"/document-viewer",
+	"/mind-map",
 	"/log-analyzer",
 	"/quick-sql",
 	"/http-client",

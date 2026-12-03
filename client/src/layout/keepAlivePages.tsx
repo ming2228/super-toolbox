@@ -1,4 +1,5 @@
-import {memo, type ComponentType} from "react";
+import {lazy, memo, Suspense, type ComponentType} from "react";
+import {Spin} from "antd";
 import type {KeepAlivePath} from "./keepAlivePaths";
 import JsonToolsPage from "../pages/JsonToolsPage";
 import JsonEditorPage from "../pages/JsonEditorPage";
@@ -16,6 +17,8 @@ import QuickSqlPage from "../pages/QuickSqlPage";
 import HttpClientPage from "../pages/HttpClientPage";
 import GitPage from "../pages/GitPage";
 
+const MindMapPage = lazy(() => import("../pages/MindMapPage"));
+
 function keep(Page: ComponentType): ComponentType {
 	return memo(Page);
 }
@@ -32,6 +35,11 @@ export const KEEP_ALIVE_PAGES: Record<KeepAlivePath, ComponentType> = {
 	"/db-migrate": keep(DbMigratePage),
 	"/lan-share": keep(LanShareConfigPage),
 	"/document-viewer": keep(DocumentViewerPage),
+	"/mind-map": keep(() => (
+		<Suspense fallback={<Spin style={{margin: 16}} />}>
+			<MindMapPage />
+		</Suspense>
+	)),
 	"/log-analyzer": keep(LogAnalyzerPage),
 	"/quick-sql": keep(QuickSqlPage),
 	"/http-client": keep(HttpClientPage),
