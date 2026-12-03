@@ -1,9 +1,10 @@
 import {startHttpMock, stopHttpMock} from "./httpClientMock.js";
 import {clearStoredAuthJson, readStoredHttpAuth, reencryptStoredAuthJson, storedAuthJson} from "./httpClientAuth.js";
+import type {HttpSendResult} from "./httpClientSend.js";
 import {nextSnowflakeId} from "./snowflake.js";
 import {vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {getVaultDb, unixNow} from "./vaultDb.js";
-import {requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
+import {getVaultStatus, requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
 import {
 	HTTP_METHODS,
 	type HttpAuth,
@@ -1528,7 +1529,7 @@ export function setEnvironmentCookieAuto(id: string, cookieAuto: boolean): HttpE
 
 type HttpVarEncRow = {id: string; value: string; value_enc: string};
 
-export function reencryptAllHttpVars(fromKey: string, toKey: string): void {
+export function reencryptHttpClientSecrets(fromKey: string, toKey: string): void {
 	const database = getVaultDb();
 	const reencrypt = database.transaction(() => {
 		const now = unixNow();
@@ -1564,17 +1565,25 @@ export function reencryptAllHttpVars(fromKey: string, toKey: string): void {
 			);
 		}
 		transformStoredAuth((raw) => reencryptStoredAuthJson(raw, fromKey, toKey));
+		const responses = database.prepare("SELECT id FROM http_send_log WHERE response_enc IS NOT NULL").all() as {id: string}[];
+		const getResponse = database.prepare("SELECT response_enc FROM http_send_log WHERE id = ?");
+		const updateResponse = database.prepare("UPDATE http_send_log SET response_enc = ? WHERE id = ?");
+		for (const {id} of responses) {
+			const row = getResponse.get(id) as {response_enc: string};
+			updateResponse.run(vaultEncrypt(vaultDecrypt(row.response_enc, fromKey), toKey), id);
+		}
 	});
 	reencrypt();
 }
 
-export function clearHttpVarSecrets(): void {
+export function clearHttpClientSecrets(): void {
 	const db = getVaultDb();
 	db.prepare(`UPDATE http_env_var SET value = '', value_enc = ''`).run();
 	db.prepare(`UPDATE http_env_var_default SET value = '', value_enc = ''`).run();
 	db.prepare(`UPDATE http_collection_var SET value = '', value_enc = ''`).run();
 	db.prepare(`UPDATE http_collection SET swagger_basic_password_enc = ''`).run();
 	transformStoredAuth(clearStoredAuthJson);
+	db.prepare("UPDATE http_send_log SET response_enc = NULL WHERE response_enc IS NOT NULL").run();
 }
 
 function transformStoredAuth(transform: (raw: string) => string): void {
@@ -1590,6 +1599,7 @@ function transformStoredAuth(transform: (raw: string) => string): void {
 }
 
 const SEND_LOG_CAP = 100;
+const SEND_LOG_RESPONSE_TEXT_CAP = 1024 * 1024;
 
 export type HttpSendSnapshot = {
 	collectionId: string;
@@ -1622,30 +1632,67 @@ export type HttpSendLog = {
 	snapshot: HttpSendSnapshot | null;
 };
 
+function serializeSendResponse(response: HttpSendResult): string {
+	let remaining = SEND_LOG_RESPONSE_TEXT_CAP;
+	let truncated = response.truncated;
+	const {body, truncated: _truncated, ...details} = response;
+	// Allocate the text budget to the main body before the supporting details.
+	return JSON.stringify({body, ...details, get truncated() { return truncated; }}, (_key, value: unknown) => {
+		if (Array.isArray(value) && value.length > 1000) {
+			truncated = true;
+			return value.slice(0, 1000);
+		}
+		if (typeof value !== "string") return value;
+		const bytes = value.length <= remaining ? Buffer.byteLength(value) : Infinity;
+		if (bytes <= remaining) {
+			remaining -= bytes;
+			return value;
+		}
+		const prefix = Buffer.allocUnsafe(remaining);
+		const written = prefix.write(value);
+		remaining = 0;
+		truncated = true;
+		return prefix.toString("utf8", 0, written);
+	});
+}
+
 export function appendSendLog(input: {
 	method: string;
 	url: string;
 	status: number;
 	durationMs: number;
 	snapshot: HttpSendSnapshot;
+	source?: {requestId: string; caseId: string | null; response: HttpSendResult};
 }): void {
 	const db = getVaultDb();
-	db.prepare(
-		`INSERT INTO http_send_log (id, method, url, status, duration_ms, created_at, snapshot_json) VALUES (?, ?, ?, ?, ?, ?, ?)`
-	).run(
-		nextSnowflakeId(),
-		input.method,
-		input.url,
-		input.status,
-		input.durationMs,
-		unixNow(),
-		JSON.stringify(input.snapshot)
-	);
-	db.prepare(
-		`DELETE FROM http_send_log WHERE id IN (
-			SELECT id FROM http_send_log ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?
-		)`
-	).run(SEND_LOG_CAP);
+	const {source} = input;
+	// Requests that can run while the vault is locked still get their usual history summary.
+	const key = source && getVaultStatus().unlocked ? resolveActiveKeyMaterial() : null;
+	const responseEnc = source && key ? vaultEncrypt(serializeSendResponse(source.response), key) : null;
+	db.transaction(() => {
+		db.prepare(`
+			INSERT INTO http_send_log (id, method, url, status, duration_ms, created_at, snapshot_json, request_id, case_id, response_enc)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`).run(
+			nextSnowflakeId(), input.method, input.url, input.status, input.durationMs, unixNow(),
+			JSON.stringify(input.snapshot), source?.requestId ?? null, source?.caseId ?? null, responseEnc
+		);
+		db.prepare(`
+			DELETE FROM http_send_log WHERE id IN (
+				SELECT id FROM http_send_log ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?
+			)
+		`).run(SEND_LOG_CAP);
+	})();
+}
+
+export function getLatestSendResponse(requestId: string, caseId: string | null): HttpSendResult | null {
+	const row = getVaultDb().prepare(`
+		SELECT response_enc FROM http_send_log WHERE request_id = ? AND case_id IS ?
+		ORDER BY created_at DESC, id DESC LIMIT 1
+	`).get(requestId, caseId) as {response_enc: string | null} | undefined;
+	if (!row?.response_enc) return null;
+	requireVaultUnlocked();
+	return JSON.parse(vaultDecrypt(row.response_enc, resolveActiveKeyMaterial())) as HttpSendResult;
 }
 
 function parseSnapshotJson(raw: string | null): HttpSendSnapshot | null {

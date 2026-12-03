@@ -1756,7 +1756,11 @@ body {
 .http-client-tree-ctx {
 	position: fixed;
 	z-index: 1080;
-	min-width: 160px;
+	min-width: min(160px, 100dvw);
+	max-width: 100dvw;
+	max-height: 100dvh;
+	box-sizing: border-box;
+	overflow: auto;
 	padding: 4px;
 	border-radius: 8px;
 	background: #1f1f1f;
@@ -1793,9 +1797,88 @@ body {
 	overflow: hidden;
 }
 
-.http-client-toolbar {
+.http-client-environment-bar {
+	margin-bottom: 8px;
+}
+
+.http-client-environment-bar > .ant-select {
+	flex: 1;
+	min-width: 0;
+}
+
+.http-client-request-tabs {
+	display: flex;
+	align-items: flex-end;
+	gap: 4px;
+	height: 40px;
 	flex-shrink: 0;
 	margin-bottom: 8px;
+	border-bottom: 1px solid #303030;
+	overflow-x: auto;
+	scrollbar-width: thin;
+}
+
+.http-client-request-tab {
+	display: flex;
+	align-items: center;
+	flex: 0 0 auto;
+	max-width: min(240px, 90%);
+	min-width: 0;
+	padding-right: 3px;
+	border: 1px solid #303030;
+	border-bottom: 0;
+	border-radius: 6px 6px 0 0;
+	background: #141414;
+	color: #a6a6a6;
+}
+
+.http-client-request-tab:hover {
+	background: #1f1f1f;
+	color: #e8e8e8;
+}
+
+.http-client-request-tab.is-active {
+	background: #17263b;
+	border-color: #335e97;
+	color: #f0f0f0;
+}
+
+.http-client-request-tab-select {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	min-height: 31px;
+	padding: 0 7px 0 9px;
+	border: 0;
+	border-radius: 5px 5px 0 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+
+.http-client-request-tab-select:focus-visible {
+	outline: 2px solid #69a7ff;
+	outline-offset: -2px;
+}
+
+.http-client-request-tab-method {
+	color: #91caff;
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.http-client-request-tab-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.http-client-request-tab > .ant-btn {
+	flex-shrink: 0;
+	font-size: 11px;
 }
 
 .http-client-env-var-collapse .ant-collapse-header {
@@ -1835,12 +1918,60 @@ body {
 	color: #1677ff;
 }
 
+.http-client-workspace {
+	flex: 1;
+	min-height: 0;
+	display: grid;
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
 .http-client-editor {
+	min-height: 0;
+	overflow: auto;
+	padding-bottom: 8px;
+}
+
+.http-client-editor-request {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	padding-bottom: 0;
+}
+
+.http-client-request-bar {
+	flex: none;
+	margin-bottom: 8px;
+}
+
+.http-client-request-scroll {
 	flex: 1;
 	min-height: 0;
 	overflow: auto;
 	padding-bottom: 8px;
-	border-bottom: 1px solid #303030;
+}
+
+.http-client-splitter {
+	display: grid;
+	place-items: center;
+	height: 12px;
+	color: #737373;
+	cursor: row-resize;
+	user-select: none;
+	touch-action: none;
+	background: linear-gradient(#303030, #303030) center / 100% 1px no-repeat;
+}
+
+.http-client-splitter::after {
+	content: "";
+	width: 36px;
+	height: 4px;
+	border-radius: 2px;
+	background: currentColor;
+}
+
+.http-client-splitter:hover,
+.http-client-splitter:focus-visible {
+	color: #69b1ff;
 }
 
 .http-client-response {
@@ -1855,6 +1986,10 @@ body {
 .http-client-response-head {
 	flex-shrink: 0;
 	margin-bottom: 4px;
+}
+
+.http-client-response-head > .ant-btn {
+	margin-inline-start: auto;
 }
 
 .http-client-response-tabs.ant-tabs {

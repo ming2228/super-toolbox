@@ -771,6 +771,18 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 			if (input.environmentId) {
 				storeSetCookie(input.environmentId, urlStr, res.headers.getSetCookie());
 			}
+			const result: HttpSendResult = {
+				status: res.status,
+				durationMs,
+				headers: snap.headers,
+				body: limited.body,
+				truncated: limited.truncated,
+				tests: state.tests,
+				logs: state.logs,
+				actualRequest,
+				preRequests: state.preRequests,
+				postRequests: state.postRequests
+			};
 			appendSendLog({
 				method: logMethod,
 				url: logUrl,
@@ -784,20 +796,12 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 					body: actualRequest.body,
 					bodyMode: input.bodyMode,
 					...(snapshotAuth ? {authMode: input.authMode, auth: snapshotAuth} : {})
-				}
+				},
+				source: state.depth === 0 && input.requestId
+					? {requestId: input.requestId, caseId: input.caseId ?? null, response: result}
+					: undefined
 			});
-			return {
-				status: res.status,
-				durationMs,
-				headers: snap.headers,
-				body: limited.body,
-				truncated: limited.truncated,
-				tests: state.tests,
-				logs: state.logs,
-				actualRequest,
-				preRequests: state.preRequests,
-				postRequests: state.postRequests
-			};
+			return result;
 		}
 	} catch (err) {
 		if (input.signal?.aborted || isAbortError(err)) throw httpError(499, "请求已终止");

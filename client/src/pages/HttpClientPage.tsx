@@ -114,6 +114,9 @@ import {
 	type SearchNode
 } from "../components/httpClient/treeSearch.ts";
 import {HttpResponsePanel} from "../components/httpClient/HttpResponsePanel.tsx";
+import {HttpClientWorkspace} from "../components/httpClient/HttpClientWorkspace.tsx";
+import {RequestTabBar, type RequestTab} from "../components/httpClient/RequestTabBar.tsx";
+import {closeRequestTab, openRequestTab, readRequestTabs, saveRequestTabs} from "../components/httpClient/requestTabs.ts";
 import {LoadtestPanel} from "../components/httpClient/LoadtestPanel.tsx";
 import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
@@ -438,6 +441,14 @@ export default function HttpClientPage() {
 	} | null>(null);
 	const treeMenuRef = useRef<HTMLDivElement>(null);
 	const [draft, setDraft] = useState<EditorDraft | null>(null);
+	const editorNavigationRef = useRef(0);
+	const pendingTabKeyRef = useRef<string | null>(null);
+	const [initialTabs] = useState(readRequestTabs);
+	const [requestTabKeys, setRequestTabKeys] = useState(initialTabs.keys);
+	const [tabRestorePending, setTabRestorePending] = useState(initialTabs.activeKey !== null);
+	const tabRestoreStarted = useRef(false);
+	const [tabCatalogReady, setTabCatalogReady] = useState(false);
+	const historyDraftsRef = useRef(new Map<string, EditorDraft>());
 	const [scopeDraft, setScopeDraft] = useState<ScopeDraft | null>(null);
 	const [envVarKeys, setEnvVarKeys] = useState<string[]>([]);
 	const [collectionVarKeys, setCollectionVarKeys] = useState<string[]>([]);
@@ -446,9 +457,9 @@ export default function HttpClientPage() {
 	const [loopRunning, setLoopRunning] = useState(false);
 	useEffect(() => { setLoopOpen(false); setLoopRunning(false); }, [draft?.id, draft?.caseId]);
 	const sendAbortRef = useRef<AbortController | null>(null);
-	const [response, setResponse] = useState<HttpSendResult | null>(null);
+	const [responseEntry, setResponseEntry] = useState<{key: string; value: HttpSendResult} | null>(null);
 	const [responseTabsKey, setResponseTabsKey] = useState(0);
-	const [multipartFiles, setMultipartFiles] = useState<Record<string, File>>({});
+	const [filesByTab, setFilesByTab] = useState<Record<string, Record<string, File>>>({});
 	const [nameModal, setNameModal] = useState<NameModal | null>(null);
 	const [nameSubmitting, setNameSubmitting] = useState(false);
 	const [nameForm] = Form.useForm<NameFormValues>();
@@ -511,6 +522,54 @@ export default function HttpClientPage() {
 	const [swaggerPruneSubmitting, setSwaggerPruneSubmitting] = useState(false);
 	const [sendLogs, setSendLogs] = useState<HttpSendLog[]>([]);
 	const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
+	const selectedTreeKey = selectedLoadtestId
+		? nodeKey("loadtest", selectedLoadtestId)
+		: selectedHistoryId
+			? nodeKey("historyItem", selectedHistoryId)
+			: selectedCaseId
+				? nodeKey("case", selectedCaseId)
+				: selectedRequestId
+					? nodeKey("request", selectedRequestId)
+					: selectedFolderId
+						? nodeKey("folder", selectedFolderId)
+						: selectedCollectionId
+							? nodeKey("collection", selectedCollectionId)
+							: null;
+	const responseKey = draft ? selectedTreeKey : null;
+	const responseKeyRef = useRef(responseKey);
+	responseKeyRef.current = responseKey;
+	const response = responseEntry?.key === responseKey ? responseEntry.value : null;
+	const multipartFiles = (responseKey && filesByTab[responseKey]) || {};
+	const tabCatalog = useMemo(() => {
+		const result = new Map<string, RequestTab>();
+		for (const collection of collections) {
+			for (const request of trees[collection.id]?.requests ?? []) {
+				const key = nodeKey("request", request.id);
+				const title = `${collection.name} / ${request.name}`;
+				result.set(key, {key, name: request.name, title, method: request.method});
+				for (const item of request.cases ?? []) {
+					const caseKey = nodeKey("case", item.id);
+					result.set(caseKey, {
+						key: caseKey,
+						name: `${item.name} · ${request.name}`,
+						title: `${title} / ${item.name}`,
+						method: request.method
+					});
+				}
+			}
+		}
+		for (const log of sendLogs) {
+			if (!log.snapshot) continue;
+			const key = nodeKey("historyItem", log.id);
+			result.set(key, {key, name: `历史 · ${log.url}`, title: log.url, method: log.method});
+		}
+		return result;
+	}, [collections, trees, sendLogs]);
+	const requestTabs = useMemo(
+		() => requestTabKeys.flatMap((key) => tabCatalog.get(key) ?? []),
+		[requestTabKeys, tabCatalog]
+	);
+	const activeRequestTabKey = requestTabs.some((tab) => tab.key === responseKey) ? responseKey : null;
 	const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
 	const expandedKeysRef = useRef<Key[]>([]);
 	expandedKeysRef.current = expandedKeys;
@@ -533,10 +592,13 @@ export default function HttpClientPage() {
 
 	const refreshLogs = useCallback(async () => {
 		const res = await httpClient.listLogs();
-		if (res.code === 200 && res.result) setSendLogs(res.result);
+		if (res.code !== 200 || !res.result) return false;
+		setSendLogs(res.result);
+		return true;
 	}, []);
 
 	const loadAll = useCallback(async () => {
+		setTabCatalogReady(false);
 		const [colRes, envRes, ltRes] = await Promise.all([
 			httpClient.listCollections(),
 			httpClient.listEnvironments(),
@@ -573,12 +635,31 @@ export default function HttpClientPage() {
 			})
 		);
 		setTrees(nextTrees);
-		await refreshLogs();
+		const logsLoaded = await refreshLogs();
+		setTabCatalogReady(logsLoaded && Object.keys(nextTrees).length === colRes.result.length);
 	}, [refreshLogs]);
 
 	useEffect(() => {
 		void loadAll();
 	}, [loadAll]);
+
+	const historyRequestId = draft?.historyScratch ? null : draft?.id;
+	const historyCaseId = draft?.caseId ?? null;
+	useEffect(() => {
+		if (!historyRequestId || !responseKey) return;
+		const controller = new AbortController();
+		void (async () => {
+			const res = await httpClient.getLatestResponse(historyRequestId, historyCaseId, controller.signal);
+			if (controller.signal.aborted || responseKeyRef.current !== responseKey) return;
+			if (res.code !== 200) {
+				showError(res, "加载历史响应失败");
+				return;
+			}
+			const latest = res.result;
+			if (latest) setResponseEntry((current) => current?.key === responseKey ? current : {key: responseKey, value: latest});
+		})();
+		return () => controller.abort();
+	}, [historyRequestId, historyCaseId, responseKey]);
 
 	const hintCollectionId = draft?.collectionId ?? scopeDraft?.collectionId ?? selectedCollectionId ?? null;
 	const varNames = useMemo(() => mergeVarNames(envVarKeys, collectionVarKeys), [envVarKeys, collectionVarKeys]);
@@ -662,13 +743,34 @@ export default function HttpClientPage() {
 		};
 	}, [treeCtx]);
 
+	useLayoutEffect(() => {
+		const menu = treeMenuRef.current;
+		if (!treeCtx || !menu) return;
+		const positionMenu = () => {
+			const {width, height} = menu.getBoundingClientRect();
+			const {innerHeight, innerWidth} = window;
+			const {x, y} = treeCtx;
+			menu.style.left = `${Math.max(0, Math.min(x, innerWidth - width))}px`;
+			menu.style.top = `${y + height <= innerHeight ? y : Math.max(0, y - height)}px`;
+		};
+		positionMenu();
+		const observer = new ResizeObserver(positionMenu);
+		observer.observe(menu);
+		window.addEventListener("resize", positionMenu);
+		return () => {
+			observer.disconnect();
+			window.removeEventListener("resize", positionMenu);
+		};
+	}, [treeCtx]);
+
 	const applyingRemote = useRef(false);
 	const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const pendingDraftSave = useRef(Promise.resolve());
 	const lastSavedRef = useRef("");
 	const draftRef = useRef<EditorDraft | null>(null);
 	draftRef.current = draft;
 
-	const persistDraft = useCallback(async (d: EditorDraft) => {
+	const saveDraft = useCallback(async (d: EditorDraft) => {
 		if (d.historyScratch) return;
 		const key = persistKey(d);
 		if (key === lastSavedRef.current) return;
@@ -705,7 +807,9 @@ export default function HttpClientPage() {
 			showError(res, "保存失败");
 			return;
 		}
-		lastSavedRef.current = key;
+		if (draftRef.current?.id === d.id && draftRef.current?.caseId === d.caseId) {
+			lastSavedRef.current = key;
+		}
 		setTrees((prev) => {
 			const tree = prev[d.collectionId];
 			if (!tree) return prev;
@@ -727,6 +831,15 @@ export default function HttpClientPage() {
 			};
 		});
 	}, []);
+
+	const persistDraft = useCallback((d: EditorDraft) => {
+		pendingDraftSave.current = pendingDraftSave.current
+			.then(() => saveDraft(d))
+			.catch(() => {
+				message.error("保存失败");
+			});
+		return pendingDraftSave.current;
+	}, [saveDraft]);
 
 	const scopeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const lastScopeKey = useRef("");
@@ -794,6 +907,10 @@ export default function HttpClientPage() {
 		}
 		const d = draftRef.current;
 		if (!d) return;
+		if (d.historyScratch && responseKeyRef.current) {
+			historyDraftsRef.current.set(responseKeyRef.current, d);
+			return;
+		}
 		await persistDraft(d);
 	}, [persistDraft]);
 
@@ -827,59 +944,62 @@ export default function HttpClientPage() {
 		};
 	}, [scopeDraft, persistScope]);
 
-	const openRequest = async (id: string) => {
-		const res = await httpClient.getRequest(id);
-		if (res.code === 200 && res.result) {
-			const next = toDraft(res.result);
-			applyingRemote.current = true;
-			lastSavedRef.current = persistKey(next);
-			setSelectedRequestId(id);
-			setSelectedCaseId(null);
-			setSelectedHistoryId(null);
-			setSelectedLoadtestId(null);
-			setDraft(next);
-			setScopeDraft(null);
-			setSelectedCollectionId(res.result.collectionId);
-			setSelectedFolderId(res.result.folderId);
-			setResponse(null);
-			setMultipartFiles({});
-		} else {
-			showError(res, "加载请求失败");
-		}
-	};
-
-	const openCase = async (id: string) => {
-		const cseRes = await httpClient.getCase(id);
-		if (cseRes.code !== 200 || !cseRes.result) {
-			showError(cseRes, "加载用例失败");
-			return;
-		}
-		const reqRes = await httpClient.getRequest(cseRes.result.requestId);
-		if (reqRes.code !== 200 || !reqRes.result) {
-			showError(reqRes, "加载请求失败");
-			return;
-		}
-		const next = toDraft(reqRes.result, cseRes.result);
+	const activateSavedDraft = (next: EditorDraft) => {
 		applyingRemote.current = true;
 		lastSavedRef.current = persistKey(next);
-		setSelectedRequestId(reqRes.result.id);
-		setSelectedCaseId(cseRes.result.id);
+		setSelectedRequestId(next.id);
+		setSelectedCaseId(next.caseId ?? null);
 		setSelectedHistoryId(null);
 		setSelectedLoadtestId(null);
 		setDraft(next);
 		setScopeDraft(null);
-		setSelectedCollectionId(reqRes.result.collectionId);
-		setSelectedFolderId(reqRes.result.folderId);
-		setResponse(null);
-		setMultipartFiles({});
+		setSelectedCollectionId(next.collectionId);
+		setSelectedFolderId(next.folderId);
+		const key = next.caseId ? nodeKey("case", next.caseId) : nodeKey("request", next.id);
+		setRequestTabKeys((keys) => openRequestTab(keys, key));
+		setTabRestorePending(false);
+		setResponseEntry((current) => current?.key === key ? current : null);
+	};
+
+	const openRequest = async (id: string, navigation = ++editorNavigationRef.current) => {
+		if (navigation !== editorNavigationRef.current) return false;
+		const res = await httpClient.getRequest(id);
+		if (navigation !== editorNavigationRef.current) return false;
+		if (res.code !== 200 || !res.result) {
+			showError(res, "加载请求失败");
+			return false;
+		}
+		if (!(await flushBeforeTabSwitch(navigation))) return false;
+		activateSavedDraft(toDraft(res.result));
+		return true;
+	};
+
+	const openCase = async (id: string, navigation = ++editorNavigationRef.current) => {
+		if (navigation !== editorNavigationRef.current) return false;
+		const cseRes = await httpClient.getCase(id);
+		if (navigation !== editorNavigationRef.current) return false;
+		if (cseRes.code !== 200 || !cseRes.result) {
+			showError(cseRes, "加载用例失败");
+			return false;
+		}
+		const reqRes = await httpClient.getRequest(cseRes.result.requestId);
+		if (navigation !== editorNavigationRef.current) return false;
+		if (reqRes.code !== 200 || !reqRes.result) {
+			showError(reqRes, "加载请求失败");
+			return false;
+		}
+		if (!(await flushBeforeTabSwitch(navigation))) return false;
+		activateSavedDraft(toDraft(reqRes.result, cseRes.result));
+		return true;
 	};
 
 	const openHistoryItem = (log: HttpSendLog) => {
 		if (!log.snapshot) {
 			message.warning("旧记录没有快照，无法回放");
-			return;
+			return false;
 		}
-		const next = snapshotToDraft(log.snapshot);
+		const key = nodeKey("historyItem", log.id);
+		const next = historyDraftsRef.current.get(key) ?? snapshotToDraft(log.snapshot);
 		applyingRemote.current = true;
 		lastSavedRef.current = persistKey(next);
 		setSelectedHistoryId(log.id);
@@ -890,30 +1010,139 @@ export default function HttpClientPage() {
 		setSelectedLoadtestId(null);
 		setDraft(next);
 		setScopeDraft(null);
-		setResponse(null);
-		setMultipartFiles({});
+		setRequestTabKeys((keys) => openRequestTab(keys, key));
+		setTabRestorePending(false);
+		setResponseEntry((current) => current?.key === key ? current : null);
+		return true;
 	};
 
 	const patchDraft = (patch: Partial<EditorDraft>) => {
 		setDraft((prev) => (prev ? {...prev, ...patch} : prev));
 	};
 
+	const cancelEditorSend = useCallback(() => {
+		const controller = sendAbortRef.current;
+		sendAbortRef.current = null;
+		controller?.abort();
+		setSending(false);
+	}, []);
+
+	const flushBeforeTabSwitch = async (navigation: number) => {
+		await flushScope();
+		while (navigation === editorNavigationRef.current) {
+			const outgoing = draftRef.current;
+			await flushDraft();
+			if (draftRef.current !== outgoing) continue;
+			if (navigation !== editorNavigationRef.current) return false;
+			return !outgoing || Boolean(outgoing.historyScratch) || persistKey(outgoing) === lastSavedRef.current;
+		}
+		return false;
+	};
+
+	const clearRequestEditor = useCallback(() => {
+		setDraft(null);
+		setSelectedRequestId(null);
+		setSelectedCaseId(null);
+		setSelectedHistoryId(null);
+		setSelectedCollectionId(null);
+		setSelectedFolderId(null);
+		cancelEditorSend();
+		setResponseEntry(null);
+	}, [cancelEditorSend]);
+
+	const selectRequestTab = async (key: string | null) => {
+		const navigation = ++editorNavigationRef.current;
+		pendingTabKeyRef.current = key;
+		try {
+			return await loadRequestTab(key, navigation);
+		} finally {
+			if (navigation === editorNavigationRef.current) pendingTabKeyRef.current = null;
+		}
+	};
+
+	const loadRequestTab = async (key: string | null, navigation: number) => {
+		if (key && key === responseKeyRef.current) return true;
+		if (!(await flushBeforeTabSwitch(navigation))) return false;
+		if (!key) {
+			clearRequestEditor();
+			return true;
+		}
+		const {kind, id} = parseKey(key);
+		if (kind === "case") return openCase(id, navigation);
+		if (kind === "request") return openRequest(id, navigation);
+		const log = sendLogs.find((item) => item.id === id);
+		return log ? openHistoryItem(log) : false;
+	};
+
+	const closeEditorTab = async (key: string) => {
+		const current = responseKeyRef.current;
+		if (key === current) {
+			const {activeKey} = closeRequestTab(requestTabs.map((tab) => tab.key), key, current);
+			if (!(await selectRequestTab(activeKey))) return;
+		} else if (pendingTabKeyRef.current === key) {
+			// An in-progress load must not reopen a tab the user just closed.
+			editorNavigationRef.current += 1;
+			pendingTabKeyRef.current = null;
+		}
+		setRequestTabKeys((keys) => closeRequestTab(keys, key, null).keys);
+		historyDraftsRef.current.delete(key);
+		setFilesByTab((previous) => {
+			if (!previous[key]) return previous;
+			const next = {...previous};
+			delete next[key];
+			return next;
+		});
+	};
+
+	const pickMultipartFile = (id: string, file: File | null) => {
+		if (!responseKey) return;
+		setFilesByTab((previous) => {
+			const files = {...previous[responseKey]};
+			if (file) files[id] = file;
+			else delete files[id];
+			return {...previous, [responseKey]: files};
+		});
+	};
+
+	useEffect(() => {
+		if (!tabCatalogReady || !tabRestorePending || tabRestoreStarted.current) return;
+		tabRestoreStarted.current = true;
+		const savedKey = initialTabs.activeKey;
+		const key = savedKey && tabCatalog.has(savedKey) ? savedKey : requestTabs[0]?.key;
+		if (editorNavigationRef.current === 0 && key) {
+			void selectRequestTab(key).finally(() => setTabRestorePending(false));
+		} else {
+			setTabRestorePending(false);
+		}
+	}, [tabCatalogReady, tabRestorePending, initialTabs.activeKey, tabCatalog, requestTabs, selectRequestTab]);
+
+	useEffect(() => {
+		if (tabRestorePending) return;
+		saveRequestTabs({keys: requestTabKeys, activeKey: responseKey && requestTabKeys.includes(responseKey) ? responseKey : null});
+	}, [tabRestorePending, requestTabKeys, responseKey]);
+
+	useEffect(() => {
+		if (!tabCatalogReady) return;
+		const staleKeys = new Set(requestTabKeys.filter((key) => !tabCatalog.has(key)));
+		if (staleKeys.size === 0) return;
+		setRequestTabKeys((keys) => keys.filter((key) => !staleKeys.has(key)));
+		for (const key of staleKeys) historyDraftsRef.current.delete(key);
+		setFilesByTab((files) => Object.fromEntries(Object.entries(files).filter(([key]) => !staleKeys.has(key))));
+		if (responseKey && staleKeys.has(responseKey)) {
+			editorNavigationRef.current += 1;
+			clearRequestEditor();
+		}
+	}, [tabCatalogReady, tabCatalog, requestTabKeys, responseKey, clearRequestEditor]);
+
 	const handleSelect = (_keys: Key[], info: {node: DataNode}) => {
 		const {kind, id} = parseKey(String(info.node.key));
-		if (kind === "history") {
+		if (kind === "history") return;
+		if (kind === "historyItem" || kind === "case" || kind === "request") {
+			void selectRequestTab(String(info.node.key));
 			return;
 		}
-		if (kind === "historyItem") {
-			if (id === selectedHistoryId) return;
-			void (async () => {
-				await flushDraft();
-				await flushScope();
-				const log = sendLogs.find((l) => l.id === id);
-				if (!log) return;
-				openHistoryItem(log);
-			})();
-			return;
-		}
+		editorNavigationRef.current += 1;
+		setTabRestorePending(false);
 		if (kind === "loadtest") {
 			void flushDraft();
 			void flushScope();
@@ -924,9 +1153,8 @@ export default function HttpClientPage() {
 			setSelectedHistoryId(null);
 			setSelectedCollectionId(null);
 			setSelectedFolderId(null);
-			sendAbortRef.current?.abort();
-			setSending(false);
-			setResponse(null);
+			cancelEditorSend();
+			setResponseEntry(null);
 			setSelectedLoadtestId(id === "root" ? "root" : id);
 			return;
 		}
@@ -956,9 +1184,8 @@ export default function HttpClientPage() {
 			setSelectedCaseId(null);
 			setSelectedHistoryId(null);
 			setSelectedLoadtestId(null);
-			sendAbortRef.current?.abort();
-			setSending(false);
-			setResponse(null);
+			cancelEditorSend();
+			setResponseEntry(null);
 		} else if (kind === "folder") {
 			void flushDraft();
 			void flushScope();
@@ -988,24 +1215,9 @@ export default function HttpClientPage() {
 				setSelectedCaseId(null);
 				setSelectedHistoryId(null);
 				setSelectedLoadtestId(null);
-				sendAbortRef.current?.abort();
-				setSending(false);
-				setResponse(null);
+				cancelEditorSend();
+				setResponseEntry(null);
 			}
-		} else if (kind === "case") {
-			if (id === selectedCaseId) return;
-			void (async () => {
-				await flushDraft();
-				await flushScope();
-				await openCase(id);
-			})();
-		} else {
-			if (id === selectedRequestId && !selectedCaseId && !selectedHistoryId) return;
-			void (async () => {
-				await flushDraft();
-				await flushScope();
-				await openRequest(id);
-			})();
 		}
 	};
 
@@ -1213,7 +1425,7 @@ export default function HttpClientPage() {
 	};
 
 	const handleSend = async () => {
-		if (!draft || loopRunning) return;
+		if (!draft || !responseKey || loopRunning || sendAbortRef.current) return;
 		const ac = new AbortController();
 		sendAbortRef.current = ac;
 		setSending(true);
@@ -1238,12 +1450,10 @@ export default function HttpClientPage() {
 					return;
 				}
 				if (res.code === 200 && res.result) {
-					setResponse({
-						...res.result,
-						preRequests: res.result.preRequests ?? [],
-						postRequests: res.result.postRequests ?? []
-					});
-					setResponseTabsKey((k) => k + 1);
+					if (responseKeyRef.current === responseKey) {
+						setResponseEntry({key: responseKey, value: res.result});
+						setResponseTabsKey((k) => k + 1);
+					}
 					await refreshLogs();
 				} else {
 					showError(res, "发送失败");
@@ -1292,20 +1502,20 @@ export default function HttpClientPage() {
 				return;
 			}
 			if (res.code === 200 && res.result) {
-				setResponse({
-					...res.result,
-					preRequests: res.result.preRequests ?? [],
-					postRequests: res.result.postRequests ?? []
-				});
-				setResponseTabsKey((k) => k + 1);
-				lastSavedRef.current = persistKey(draft);
+				if (responseKeyRef.current === responseKey) {
+					setResponseEntry({key: responseKey, value: res.result});
+					setResponseTabsKey((k) => k + 1);
+					lastSavedRef.current = persistKey(draft);
+				}
 				await refreshLogs();
 			} else {
 				showError(res, "发送失败");
 			}
 		} finally {
-			sendAbortRef.current = null;
-			setSending(false);
+			if (sendAbortRef.current === ac) {
+				sendAbortRef.current = null;
+				setSending(false);
+			}
 		}
 	};
 
@@ -1321,7 +1531,10 @@ export default function HttpClientPage() {
 			exampleBody: response.body
 		});
 		if (res.code === 200 && res.result) {
-			setDraft(res.result);
+			const {exampleStatus, exampleHeaders, exampleBody} = res.result;
+			if (responseKeyRef.current === responseKey) {
+				setDraft((current) => current ? {...current, exampleStatus, exampleHeaders, exampleBody} : current);
+			}
 			message.success("已保存为示例");
 		} else {
 			showError(res, "保存示例失败");
@@ -1796,6 +2009,7 @@ export default function HttpClientPage() {
 			return;
 		}
 		await loadAll();
+		editorNavigationRef.current += 1;
 		setDraft(null);
 		setScopeDraft(null);
 		setSelectedRequestId(null);
@@ -1803,9 +2017,8 @@ export default function HttpClientPage() {
 		setSelectedHistoryId(null);
 		setSelectedCollectionId(null);
 		setSelectedFolderId(null);
-		sendAbortRef.current?.abort();
-		setSending(false);
-		setResponse(null);
+		cancelEditorSend();
+		setResponseEntry(null);
 		setSelectedLoadtestId(res.result.id);
 		setExpandedKeys((prev) => mergeExpandedKeys(prev, [nodeKey("loadtest", "root")]));
 	};
@@ -1825,20 +2038,6 @@ export default function HttpClientPage() {
 		() => filterTreeNodes(filterTreeByScope(treeData, searchCollectionId), searchQuery),
 		[treeData, searchCollectionId, searchQuery]
 	);
-
-	const selectedTreeKey = selectedLoadtestId
-		? nodeKey("loadtest", selectedLoadtestId)
-		: selectedHistoryId
-			? nodeKey("historyItem", selectedHistoryId)
-			: selectedCaseId
-				? nodeKey("case", selectedCaseId)
-				: selectedRequestId
-					? nodeKey("request", selectedRequestId)
-					: selectedFolderId
-						? nodeKey("folder", selectedFolderId)
-						: selectedCollectionId
-							? nodeKey("collection", selectedCollectionId)
-							: null;
 
 	useLayoutEffect(() => {
 		const el = treeBodyRef.current;
@@ -2183,6 +2382,52 @@ export default function HttpClientPage() {
 			<Flex className="http-client-page-body" gap={12}>
 				<div className="http-client-tree">
 					<div className="http-client-tree-header">
+						<Flex className="http-client-environment-bar" align="center" gap={4}>
+							<Select
+								allowClear
+								placeholder="环境"
+								size="small"
+								aria-label="环境"
+								value={activeEnvId}
+								onChange={(v) => {
+									if (v === ADD_ENVIRONMENT_VALUE) {
+										void openCreateEnvModal();
+										return;
+									}
+									void handleEnvChange(v ?? null);
+								}}
+								optionFilterProp="label"
+								filterOption={(input, option) => {
+									if (option?.value === ADD_ENVIRONMENT_VALUE) return true;
+									return String(option?.label ?? "")
+										.toLowerCase()
+										.includes(input.toLowerCase());
+								}}
+								optionRender={(option) =>
+									option.value === ADD_ENVIRONMENT_VALUE ? (
+										<span className="http-client-env-add-option">
+											<PlusOutlined /> 添加环境
+										</span>
+									) : (
+										option.label
+									)
+								}
+								options={[
+									...environments.map((e) => ({value: e.id, label: e.name})),
+									{value: ADD_ENVIRONMENT_VALUE, label: "添加环境"}
+								]}
+							/>
+							<Button size="small" onClick={() => void openEnvModal()}>
+								环境变量
+							</Button>
+							<Button
+								size="small"
+								disabled={!activeEnvId}
+								onClick={() => void openCookieModal()}
+							>
+								Cookie
+							</Button>
+						</Flex>
 					<Flex justify="space-between" align="center" gap={4} style={{marginBottom: 8}}>
 						<Space size={4}>
 							<Dropdown
@@ -2237,32 +2482,48 @@ export default function HttpClientPage() {
 								onClick={() => setExpandedKeys([])}
 							/>
 						</Space>
-						<Button
-							size="small"
-							icon={<AimOutlined />}
-							disabled={!selectedFolderId && !selectedRequestId && !selectedCaseId && !selectedLoadtestId}
-							title="定位到选中项"
-							aria-label="定位到选中项"
-							onClick={() => {
-								pendingScrollToSelectedRef.current = true;
-								setExpandedKeys((prev) =>
-									mergeExpandedKeys(
-										prev,
-										keysToRevealSelection({
-											collectionId: selectedCollectionId,
-											folderId: selectedFolderId,
-											requestId: selectedRequestId,
-											caseId: selectedCaseId,
-											historyId: null,
-											loadtestId: selectedLoadtestId,
-											folders: selectedCollectionId
-												? (trees[selectedCollectionId]?.folders ?? [])
-												: []
-										})
-									)
-								);
-							}}
-						/>
+						<Space size={4}>
+							<Button
+								size="small"
+								icon={<AimOutlined />}
+								disabled={!selectedFolderId && !selectedRequestId && !selectedCaseId && !selectedLoadtestId && !selectedHistoryId}
+								title="定位到选中项"
+								aria-label="定位到选中项"
+								onClick={() => {
+									pendingScrollToSelectedRef.current = true;
+									setExpandedKeys((prev) =>
+										mergeExpandedKeys(
+											prev,
+											keysToRevealSelection({
+												collectionId: selectedCollectionId,
+												folderId: selectedFolderId,
+												requestId: selectedRequestId,
+												caseId: selectedCaseId,
+												historyId: selectedHistoryId,
+												loadtestId: selectedLoadtestId,
+												folders: selectedCollectionId
+													? (trees[selectedCollectionId]?.folders ?? [])
+													: []
+											})
+										)
+									);
+								}}
+							/>
+							<Button
+								size="small"
+								icon={<ImportOutlined />}
+								title="导入"
+								aria-label="导入 HTTP 数据"
+								onClick={() => setImportOpen(true)}
+							/>
+							<Button
+								size="small"
+								icon={<ExportOutlined />}
+								title="导出"
+								aria-label="导出 HTTP 数据"
+								onClick={() => setExportOpen(true)}
+							/>
+						</Space>
 					</Flex>
 					<Flex gap={8} align="center" style={{marginBottom: 8}}>
 						<Select
@@ -2352,6 +2613,8 @@ export default function HttpClientPage() {
 											title="集合设置"
 											aria-label="集合设置"
 											onMouseDown={(e) => e.stopPropagation()}
+											onFocus={(e) => e.stopPropagation()}
+											onKeyDown={(e) => e.stopPropagation()}
 											onClick={(e) => {
 												e.stopPropagation();
 												void openCollectionSettings(id);
@@ -2365,62 +2628,24 @@ export default function HttpClientPage() {
 					</div>
 				</div>
 				<div className="http-client-main">
-					<Flex className="http-client-toolbar" justify="space-between" align="center" gap={8}>
-						<Space>
-							<Select
-								allowClear
-								placeholder="环境"
-								style={{width: 180}}
-								value={activeEnvId}
-								onChange={(v) => {
-									if (v === ADD_ENVIRONMENT_VALUE) {
-										void openCreateEnvModal();
-										return;
-									}
-									void handleEnvChange(v ?? null);
-								}}
-								optionFilterProp="label"
-								filterOption={(input, option) => {
-									if (option?.value === ADD_ENVIRONMENT_VALUE) return true;
-									return String(option?.label ?? "")
-										.toLowerCase()
-										.includes(input.toLowerCase());
-								}}
-								optionRender={(option) =>
-									option.value === ADD_ENVIRONMENT_VALUE ? (
-										<span className="http-client-env-add-option">
-											<PlusOutlined /> 添加环境
-										</span>
-									) : (
-										option.label
-									)
-								}
-								options={[
-									...environments.map((e) => ({value: e.id, label: e.name})),
-									{value: ADD_ENVIRONMENT_VALUE, label: "添加环境"}
-								]}
+					<RequestTabBar
+						tabs={requestTabs}
+						activeKey={activeRequestTabKey}
+						onSelect={(key) => void selectRequestTab(key)}
+						onClose={(key) => void closeEditorTab(key)}
+					/>
+					<HttpClientWorkspace activeTabKey={activeRequestTabKey} response={draft && (
+						response ? (
+							<HttpResponsePanel
+								response={response}
+								resetKey={`${responseKey}:${responseTabsKey}`}
+								saveAction={<Button size="small" disabled={Boolean(draft.historyScratch)} onClick={() => void handleSaveExample()}>保存为示例</Button>}
 							/>
-							<Button size="small" onClick={() => void openEnvModal()}>
-								变量
-							</Button>
-							<Button
-								size="small"
-								disabled={!activeEnvId}
-								onClick={() => void openCookieModal()}
-							>
-								Cookie
-							</Button>
-						</Space>
-						<Space>
-							<Button icon={<ExportOutlined />} onClick={() => setExportOpen(true)}>
-								导出
-							</Button>
-							<Button icon={<ImportOutlined />} onClick={() => setImportOpen(true)}>
-								导入
-							</Button>
-						</Space>
-					</Flex>
-					<div className="http-client-editor">
+						) : (
+							<Empty description="响应" />
+						)
+					)}>
+					<div className={draft ? "http-client-editor http-client-editor-request" : "http-client-editor"}>
 						{selectedLoadtestId && selectedLoadtestId !== "root" ? (
 							<LoadtestPanel
 								key={selectedLoadtestId}
@@ -2441,7 +2666,7 @@ export default function HttpClientPage() {
 							/>
 						) : draft ? (
 							<>
-								<Flex gap={8} style={{marginBottom: 8}}>
+								<Flex className="http-client-request-bar" gap={8}>
 									<Select
 										value={draft.method}
 										style={{width: 110}}
@@ -2482,6 +2707,7 @@ export default function HttpClientPage() {
 									)}
 									{!draft.historyScratch && <Button disabled={sending} onClick={() => setLoopOpen(true)}>{loopRunning ? "循环执行中" : "循环执行"}</Button>}
 								</Flex>
+								<div className="http-client-request-scroll">
 								<Text type="secondary" style={{display: "block", marginBottom: 8}}>
 									{draft.historyScratch
 										? "历史快照，未保存到集合。再次发送只用方法、URL、Headers 和 Body；Params / Auth / 前置后置不会带上。"
@@ -2602,16 +2828,7 @@ export default function HttpClientPage() {
 															varNames={varNames}
 															showKind={draft.bodyMode === "multipart"}
 															files={multipartFiles}
-															onPickFile={(id, file) => {
-																setMultipartFiles((prev) => {
-																	if (!file) {
-																		const next = {...prev};
-																		delete next[id];
-																		return next;
-																	}
-																	return {...prev, [id]: file};
-																});
-															}}
+												onPickFile={pickMultipartFile}
 														/>
 													) : draft.bodyMode === "json" || draft.bodyMode === "raw" ? (
 														<JsonBodyEditor value={draft.bodyText} onChange={(bodyText) => patchDraft({bodyText})} varNames={varNames} />
@@ -2749,6 +2966,7 @@ export default function HttpClientPage() {
 										{key: "docs", label: "文档", children: docsTab}
 									]}
 								/>
+								</div>
 							</>
 						) : selectedLoadtestId === "root" ? (
 							<Empty description="选择或新建压测配置" />
@@ -2864,15 +3082,7 @@ export default function HttpClientPage() {
 							<Empty description="选择集合、文件夹或请求" />
 						)}
 					</div>
-					{draft ? (
-					<div className="http-client-response">
-						{response ? (
-							<HttpResponsePanel response={response} resetKey={responseTabsKey} saveAction={<Button size="small" disabled={Boolean(draft.historyScratch)} onClick={() => void handleSaveExample()}>保存为示例</Button>} />
-						) : (
-							<Empty description="响应" />
-						)}
-					</div>
-					) : null}
+					</HttpClientWorkspace>
 				</div>
 			</Flex>
 
@@ -2882,7 +3092,6 @@ export default function HttpClientPage() {
 							<div
 								ref={treeMenuRef}
 								className="http-client-tree-ctx"
-								style={{left: treeCtx.x, top: treeCtx.y}}
 								onContextMenu={(e) => e.preventDefault()}
 							>
 								<Menu

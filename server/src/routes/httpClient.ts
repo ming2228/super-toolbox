@@ -29,6 +29,7 @@ import {
 	deleteRequest,
 	deleteRequestCase,
 	getActiveEnvironmentId,
+	getLatestSendResponse,
 	getRequest,
 	getRequestCase,
 	listCollections,
@@ -741,6 +742,16 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 	fastify.get("/logs", async () => {
 		try {
 			return Result.ok(listSendLogs());
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+	fastify.get<{Querystring: {requestId?: string; caseId?: string}}>("/logs/latest", async (request) => {
+		try {
+			const {requestId, caseId} = request.query;
+			if (typeof requestId !== "string" || !requestId.trim()) throw httpError(400, "缺少请求 id");
+			if (caseId !== undefined && (typeof caseId !== "string" || !caseId.trim())) throw httpError(400, "用例 id 无效");
+			return Result.ok(getLatestSendResponse(requestId, caseId ?? null));
 		} catch (e) {
 			return handleError(e);
 		}

@@ -309,7 +309,10 @@ function initSchema(database: Database.Database): void {
 			status INTEGER,
 			duration_ms INTEGER,
 			created_at INTEGER NOT NULL,
-			snapshot_json TEXT
+			snapshot_json TEXT,
+			request_id TEXT,
+			case_id TEXT,
+			response_enc TEXT
 		);
 		CREATE TABLE IF NOT EXISTS http_loop_config (
 			id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
@@ -405,6 +408,9 @@ function migrateHttpRequestOpsColumns(database: Database.Database): void {
 	migrateHttpInheritSkipLists(database);
 	migrateHttpCaseMethodUrl(database);
 	addColumnIfMissing(database, "http_send_log", "snapshot_json", "TEXT");
+	addColumnIfMissing(database, "http_send_log", "request_id", "TEXT");
+	addColumnIfMissing(database, "http_send_log", "case_id", "TEXT");
+	addColumnIfMissing(database, "http_send_log", "response_enc", "TEXT");
 	addColumnIfMissing(database, "http_request", "path_json", `TEXT NOT NULL DEFAULT '[]'`);
 	addColumnIfMissing(database, "http_request", "form_items_json", `TEXT NOT NULL DEFAULT '[]'`);
 	addColumnIfMissing(database, "http_request_case", "path_json", `TEXT NOT NULL DEFAULT '[]'`);

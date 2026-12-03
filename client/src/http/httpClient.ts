@@ -741,6 +741,14 @@ function listLogs() {
 	return defaultInstance.get<HttpSendLog[]>(BASE + "/logs");
 }
 
+function getLatestResponse(requestId: string, caseId: string | null, signal: AbortSignal) {
+	return defaultInstance.get<HttpSendResult | null>(
+		BASE + "/logs/latest",
+		caseId ? {requestId, caseId} : {requestId},
+		{signal}
+	);
+}
+
 function listLoadtests() {
 	return defaultInstance.get<HttpLoadtest[]>(BASE + "/loadtests");
 }
@@ -863,6 +871,7 @@ export default {
 	previewSwaggerPrune,
 	pruneSwagger,
 	listLogs,
+	getLatestResponse,
 	listLoadtests,
 	createLoadtest,
 	getLoadtest,

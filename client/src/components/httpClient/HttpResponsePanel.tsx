@@ -1,5 +1,5 @@
 import type {ReactNode} from "react";
-import {Descriptions, Empty, Flex, Tabs} from "antd";
+import {Empty, Flex, Tabs, Typography} from "antd";
 import type {HttpSendResult} from "../../http/httpClient.ts";
 import {ActualRequestPanel} from "./ActualRequestPanel.tsx";
 import {NestedSendList} from "./NestedSendList.tsx";
@@ -7,12 +7,12 @@ import {ResponseBodyView} from "./ResponseBodyView.tsx";
 export function HttpResponsePanel({response: input,saveAction,resetKey}: {response: Partial<HttpSendResult>;saveAction?:ReactNode;resetKey?:string|number}) {
  const response = {tests: [], logs: [], ...input};
  return (							<>
-								<Flex className="http-client-response-head" justify="space-between" align="center">
-									<Descriptions size="small" column={3} style={{flex: 1}}>
-										<Descriptions.Item label="Status">{response.status ?? "—"}</Descriptions.Item>
-										<Descriptions.Item label="Time">{response.durationMs ?? "—"} ms</Descriptions.Item>
-										<Descriptions.Item label="Truncated">{response.truncated ? "yes" : "no"}</Descriptions.Item>
-									</Descriptions>
+								<Flex className="http-client-response-head" gap={12} align="center" wrap>
+									<Flex gap={6} align="center">
+										<Typography.Text strong title="HTTP 状态码">{response.status ?? "—"}</Typography.Text>
+										<Typography.Text type="secondary" title="请求耗时">· {response.durationMs == null ? "—" : `${response.durationMs} ms`}</Typography.Text>
+									</Flex>
+									{response.truncated && <Typography.Text type="warning">响应已截断</Typography.Text>}
 									{saveAction}
 								</Flex>
 								<Tabs

@@ -141,6 +141,61 @@ describe("httpClient routes", () => {
 		}
 	});
 
+	it("restores the latest response for the exact request or case and keeps log listings lightweight", async () => {
+		const app = await buildApp();
+		const {port, close} = await listen((req, res) => {
+			res.writeHead(202, {"x-fixture": "history"});
+			res.end(req.url?.includes("large=") ? "汉".repeat(400_000) : req.url);
+		});
+		try {
+			const store = await import("../src/utils/httpClientStore.js");
+			const collection = store.createCollection("history");
+			const url = `http://127.0.0.1:${port}/same`;
+			const request = store.createRequest({collectionId: collection.id, name: "source", method: "GET", url});
+			const unsent = store.createRequest({collectionId: collection.id, name: "unsent", method: "GET", url});
+			const requestCase = store.createRequestCase({requestId: request.id, name: "instance"});
+			const send = async (param: string, value: string, caseId?: string) => {
+				const res = await app.inject({
+					method: "POST",
+					url: "/httpClient/send",
+					payload: {id: request.id, caseId, query: [{key: param, value, enabled: true}]}
+				});
+				assert.equal(res.json().code, 200);
+				return res.json().result;
+			};
+			const latest = async (requestId: string, caseId?: string) => {
+				const query = new URLSearchParams({requestId});
+				if (caseId) query.set("caseId", caseId);
+				const res = await app.inject(`/httpClient/logs/latest?${query}`);
+				assert.equal(res.json().code, 200);
+				return res.json().result;
+			};
+
+			await send("value", "old");
+			const caseResponse = await send("value", "instance", requestCase.id);
+			const requestResponse = await send("value", "current");
+			assert.deepEqual(await latest(request.id), requestResponse);
+			assert.deepEqual(await latest(request.id, requestCase.id), caseResponse);
+			assert.equal(await latest(unsent.id), null);
+			assert.equal(await latest(unsent.id, requestCase.id), null);
+
+			const large = await send("large", "1");
+			assert.equal(large.truncated, false);
+			const stored = await latest(request.id);
+			assert.equal(stored.truncated, true);
+			assert.equal(stored.status, 202);
+			assert.equal(stored.body, "汉".repeat(Math.floor(1024 * 1024 / 3)));
+			assert.deepEqual(await latest(request.id, requestCase.id), caseResponse);
+
+			const {result: logs} = (await app.inject("/httpClient/logs")).json();
+			assert.equal(logs.length, 4);
+			assert.deepEqual(Object.keys(logs[0]).sort(), ["createdAt", "durationMs", "id", "method", "snapshot", "status", "url"]);
+		} finally {
+			await close();
+			await app.close();
+		}
+	});
+
 	it("POST /send merges collection headers and lets request override", async () => {
 		const app = await buildApp();
 		const seen: Record<string, string | undefined> = {};

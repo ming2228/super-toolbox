@@ -19,6 +19,58 @@ afterEach(async () => {
 });
 
 describe("httpClientStore", () => {
+	it("migrates legacy send logs and encrypts saved responses through vault key changes", async () => {
+		const {default: Database} = await import("better-sqlite3");
+		const {ensureVaultDb, VAULT_DB_FILENAME} = await import("../src/utils/vaultDb.js");
+		const store = await import("../src/utils/httpClientStore.js");
+		const vault = await import("../src/utils/vaultService.js");
+		const {clearVaultSession} = await import("../src/utils/vaultSession.js");
+		const oldDb = new Database(path.join(tmp, VAULT_DB_FILENAME));
+		oldDb.exec(`
+			CREATE TABLE http_send_log (
+				id TEXT PRIMARY KEY, method TEXT NOT NULL, url TEXT NOT NULL, status INTEGER,
+				duration_ms INTEGER, created_at INTEGER NOT NULL, snapshot_json TEXT
+			);
+			INSERT INTO http_send_log VALUES ('legacy', 'GET', 'https://example.invalid', 200, 2, 1, NULL);
+		`);
+		oldDb.close();
+		const db = ensureVaultDb();
+		assert.equal(store.listSendLogs()[0]?.id, "legacy");
+		assert.equal(store.getLatestSendResponse("request", null), null);
+
+		const actualRequest = {method: "GET", url: "https://example.invalid", headers: {}, body: ""};
+		const response = {
+			status: 200, durationMs: 3, headers: {}, body: "private-response", truncated: false,
+			tests: [], logs: [], actualRequest, preRequests: [], postRequests: []
+		};
+		const historyEntry = {
+			method: actualRequest.method, url: actualRequest.url, status: 200, durationMs: 3,
+			snapshot: {...actualRequest, collectionId: "collection", bodyMode: "none" as const},
+			source: {requestId: "request", caseId: null, response}
+		};
+		store.appendSendLog(historyEntry);
+		const row = db.prepare("SELECT response_enc FROM http_send_log WHERE request_id = ?").get("request") as {response_enc: string};
+		assert.ok(row.response_enc);
+		assert.ok(!row.response_enc.includes(response.body));
+		assert.deepEqual(store.getLatestSendResponse("request", null), response);
+
+		try {
+			vault.setUserKey({key: "old-key", confirmKey: "old-key", idleTimeout: 1, idleUnit: "hours"});
+			vault.modifyUserKey({oldKey: "old-key", newKey: "next-key", confirmNewKey: "next-key"});
+			assert.deepEqual(store.getLatestSendResponse("request", null), response);
+			clearVaultSession();
+			assert.throws(() => store.getLatestSendResponse("request", null), {vaultLocked: true});
+			store.appendSendLog(historyEntry);
+			assert.equal(store.getLatestSendResponse("request", null), null);
+			vault.resetToDefaultKey({oldKey: "next-key"});
+			const remaining = db.prepare("SELECT COUNT(*) AS count FROM http_send_log WHERE response_enc IS NOT NULL").get();
+			assert.deepEqual(remaining, {count: 0});
+			assert.equal(store.listSendLogs().length, 3);
+		} finally {
+			clearVaultSession();
+		}
+	});
+
 	it("creates a collection and a root request, get returns body fields", async () => {
 		const {ensureVaultDb} = await import("../src/utils/vaultDb.js");
 		const s = await import("../src/utils/httpClientStore.js");
