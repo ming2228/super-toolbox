@@ -1,9 +1,13 @@
-import {rankLogTimeCandidates, type LogPage, type LogProgress, type LogQuery, type LogSearch, type LogSearchRow, type LogTimeCandidate} from "./logAnalyzer";
+import {rankLogTimeCandidates, type LogPreviewBlock, type LogPreviewLine, type LogProgress, type LogQuery, type LogSearch, type LogSearchRow, type LogTimeCandidate} from "./logAnalyzer";
+import LogWorkerScript from "../workers/logAnalyzer.worker?worker&inline";
 
 const LOG_WORKER_COUNT = 6;
 
 type LogMethods = {
-	page: {args: [fileId: number, page: number, query?: LogQuery]; result: LogPage};
+	previewTotal: {args: [fileId: number]; result: number};
+	previewHead: {args: [fileId: number, query?: LogQuery]; result: LogPreviewBlock};
+	previewBlock: {args: [fileId: number, block: number, query?: LogQuery]; result: LogPreviewBlock};
+	previewSegment: {args: [fileId: number, number: number, segment: number, query?: LogQuery]; result: LogPreviewLine};
 	search: {args: [fileIds: number[], query: LogQuery]; result: LogSearch};
 	searchRows: {args: [search: LogSearch, offset: number, limit: number]; result: LogSearchRow[]};
 	locate: {args: [fileIds: number[], input: string, rangeMinutes: number | null]; result: LogTimeCandidate[]};
@@ -30,7 +34,8 @@ class LogWorker {
 	private error?: Error;
 
 	constructor(files: File[], directory: FileSystemDirectoryHandle) {
-		this.worker = new Worker(new URL("../workers/logAnalyzer.worker.ts", import.meta.url), {type: "module"});
+		// Keep the worker matched to the page even when a rebuild replaces the assets on disk.
+		this.worker = new LogWorkerScript();
 		this.worker.onmessage = ({data}: MessageEvent<LogWorkerResponse>) => {
 			const request = this.pending.get(data.id);
 			if (!request) return;
@@ -42,7 +47,7 @@ class LogWorker {
 			if ("error" in data) request.reject(new Error(data.error));
 			else request.resolve(data.result);
 		};
-		this.worker.onerror = () => this.close(new Error("日志读取线程已中断，请重新打开文件"));
+		this.worker.onerror = () => this.close(new Error("日志读取线程已中断，请刷新页面后重新打开文件"));
 		try {
 			this.worker.postMessage({files, directory} satisfies LogWorkerRequest);
 		} catch (error) {
@@ -143,8 +148,20 @@ export class LogAnalyzerWorker {
 		});
 	}
 
-	async page(fileId: number, page: number, query?: LogQuery): Promise<LogPage> {
-		return this.worker(this.assignment[fileId]).request("page", [fileId, page, query]);
+	async previewTotal(fileId: number): Promise<number> {
+		return this.worker(this.assignment[fileId]).request("previewTotal", [fileId]);
+	}
+
+	async previewHead(fileId: number, query?: LogQuery): Promise<LogPreviewBlock> {
+		return this.worker(this.assignment[fileId]).request("previewHead", [fileId, query]);
+	}
+
+	async previewBlock(fileId: number, block: number, query?: LogQuery): Promise<LogPreviewBlock> {
+		return this.worker(this.assignment[fileId]).request("previewBlock", [fileId, block, query]);
+	}
+
+	async previewSegment(fileId: number, number: number, segment: number, query?: LogQuery): Promise<LogPreviewLine> {
+		return this.worker(this.assignment[fileId]).request("previewSegment", [fileId, number, segment, query]);
 	}
 
 	async search(fileIds: number[], query: LogQuery, progress?: LogProgress): Promise<LogSearch> {

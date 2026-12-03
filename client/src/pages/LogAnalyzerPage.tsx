@@ -3,10 +3,11 @@ import {
 	ClockCircleOutlined, DeleteOutlined, FileTextOutlined, FolderOpenOutlined, SearchOutlined, StopOutlined,
 } from "@ant-design/icons";
 import {Alert, App, Button, Empty, Input, InputNumber, Modal, Pagination, Popover, Select, Spin, Tooltip, type InputRef} from "antd";
+import {HighlightedLine, LogVirtualPreview} from "../components/LogVirtualPreview";
 import {useKeepAliveActive} from "../layout/keepAliveActive";
 import {
-	DEFAULT_LOG_TIME_RANGE_MINUTES, LOG_PAGE_SIZE, isLogDateOnly, logPageOfLine,
-	type LogLine, type LogPage, type LogQuery, type LogSearch, type LogSearchRow, type LogTimeCandidate,
+	DEFAULT_LOG_TIME_RANGE_MINUTES, isLogDateOnly,
+	type LogQuery, type LogSearch, type LogSearchRow, type LogTimeCandidate,
 } from "../utils/logAnalyzer";
 import {LogAnalyzerWorker} from "../utils/logAnalyzerWorker";
 import {logFilePickers, openLogDirectory, openLogFile, pickLogFile, refreshLogSource, type LogSource} from "../utils/logFileSources";
@@ -18,7 +19,7 @@ const numberFormat = new Intl.NumberFormat("zh-CN");
 const sizeFormat = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 1});
 const paginationLocale = {jump_to: "跳至", page: "页", prev_page: "上一页", next_page: "下一页"};
 type Scope = "file" | "directory";
-type Target = {fileId: number; page: number; line?: number};
+type Target = {fileId: number; line?: number};
 type LogHeaderState = {openButtons: ReactNode; loading: boolean; error: string; supported: boolean};
 
 function formatSize(bytes: number) {
@@ -33,19 +34,6 @@ function isCanceled(error: unknown) {
 
 function errorMessage(error: unknown) {
 	return error instanceof Error ? error.message : String(error);
-}
-
-function HighlightedLine({line}: {line: LogLine}) {
-	if (!line.ranges?.length) return line.text;
-	let cursor = 0;
-	return <>
-		{line.ranges.map(([start, end]) => {
-			const before = line.text.slice(cursor, start);
-			cursor = end;
-			return <span key={start}>{before}<mark>{line.text.slice(start, end)}</mark></span>;
-		})}
-		{line.text.slice(cursor)}
-	</>;
 }
 
 function LogHeader({openButtons, loading, error, supported, sourceLabel, onClearCache, clearing}: LogHeaderState & {
@@ -75,9 +63,7 @@ function LogWorkspace({initialSource, header}: {initialSource: LogSource; header
 	const [source, setSource] = useState(initialSource);
 	const [worker, setWorker] = useState<LogAnalyzerWorker | null>(null);
 	const [workerVersion, setWorkerVersion] = useState(0);
-	const [target, setTarget] = useState<Target>({fileId: 0, page: 1});
-	const [preview, setPreview] = useState<{target: Target; data: LogPage}>();
-	const [previewError, setPreviewError] = useState("");
+	const [target, setTarget] = useState<Target>({fileId: 0});
 	const [scope, setScope] = useState<Scope>("file");
 	const [query, setQuery] = useState<LogQuery>({text: "", regex: false, caseSensitive: false});
 	const [search, setSearch] = useState<LogSearch>();
@@ -95,11 +81,8 @@ function LogWorkspace({initialSource, header}: {initialSource: LogSource; header
 	const [clearOpen, setClearOpen] = useState(false);
 	const [clearing, setClearing] = useState(false);
 	const searchInput = useRef<InputRef>(null);
-	const viewport = useRef<HTMLDivElement>(null);
 
 	const file = source.entries[target.fileId];
-	const currentPreview = preview?.target === target ? preview.data : undefined;
-	const stats = preview?.target.fileId === target.fileId ? preview.data : undefined;
 	const highlight = search?.files.some(entry => entry.fileId === target.fileId) ? search.query : undefined;
 	const visibleRows = resultRows?.search === search && resultRows?.page === resultPage ? resultRows?.rows : undefined;
 	const visibleTime = time && (time.fileId === undefined || time.fileId === target.fileId) ? time.candidates : undefined;
@@ -119,26 +102,6 @@ function LogWorkspace({initialSource, header}: {initialSource: LogSource; header
 			setActionError(errorMessage(error));
 		}
 	}, [source, workerVersion]);
-
-	useEffect(() => {
-		if (!worker) return;
-		let current = true;
-		setPreviewError("");
-		void worker.page(target.fileId, target.page, highlight).then(data => {
-			if (current) setPreview({target, data});
-		}, error => {
-			if (current && !isCanceled(error)) setPreviewError(errorMessage(error));
-		});
-		return () => { current = false; };
-	}, [worker, target, highlight]);
-
-	useEffect(() => {
-		if (!currentPreview || !active) return;
-		const element = viewport.current;
-		if (!element) return;
-		const line = target.line && element.querySelector<HTMLElement>(`[data-line="${target.line}"]`);
-		element.scrollTop = line ? Math.max(0, line.offsetTop - element.clientHeight / 2) : 0;
-	}, [currentPreview, target, active]);
 
 	useEffect(() => {
 		if (!worker || !search || tab !== "results") return;
@@ -237,8 +200,7 @@ function LogWorkspace({initialSource, header}: {initialSource: LogSource; header
 			cacheCleared = true;
 			const refreshed = await refreshLogSource(source);
 			const fileId = Math.max(0, refreshed.entries.findIndex(entry => entry.path === file.path));
-			setPreview(undefined);
-			setTarget({fileId, page: 1});
+			setTarget({fileId});
 			setSource(refreshed);
 			void message.success(removed ? "搜索缓存已清除，日志已重新读取" : "当前目录没有搜索缓存，日志已重新读取");
 		} catch (error) {
@@ -254,12 +216,12 @@ function LogWorkspace({initialSource, header}: {initialSource: LogSource; header
 	function selectFile(fileId: number) {
 		if (fileId === target.fileId) return;
 		setTimeOpen(false);
-		setTarget({fileId, page: 1});
+		setTarget({fileId});
 	}
 
 	function jump(fileId: number, number: number) {
 		setTimeOpen(false);
-		setTarget({fileId, page: logPageOfLine(number), line: number});
+		setTarget({fileId, line: number});
 	}
 
 	const timeContent = (
@@ -271,7 +233,7 @@ function LogWorkspace({initialSource, header}: {initialSource: LogSource; header
 					{timeScope === "directory" && <small className="log-analyzer-time-path" title={source.entries[item.fileId].path}>
 						{source.entries[item.fileId].path}
 					</small>}
-					<small>第 {item.page} 页 · 第 {numberFormat.format(item.number)} 行</small>
+					<small>第 {numberFormat.format(item.number)} 行</small>
 				</button>
 			))}
 		</div>
@@ -371,26 +333,12 @@ function LogWorkspace({initialSource, header}: {initialSource: LogSource; header
 				<div className="log-analyzer-preview-toolbar">
 					<strong title={file.path}>{file.path}</strong>
 				</div>
-				<div className="log-analyzer-viewport" ref={viewport} aria-busy={!currentPreview && !previewError}>
-					{previewError ? <Alert type="error" showIcon title={previewError} />
-						: !currentPreview ? <Spin className="log-analyzer-wait" tip="正在读取日志" size="large"><div /></Spin>
-							: !currentPreview.totalLines ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="文件为空" />
-								: <div className="log-analyzer-lines">{currentPreview.lines.map(line => (
-									<div key={line.number} className="log-analyzer-line" data-line={line.number}
-										data-selected={line.number === target.line}>
-										<span aria-hidden>{line.number}</span>
-										<code><HighlightedLine line={line} /></code>
-									</div>
-								))}</div>}
-				</div>
-				<div className="log-analyzer-footer">
-					{stats && <span>第 {stats.totalPages ? numberFormat.format(target.page) : 0} / {numberFormat.format(stats.totalPages)} 页
-						<small>{numberFormat.format(stats.totalLines)} 行 · 每页 {LOG_PAGE_SIZE} 行</small>
-					</span>}
-					{stats && stats.totalPages > 0 && <Pagination size="small" current={target.page}
-						pageSize={LOG_PAGE_SIZE} total={stats.totalLines} showSizeChanger={false} showQuickJumper
-						locale={paginationLocale} showLessItems responsive onChange={page => setTarget({fileId: target.fileId, page})} />}
-				</div>
+				{worker
+					? <LogVirtualPreview key={target.fileId} worker={worker} fileId={target.fileId}
+						target={target} query={highlight} active={active} onLineJump={number => jump(target.fileId, number)} />
+					: <div className="log-analyzer-viewport">
+						<Spin className="log-analyzer-wait" tip="正在准备日志" size="large"><div /></Spin>
+					</div>}
 			</section>
 		</div>
 		<Modal title="清除搜索缓存" open={clearOpen} okText="清除" cancelText="取消"

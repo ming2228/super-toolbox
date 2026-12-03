@@ -104,3 +104,63 @@ test("equally close pages include other files before another page from the same 
 	assert.equal(result.length, 10);
 	assert.deepEqual(result.slice(0, 3).map(({fileId, page}) => [fileId, page]), [[0, 1], [1, 1], [0, 2]]);
 });
+
+test("the first preview block is readable while the rest of the file is still indexing", async () => {
+	const tail = Promise.withResolvers<void>();
+	class PausedBlob extends Blob {
+		override slice(start?: number, end?: number, contentType?: string): Blob {
+			const chunk = super.slice(start, end, contentType);
+			if ((start ?? 0) >= 1024 * 1024) {
+				const read = chunk.arrayBuffer.bind(chunk);
+				chunk.arrayBuffer = async () => { await tail.promise; return read(); };
+			}
+			return chunk;
+		}
+	}
+	const analyzer = new LogAnalyzer([new PausedBlob(["短行\r\n".repeat(500) + "a".repeat(1024 * 1024) + "\n"])]);
+	const total = analyzer.previewTotal(0);
+	try {
+		const first = await Promise.race([
+			analyzer.previewBlock(0, 1),
+			new Promise<never>((_, reject) => {
+				setTimeout(() => reject(new Error("首块仍在等待完整索引")), 1000).unref();
+			}),
+		]);
+		assert.equal(first.lines.length, 500);
+		assert.deepEqual(first.lines[499], {number: 500, text: "短行"});
+	} finally {
+		tail.resolve();
+	}
+	assert.equal(await total, 501);
+});
+
+test("the head displays short rows even when an enormous later row has no checkpoint yet", async () => {
+	const prefix = "短行\n".repeat(40);
+	const analyzer = new LogAnalyzer([new Blob([prefix, "a".repeat(2 * 1024 * 1024)])]);
+	const head = await analyzer.previewHead(0);
+	assert.deepEqual(head.lines[39], {number: 40, text: "短行"});
+	assert.equal(head.lines[40].text.length, 8192);
+});
+
+test("preview splits very long rows at UTF-8 boundaries and preserves the global row number", async () => {
+	const prefix = "a".repeat(8 * 1024 - 1);
+	const file = new Blob(["header\n", prefix, "中😀后续\r\n", "last"]);
+	const analyzer = new LogAnalyzer([file]);
+	const preview = await analyzer.previewBlock(0, 1);
+	assert.equal(await analyzer.previewTotal(0), 3);
+	assert.equal(preview.lines[1].number, 2);
+	assert.equal(preview.lines[1].text, prefix + "中");
+	assert.deepEqual(preview.lines[1].segment, {index: 0, count: 2});
+	assert.equal((await analyzer.previewSegment(0, 2, 1)).text, "😀后续");
+	assert.deepEqual(preview.lines[2], {number: 3, text: "last"});
+});
+
+test("whole-row matches are projected onto both displayed segments", async () => {
+	const prefix = "a".repeat(8191);
+	const analyzer = new LogAnalyzer([new Blob([prefix + "abc tail\n", prefix + "😀\r\n"])]);
+	const literal = {text: "abc", regex: false, caseSensitive: true};
+	const first = await analyzer.previewBlock(0, 1, literal);
+	assert.deepEqual(first.lines[0].ranges, [[8191, 8192]]);
+	assert.deepEqual((await analyzer.previewSegment(0, 1, 1, literal)).ranges, [[0, 2]]);
+	assert.equal(first.lines[1].segment?.count, 1);
+});

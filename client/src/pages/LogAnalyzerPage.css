@@ -216,37 +216,75 @@
 	white-space: nowrap;
 }
 
+.log-analyzer-preview-body {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+	position: relative;
+	background: #11141a;
+}
+
 .log-analyzer-viewport {
 	position: relative;
+	min-width: 0;
 	overflow-x: hidden;
 	background: #11141a;
-	scrollbar-width: auto;
-	scrollbar-color: auto;
+	overflow-anchor: none;
+	scrollbar-width: none;
 }
 
-.log-analyzer-viewport::-webkit-scrollbar {
-	width: 16px;
-}
-
-.log-analyzer-viewport::-webkit-scrollbar-track {
+.log-analyzer-file-scrollbar {
+	position: relative;
+	flex: 0 0 16px;
 	background: #171a21;
+	touch-action: none;
 }
 
-.log-analyzer-viewport::-webkit-scrollbar-thumb {
-	min-height: 36px;
+.log-analyzer-file-scrollbar:focus-visible {
+	outline: 1px solid #4998ff;
+	outline-offset: -1px;
+}
+
+.log-analyzer-file-scrollbar-thumb {
+	position: absolute;
+	inset-inline: 0;
 	border: 2px solid #171a21;
 	border-radius: 8px;
 	background: #56647c;
+	cursor: grab;
 }
 
-.log-analyzer-viewport::-webkit-scrollbar-thumb:hover,
-.log-analyzer-viewport::-webkit-scrollbar-thumb:active {
+.log-analyzer-file-scrollbar:hover .log-analyzer-file-scrollbar-thumb,
+.log-analyzer-file-scrollbar:active .log-analyzer-file-scrollbar-thumb {
 	background: #7483a1;
 }
 
+.log-analyzer-file-scrollbar:active .log-analyzer-file-scrollbar-thumb {
+	cursor: grabbing;
+}
+
+.log-analyzer-file-scrollbar-label {
+	position: absolute;
+	right: 20px;
+	transform: translateY(-50%);
+	z-index: 1;
+	padding: 4px 8px;
+	border: 1px solid #303540;
+	border-radius: 6px;
+	background: #203858;
+	white-space: nowrap;
+	pointer-events: none;
+}
+
 .log-analyzer-lines {
-	padding: 6px 0;
+	position: relative;
 	font: 12px/25px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.log-analyzer-visible-lines {
+	position: absolute;
+	inset: 0 0 auto;
 }
 
 .log-analyzer-line {
@@ -273,10 +311,37 @@
 }
 
 .log-analyzer-line code {
+	display: block;
 	padding-inline: 12px;
 	white-space: break-spaces;
 	overflow-wrap: anywhere;
 	tab-size: 4;
+}
+
+.log-analyzer-line-placeholder {
+	color: #9ba6b9;
+}
+
+.log-analyzer-line-segment,
+.log-analyzer-jump {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.log-analyzer-line-segment {
+	flex-wrap: wrap;
+	padding: 4px 12px;
+	color: #a3aab7;
+}
+
+.log-analyzer-window-loading {
+	position: absolute;
+	inset: auto 30px 12px auto;
+	padding: 6px 8px;
+	border-radius: 6px;
+	background: #203858;
+	pointer-events: none;
 }
 
 .log-analyzer-page mark {

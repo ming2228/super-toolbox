@@ -1,14 +1,21 @@
 import {logMd5} from "./logMd5";
 import type {LogHits, LogSearchCache} from "./logSearchCache";
 
-export const LOG_PAGE_SIZE = 500;
+import {
+	LOG_PAGE_SIZE, LogFileIndex, logBlockSpans, readLogHead, readLogLines,
+	readLogPrefixLength, readLongLogSegment, type LogBlockSpan, type LongLogLine,
+} from "./logFileIndex";
+
+export {LOG_PAGE_SIZE} from "./logFileIndex";
 export const DEFAULT_LOG_TIME_RANGE_MINUTES = 5;
-const INDEX_CHUNK_BYTES = 1024 * 1024;
 const TIME_CANDIDATES = 10;
+const WHOLE_LINE_HIGHLIGHT_BYTES = 128 * 1024;
 
 export type LogQuery = {text: string; regex: boolean; caseSensitive: boolean};
 export type LogRange = [start: number, end: number];
 export type LogLine = {number: number; text: string; ranges?: LogRange[]};
+export type LogPreviewLine = LogLine & {segment?: {index: number; count: number}};
+export type LogPreviewBlock = {block: number; lines: LogPreviewLine[]};
 export type LogPage = {page: number; totalPages: number; totalLines: number; lines: LogLine[]};
 export type LogSearch = {
 	query: LogQuery;
@@ -20,7 +27,6 @@ export type LogSearchRow = LogLine & {fileId: number};
 export type LogTimeCandidate = {fileId: number; page: number; number: number; timestamp: string; distance: number};
 export type LogProgress = (percent: number) => void;
 
-type LogIndex = {offsets: number[]; totalLines: number};
 type LogTimeWindow = {start: number; end: number; center?: number};
 
 export function isLogFile(name: string): boolean {
@@ -44,32 +50,8 @@ export function rankLogTimeCandidates(candidates: LogTimeCandidate[]): LogTimeCa
 		.slice(0, TIME_CANDIDATES).map(({candidate}) => candidate);
 }
 
-async function indexFile(file: Blob): Promise<LogIndex> {
-	const offsets = file.size ? [0] : [];
-	let totalLines = 0;
-	let endsWithNewline = false;
-	for (let start = 0; start < file.size; start += INDEX_CHUNK_BYTES) {
-		const bytes = new Uint8Array(await file.slice(start, start + INDEX_CHUNK_BYTES).arrayBuffer());
-		for (let newline = bytes.indexOf(10); newline !== -1; newline = bytes.indexOf(10, newline + 1)) {
-			totalLines++;
-			const next = start + newline + 1;
-			if (totalLines % LOG_PAGE_SIZE === 0 && next < file.size) offsets.push(next);
-		}
-		endsWithNewline = bytes[bytes.length - 1] === 10;
-	}
-	return {offsets, totalLines: totalLines + Number(file.size > 0 && !endsWithNewline)};
-}
-
-const decoder = new TextDecoder("utf-8", {ignoreBOM: true});
-
-async function readPage(file: Blob, index: LogIndex, page: number): Promise<string[]> {
-	const start = index.offsets[page - 1];
-	const buffer = await file.slice(start, index.offsets[page] ?? file.size).arrayBuffer();
-	let text = decoder.decode(buffer);
-	if (page === 1) text = text.replace(/^\uFEFF/, "");
-	const lines = text.split("\n");
-	if (text.endsWith("\n")) lines.pop();
-	return lines.map(line => line.endsWith("\r") ? line.slice(0, -1) : line);
+function readPage(file: Blob, index: LogFileIndex, page: number): Promise<string[]> {
+	return readLogLines(file, index.offsets[page - 1], index.offsets[page] ?? file.size);
 }
 
 function compileQuery(query: LogQuery): RegExp {
@@ -96,6 +78,23 @@ function matchingRanges(text: string, pattern: RegExp, excerpt = false): LogRang
 		else ranges.push([match.index, matchEnd]);
 	}
 	return ranges;
+}
+
+async function longLinePreview(file: Blob, entry: LongLogLine, segment: number, query?: LogQuery, pattern?: RegExp) {
+	const {byteStart, ...line} = await readLongLogSegment(file, entry, segment);
+	if (!query || !pattern) return line;
+	if (entry.end - entry.start > WHOLE_LINE_HIGHLIGHT_BYTES) {
+		return query.regex ? line : {...line, ranges: matchingRanges(line.text, pattern)};
+	}
+	const [text] = await readLogLines(file, entry.start, entry.next);
+	const start = await readLogPrefixLength(file, entry.start, byteStart);
+	const end = start + line.text.length;
+	const ranges: LogRange[] = [];
+	for (const [from, to] of matchingRanges(text, pattern)) {
+		if (from >= end) break;
+		if (to > start) ranges.push([Math.max(0, from - start), Math.min(end, to) - start]);
+	}
+	return {...line, ranges};
 }
 
 function searchRow(fileId: number, number: number, text: string, pattern: RegExp): LogSearchRow {
@@ -146,7 +145,7 @@ function closestTimeOnLine(line: string, window: LogTimeWindow) {
 
 export class LogAnalyzer {
 	private readonly files: readonly Blob[];
-	private readonly indexes = new Map<number, Promise<LogIndex>>();
+	private readonly indexes = new Map<number, LogFileIndex>();
 	private readonly digests = new Map<number, Promise<string>>();
 	private readonly cache?: LogSearchCache;
 
@@ -167,18 +166,59 @@ export class LogAnalyzer {
 		return pending;
 	}
 
-	private index(fileId: number): Promise<LogIndex> {
+	private getIndex(fileId: number): LogFileIndex {
 		const file = this.files[fileId];
 		if (!file) throw new Error("所选日志不存在");
-		let pending = this.indexes.get(fileId);
-		if (!pending) {
-			pending = indexFile(file).catch(error => {
-				this.indexes.delete(fileId);
-				throw error;
-			});
-			this.indexes.set(fileId, pending);
+		let index = this.indexes.get(fileId);
+		if (!index) {
+			index = new LogFileIndex(file);
+			this.indexes.set(fileId, index);
+			void index.finished.catch(() => this.indexes.delete(fileId));
 		}
-		return pending;
+		return index;
+	}
+
+	private index(fileId: number) {
+		return this.getIndex(fileId).finished;
+	}
+
+	async previewTotal(fileId: number): Promise<number> {
+		return (await this.index(fileId)).totalLines;
+	}
+
+	async previewHead(fileId: number, query?: LogQuery): Promise<LogPreviewBlock> {
+		const pattern = query && compileQuery(query);
+		const lines = (await readLogHead(this.files[fileId])).map((text, index) => pattern
+			? {number: index + 1, text, ranges: matchingRanges(text, pattern)} : {number: index + 1, text});
+		return {block: 1, lines};
+	}
+
+	async previewBlock(fileId: number, block: number, query?: LogQuery): Promise<LogPreviewBlock> {
+		const index = this.getIndex(fileId);
+		await index.throughBlock(block);
+		const file = this.files[fileId];
+		const lines: LogPreviewLine[] = [];
+		const pattern = query && compileQuery(query);
+		for (const span of logBlockSpans(index, block, file.size)) {
+			if (span.long) {
+				lines.push(await longLinePreview(file, span.long, 0, query, pattern));
+				continue;
+			}
+			let number = span.firstLine;
+			for (const text of await readLogLines(file, span.start, span.end)) {
+				lines.push(pattern ? {number: number++, text, ranges: matchingRanges(text, pattern)} : {number: number++, text});
+			}
+		}
+		return {block, lines};
+	}
+
+	async previewSegment(fileId: number, number: number, segment: number, query?: LogQuery): Promise<LogPreviewLine> {
+		const block = logPageOfLine(number);
+		const index = this.getIndex(fileId);
+		await index.throughBlock(block);
+		const long = index.longLines.get(block)?.find(line => line.number === number);
+		if (!long) throw new Error("该日志行没有可用片段");
+		return longLinePreview(this.files[fileId], long, segment, query, query && compileQuery(query));
 	}
 
 	async page(fileId: number, page: number, query?: LogQuery): Promise<LogPage> {
@@ -202,14 +242,16 @@ export class LogAnalyzer {
 		const runs: number[] = [];
 		let count = 0;
 		for (let page = 1; page <= index.offsets.length; page++) {
-			const lines = await readPage(file, index, page);
-			for (let position = 0; position < lines.length; position++) {
-				pattern.lastIndex = 0;
-				if (!pattern.test(lines[position])) continue;
-				const number = (page - 1) * LOG_PAGE_SIZE + position + 1;
-				if (runs.at(-1) === number - 1) runs[runs.length - 1] = number;
-				else runs.push(number, number);
-				count++;
+			for (const span of logBlockSpans(index, page, file.size)) {
+				const lines = await readLogLines(file, span.start, span.end);
+				for (let position = 0; position < lines.length; position++) {
+					pattern.lastIndex = 0;
+					if (!pattern.test(lines[position])) continue;
+					const number = span.firstLine + position;
+					if (runs.at(-1) === number - 1) runs[runs.length - 1] = number;
+					else runs.push(number, number);
+					count++;
+				}
 			}
 			progress(index.offsets[page] ?? file.size);
 		}
@@ -260,7 +302,10 @@ export class LogAnalyzer {
 			if (hits?.count !== count) throw new Error("搜索缓存已变动，请重新搜索");
 			const index = await this.index(fileId);
 			let loadedPage = 0;
+			let spans: LogBlockSpan[] = [];
+			let span: LogBlockSpan | undefined;
 			let text: string[] = [];
+			const file = this.files[fileId];
 			for (let i = 0; i < hits.runs.length; i += 2) {
 				const first = hits.runs[i];
 				const last = hits.runs[i + 1];
@@ -273,10 +318,15 @@ export class LogAnalyzer {
 				for (let number = first + offset; number <= last; number++) {
 					const page = logPageOfLine(number);
 					if (page !== loadedPage) {
-						text = await readPage(this.files[fileId], index, page);
+						spans = [...logBlockSpans(index, page, file.size)];
+						span = undefined;
 						loadedPage = page;
 					}
-					rows.push(searchRow(fileId, number, text[(number - 1) % LOG_PAGE_SIZE], pattern));
+					if (!span || number - span.firstLine >= text.length) {
+						span = spans.findLast(item => item.firstLine <= number)!;
+						text = await readLogLines(file, span.start, span.end);
+					}
+					rows.push(searchRow(fileId, number, text[number - span.firstLine], pattern));
 					if (rows.length === limit) return rows;
 				}
 				offset = 0;
@@ -326,17 +376,19 @@ export class LogAnalyzer {
 		const file = this.files[fileId];
 		const candidates: LogTimeCandidate[] = [];
 		for (let page = 1; page <= index.offsets.length; page++) {
-			const lines = await readPage(file, index, page);
-			for (let position = 0; position < lines.length; position++) {
-				const closest = closestTimeOnLine(lines[position], window);
-				if (!closest) continue;
-				const insertion = candidates.findIndex(candidate => candidate.distance > closest.distance);
-				if (insertion !== -1 || candidates.length < TIME_CANDIDATES) {
-					const number = (page - 1) * LOG_PAGE_SIZE + position + 1;
-					candidates.splice(insertion === -1 ? candidates.length : insertion, 0, {fileId, page, number, ...closest});
-					if (candidates.length > TIME_CANDIDATES) candidates.pop();
+			scanBlock: for (const span of logBlockSpans(index, page, file.size)) {
+				const lines = await readLogLines(file, span.start, span.end);
+				for (let position = 0; position < lines.length; position++) {
+					const closest = closestTimeOnLine(lines[position], window);
+					if (!closest) continue;
+					const insertion = candidates.findIndex(candidate => candidate.distance > closest.distance);
+					if (insertion !== -1 || candidates.length < TIME_CANDIDATES) {
+						const number = span.firstLine + position;
+						candidates.splice(insertion === -1 ? candidates.length : insertion, 0, {fileId, page, number, ...closest});
+						if (candidates.length > TIME_CANDIDATES) candidates.pop();
+					}
+					if (window.center === undefined) break scanBlock;
 				}
-				if (window.center === undefined) break;
 			}
 			progress(index.offsets[page] ?? file.size);
 		}

@@ -17,8 +17,17 @@ worker.onmessage = async ({data}: MessageEvent<LogWorkerRequest>) => {
 	try {
 		let result: unknown;
 		switch (data.method) {
-			case "page":
-				result = await analyzer.page(...data.args);
+			case "previewTotal":
+				result = await analyzer.previewTotal(...data.args);
+				break;
+			case "previewHead":
+				result = await analyzer.previewHead(...data.args);
+				break;
+			case "previewBlock":
+				result = await analyzer.previewBlock(...data.args);
+				break;
+			case "previewSegment":
+				result = await analyzer.previewSegment(...data.args);
 				break;
 			case "search":
 				result = await analyzer.search(...data.args, progress);
