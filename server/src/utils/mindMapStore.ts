@@ -1,49 +1,94 @@
-import {createHash, randomUUID} from "node:crypto";
+import {createHash} from "node:crypto";
 import {
-	MIND_MAP_NAME_LIMIT, newMindMap, type MindMapDocument, type MindMapSummary, type MindMapTopic
+	MIND_MAP_NAME_LIMIT, newMindMap, upgradeMindMapTopic, type MindMapTopic
 } from "../../../shared/mindMap.js";
+import {
+	DIAGRAM_LABEL, flowConnectionKey, flowNodePairKey, newDiagramId, newFlowGraph,
+	type DiagramCreate, type DiagramDocument, type DiagramKind, type DiagramPatch, type DiagramSummary, type FlowEdge, type FlowGraph
+} from "../../../shared/diagram.js";
 import {getVaultDb} from "./vaultDb.js";
 
-type SummaryRow = {id: string; name: string; revision: number; updated_at: number};
-type DocumentRow = SummaryRow & {topics_json: string};
+type SummaryRow = {id: string; name: string; kind: DiagramKind; revision: number; updated_at: number};
+type DocumentRow = SummaryRow & {topics_json: string; flow_json: string | null};
 
-function summary({id, name, revision, updated_at}: SummaryRow): MindMapSummary {
-	return {id, name, revision, updatedAt: updated_at};
+function repeatedFlowPairs(edges: FlowEdge[]): Set<string> {
+	const seen = new Set<string>();
+	const repeated = new Set<string>();
+	for (const edge of edges) {
+		const pair = flowNodePairKey(edge);
+		if (seen.has(pair)) repeated.add(pair);
+		seen.add(pair);
+	}
+	return repeated;
 }
 
-function document(row: DocumentRow): MindMapDocument {
-	return {...summary(row), topics: JSON.parse(row.topics_json) as MindMapTopic[]};
+function flowPairConflict(): never {
+	throw Object.assign(new Error("两个节点之间最多只能有一条直连，回连请经过另一个节点"), {statusCode: 400});
 }
 
-function writeConflict(id: string): never {
-	const exists = getVaultDb().prepare("SELECT 1 FROM mind_map WHERE id = ?").get(id);
-	if (!exists) throw Object.assign(new Error("脑图不存在或已删除"), {statusCode: 404});
-	throw Object.assign(new Error("脑图已在其他窗口更新，请重新打开，或将当前编辑另存为新脑图"), {statusCode: 409});
+function summary({id, name, kind, revision, updated_at}: SummaryRow): DiagramSummary {
+	return {id, name, kind, revision, updatedAt: updated_at};
 }
 
-export function listMindMaps(): MindMapSummary[] {
+function document(row: DocumentRow): DiagramDocument {
+	if (row.kind === "flowchart") return {...summary(row), kind: row.kind, flow: JSON.parse(row.flow_json!) as FlowGraph};
+	const topics = JSON.parse(row.topics_json) as (MindMapTopic & {comment?: unknown})[];
+	return {...summary(row), kind: "mind-map", topics: topics.map(upgradeMindMapTopic)};
+}
+
+function writeConflict(id: string, expectedKind?: DiagramKind): never {
+	const row = getVaultDb().prepare("SELECT kind FROM mind_map WHERE id = ?").get(id) as {kind: DiagramKind} | undefined;
+	if (!row) throw Object.assign(new Error("文档不存在或已删除"), {statusCode: 404});
+	if (expectedKind && row.kind !== expectedKind) throw Object.assign(new Error("保存内容与文档类型不匹配"), {statusCode: 400});
+	const label = DIAGRAM_LABEL[row.kind];
+	throw Object.assign(new Error(`${label}已在其他窗口更新，请重新打开，或将当前编辑另存为新${label}`), {statusCode: 409});
+}
+
+export function listMindMaps(): DiagramSummary[] {
 	const rows = getVaultDb().prepare(
-		"SELECT id, name, revision, updated_at FROM mind_map ORDER BY updated_at DESC, id"
+		"SELECT id, name, kind, revision, updated_at FROM mind_map ORDER BY updated_at DESC, id"
 	).all() as SummaryRow[];
 	return rows.map(summary);
 }
 
-export function getMindMap(id: string): MindMapDocument {
+export function getMindMap(id: string): DiagramDocument {
 	const row = getVaultDb().prepare("SELECT * FROM mind_map WHERE id = ?").get(id) as DocumentRow | undefined;
-	if (!row) throw Object.assign(new Error("脑图不存在或已删除"), {statusCode: 404});
+	if (!row) throw Object.assign(new Error("文档不存在或已删除"), {statusCode: 404});
 	return document(row);
 }
 
-export function createMindMap(name: string, topics = newMindMap()): MindMapDocument {
-	const id = randomUUID();
+export function createDiagram(input: DiagramCreate): DiagramDocument {
+	const {kind} = input;
+	const id = newDiagramId();
 	const updatedAt = Date.now();
-	getVaultDb().prepare(
-		"INSERT INTO mind_map (id, name, topics_json, revision, updated_at) VALUES (?, ?, ?, 1, ?)"
-	).run(id, name, JSON.stringify(topics), updatedAt);
-	return {id, name, topics, revision: 1, updatedAt};
+	const content = input.kind === "flowchart"
+		? {kind: input.kind, flow: input.flow ?? newFlowGraph(newDiagramId())}
+		: {kind: input.kind, topics: input.topics ?? newMindMap(newDiagramId())};
+	if (content.flow && repeatedFlowPairs(content.flow.edges).size) flowPairConflict();
+	const db = getVaultDb();
+	return db.transaction(() => {
+		let {name} = input;
+		if (name === undefined) {
+			const prefix = `${DIAGRAM_LABEL[kind]}-untitled-`;
+			const row = db.prepare(`
+				INSERT INTO diagram_sequence (kind, last_number)
+				SELECT ?, 1 + COALESCE(MAX(CAST(substr(name, length(?) + 1) AS INTEGER)), 0)
+				FROM mind_map WHERE name GLOB (? || '[0-9]*')
+				  AND name = ? || CAST(CAST(substr(name, length(?) + 1) AS INTEGER) AS TEXT)
+				  AND CAST(substr(name, length(?) + 1) AS INTEGER) < 9007199254740991
+				ON CONFLICT(kind) DO UPDATE SET last_number = MAX(diagram_sequence.last_number + 1, excluded.last_number)
+				RETURNING last_number
+			`).get(kind, prefix, prefix, prefix, prefix, prefix) as {last_number: number};
+			name = `${prefix}${row.last_number}`;
+		}
+		db.prepare(
+			"INSERT INTO mind_map (id, name, kind, topics_json, flow_json, revision, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?)"
+		).run(id, name, kind, JSON.stringify(content.topics ?? []), content.flow ? JSON.stringify(content.flow) : null, updatedAt);
+		return {id, name, revision: 1, updatedAt, ...content};
+	}).immediate();
 }
 
-export function migrateMindMap(topics: MindMapTopic[]): MindMapDocument {
+export function migrateMindMap(topics: MindMapTopic[]): DiagramDocument {
 	const json = JSON.stringify(topics);
 	const id = `legacy-${createHash("sha256").update(json).digest("hex")}`;
 	const root = topics.find(({parentId}) => parentId === null)!;
@@ -55,16 +100,29 @@ export function migrateMindMap(topics: MindMapTopic[]): MindMapDocument {
 }
 
 export function updateMindMap(
-	id: string, {revision, name, topics}: {revision: number; name?: string; topics?: MindMapTopic[]}
-): MindMapDocument {
+	id: string, {revision, name, topics, flow}: DiagramPatch
+): DiagramDocument {
+	const kind = flow ? "flowchart" : topics ? "mind-map" : undefined;
+	if (flow) {
+		const repeated = repeatedFlowPairs(flow.edges);
+		if (repeated.size) {
+			const previous = getMindMap(id);
+			if (previous.kind !== "flowchart" || previous.revision !== revision) return writeConflict(id, kind);
+			const originalConnections = new Map(previous.flow.edges.map((edge) => [edge.id, flowConnectionKey(edge)]));
+			// Keep historical links editable while preventing additional links between the same two nodes.
+			if (flow.edges.some((edge) => repeated.has(flowNodePairKey(edge)) &&
+				originalConnections.get(edge.id) !== flowConnectionKey(edge))) flowPairConflict();
+		}
+	}
 	const row = getVaultDb().prepare(`
 		UPDATE mind_map
-		SET name = COALESCE(?, name), topics_json = COALESCE(?, topics_json),
+		SET name = COALESCE(?, name), topics_json = COALESCE(?, topics_json), flow_json = COALESCE(?, flow_json),
 		    revision = revision + 1, updated_at = ?
-		WHERE id = ? AND revision = ?
+		WHERE id = ? AND revision = ? AND kind = COALESCE(?, kind)
 		RETURNING *
-	`).get(name ?? null, topics ? JSON.stringify(topics) : null, Date.now(), id, revision) as DocumentRow | undefined;
-	if (!row) return writeConflict(id);
+	`).get(name ?? null, topics ? JSON.stringify(topics) : null, flow ? JSON.stringify(flow) : null,
+		Date.now(), id, revision, kind ?? null) as DocumentRow | undefined;
+	if (!row) return writeConflict(id, kind);
 	return document(row);
 }
 

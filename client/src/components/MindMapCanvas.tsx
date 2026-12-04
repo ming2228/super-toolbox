@@ -1,100 +1,79 @@
-import {memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent} from "react";
-import {createPortal} from "react-dom";
 import {
-	ApartmentOutlined, ArrowLeftOutlined, ArrowRightOutlined, DeleteOutlined, DownOutlined, EditOutlined, PlusOutlined, RightOutlined
+	memo, useCallback, useEffect, useMemo, useRef, useState,
+	type CSSProperties, type KeyboardEvent, type ReactNode
+} from "react";
+import {
+	ApartmentOutlined, ArrowLeftOutlined, ArrowRightOutlined, CommentOutlined,
+	DeleteOutlined, DownOutlined, EditOutlined, EyeInvisibleOutlined, EyeOutlined, LeftOutlined, PlusOutlined, RightOutlined
 } from "@ant-design/icons";
-import {Button, Flex, Input, Menu, Modal, Space, Tooltip, type InputRef, type MenuProps} from "antd";
+import {Button, Modal, Space, Tooltip, type MenuProps} from "antd";
 import {
-	Background, Controls, Position, ReactFlow,
+	Background, Controls, Handle, Position, ReactFlow, ViewportPortal,
 	type Edge, type Node, type NodeProps, type NodeTypes, type OnNodesChange, type ReactFlowInstance, type XYPosition
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
-	addMindMapTopic, layoutMindMap, MIND_MAP_LABEL_LIMIT, MIND_MAP_MAX_NODES, MIND_MAP_ROOT,
-	removeMindMapBranch, type AddMindMapTopicOptions, type MindMapTopic
+	addMindMapTopic, layoutMindMap, mindMapTopicSize, MIND_MAP_MAX_NODES,
+	removeMindMapBranch, type AddMindMapTopicOptions, type MindMapSide, type MindMapTopic
 } from "../../../shared/mindMap.ts";
+import {newDiagramId} from "../../../shared/diagram.ts";
+import {DiagramNodeText, editDiagramNodes, newDiagramComment, type TopicEdit, type TopicField, type TopicTextData} from "./DiagramNodeText.tsx";
+import DiagramContextMenu from "./DiagramContextMenu.tsx";
+import {openDiagramPosition, separateDiagramNodes} from "../utils/diagramPlacement.ts";
 import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
+import {snapMindMapPosition, type MindMapGuide} from "../utils/mindMapSnap.ts";
 
 const branchColors = ["#5ad4ce", "#86a5ff", "#cf9aff", "#f1ae68", "#7cdb99", "#ef93ad"];
 const origin: [number, number] = [0.5, 0.5];
 const fitOptions = {padding: 0.22, maxZoom: 1.1};
 
-type TopicData = {
-	label: string;
+type TopicData = TopicTextData & {
 	color: string;
 	direction: "left" | "right";
 	root: boolean;
 	hasChildren: boolean;
 	collapsed: boolean;
-	editing: boolean;
 	atLimit: boolean;
-	onEdit: (id: string) => void;
-	onSave: (id: string, label: string) => void;
-	onCancel: () => void;
 	onToggle: (id: string) => void;
-	onAddChild: (id: string, anchor: HTMLElement) => void;
+	onAddChild: (id: string, anchor: HTMLElement, side?: MindMapSide) => void;
 	onAddSibling: (id: string) => void;
 };
 type TopicNode = Node<TopicData, "topic">;
-type DragState = {id: string; position: XYPosition};
+type DragState = {id: string; position: XYPosition; guide?: MindMapGuide};
 type TopicMenuPlacement = {id: string; x: number; y: number; sidesOnly?: boolean};
 type UpdateTopics = (update: (topics: MindMapTopic[]) => MindMapTopic[]) => void;
 
-function TopicEditor({id, data}: {id: string; data: TopicData}) {
-	const finished = useRef(false);
-	const inputRef = useRef<InputRef>(null);
-	useEffect(() => {
-		const frame = requestAnimationFrame(() => inputRef.current?.focus({cursor: "all", preventScroll: true}));
-		return () => cancelAnimationFrame(frame);
-	}, []);
-	const save = (label: string) => {
-		if (finished.current) return;
-		finished.current = true;
-		data.onSave(id, label);
-	};
-
-	return (
-		<Input
-			className="nodrag nopan"
-			size="small"
-			ref={inputRef}
-			aria-label="节点名称"
-			defaultValue={data.label}
-			maxLength={MIND_MAP_LABEL_LIMIT}
-			onPressEnter={(event) => {
-				if (!event.nativeEvent.isComposing) save(event.currentTarget.value);
-			}}
-			onBlur={(event) => save(event.currentTarget.value)}
-			onKeyDown={(event) => {
-				if (event.key !== "Escape") return;
-				event.stopPropagation();
-				finished.current = true;
-				data.onCancel();
-			}}
-		/>
-	);
+function FoldIcon({collapsed, direction}: {collapsed?: boolean; direction: TopicData["direction"]}) {
+	if (!collapsed) return <DownOutlined />;
+	return direction === "left" ? <LeftOutlined /> : <RightOutlined />;
 }
 
 const MindMapTopicNode = memo(function MindMapTopicNode({id, data, selected}: NodeProps<TopicNode>) {
 	const nodeClass = `mind-map-topic${data.root ? " is-root" : ""}${selected ? " is-selected" : ""}`;
+	const outward = data.direction === "left" ? Position.Left : Position.Right;
+	const inward = data.direction === "left" ? Position.Right : Position.Left;
+	const {comments} = data;
 	return (
-		<div className={nodeClass} style={{"--mind-map-color": data.color} as CSSProperties}
+		<div className={nodeClass} style={{"--mind-map-color": data.color, minHeight: mindMapTopicSize(data.root).height} as CSSProperties}
 			onDoubleClick={() => data.onEdit(id)}>
-			{data.editing ? <TopicEditor id={id} data={data} /> : (
-				<span className="mind-map-label" title={data.label}>{data.label}</span>
-			)}
+			{data.root
+				? <Handle id="left" type="source" position={Position.Left} isConnectable={false} className="mind-map-handle" />
+				: <Handle id="in" type="target" position={inward} isConnectable={false} className="mind-map-handle" />}
+			<Handle id={data.direction} type="source" position={outward} isConnectable={false} className="mind-map-handle" />
+			<DiagramNodeText id={id} data={data} />
 			{data.hasChildren && !data.root && (
 				<button
 					className={`mind-map-fold nodrag nopan is-${data.direction}`}
 					type="button"
 					aria-expanded={!data.collapsed}
 					aria-label={`${data.collapsed ? "展开" : "折叠"} ${data.label}`}
+					onDoubleClick={(event) => event.stopPropagation()}
 					onClick={(event) => {
 						event.stopPropagation();
 						data.onToggle(id);
 					}}
 				>
-					{data.collapsed ? <RightOutlined /> : <DownOutlined />}
+					<FoldIcon collapsed={data.collapsed} direction={data.direction} />
 				</button>
 			)}
 			{!data.editing && !data.root && (
@@ -110,87 +89,51 @@ const MindMapTopicNode = memo(function MindMapTopicNode({id, data, selected}: No
 					<PlusOutlined />
 				</button>
 			)}
-			{!data.editing && !data.hasChildren && (
-				<button
-					type="button" className="mind-map-quick-add is-child nodrag nopan"
-					aria-label={`添加子节点 ${data.label}`} title="添加子节点" disabled={data.atLimit}
+			{!data.editing && (
+				<button type="button" className={`mind-map-quick-add is-comment nodrag nopan${comments?.length ? " has-comment" : ""}`}
+					aria-label={`新增评论 ${data.label}`} title="新增评论"
 					onDoubleClick={(event) => event.stopPropagation()}
 					onClick={(event) => {
 						event.stopPropagation();
-						data.onAddChild(id, event.currentTarget);
+						data.onEdit(id, "comment");
+					}}>
+					<CommentOutlined />
+				</button>
+			)}
+			{!data.editing && (data.root ? ["left", "right"] as const : data.hasChildren ? [] : [data.direction]).map((side) => (
+				<button
+					key={side} type="button" className={`mind-map-quick-add is-child is-${side} nodrag nopan`}
+					aria-label={data.root ? `添加${side === "left" ? "左" : "右"}侧子节点 ${data.label}` : `添加子节点 ${data.label}`}
+					title={data.root ? `添加${side === "left" ? "左" : "右"}侧子节点` : "添加子节点"} disabled={data.atLimit}
+					onDoubleClick={(event) => event.stopPropagation()}
+					onClick={(event) => {
+						event.stopPropagation();
+						data.onAddChild(id, event.currentTarget, data.root ? side : undefined);
 					}}
 				>
 					<PlusOutlined />
 				</button>
-			)}
+			))}
 		</div>
 	);
 });
 const nodeTypes = {topic: MindMapTopicNode} satisfies NodeTypes;
+const topicSize = (topic: ReturnType<typeof layoutMindMap>[number]) => ({
+	width: mindMapTopicSize(topic.parentId === null).width, height: topic.height
+});
 
-function topicGeometry(root: boolean, direction: "left" | "right") {
-	const width = root ? 188 : 174;
-	const height = root ? 58 : 48;
-	const y = height / 2;
-	const left = {position: Position.Left, x: 0, y, width: 0, height: 0};
-	const right = {position: Position.Right, x: width, y, width: 0, height: 0};
-	const handles: NonNullable<TopicNode["handles"]> = root
-		? [{...left, id: "left", type: "source"}, {...right, id: "right", type: "source"}]
-		: [
-			{...(direction === "left" ? right : left), id: "in", type: "target"},
-			{...(direction === "left" ? left : right), id: direction, type: "source"}
-		];
-	return {width, height, measured: {width, height}, handles};
-}
-
-function TopicContextMenu({placement, items, onSelect, onClose}: {
-	placement: TopicMenuPlacement;
-	items: MenuProps["items"];
-	onSelect: (action: string) => void;
-	onClose: () => void;
+export default function MindMapCanvas({topics, updateTopics, showComments, onToggleComments, saveStatus}: {
+	topics: MindMapTopic[];
+	updateTopics: UpdateTopics;
+	showComments: boolean;
+	onToggleComments: () => void;
+	saveStatus: ReactNode;
 }) {
-	const menuRef = useRef<HTMLDivElement | null>(null);
-	useLayoutEffect(() => {
-		const element = menuRef.current;
-		if (!element) return;
-		const position = () => {
-			const {width, height} = element.getBoundingClientRect();
-			element.style.left = `${Math.max(0, Math.min(placement.x, window.innerWidth - width))}px`;
-			element.style.top = `${Math.max(0, Math.min(placement.y, window.innerHeight - height))}px`;
-		};
-		position();
-		element.querySelector<HTMLElement>("[role=menu]")?.focus({preventScroll: true});
-		const closeOutside = (event: PointerEvent) => {
-			if (event.target instanceof globalThis.Node && !element.contains(event.target)) onClose();
-		};
-		const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-			if (event.key !== "Escape") return;
-			event.preventDefault();
-			onClose();
-		};
-		window.addEventListener("resize", position);
-		document.addEventListener("pointerdown", closeOutside, true);
-		window.addEventListener("keydown", closeOnEscape, true);
-		return () => {
-			window.removeEventListener("resize", position);
-			document.removeEventListener("pointerdown", closeOutside, true);
-			window.removeEventListener("keydown", closeOnEscape, true);
-		};
-	}, [onClose, placement]);
-
-	return createPortal(
-		<div ref={menuRef} className="mind-map-context-menu" onContextMenu={(event) => event.preventDefault()}>
-			<Menu aria-label="脑图节点菜单" selectable={false} items={items}
-				onClick={({key}) => onSelect(key)} />
-		</div>,
-		document.body
-	);
-}
-
-export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTopic[]; updateTopics: UpdateTopics}) {
 	const active = useKeepAliveActive();
-	const [selectedId, setSelectedId] = useState<string | null>(MIND_MAP_ROOT);
-	const [editingId, setEditingId] = useState<string | null>(null);
+	const rootId = topics.find(({parentId}) => parentId === null)!.id;
+	const [selectedId, setSelectedId] = useState<string | null>(rootId);
+	const [editing, setEditing] = useState<TopicEdit | null>(null);
+	const [heights, setHeights] = useState(() => new Map<string, number>());
 	const [drag, setDrag] = useState<DragState>();
 	const [fitRevision, setFitRevision] = useState(0);
 	const [revealId, setRevealId] = useState<string | null>(null);
@@ -198,6 +141,8 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 	const [deleteId, setDeleteId] = useState<string | null>(null);
 	const flowRef = useRef<ReactFlowInstance<TopicNode> | null>(null);
 	const canvasRef = useRef<HTMLDivElement>(null);
+	const draggingId = useRef<string | undefined>(undefined);
+	const initialFitDone = useRef(false);
 	const selected = topics.find(({id}) => id === selectedId);
 	const deleteTopic = topics.find(({id}) => id === deleteId);
 	const atLimit = topics.length >= MIND_MAP_MAX_NODES;
@@ -210,7 +155,19 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 		}
 	}, [active]);
 
-	const layout = useMemo(() => layoutMindMap(topics, drag), [topics, drag]);
+	const restingLayout = useMemo(() => separateDiagramNodes(layoutMindMap(topics, undefined, heights), topicSize, true), [topics, heights]);
+	const layout = drag ? layoutMindMap(topics, drag, heights) : restingLayout;
+
+	useEffect(() => {
+		if (initialFitDone.current || !active || !restingLayout.every(({id}) => heights.has(id))) return;
+		const frame = requestAnimationFrame(() => {
+			if (flowRef.current) {
+				initialFitDone.current = true;
+				void flowRef.current.fitView(fitOptions);
+			}
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [active, heights, restingLayout]);
 
 	useEffect(() => {
 		if (!fitRevision) return;
@@ -233,19 +190,21 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 		setRevealId(null);
 	}, [layout, revealId]);
 
-	const edit = (id: string) => {
+	const edit = (id: string, field: TopicField = "label", commentId?: string) => {
 		setSelectedId(id);
-		setEditingId(id);
+		setEditing({id, field, commentId});
 	};
 
-	const saveLabel = (id: string, text: string) => {
-		const label = text.trim();
-		if (label) updateTopics((current) => current.map((topic) =>
-			topic.id === id && topic.label !== label ? {...topic, label} : topic));
-		setEditingId((current) => current === id ? null : current);
+	const closeEditor = (edit: TopicEdit) => {
+		setEditing((current) => current === edit ? null : current);
 	};
 
-	const cancelEdit = () => setEditingId(null);
+	const saveField = (edit: TopicEdit, text: string) => {
+		const value = text.trim();
+		const appended = newDiagramComment(edit, value);
+		updateTopics((current) => editDiagramNodes(current, edit, value, appended));
+		closeEditor(edit);
+	};
 
 	const toggle = (id: string) => {
 		updateTopics((current) => current.map((topic) => topic.id === id ? {...topic, collapsed: !topic.collapsed} : topic));
@@ -254,7 +213,8 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 
 	const add = (parentId: string, options?: AddMindMapTopicOptions) => {
 		if (atLimit) return;
-		const id = `topic-${Array.from(crypto.getRandomValues(new Uint32Array(2))).join("-")}`;
+		let id = newDiagramId();
+		while (topics.some((topic) => topic.id === id)) id = newDiagramId();
 		updateTopics((current) => addMindMapTopic(current, parentId, id, options));
 		edit(id);
 		setRevealId(id);
@@ -273,9 +233,13 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 	const topicElement = (id: string) =>
 		canvasRef.current?.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
 
-	const addChild = (id: string, anchor?: HTMLElement) => {
+	const addChild = (id: string, anchor?: HTMLElement, side?: MindMapSide) => {
 		if (atLimit) return;
-		if (id === MIND_MAP_ROOT) {
+		if (side) {
+			add(id, {side});
+			return;
+		}
+		if (id === rootId) {
 			const bounds = (anchor ?? topicElement(id))?.getBoundingClientRect();
 			if (bounds) openMenu(id, bounds.left, bounds.bottom, true);
 		} else {
@@ -287,25 +251,50 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 		if (!topic.parentId) return;
 		updateTopics((current) => removeMindMapBranch(current, topic.id));
 		setSelectedId(topic.parentId);
-		setEditingId(null);
+		setEditing(null);
 		setDeleteId(null);
 	};
 
 	const onNodesChange: OnNodesChange<TopicNode> = (changes) => {
+		const dimensions = changes.getByType("dimensions");
+		if (dimensions.length) setHeights((previous) => {
+			let next = previous;
+			for (const {id, dimensions: size} of dimensions) {
+				if (!size?.height || next.get(id) === size.height) continue;
+				if (next === previous) next = new Map(previous);
+				next.set(id, size.height);
+			}
+			return next;
+		});
 		const selection = changes.getByType("select").find((change) => change.selected);
 		if (selection) setSelectedId(selection.id);
 		const moving = changes.getByType("position").find((change) => change.position);
 		if (!moving?.position) return;
-		if (moving.dragging) setDrag({id: moving.id, position: moving.position});
-		else if (!drag) savePosition(moving.id, moving.position);
+		if (moving.dragging) draggingId.current = moving.id;
+		const preview = draggingId.current === moving.id
+			? snapMindMapPosition(restingLayout, moving.id, moving.position, flowRef.current?.getZoom() ?? 1)
+			: {position: moving.position};
+		if (moving.dragging) {
+			setDrag({id: moving.id, ...preview});
+		} else {
+			draggingId.current = undefined;
+			savePosition(moving.id, preview.position);
+		}
 	};
 
 	const savePosition = (id: string, position: XYPosition) => {
 		updateTopics((current) => {
-			const entry = layoutMindMap(current).find((topic) => topic.id === id);
+			const entry = layoutMindMap(current, undefined, heights).find((topic) => topic.id === id);
 			if (!entry) return current;
-			const dx = position.x - entry.position.x;
-			const dy = position.y - entry.position.y;
+			const movedBranch = new Set([id]);
+			for (const topic of restingLayout) {
+				if (topic.parentId && movedBranch.has(topic.parentId)) movedBranch.add(topic.id);
+			}
+			const stationary = restingLayout.filter((topic) => !movedBranch.has(topic.id))
+				.map((topic) => ({...topicSize(topic), position: topic.position}));
+			const free = openDiagramPosition(position, topicSize(entry), stationary, true);
+			const dx = free.x - entry.position.x;
+			const dy = free.y - entry.position.y;
 			if (!dx && !dy) return current;
 			return current.map((topic) => topic.id === id ? {...topic, offset: {
 				x: (topic.offset?.x ?? 0) + dx, y: (topic.offset?.y ?? 0) + dy
@@ -321,7 +310,7 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 
 	const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		if (contextMenu || (event.target instanceof HTMLElement && event.target.closest("input, textarea, button"))) return;
-		const id = selectedId ?? MIND_MAP_ROOT;
+		const id = selectedId ?? rootId;
 		if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
 			const bounds = topicElement(id)?.getBoundingClientRect();
 			if (bounds) {
@@ -339,17 +328,24 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 		}
 	};
 
-	const nodes: TopicNode[] = layout.map((topic) => ({
-		id: topic.id, type: "topic", position: topic.position, selected: topic.id === selectedId,
-		...topicGeometry(topic.parentId === null, topic.direction),
-		draggable: topic.id !== editingId, connectable: false, ariaLabel: topic.label,
-		data: {
-			label: topic.label, color: branchColors[topic.branch % branchColors.length] ?? "#6ed9d2",
-			root: topic.parentId === null, direction: topic.direction, hasChildren: topic.hasChildren,
-			collapsed: Boolean(topic.collapsed), editing: topic.id === editingId, atLimit,
-			onEdit: edit, onSave: saveLabel, onCancel: cancelEdit, onToggle: toggle, onAddChild: addChild, onAddSibling: addSibling
-		}
-	}));
+	const nodes: TopicNode[] = layout.map((topic) => {
+		const root = topic.parentId === null;
+		const {width} = mindMapTopicSize(root);
+		const height = heights.get(topic.id);
+		return {
+			id: topic.id, type: "topic", position: topic.position, selected: topic.id === selectedId,
+			width, measured: height === undefined ? undefined : {width, height},
+			draggable: topic.id !== editing?.id, connectable: false, ariaLabel: topic.label,
+			data: {
+				label: topic.label, comments: topic.comments, showComments,
+				color: branchColors[topic.branch % branchColors.length] ?? "#6ed9d2",
+				root, direction: topic.direction, hasChildren: topic.hasChildren,
+				collapsed: Boolean(topic.collapsed), editing: topic.id === editing?.id ? editing : undefined,
+				atLimit,
+				onEdit: edit, onSave: saveField, onCancel: closeEditor, onToggle: toggle, onAddChild: addChild, onAddSibling: addSibling
+			}
+		};
+	});
 	const edges: Edge[] = layout.flatMap(({id, parentId, branch, direction}) => parentId ? [{
 		id, source: parentId, target: id, sourceHandle: direction, targetHandle: "in",
 		type: "default", selectable: false, focusable: false,
@@ -368,8 +364,9 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 		] : rootActions),
 		...(contextMenu.sidesOnly ? [] : [
 			{key: "edit", icon: <EditOutlined />, label: "编辑节点"},
+			{key: "comment", icon: <CommentOutlined />, label: "新增评论"},
 			...(menuTopic.parentId && menuTopic.hasChildren ? [
-				{key: "fold", icon: menuTopic.collapsed ? <RightOutlined /> : <DownOutlined />,
+				{key: "fold", icon: <FoldIcon collapsed={menuTopic.collapsed} direction={menuTopic.direction} />,
 					label: menuTopic.collapsed ? "展开分支" : "折叠分支"}
 			] : []),
 			...(menuTopic.parentId ? [{key: "delete", icon: <DeleteOutlined />, label: "删除分支", danger: true}] : [])
@@ -386,6 +383,7 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 			case "child": add(id); break;
 			case "sibling": addSibling(id); break;
 			case "edit": edit(id); break;
+			case "comment": edit(id, "comment"); break;
 			case "fold": toggle(id); break;
 			case "delete": setDeleteId(id); break;
 		}
@@ -393,11 +391,11 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 
 	return (
 		<div className="mind-map-editor" onKeyDownCapture={handleKeyDown}>
-			<Flex className="mind-map-toolbar" gap={8} align="center" justify="space-between" wrap>
+			<div className="mind-map-toolbar">
 				<Space wrap size={6}>
 					<Tooltip title="Alt + Enter">
 						<Button type="primary" icon={<PlusOutlined />} disabled={atLimit}
-							onClick={(event) => addChild(selectedId ?? MIND_MAP_ROOT, event.currentTarget)}>添加子节点</Button>
+							onClick={(event) => addChild(selectedId ?? rootId, event.currentTarget)}>添加子节点</Button>
 					</Tooltip>
 					<Button disabled={atLimit || !selected?.parentId}
 						onClick={() => selected && addSibling(selected.id)}>添加同级节点</Button>
@@ -407,8 +405,12 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 					<Button icon={<DeleteOutlined />} disabled={!selected?.parentId}
 						onClick={() => selected && setDeleteId(selected.id)}>删除分支</Button>
 					<Button icon={<ApartmentOutlined />} onClick={arrange}>整理布局</Button>
+					<Button icon={showComments ? <EyeInvisibleOutlined /> : <EyeOutlined />} onClick={onToggleComments}>
+						{showComments ? "隐藏评论" : "显示评论"}
+					</Button>
 				</Space>
-			</Flex>
+				{saveStatus}
+			</div>
 			<div className="mind-map-canvas" ref={canvasRef}>
 				<ReactFlow<TopicNode>
 					nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodeOrigin={origin}
@@ -419,7 +421,6 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 						event.preventDefault();
 						openMenu(node.id, event.clientX, event.clientY);
 					}}
-					onNodeDragStop={(_event, node) => savePosition(node.id, node.position)}
 					onPaneClick={() => {
 						closeMenu();
 						setSelectedId(null);
@@ -430,10 +431,14 @@ export default function MindMapCanvas({topics, updateTopics}: {topics: MindMapTo
 					proOptions={{hideAttribution: true}}
 				>
 					<Background gap={24} size={1} color="#293341" bgColor="#10151c" />
+					{drag?.guide && <ViewportPortal>
+						<div aria-hidden="true" className="mind-map-alignment-guide"
+							style={{left: drag.guide.x, top: drag.guide.top, height: drag.guide.bottom - drag.guide.top}} />
+					</ViewportPortal>}
 					<Controls showInteractive={false} fitViewOptions={fitOptions} aria-label="画布缩放控制" />
 				</ReactFlow>
 			</div>
-			{active && contextMenu && menuTopic && <TopicContextMenu placement={contextMenu} items={menuItems}
+			{active && contextMenu && menuTopic && <DiagramContextMenu label="脑图节点菜单" placement={contextMenu} items={menuItems}
 				onSelect={selectMenuAction} onClose={closeMenu} />}
 			<Modal open={active && Boolean(deleteTopic?.parentId)} title={`删除「${deleteTopic?.label ?? ""}」及其子节点？`}
 				okText="删除" cancelText="取消" okButtonProps={{danger: true}}

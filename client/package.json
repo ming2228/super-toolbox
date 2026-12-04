@@ -24,6 +24,7 @@
     "codemirror": "^6.0.2",
     "highlight.js": "^11.12.0",
     "mammoth": "^1.12.0",
+    "pdf-lib": "1.17.1",
     "pdfjs-dist": "5.4.296",
     "plyr": "^3.8.4",
     "react": "^19.2.4",

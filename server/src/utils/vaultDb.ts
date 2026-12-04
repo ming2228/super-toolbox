@@ -141,6 +141,10 @@ function initSchema(database: Database.Database): void {
 			revision INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS diagram_sequence (
+			kind TEXT PRIMARY KEY NOT NULL,
+			last_number INTEGER NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS sql_project (
 			id TEXT PRIMARY KEY NOT NULL,
 			update_at INTEGER NOT NULL,
@@ -389,6 +393,8 @@ function initSchema(database: Database.Database): void {
 	`);
 	migrateRedisAccountDropHasFlags(database);
 	migrateHttpRequestOpsColumns(database);
+	addColumnIfMissing(database, "mind_map", "kind", "TEXT NOT NULL DEFAULT 'mind-map'");
+	addColumnIfMissing(database, "mind_map", "flow_json", "TEXT");
 	seedDefaults(database);
 }
 

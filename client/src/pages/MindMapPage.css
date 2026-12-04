@@ -8,10 +8,6 @@
 	padding: 14px;
 }
 
-.mind-map-heading h4.ant-typography {
-	margin: 0;
-}
-
 .mind-map-workspace {
 	display: grid;
 	grid-template-columns: clamp(138px, 21vw, 224px) minmax(0, 1fr);
@@ -41,6 +37,17 @@
 	overflow: auto;
 }
 
+.mind-map-new-documents {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.mind-map-new-documents > .ant-btn {
+	flex: 1;
+	padding-inline: 7px;
+}
+
 .mind-map-document {
 	display: flex;
 	align-items: center;
@@ -59,6 +66,9 @@
 }
 
 .mind-map-document-name {
+	display: flex;
+	align-items: center;
+	gap: 6px;
 	flex: 1;
 	min-width: 0;
 	overflow: hidden;
@@ -68,9 +78,19 @@
 	color: inherit;
 	font: inherit;
 	text-align: start;
+	cursor: pointer;
+}
+
+.mind-map-document-name > .anticon {
+	flex: none;
+	color: #91caff;
+}
+
+.mind-map-document-label {
+	min-width: 0;
+	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	cursor: pointer;
 }
 
 .mind-map-document-content > .ant-empty {
@@ -84,6 +104,56 @@
 	min-height: 0;
 	flex-direction: column;
 	gap: 8px;
+}
+
+.mind-map-toolbar {
+	position: relative;
+	min-height: 32px;
+	padding-inline-end: 40px;
+}
+
+.mind-map-save-status {
+	position: absolute;
+	top: 0;
+	inset-inline-end: 0;
+}
+
+.mind-map-save-icon {
+	display: grid;
+	width: 32px;
+	height: 32px;
+	place-items: center;
+	padding: 0;
+	border: 1px solid #354254;
+	border-radius: 6px;
+	background: #1c2633;
+	color: #95de91;
+	font-size: 15px;
+}
+
+.mind-map-save-icon.is-saving {
+	color: #91caff;
+}
+
+.mind-map-save-icon.is-error {
+	color: #ff7875;
+	cursor: pointer;
+}
+
+.mind-map-status-text {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.mind-map-save-error {
+	display: grid;
+	max-width: min(300px, 80vw);
+	gap: 8px;
+	overflow-wrap: anywhere;
 }
 
 .mind-map-canvas {
@@ -103,15 +173,23 @@
 	--xy-controls-button-color: #d8e4ef;
 }
 
+.mind-map-alignment-guide {
+	position: absolute;
+	width: 2px;
+	transform: translateX(-50%);
+	background: #69b1ff;
+	pointer-events: none;
+}
+
 .mind-map-topic {
 	position: relative;
 	display: flex;
 	width: 100%;
-	height: 100%;
 	box-sizing: border-box;
-	align-items: center;
+	flex-direction: column;
 	justify-content: center;
-	padding: 6px 12px;
+	gap: 6px;
+	padding: 8px 12px 13px;
 	border: 1px solid color-mix(in srgb, var(--mind-map-color) 72%, #253b56);
 	border-radius: 8px;
 	background: #192332;
@@ -132,14 +210,101 @@
 	box-shadow: 0 0 0 2px color-mix(in srgb, var(--mind-map-color) 40%, transparent);
 }
 
+.mind-map-topic .mind-map-handle {
+	width: 0;
+	height: 0;
+	min-width: 0;
+	min-height: 0;
+	border: 0;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.flow-chart-step {
+	--mind-map-color: #79a8e7;
+	min-height: 48px;
+}
+
+.flow-chart-step .flow-chart-port {
+	z-index: 2;
+	width: 11px;
+	height: 11px;
+	border: 1px solid #8babcd;
+	border-radius: 50%;
+	background: #25384e;
+	transition: background-color 120ms, border-color 120ms;
+}
+
+.flow-chart-step .flow-chart-port:hover,
+.flow-chart-step .flow-chart-port.valid {
+	border-color: #d6ecff;
+	background: #69a9ef;
+}
+
+.flow-edge-control {
+	pointer-events: none;
+}
+
+.flow-edge-remove {
+	display: grid;
+	width: 22px;
+	height: 22px;
+	margin: 1px;
+	place-items: center;
+	padding: 0;
+	border: 1px solid #ff7875;
+	border-radius: 50%;
+	background: #1b2634;
+	color: #ff7875;
+	font-size: 11px;
+	line-height: 1;
+	visibility: hidden;
+	transition: visibility 0s 120ms;
+	pointer-events: auto;
+	cursor: pointer;
+}
+
+.react-flow__edge:hover .flow-edge-remove,
+.react-flow__edge.selected .flow-edge-remove {
+	visibility: visible;
+	transition-delay: 0s;
+}
+
+/* React Flow positions edge SVGs absolutely, including icons inside foreignObject. */
+.react-flow .react-flow__edges .flow-edge-remove svg {
+	position: static;
+	display: block;
+}
+
+.diagram-export-hint {
+	margin-top: 8px;
+	color: #aab8c9;
+}
+
 .mind-map-label {
-	display: -webkit-box;
-	overflow: hidden;
-	-webkit-line-clamp: 2;
-	-webkit-box-orient: vertical;
 	line-height: 1.3;
+}
+
+.mind-map-comment {
+	padding-top: 5px;
+	border-top: 1px solid #465769;
+	color: #c4d2e2;
+	font-size: 12px;
+	font-weight: 400;
+	line-height: 1.35;
+}
+
+.mind-map-node-text {
+	display: block;
+	white-space: pre-wrap;
 	overflow-wrap: anywhere;
-	text-align: center;
+	text-align: left;
+}
+
+.mind-map-label .mind-map-node-text:not(.has-line-break) {
+	width: fit-content;
+	max-width: 100%;
+	margin-inline: auto;
 }
 
 .mind-map-fold,
@@ -187,13 +352,30 @@
 	transform: translate(-50%, -50%);
 }
 
-.mind-map-quick-add.is-child {
-	left: 100%;
+.mind-map-quick-add.is-comment {
+	top: 100%;
+	left: calc(50% + 28px);
 	transform: translate(-50%, -50%);
 }
 
-.mind-map-topic:has(.is-sibling) .mind-map-label {
-	transform: translateY(-3px);
+.mind-map-topic.is-root .mind-map-quick-add.is-comment {
+	left: 50%;
+}
+
+.mind-map-quick-add.is-comment.has-comment {
+	color: #91caff;
+}
+
+.mind-map-quick-add.is-child {
+	transform: translate(-50%, -50%);
+}
+
+.mind-map-quick-add.is-child.is-left {
+	left: 0;
+}
+
+.mind-map-quick-add.is-child.is-right {
+	left: 100%;
 }
 
 .mind-map-quick-add:disabled {

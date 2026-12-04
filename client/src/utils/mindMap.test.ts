@@ -24,6 +24,35 @@ test("lays out branches on both sides and positions descendants on the same side
 	assert.equal(moving.find(({id}) => id === "child")?.position.y, 40);
 });
 
+test("keeps stacks and neighboring branches apart when node contents have different heights", () => {
+	let topics = addMindMapTopic(newMindMap(), MIND_MAP_ROOT, "branch", {side: "right"});
+	topics = addMindMapTopic(topics, MIND_MAP_ROOT, "neighbor", {side: "right"});
+	topics = addMindMapTopic(topics, "branch", "first");
+	topics = addMindMapTopic(topics, "branch", "second");
+	topics = addMindMapTopic(topics, "neighbor", "other");
+	const heights = new Map([["branch", 280], ["first", 120], ["second", 70], ["neighbor", 96], ["other", 100]]);
+	const positioned = new Map(layoutMindMap(topics, undefined, heights).map((node) => [node.id, node]));
+	const above = (upper: string, lower: string) => {
+		const a = positioned.get(upper)!;
+		const b = positioned.get(lower)!;
+		assert.ok(a.position.y + a.height / 2 < b.position.y - b.height / 2);
+	};
+	above("branch", "neighbor");
+	above("first", "second");
+	above("second", "other");
+	assert.equal(positioned.get("branch")!.height, 280);
+});
+
+test("preserves multiline text and optional comments when restoring topics", () => {
+	const old = [{...newMindMap()[0], label: "第一行\n第二行", comment: " 评论一\n评论二 "}];
+	const [root] = parseMindMap(JSON.stringify(old));
+	assert.equal(root!.label, "第一行\n第二行");
+	assert.deepEqual(root!.comments, [{id: "legacy", text: "评论一\n评论二"}]);
+	const comments = [...root!.comments!, {id: "new", text: "新增评论"}];
+	assert.deepEqual(parseMindMap(JSON.stringify([{...old[0], comments}]))[0]!.comments, comments);
+	assert.equal(parseMindMap(JSON.stringify(newMindMap()))[0]!.comments, undefined);
+});
+
 test("folds descendants, then expands a parent when a child is added", () => {
 	let nodes = addMindMapTopic(newMindMap(), MIND_MAP_ROOT, "a");
 	nodes = addMindMapTopic(nodes, "a", "child").map((node) => node.id === "a" ? {...node, collapsed: true} : node);
