@@ -1,10 +1,11 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import {CheckOutlined, CopyOutlined, DeleteOutlined, LockOutlined, PlusOutlined, SettingOutlined} from "@ant-design/icons";
 import {
-	Alert, Button, Card, Checkbox, Empty, Flex, Form, Input, Modal, Popconfirm, Select, Space,
-	Spin, Switch, Table, Tag, Tooltip, Typography, message
+	Alert, Button, Card, Empty, Flex, Form, Input, Modal, Popconfirm, Select, Space,
+	Spin, Switch, Table, Tree, Typography, message
 } from "antd";
 import type {TableColumnsType} from "antd";
+import type {DataNode, TreeProps} from "antd/es/tree";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import mcp, {type McpSettings} from "../http/mcpSettings.ts";
 import vault from "../http/vault.ts";
@@ -15,9 +16,74 @@ import {MCP_PERMISSIONS, type McpKeyInfo, type McpPermission} from "../../../sha
 import "./McpSettingsPage.css";
 
 const {Text, Title} = Typography;
-const permissionOptions = MCP_PERMISSIONS.map(({value, label}) => ({value, label}));
-const permissionLabels = new Map<McpPermission, string>(MCP_PERMISSIONS.map(({value, label}) => [value, label]));
 const defaultPermissions: McpPermission[] = ["strings", "redis.read", "logs.read", "http.read"];
+const allPermissionsKey = "all-permissions";
+const permissionCategories = new Map([
+	["redis", {title: "Redis", labelPrefix: "Redis "}],
+	["http", {title: "HTTP 客户端", labelPrefix: "HTTP "}],
+	["database", {title: "数据库", labelPrefix: "数据库"}]
+]);
+const databasePermissionTitles = new Map<McpPermission, string>([
+	["database.read", "select"],
+	["database.insert", "insert"],
+	["database.update", "update"],
+	["database.delete", "delete"],
+	["database.drop", "drop"]
+]);
+
+function buildPermissionRoot() {
+	const children: DataNode[] = [];
+	const groups = new Map<string, DataNode[]>();
+	for (const {value, label} of MCP_PERMISSIONS) {
+		const prefix = value.split(".")[0]!;
+		const category = permissionCategories.get(prefix);
+		if (!category) {
+			children.push({key: value, title: label});
+			continue;
+		}
+
+		let group = groups.get(prefix);
+		if (!group) {
+			group = [];
+			groups.set(prefix, group);
+			children.push({key: `permission-group:${prefix}`, title: category.title, children: group});
+		}
+		const shortLabel = label.startsWith(category.labelPrefix) ? label.slice(category.labelPrefix.length) : label;
+		group.push({key: value, title: databasePermissionTitles.get(value) ?? shortLabel});
+	}
+	return {key: allPermissionsKey, title: "全部权限", children};
+}
+
+const permissionRoot = buildPermissionRoot();
+const permissionTree = [permissionRoot];
+
+function grantedPermissionNodes(nodes: DataNode[], granted: ReadonlySet<DataNode["key"]>): DataNode[] {
+	return nodes.flatMap((node) => {
+		if (!node.children) return granted.has(node.key) ? [node] : [];
+		const children = grantedPermissionNodes(node.children, granted);
+		return children.length ? [{...node, children}] : [];
+	});
+}
+
+function GrantedPermissionTree({name, permissions}: Pick<McpKeyInfo, "name" | "permissions">) {
+	const granted = new Set(permissions);
+	if (!granted.size) return <Text type="secondary">无权限</Text>;
+
+	const isFullAccess = granted.size === MCP_PERMISSIONS.length;
+	const treeData = isFullAccess ? permissionTree : [{
+		...permissionRoot,
+		title: `已授权权限（${granted.size} 项）`,
+		children: grantedPermissionNodes(permissionRoot.children, granted)
+	}];
+	return <Tree className="mcp-settings-permissions" aria-label={`${name} 的已授权权限`}
+		selectable={false} showLine defaultExpandedKeys={[allPermissionsKey]} treeData={treeData} />;
+}
+
+function checkedPermissions(checked: Parameters<NonNullable<TreeProps["onCheck"]>>[0]): McpPermission[] {
+	const keys = new Set(Array.isArray(checked) ? checked : checked.checked);
+	return MCP_PERMISSIONS.map(({value}) => value).filter((value) => keys.has(value));
+}
+
 type KeyValues = {name: string; permissions: McpPermission[]};
 
 export default function McpSettingsPage() {
@@ -30,8 +96,9 @@ export default function McpSettingsPage() {
 	const [busy, setBusy] = useState("");
 	const [address, setAddress] = useState("");
 	const [directoryDraft, setDirectoryDraft] = useState<string | null>(null);
+	const [permissionDetailsId, setPermissionDetailsId] = useState<string | null>(null);
 	const [keyEditor, setKeyEditor] = useState<"create" | McpKeyInfo | null>(null);
-	const [tokenDialog, setTokenDialog] = useState<{token: string; created: boolean} | null>(null);
+	const [createdToken, setCreatedToken] = useState<string | null>(null);
 	const [keyForm] = Form.useForm<KeyValues>();
 
 	const clearSettings = useCallback(() => {
@@ -39,8 +106,9 @@ export default function McpSettingsPage() {
 		setSettings(null);
 		setAddress("");
 		setDirectoryDraft(null);
+		setPermissionDetailsId(null);
 		setKeyEditor(null);
-		setTokenDialog(null);
+		setCreatedToken(null);
 	}, []);
 
 	const refresh = useCallback(async () => {
@@ -82,7 +150,10 @@ export default function McpSettingsPage() {
 	}, [active, refresh]);
 
 	useEffect(() => {
-		if (!active) setTokenDialog(null);
+		if (!active) {
+			setCreatedToken(null);
+			setPermissionDetailsId(null);
+		}
 	}, [active]);
 
 	useEffect(() => {
@@ -137,7 +208,7 @@ export default function McpSettingsPage() {
 			void apply("create", () => mcp.createKey(values), ({key, token}) => {
 				setSettings((current) => current && {...current, keys: [key, ...current.keys]});
 				setKeyEditor(null);
-				setTokenDialog({token, created: true});
+				setCreatedToken(token);
 			});
 			return;
 		}
@@ -147,18 +218,6 @@ export default function McpSettingsPage() {
 				row.id === id ? {...row, permissions: values.permissions} : row)});
 			setKeyEditor(null);
 			message.success("已更新 MCP 权限");
-		});
-	};
-
-	const copyKey = (id: string) => {
-		const version = accessVersion.current;
-		void apply(`copy:${id}`, () => mcp.copyKey(id), async ({token}) => {
-			try {
-				await copyToClipboard(token);
-				if (version === accessVersion.current) message.success("已复制密钥");
-			} catch {
-				if (version === accessVersion.current) setTokenDialog({token, created: false});
-			}
 		});
 	};
 
@@ -187,13 +246,16 @@ export default function McpSettingsPage() {
 		});
 	};
 
+	const permissionDetails = settings?.keys.find(({id}) => id === permissionDetailsId);
 	const columns: TableColumnsType<McpKeyInfo> = [
 		{title: "名称", dataIndex: "name", width: 180},
 		{title: "密钥", dataIndex: "hint", width: 156, render: (hint: string) => <Text code>{hint}</Text>},
-		{title: "权限", dataIndex: "permissions", render: (permissions: McpPermission[]) => (
-			<Flex gap={4} wrap>{permissions.map((permission) =>
-				<Tag key={permission}>{permissionLabels.get(permission)}</Tag>
-			)}</Flex>
+		{title: "权限", dataIndex: "permissions", render: (permissions: McpPermission[], key) => (
+			<Space size={8}>
+				<Text>{permissions.length} 项</Text>
+				<Button type="link" size="small" aria-haspopup="dialog" aria-label={`查看详情 · ${key.name}`}
+					onClick={() => setPermissionDetailsId(key.id)}>查看详情</Button>
+			</Space>
 		)},
 		{title: "状态", dataIndex: "enabled", width: 86, render: (enabled: boolean, key) => (
 			<Switch checked={enabled} checkedChildren="启用" unCheckedChildren="禁用" aria-label={`${key.name} 启用状态`}
@@ -202,15 +264,8 @@ export default function McpSettingsPage() {
 		)},
 		{title: "创建时间", dataIndex: "createdAt", width: 184, render: (time: number) =>
 			new Date(time * 1000).toLocaleString("zh-CN", {hour12: false})},
-		{title: "操作", key: "actions", width: 226, render: (_, key) => (
+		{title: "操作", key: "actions", width: 128, render: (_, key) => (
 			<Space size={4}>
-				<Tooltip title={key.canCopy ? undefined : "此旧密钥只保存了哈希，无法复制完整密钥"}>
-					<span>
-						<Button type="text" size="small" icon={<CopyOutlined />} aria-label={`复制密钥 ${key.name}`}
-							disabled={!key.canCopy || Boolean(busy)} loading={busy === `copy:${key.id}`}
-							onClick={() => copyKey(key.id)}>复制密钥</Button>
-					</span>
-				</Tooltip>
 				<Button type="text" size="small" icon={<SettingOutlined />} aria-label={`设置权限 ${key.name}`}
 					disabled={Boolean(busy)} onClick={() => openKeyEditor(key)}>设置</Button>
 				<Popconfirm title={`删除「${key.name}」密钥？`} okText="删除" cancelText="取消"
@@ -260,7 +315,7 @@ export default function McpSettingsPage() {
 						<Button type="primary" icon={<PlusOutlined />} disabled={Boolean(busy)}
 							onClick={() => openKeyEditor()}>添加密钥</Button>
 					}>
-						<Table size="small" rowKey="id" columns={columns} dataSource={settings.keys}
+						<Table className="mcp-settings-key-table" size="small" bordered rowKey="id" columns={columns} dataSource={settings.keys}
 							scroll={{x: 980}} pagination={{pageSize: 10, hideOnSinglePage: true}}
 							locale={{emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无 MCP 密钥" />}} />
 					</Card>
@@ -281,6 +336,12 @@ export default function McpSettingsPage() {
 			<VaultUnlockModal open={active && unlockOpen} onCancel={() => setUnlockOpen(false)}
 				onUnlocked={() => setUnlockOpen(false)} />
 
+			<Modal title={permissionDetails && `权限详情 · ${permissionDetails.name}`}
+				open={active && Boolean(permissionDetails)} destroyOnHidden footer={null}
+				onCancel={() => setPermissionDetailsId(null)}>
+				{permissionDetails && <GrantedPermissionTree name={permissionDetails.name} permissions={permissionDetails.permissions} />}
+			</Modal>
+
 			<Modal title={!keyEditor || keyEditor === "create" ? "添加 MCP 密钥" : `设置权限 · ${keyEditor.name}`}
 				open={active && Boolean(keyEditor)} destroyOnHidden
 				onCancel={() => setKeyEditor(null)} onOk={() => keyForm.submit()}
@@ -292,21 +353,23 @@ export default function McpSettingsPage() {
 							<Input autoComplete="off" maxLength={80} />
 						</Form.Item>
 					)}
-					<Form.Item name="permissions" label="权限" rules={[{type: "array", min: 1, required: true, message: "至少选择一项权限"}]}>
-						<Checkbox.Group className="mcp-settings-permissions" options={permissionOptions} />
+					<Form.Item name="permissions" label="权限" valuePropName="checkedKeys" trigger="onCheck"
+						getValueFromEvent={checkedPermissions} validateTrigger="onCheck"
+						rules={[{type: "array", min: 1, required: true, message: "至少选择一项权限"}]}>
+						<Tree className="mcp-settings-permissions" aria-label="MCP 权限" checkable selectable={false}
+							showLine defaultExpandedKeys={[allPermissionsKey]} treeData={permissionTree} />
 					</Form.Item>
 				</Form>
 			</Modal>
 
-			{active && tokenDialog && (
-				<Modal title={tokenDialog.created ? "MCP 密钥已创建" : "复制 MCP 密钥"}
-					open onCancel={() => setTokenDialog(null)}
-					footer={<Button type="primary" onClick={() => setTokenDialog(null)}>完成</Button>}>
+			{active && createdToken && (
+				<Modal title="MCP 密钥已创建" open onCancel={() => setCreatedToken(null)}
+					footer={<Button type="primary" onClick={() => setCreatedToken(null)}>完成</Button>}>
 					<Flex vertical gap={12}>
-						{!tokenDialog.created && <Text>自动复制失败，可再次点击复制或选中文本手动复制。</Text>}
+						<Text>密钥仅在创建时显示，请复制并妥善保存。</Text>
 						<Space.Compact block>
-							<Input aria-label="完整 MCP 密钥" readOnly value={tokenDialog.token} />
-							<Button icon={<CopyOutlined />} onClick={() => void copy(tokenDialog.token, "密钥")}>复制密钥</Button>
+							<Input aria-label="完整 MCP 密钥" readOnly value={createdToken} />
+							<Button icon={<CopyOutlined />} onClick={() => void copy(createdToken, "密钥")}>复制密钥</Button>
 						</Space.Compact>
 					</Flex>
 				</Modal>

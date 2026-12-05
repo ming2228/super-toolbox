@@ -37,6 +37,9 @@ export function registerHttpTools(tool: RegisterMcpTool, scopes: readonly string
 		z.object(requestRef), ({requestId, caseId}) => {
 			requireVaultUnlocked();
 			const response = getLatestSendResponse(requestId, caseId ?? null);
+			if (response && response.mcpReadable !== true) {
+				throw new Error("这条历史响应未通过 MCP 访问检查");
+			}
 			return {response: response ? responsePreview(response) : null};
 		});
 	tool("http.execute", "http_send_saved", "实际发送已保存的 HTTP 请求或用例，记录发送历史。可选择环境，使用请求已有的脚本与断言。",
@@ -47,6 +50,6 @@ export function registerHttpTools(tool: RegisterMcpTool, scopes: readonly string
 			if (input.bodyMode === "multipart" && input.formItems?.some((item) =>
 				item.kind === "file" && item.enabled !== false && item.key.trim()
 			)) throw new Error("该请求需要在 HTTP 客户端界面选择上传文件");
-			return {response: responsePreview(await sendHttp({...input, signal}))};
+			return {response: responsePreview(await sendHttp({...input, signal, mcp: true}))};
 		}, "external");
 }

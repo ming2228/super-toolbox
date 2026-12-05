@@ -4,7 +4,7 @@ import {z} from "zod";
 import {Result} from "../entity/Result.js";
 import {DatabaseManager, testDatabaseLogin} from "../utils/databaseManager.js";
 import {
-	createMysqlConn, deleteMysqlConn, getDatabaseCredentials, listMysqlConns, updateMysqlConn
+	createMysqlConn, deleteMysqlConn, getDatabaseCredentials, listMysqlConns, onMysqlConnChange, updateMysqlConn
 } from "../utils/mysqlConnStore.js";
 import {requireVaultUnlocked} from "../utils/vaultService.js";
 
@@ -74,7 +74,11 @@ function handle(error: unknown) {
 
 export async function databaseManagerRoutes(app: FastifyInstance) {
 	const manager = new DatabaseManager();
-	app.addHook("onClose", async () => manager.close());
+	const stopWatchingConnections = onMysqlConnChange((id) => manager.forget(id));
+	app.addHook("onClose", async () => {
+		stopWatchingConnections();
+		await manager.close();
+	});
 	app.addHook("onRequest", async (request, reply) => {
 		reply.header("Cache-Control", "no-store");
 		const site = request.headers["sec-fetch-site"];
@@ -103,14 +107,11 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 	});
 	app.patch("/connections/:id", async (request) => {
 		const {id} = connectionParams.parse(request.params);
-		const result = updateMysqlConn(id, profile.parse(request.body));
-		manager.forget(id);
-		return Result.ok(result);
+		return Result.ok(updateMysqlConn(id, profile.parse(request.body)));
 	});
 	app.delete("/connections/:id", async (request) => {
 		const {id} = connectionParams.parse(request.params);
 		deleteMysqlConn(id);
-		manager.forget(id);
 		return Result.ok();
 	});
 	app.get("/connections/:id/databases", async (request) =>

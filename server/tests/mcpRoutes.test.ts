@@ -5,10 +5,14 @@ import {join} from "node:path";
 import {afterEach, beforeEach, test} from "node:test";
 import Fastify, {type FastifyInstance} from "fastify";
 import mysql, {type RowDataPacket} from "mysql2/promise";
+import {databaseManagerRoutes} from "../src/routes/databaseManager.js";
 import {mcpRoutes} from "../src/routes/mcp.js";
 import {mcpSettingsRoutes} from "../src/routes/mcpSettings.js";
+import {mysqlConnRoutes} from "../src/routes/mysqlConn.js";
 import {vaultRoutes} from "../src/routes/vault.js";
 import {createCollection, createRequest, createRequestCase, getRequest, listSendLogs} from "../src/utils/httpClientStore.js";
+import {inputFromSaved, sendHttp} from "../src/utils/httpClientSend.js";
+import {rejectMcpDatabaseHttp} from "../src/utils/mcpDatabaseHttp.js";
 import {createMysqlConn} from "../src/utils/mysqlConnStore.js";
 import {closeVaultDb, getVaultDb} from "../src/utils/vaultDb.js";
 import {resetToDefaultKey, setUserKey} from "../src/utils/vaultService.js";
@@ -23,8 +27,11 @@ beforeEach(async () => {
 	directory = await mkdtemp(join(tmpdir(), "node-tools-mcp-"));
 	process.env.SQLITE_DIR = directory;
 	app = Fastify();
+	app.addHook("onRequest", rejectMcpDatabaseHttp);
 	await app.register(vaultRoutes, {prefix: "/vault"});
 	await app.register(mcpSettingsRoutes, {prefix: "/mcpSettings"});
+	await app.register(databaseManagerRoutes, {prefix: "/databaseManager"});
+	await app.register(mysqlConnRoutes, {prefix: "/mysqlConn"});
 	await app.register(mcpRoutes);
 	await app.ready();
 });
@@ -85,7 +92,8 @@ test("exposes MySQL tools only to database keys and checks all direct actions be
 	const reader = await createKey(admin, ["database.read"], "reader");
 	const unrelated = await createKey(admin, ["strings"], "unrelated");
 	const listed = (await rpc(reader.token, "tools/list")).body.result.tools;
-	assert.ok(listed.some(({name}: {name: string}) => name === "mysql_execute_sql"));
+	assert.deepEqual(listed.map(({name}: {name: string}) => name).sort(),
+		["mysql_close_session", "mysql_execute_sql", "mysql_list_connections", "mysql_query_results"]);
 	assert.ok((await rpc(unrelated.token, "tools/list")).body.result.tools
 		.every(({name}: {name: string}) => !name.startsWith("mysql_")));
 	assert.deepEqual((await call(reader.token, "mysql_list_connections")).structuredContent,
@@ -95,6 +103,35 @@ test("exposes MySQL tools only to database keys and checks all direct actions be
 	});
 	assert.equal(refused.isError, true);
 	assert.match(refused.content[0].text, /第 2 条 SQL.*database\.delete/);
+});
+
+test("lists public MySQL settings and rejects MCP bearer access to configuration routes", async () => {
+	const admin = await unlockSettings();
+	const {token} = await createKey(admin, ["database.read"]);
+	const profile = createMysqlConn({name: "Public connection", host: "mysql.example.test", port: 3306,
+		user: "fixture-mysql-user", password: "fixture-mysql-password", sshSecret: "fixture-ssh-secret",
+		transport: {tls: true, ca: "fixture-ca", serverPublicKey: "fixture-public-key",
+			ssh: {host: "ssh.example.test", port: 22, user: "fixture-ssh-user", fingerprint: "fixture-fingerprint", auth: "key"}},
+		settings: {readOnly: true, transaction: "manual", switchSchema: "disabled", databases: ["reporting"]}});
+	const listed = await call(token, "mysql_list_connections");
+	assert.deepEqual(listed.structuredContent, {connections: [{
+		id: profile.id, name: profile.name, host: profile.host, port: profile.port, readOnly: true,
+		transaction: "manual", switchSchema: "disabled", databases: ["reporting"], transport: {tls: true, ssh: true}
+	}], permissions: ["database.read"]});
+	assert.doesNotMatch(JSON.stringify(listed), /fixture-(?:mysql|ssh|ca|public-key|fingerprint)/);
+
+	const headers = {authorization: `Bearer ${token}`, "x-node-tools-database": "1"};
+	const routes = [
+		{method: "GET", url: "/mysqlConn/" + profile.id + "/secrets"},
+		{method: "PUT", url: "/mysqlConn/" + profile.id, payload: {conn: {name: "Changed"}}},
+		{method: "PATCH", url: "/databaseManager/connections/" + profile.id, payload: {}}
+	] as const;
+	for (const route of routes) {
+		const denied = await app.inject({...route, headers});
+		assert.equal(denied.statusCode, 403);
+		assert.doesNotMatch(denied.body, /fixture-mysql/);
+	}
+	assert.deepEqual((await call(token, "mysql_list_connections")).structuredContent, listed.structuredContent);
 });
 
 const mysqlFixturePort = Number(process.env.NODE_TOOLS_MCP_MYSQL_PORT);
@@ -181,6 +218,98 @@ test("enforces compound SQL, routines, temporary objects and session ownership a
 		}
 	});
 
+test("keeps MySQL name matching and cached sessions consistent with the connected instance",
+	{skip: !mysqlFixturePort, timeout: 45_000}, async () => {
+		const login = {host: "127.0.0.1", port: mysqlFixturePort, user: "root",
+			password: process.env.NODE_TOOLS_MCP_MYSQL_PASSWORD ?? ""};
+		const serverPublicKey = process.env.NODE_TOOLS_MCP_MYSQL_PUBLIC_KEY;
+		const fixture = await mysql.createConnection({...login, serverPublicKey});
+		const schema = "McpReview_" + Date.now();
+		const qualified = (database: string, object: string) =>
+			mysql.escapeId(database, true) + "." + mysql.escapeId(object, true);
+		const quote = mysql.escapeId(schema, true);
+		try {
+			await fixture.query("CREATE DATABASE " + quote);
+			await fixture.query("CREATE PROCEDURE " + qualified(schema, "Report") +
+				"() SQL SECURITY INVOKER SELECT 42 AS n");
+			await fixture.query("CREATE VIEW " + qualified(schema, "ReportView") + " AS SELECT 42 AS n");
+			const [[{mode}]] = await fixture.query<RowDataPacket[]>("SELECT @@lower_case_table_names AS mode");
+			const admin = await unlockSettings();
+			const reader = await createKey(admin, ["database.read"], "reader");
+			const writer = await createKey(admin, ["database.update"], "writer");
+			const connection = {...login, transport: {serverPublicKey}};
+			const profile = createMysqlConn({...connection, name: "Main MySQL"});
+			const other = createMysqlConn({...connection, name: "Other MySQL"});
+			const rejectedLogin = createMysqlConn({...connection, name: "Invalid MySQL",
+				user: "fixture-invalid-login", password: "fixture-invalid-password"});
+			const execute = (sql: string, connectionId = profile.id, sessionId?: string, token = reader.token) =>
+				call(token, "mysql_execute_sql", {connectionId, sql, sessionId});
+			const query = async (sql: string, connectionId = profile.id) => {
+				const result = await execute(sql, connectionId);
+				assert.equal(result.isError, undefined, JSON.stringify(result));
+				assert.equal(result.structuredContent.results[0].error, undefined, JSON.stringify(result));
+				return result.structuredContent;
+			};
+			const page = (connectionId: string, result: {sessionId: string; batchId: string}) =>
+				call(reader.token, "mysql_query_results", {connectionId, sessionId: result.sessionId, batchId: result.batchId, index: 0});
+
+			const refusedLogin = await execute("SELECT 1", rejectedLogin.id);
+			assert.equal(refusedLogin.isError, true);
+			assert.match(refusedLogin.content[0].text, serverPublicKey?.startsWith("-----BEGIN")
+				? /ER_ACCESS_DENIED_ERROR:.*\[REDACTED\].*using password/i
+				: /ER_ACCESS_DENIED_ERROR|PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED|ERR_OSSL_UNSUPPORTED/);
+			assert.doesNotMatch(JSON.stringify(refusedLogin), /fixture-invalid-/);
+
+			const missingTable = await execute("SELECT * FROM " + qualified(schema, "MissingReport"));
+			assert.match(missingTable.structuredContent.results[0].error, /ER_NO_SUCH_TABLE:.*MissingReport/i);
+
+			assert.deepEqual((await query("WITH demo AS (SELECT 1 AS n) SELECT n FROM demo")).results[0].rows, [["1"]]);
+			assert.deepEqual((await query("WITH demo AS (SELECT n FROM " + qualified(schema, "ReportView") +
+				") SELECT n FROM demo")).results[0].rows, [["42"]]);
+			const requiresRead = await execute("WITH demo AS (SELECT n FROM " + qualified(schema, "ReportView") +
+				") SELECT n FROM demo", profile.id, undefined, writer.token);
+			assert.equal(requiresRead.isError, true);
+			assert.match(requiresRead.content[0].text, /database\.read/);
+			assert.deepEqual((await query("CALL " + qualified(schema, "Report") + "()")).results[0].rows, [["42"]]);
+			if (Number(mode) !== 0) {
+				assert.deepEqual((await query("CALL " + qualified(schema.toLowerCase(), "report") + "()")).results[0].rows, [["42"]]);
+				assert.deepEqual((await query("SELECT n FROM " + qualified(schema.toLowerCase(), "reportview"))).results[0].rows, [["42"]]);
+				assert.deepEqual((await query("WITH Demo AS (SELECT 1 AS n) SELECT n FROM demo")).results[0].rows, [["1"]]);
+			}
+
+			const old = await query("SELECT 1");
+			const unrelated = await query("SELECT 2", other.id);
+			assert.deepEqual((await page(profile.id, old)).structuredContent.rows, [["1"]]);
+			const webSession = "a".repeat(32);
+			const webConnection = "/databaseManager/connections/" + profile.id;
+			const web = await app.inject({method: "POST", url: webConnection + "/query",
+				headers: {"x-node-tools-database": "1"}, payload: {session: webSession, sql: "SELECT 3"}});
+			assert.equal(web.json().code, 200, web.body);
+			const webPage = {method: "GET" as const, url: webConnection + "/query/results/" + web.json().result.batchId,
+				query: {session: webSession, index: 0, page: 1, size: 25}};
+			const initialWebPage = await app.inject(webPage);
+			assert.equal(initialWebPage.json().code, 200, initialWebPage.body);
+
+			const updated = await app.inject({method: "PUT", url: "/mysqlConn/" + profile.id,
+				payload: {conn: {name: "Updated MySQL"}}});
+			assert.equal(updated.json().code, 200);
+			assert.equal((await page(profile.id, old)).isError, true);
+			assert.equal((await execute("SELECT 1", profile.id, old.sessionId)).isError, true);
+			assert.equal((await app.inject(webPage)).json().code, 404);
+
+			const current = await query("SELECT 4");
+			assert.deepEqual((await page(profile.id, current)).structuredContent.rows, [["4"]]);
+			const removed = await app.inject({method: "DELETE", url: webConnection, headers: {"x-node-tools-database": "1"}});
+			assert.equal(removed.json().code, 200);
+			assert.equal((await page(profile.id, current)).isError, true);
+			assert.equal((await execute("SELECT 1", profile.id, current.sessionId)).isError, true);
+			assert.deepEqual((await page(other.id, unrelated)).structuredContent.rows, [["2"]]);
+		} finally {
+			await fixture.query("DROP DATABASE IF EXISTS " + quote);
+			await fixture.end();
+		}
+	});
+
 test("requires a Vault password to administer multiple hashed keys and enforces revocation", async () => {
 	const locked = await app.inject({url: "/mcpSettings/"});
 	assert.equal(locked.json().code, 403);
@@ -261,37 +390,30 @@ test("shares the Vault browser session across reloads and revokes it when Vault 
 	}
 });
 
-test("copies a newly created key with an unlocked Vault and preserves it across Vault key changes", async () => {
+test("returns the token at creation, stores only its hash and preserves authentication after Vault key changes", async () => {
 	const admin = await unlockSettings();
 	const created = await createKey(admin, ["strings"]);
-	assert.equal(created.key.canCopy, true);
 	const keyUrl = `/mcpSettings/keys/${created.key.id}`;
-	const copy = (headers: Record<string, string>) => app.inject({method: "POST", url: keyUrl + "/copy", headers});
-	const ciphertext = () => (getVaultDb().prepare("SELECT token_enc FROM mcp_key WHERE id = ?")
-		.get(created.key.id) as {token_enc: string}).token_enc;
-	const before = ciphertext();
-	assert.ok(before && before !== created.token);
-	assert.equal((await copy({cookie: admin.cookie})).json().code, 403);
-	assert.equal((await copy({...admin, "sec-fetch-site": "cross-site"})).json().code, 403);
-	assert.equal((await copy({"x-node-tools-mcp-settings": "1", authorization: `Bearer ${created.token}`})).json().code, 403);
-	const copied = await copy(admin);
-	assert.equal(copied.headers["cache-control"], "no-store");
-	assert.equal(copied.json().result.token, created.token);
+	const stored = () => getVaultDb().prepare("SELECT token_hash, token_enc FROM mcp_key WHERE id = ?")
+		.get(created.key.id) as {token_hash: string; token_enc: null};
+	const before = stored();
+	assert.match(before.token_hash, /^[a-f0-9]{64}$/);
+	assert.equal(before.token_enc, null);
+	assert.equal((await app.inject({method: "POST", url: keyUrl + "/copy", headers: admin})).statusCode, 404);
 	const list = await app.inject({url: "/mcpSettings/", headers: admin});
-	assert.equal(list.json().result.keys[0].canCopy, true);
-	assert.ok(!list.body.includes(created.token) && !list.body.includes(before));
+	assert.equal(list.json().result.keys[0].id, created.key.id);
+	assert.ok(!list.body.includes(created.token) && !list.body.includes(before.token_hash));
 
 	const replacement = "fixture-next-vault-key";
 	const changed = await app.inject({method: "POST", url: "/vault/modify-key", payload: {
 		oldKey: vaultPassword, newKey: replacement, confirmNewKey: replacement
 	}});
 	assert.equal(changed.json().code, 200);
-	assert.notEqual(ciphertext(), before);
-	assert.equal((await copy(admin)).json().code, 403);
+	assert.deepEqual(stored(), before);
+	assert.equal((await app.inject({url: "/mcpSettings/", headers: admin})).json().code, 403);
 	const nextAdmin = {...admin, cookie: String(changed.headers["set-cookie"]).split(";")[0]!};
-	assert.equal((await copy(nextAdmin)).json().result.token, created.token);
+	assert.equal((await app.inject({url: "/mcpSettings/", headers: nextAdmin})).json().code, 200);
 	await app.inject({method: "POST", url: "/vault/lock"});
-	assert.equal((await copy(nextAdmin)).json().code, 403);
 	assert.equal((await rpc(created.token, "tools/list")).status, 200);
 });
 
@@ -305,8 +427,7 @@ test("upgrades the old SQLite schema and updates permissions independently of ke
 	const patch = (payload: object, headers: Record<string, string> = admin) =>
 		app.inject({method: "PATCH", url: keyUrl, headers, payload});
 	const listed = (await app.inject({url: "/mcpSettings/", headers: admin})).json().result.keys[0];
-	assert.equal(listed.canCopy, false);
-	assert.equal((await app.inject({method: "POST", url: keyUrl + "/copy", headers: admin})).json().code, 409);
+	assert.equal(listed.id, key.id);
 	assert.equal((await patch({permissions: ["logs.read"]}, {})).json().code, 403);
 	assert.equal((await patch({permissions: []})).json().code, 400);
 	assert.equal((await patch({permissions: ["unknown"]})).json().code, 400);
@@ -324,7 +445,7 @@ test("upgrades the old SQLite schema and updates permissions independently of ke
 	assert.equal((await patch({enabled: true})).json().code, 200);
 	assert.equal((await rpc(token, "tools/list")).status, 200);
 	const fresh = await createKey(admin, ["strings"], "fresh");
-	assert.equal(fresh.key.canCopy, true);
+	assert.equal((await rpc(fresh.token, "tools/list")).status, 200);
 });
 
 test("searches, reads, and time-locates logs inside the authorized directory", async () => {
@@ -373,6 +494,12 @@ test("executes a stored HTTP case and records its result without changing the re
 	const {token} = await createKey(admin, ["http.execute", "http.read"]);
 	const upstream = Fastify();
 	upstream.get("/fixture", async (request, reply) => reply.code(201).send({query: request.query}));
+	let configurationRequests = 0;
+	upstream.get("/mysqlConn/list", async () => {
+		configurationRequests++;
+		return {label: "protected fixture"};
+	});
+	upstream.get("/redirect-fixture", (_request, reply) => reply.redirect("/mysqlConn/list"));
 	const address = await upstream.listen({host: "127.0.0.1", port: 0});
 	try {
 		const collection = createCollection("fixture");
@@ -388,6 +515,26 @@ test("executes a stored HTTP case and records its result without changing the re
 		assert.equal(listSendLogs().length, 2);
 		const latest = await call(token, "http_latest_response", {requestId: request.id, caseId: testCase.id});
 		assert.equal(latest.structuredContent.response.status, 201);
+
+		const management = createRequest({collectionId: collection.id, folderId: null,
+			name: "protected HTTP fixture", method: "GET", url: `${address}/mysqlConn/list`});
+		const redirected = createRequest({collectionId: collection.id, folderId: null,
+			name: "redirect fixture", method: "GET", url: `${address}/redirect-fixture`});
+		const nested = createRequest({collectionId: collection.id, folderId: null, name: "nested fixture", method: "GET",
+			url: `${address}/fixture`, preOps: [{type: "sendRequest", requestId: management.id}]});
+		for (const {id} of [management, redirected, nested]) {
+			const blocked = await call(token, "http_send_saved", {requestId: id});
+			assert.equal(blocked.isError, true);
+			assert.match(blocked.content[0].text, /无权访问数据库配置管理接口/);
+		}
+		assert.equal(configurationRequests, 0);
+
+		const manual = await sendHttp(inputFromSaved(redirected.id, null, null));
+		assert.equal(manual.status, 200);
+		assert.equal(configurationRequests, 1);
+		const hidden = await call(token, "http_latest_response", {requestId: redirected.id});
+		assert.equal(hidden.isError, true);
+		assert.doesNotMatch(JSON.stringify(hidden), /protected fixture/);
 	} finally {
 		await upstream.close();
 	}

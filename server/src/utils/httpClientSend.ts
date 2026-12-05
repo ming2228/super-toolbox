@@ -32,6 +32,7 @@ import http from "node:http";
 import https from "node:https";
 import {Readable} from "node:stream";
 import {hasJsonVariables, interpolateJsonTemplate} from "../../../shared/httpClientLoopValues.js";
+import {isMcpProtectedHttpPath, mcpDatabaseHttpDenied} from "./mcpDatabaseHttp.js";
 
 export type HttpSendInput = {
 	collectionId: string;
@@ -48,6 +49,7 @@ export type HttpSendInput = {
 	auth: HttpAuth;
 	timeoutMs?: number;
 	signal?: AbortSignal;
+	mcp?: boolean;
 	files?: {formItemId: string; filename: string; bytes: Buffer; contentType: string}[];
 	preScript?: string;
 	postScript?: string;
@@ -91,6 +93,7 @@ export type HttpSendResult = {
 	actualRequest: HttpActualRequest;
 	preRequests: HttpNestedSend[];
 	postRequests: HttpNestedSend[];
+	mcpReadable?: boolean;
 };
 
 const MAX_BODY_BYTES = 1024 * 1024 * 1024;
@@ -110,6 +113,7 @@ type ChainState = {
 	preRequests: HttpNestedSend[];
 	postRequests: HttpNestedSend[];
 	nestedPhase: "pre" | "post";
+	access: {mcp: boolean; readable: boolean};
 };
 
 function httpError(statusCode: number, message: string): Error {
@@ -547,7 +551,8 @@ export async function sendHttp(input: HttpSendInput, chain?: ChainState): Promis
 		tempKeys,
 		preRequests: [],
 		postRequests: [],
-		nestedPhase: "pre"
+		nestedPhase: "pre",
+		access: {mcp: input.mcp === true, readable: true}
 	};
 	if (state.depth >= MAX_CHAIN_DEPTH) {
 		throw httpError(400, "链路深度超过 5");
@@ -702,7 +707,11 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 	try {
 		for (let redirects = 0; ; ) {
 			throwIfAborted(input.signal);
-			parseHttpUrl(urlStr);
+			const destination = parseHttpUrl(urlStr);
+			if (isMcpProtectedHttpPath(destination.pathname)) {
+				state.access.readable = false;
+				if (state.access.mcp) throw httpError(403, mcpDatabaseHttpDenied);
+			}
 			const res = await dispatchRequest(urlStr, method, headers, body, input.signal);
 			const loc = res.headers.get("location");
 			if (loc && isRedirectStatus(res.status) && redirects < MAX_REDIRECTS) {
@@ -781,7 +790,8 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 				logs: state.logs,
 				actualRequest,
 				preRequests: state.preRequests,
-				postRequests: state.postRequests
+				postRequests: state.postRequests,
+				mcpReadable: state.access.readable
 			};
 			appendSendLog({
 				method: logMethod,

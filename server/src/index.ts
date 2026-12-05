@@ -28,6 +28,7 @@ import {mcpSettingsRoutes} from "./routes/mcpSettings.js";
 import {ensureSqliteDir} from "./utils/sqlitePath.js";
 import {ensureVaultDb} from "./utils/vaultDb.js";
 import {isLoopbackProxyAddress} from "./utils/lanReceiveInbox.js";
+import {rejectMcpDatabaseHttp} from "./utils/mcpDatabaseHttp.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -64,6 +65,7 @@ await fastify.register(multipart, {
 		files: 10000
 	}
 });
+fastify.addHook("onRequest", rejectMcpDatabaseHttp);
 
 // 注册路由
 await fastify.register(formatRoutes, {prefix: "/json"});

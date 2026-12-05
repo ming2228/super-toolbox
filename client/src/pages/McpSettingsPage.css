@@ -28,8 +28,11 @@
 	min-width: 0;
 }
 
+.mcp-settings-key-table .ant-table .ant-table-thead > tr > th {
+	text-align: center;
+}
+
 .mcp-settings-permissions {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-	gap: 8px 12px;
+	max-height: min(340px, 48vh);
+	overflow-y: auto;
 }

@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import type {DatabaseColumn, DatabaseTableSchema} from "../../shared/databaseManager.js";
 import {buildRowMutation, buildRowsQuery} from "../src/utils/databaseManager.js";
-import {assertReadOnlySql} from "../src/utils/mysqlWorkbench.js";
+import {assertReadOnlySql, mcpMysqlErrorMessage} from "../src/utils/mysqlWorkbench.js";
 import {MysqlQueryBatch} from "../src/utils/mysqlQueryBatch.js";
 import {MysqlQueryResults} from "../src/utils/mysqlQueryResults.js";
 
@@ -61,6 +61,30 @@ test("read-only SQL rejects direct writes, side effects and executable comments"
 		"SELECT reporting.write_data()", "SELECT GET_LOCK('test', 1)", "SELECT LOAD_FILE('x')",
 		"CALL mutate()", "SET SESSION TRANSACTION READ WRITE", "EXPLAIN ANALYZE DELETE FROM orders"
 	]) assert.throws(() => assertReadOnlySql(sql), {statusCode: 403}, sql);
+});
+
+test("keeps diagnostics while redacting saved MySQL and SSH credentials", () => {
+	const credentials = {
+		host: "mysql.example.test", port: 3306, user: "report+reader", password: "fixture-db'password",
+		sshSecret: "fixture-private-key\nsecond-line",
+		transport: {ca: "fixture-cert", ssh: {
+			host: "ssh.example.test", port: 22, user: "fixture-ssh-user", fingerprint: "fixture-key-pin", auth: "key" as const
+		}}
+	};
+	const login = Object.assign(new Error("Access denied for user 'report+reader'@'127.0.0.1' (using password: YES)"),
+		{code: "ER_ACCESS_DENIED_ERROR", sql: "internal request details"});
+	assert.equal(mcpMysqlErrorMessage(login, credentials),
+		"ER_ACCESS_DENIED_ERROR: Access denied for user '[REDACTED]'@'127.0.0.1' (using password: YES)");
+
+	const query = Object.assign(new Error("unused diagnostic"), {code: "ER_DUP_ENTRY",
+		sqlMessage: String.raw`Duplicate entry 'fixture-db\'password' for key 'report+reader_stats.PRIMARY'`});
+	assert.equal(mcpMysqlErrorMessage(query, credentials),
+		"ER_DUP_ENTRY: Duplicate entry '[REDACTED]' for key 'report+reader_stats.PRIMARY'");
+	const ssh = new Error(String.raw`SSH handshake failed for fixture-ssh-user: fixture-private-key\nsecond-line (fixture-cert, fixture-key-pin)`);
+	assert.equal(mcpMysqlErrorMessage(ssh, credentials),
+		"SSH handshake failed for [REDACTED]: [REDACTED] ([REDACTED], [REDACTED])");
+	const network = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:3306"), {code: "ECONNREFUSED"});
+	assert.match(mcpMysqlErrorMessage(network, credentials), /ECONNREFUSED 127\.0\.0\.1:3306/);
 });
 
 test("splits MySQL statements around quoted delimiters, comments and DELIMITER directives", () => {

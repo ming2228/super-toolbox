@@ -2,7 +2,7 @@ import {randomBytes} from "node:crypto";
 import {z} from "zod";
 import {MCP_DATABASE_PERMISSIONS} from "../../../shared/mcpPermissions.js";
 import {getEnabledMcpPermissions} from "../utils/mcpSettingsStore.js";
-import {listMysqlConns} from "../utils/mysqlConnStore.js";
+import {listMcpMysqlConns} from "../utils/mysqlConnStore.js";
 import {authorizeMcpMysqlBatch, parseMcpMysqlBatch} from "../utils/mysqlMcpPolicy.js";
 import {databaseError, type MysqlWorkbench} from "../utils/mysqlWorkbench.js";
 import {requireVaultUnlocked} from "../utils/vaultService.js";
@@ -32,11 +32,10 @@ export function registerDatabaseTools(
 		requireVaultUnlocked();
 	};
 
-	tool(discovery, "mysql_list_connections", "列出数据库管理中保存的 MySQL 连接 ID、名称和只读设置。",
+	tool(discovery, "mysql_list_connections", "列出保存的 MySQL 连接和可公开的配置，用于选择 SQL 执行目标。",
 		z.object({}), () => {
 			verify();
-			return {connections: listMysqlConns().map(({id, name, settings}) => ({id, name, readOnly: Boolean(settings?.readOnly)})),
-				permissions: granted};
+			return {connections: listMcpMysqlConns(), permissions: granted};
 		});
 	tool(discovery, "mysql_execute_sql", "执行 MySQL SQL，整批预检读取、插入、更新、删除行和删除对象权限。" +
 		"可传上次返回的 sessionId 保留临时表和事务，使用 mysql_query_results 查看分页结果。",

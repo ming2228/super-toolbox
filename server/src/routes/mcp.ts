@@ -9,11 +9,13 @@ import {registerStringTools} from "../mcp/stringTools.js";
 import {toolRegistrar} from "../mcp/tools.js";
 import {listLanIpv4Addresses} from "../utils/lanAddresses.js";
 import {mcpKeyFromAuthorization} from "../utils/mcpSettingsStore.js";
+import {onMysqlConnChange} from "../utils/mysqlConnStore.js";
 import {MysqlWorkbench} from "../utils/mysqlWorkbench.js";
 
 export async function mcpRoutes(fastify: FastifyInstance) {
 	const credentials = new WeakMap<FastifyRequest, AuthInfo>();
 	const databaseWorkbench = new MysqlWorkbench(true);
+	const stopWatchingConnections = onMysqlConnChange((id) => databaseWorkbench.forget(id));
 	const mcp = createMcpHandler(({authInfo}) => {
 		const scopes = authInfo?.scopes ?? [];
 		const server = new McpServer({name: "node-tools", version: "1.0.0"});
@@ -27,6 +29,7 @@ export async function mcpRoutes(fastify: FastifyInstance) {
 	});
 
 	fastify.addHook("onClose", async () => {
+		stopWatchingConnections();
 		databaseWorkbench.close();
 		await mcp.close();
 	});

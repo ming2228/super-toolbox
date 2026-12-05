@@ -4,7 +4,7 @@ import mysql, {type Connection} from "mysql2/promise";
 import nodeSqlParser from "node-sql-parser";
 import type {DatabaseCell, DatabaseQueryResult, DatabaseResultSet} from "../../../shared/databaseManager.js";
 import {getDatabaseCredentials} from "./mysqlConnStore.js";
-import {openManagerConnection} from "./mysqlManagerConnection.js";
+import {openManagerConnection, type MysqlCredentials} from "./mysqlManagerConnection.js";
 import {requireVaultUnlocked} from "./vaultService.js";
 import {isUserKeyEnabled} from "./vaultDb.js";
 import {hasVaultSession} from "./vaultSession.js";
@@ -91,9 +91,34 @@ const maxColumns = 256;
 const maxResultsPerStatement = 16;
 const hasAnsiQuotes = (mode: string) => mode.split(",").includes("ANSI_QUOTES");
 
-function errorMessage(error: unknown) {
+function errorMessage(error: unknown): string {
 	const mysql = error as {message?: string; sqlMessage?: string} | null;
 	return mysql?.sqlMessage || mysql?.message || "执行 SQL 失败";
+}
+
+function credentialAlternatives(values: readonly (string | undefined)[]): string {
+	const variants = new Set<string>();
+	for (const value of values) {
+		if (typeof value !== "string" || !value) continue;
+		variants.add(value);
+		variants.add(JSON.stringify(value).slice(1, -1));
+		variants.add(mysql.escape(value).slice(1, -1));
+		if (value.trim()) variants.add(value.trim());
+	}
+	return [...variants].sort((a, b) => b.length - a.length)
+		.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+}
+
+export function mcpMysqlErrorMessage(error: unknown, cfg: MysqlCredentials): string {
+	const code = (error as {code?: unknown} | null)?.code;
+	const message = errorMessage(error);
+	const detail = typeof code === "string" && /^[A-Z][A-Z0-9_]{1,70}$/.test(code) && !message.includes(code)
+		? `${code}: ${message}` : message;
+	const secrets = credentialAlternatives([cfg.password, cfg.sshSecret, cfg.transport?.ca,
+		cfg.transport?.serverPublicKey, cfg.transport?.ssh?.fingerprint]);
+	const accounts = credentialAlternatives([cfg.user, cfg.transport?.ssh?.user]);
+	const redactions = [secrets, accounts && `(?<![\\p{L}\\p{N}_$])(?:${accounts})(?![\\p{L}\\p{N}_$])`].filter(Boolean);
+	return redactions.length ? detail.replace(new RegExp(redactions.join("|"), "gu"), "[REDACTED]") : detail;
 }
 
 export class MysqlWorkbench {
@@ -115,6 +140,10 @@ export class MysqlWorkbench {
 		void entry.conn.then((conn) => conn.destroy(), () => {});
 	}
 
+	private assertCurrentSession(key: string, entry: Session): void {
+		if (this.sessions.get(key) !== entry) databaseError(409, "查询会话已关闭");
+	}
+
 	forget(id: string): void {
 		this.results.forget(id);
 		for (const [key, entry] of this.sessions) if (entry.id === id) this.drop(key, entry);
@@ -132,8 +161,10 @@ export class MysqlWorkbench {
 		if (entry?.id === id) this.drop(key, entry);
 	}
 
-	async use<T>(id: string, key: string, run: (conn: Connection, entry: Session) => Promise<T>, database?: string, existingOnly = false): Promise<T> {
+	async use<T>(id: string, key: string, run: (conn: Connection, entry: Session, describeError: (error: unknown) => string) => Promise<T>,
+		database?: string, existingOnly = false): Promise<T> {
 		const cfg = getDatabaseCredentials(id);
+		const describeError = this.guarded ? (error: unknown) => mcpMysqlErrorMessage(error, cfg) : errorMessage;
 		const fingerprint = createHash("sha256").update(JSON.stringify(cfg)).digest("hex");
 		let entry = this.sessions.get(key);
 		if (entry?.id && entry.id !== id) databaseError(404, "查询会话不存在");
@@ -176,13 +207,17 @@ export class MysqlWorkbench {
 		entry.busy = true;
 		try {
 			const conn = await entry.conn;
-			if (this.sessions.get(key) !== entry) databaseError(409, "查询会话已关闭");
+			this.assertCurrentSession(key, entry);
 			requireVaultUnlocked();
 			if (database && entry.defaultDatabase !== database) {
 				await conn.query("USE " + mysql.escapeId(database, true));
 				entry.defaultDatabase = database;
+				this.assertCurrentSession(key, entry);
 			}
-			return await run(conn, entry);
+			return await run(conn, entry, describeError);
+		} catch (error) {
+			if (this.guarded) throw new Error(describeError(error));
+			throw error;
 		} finally {
 			entry.busy = false;
 			entry.touched = Date.now();
@@ -190,7 +225,7 @@ export class MysqlWorkbench {
 	}
 
 	query(id: string, key: string, text: string, database?: string, guard?: MysqlQueryGuard): Promise<DatabaseQueryResult> {
-		return this.use(id, key, async (conn, entry) => {
+		return this.use(id, key, async (conn, entry, describeError) => {
 			if (!entry.queryConfigured) {
 				// Covers SELECT syntax that cannot be rewritten without changing its meaning.
 				await conn.query(`SET SESSION sql_select_limit = ${automaticQueryLimit}, session_track_system_variables =
@@ -203,6 +238,7 @@ export class MysqlWorkbench {
 			}
 			const start = Date.now();
 			const planned = guard ? await guard.prepare(conn) : undefined;
+			this.assertCurrentSession(key, entry);
 			if (planned && entry.readOnly) {
 				for (const statement of planned) assertReadOnlySql(statement.sql);
 			}
@@ -223,6 +259,7 @@ export class MysqlWorkbench {
 						await checked?.check?.();
 						guard.verify();
 					}
+				this.assertCurrentSession(key, entry);
 					const remaining = batchTimeoutMs - (Date.now() - start);
 					if (remaining <= 0) databaseError(408, "达到批次执行时限，当前语句尚未执行");
 					requireVaultUnlocked();
@@ -238,7 +275,7 @@ export class MysqlWorkbench {
 						throw error;
 					}
 					this.results.addResult(batch, {statement, part: batch.results.length - firstResult + 1,
-						summary, error: errorMessage(error)});
+						summary, error: describeError(error)});
 					break;
 				}
 			}

@@ -17,8 +17,6 @@ export default {
 		instance.post<{key: McpKeyInfo; token: string}>(`${BASE}/keys`, data, writeConfig),
 	updateKey: (id: string, data: McpKeyPatch) =>
 		instance.patch<null>(`${BASE}/keys/${encodeURIComponent(id)}`, data, writeConfig),
-	copyKey: (id: string) =>
-		instance.post<{token: string}>(`${BASE}/keys/${encodeURIComponent(id)}/copy`, {}, writeConfig),
 	deleteKey: (id: string) =>
 		instance.delete<null>(`${BASE}/keys/${encodeURIComponent(id)}`, writeConfig),
 	saveDirectories: (paths: string[]) =>

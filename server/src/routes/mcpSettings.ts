@@ -6,11 +6,10 @@ import {MCP_PERMISSIONS} from "../../../shared/mcpPermissions.js";
 import {Result} from "../entity/Result.js";
 import {listLanIpv4Addresses} from "../utils/lanAddresses.js";
 import {
-	createMcpKey, deleteMcpKey, listMcpKeys, listMcpLogDirectories, readMcpKeyToken, saveMcpLogDirectories, updateMcpKey
+	createMcpKey, deleteMcpKey, listMcpKeys, listMcpLogDirectories, saveMcpLogDirectories, updateMcpKey
 } from "../utils/mcpSettingsStore.js";
 import {isUserKeyEnabled} from "../utils/vaultDb.js";
 import {getVaultBrowserSessionExpiry} from "../utils/vaultSession.js";
-import {resolveActiveKeyMaterial} from "../utils/vaultService.js";
 
 const permissions = z.array(z.enum(MCP_PERMISSIONS.map((permission) => permission.value))).min(1).max(MCP_PERMISSIONS.length);
 const newKey = z.object({
@@ -64,7 +63,7 @@ export async function mcpSettingsRoutes(fastify: FastifyInstance) {
 	fastify.post("/keys", async (request) => {
 		const parsed = newKey.safeParse(request.body);
 		if (!parsed.success) return Result.error(400, "请输入密钥名称并选择至少一项权限");
-		return Result.ok(createMcpKey(parsed.data.name, parsed.data.permissions, resolveActiveKeyMaterial()));
+		return Result.ok(createMcpKey(parsed.data.name, parsed.data.permissions));
 	});
 
 	fastify.patch<{Params: {id: string}}>("/keys/:id", async (request) => {
@@ -72,17 +71,6 @@ export async function mcpSettingsRoutes(fastify: FastifyInstance) {
 		if (!parsed.success) return Result.error(400, "无效的密钥状态或权限");
 		if (!updateMcpKey(request.params.id, parsed.data)) return Result.error(404, "MCP 密钥不存在");
 		return Result.ok(null);
-	});
-
-	fastify.post<{Params: {id: string}}>("/keys/:id/copy", async (request) => {
-		try {
-			const token = readMcpKeyToken(request.params.id, resolveActiveKeyMaterial());
-			if (token === undefined) return Result.error(404, "MCP 密钥不存在");
-			if (token === null) return Result.error(409, "此旧密钥只保存了哈希，无法复制完整密钥");
-			return Result.ok({token});
-		} catch {
-			return Result.error(500, "无法读取完整密钥");
-		}
 	});
 
 	fastify.delete<{Params: {id: string}}>("/keys/:id", async (request) => {

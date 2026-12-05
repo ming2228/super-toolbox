@@ -29,7 +29,6 @@ export type McpKeyInfo = {
 	enabled: boolean;
 	permissions: McpPermission[];
 	createdAt: number;
-	canCopy: boolean;
 };
 
 export type McpLogDirectory = {id: string; path: string; name: string};

@@ -29,9 +29,12 @@ const temporaryTables = new WeakMap<Connection, Set<string>>();
 const maxStatements = 100;
 const metadataTimeout = 5_000;
 const quoteName = ({schema, name}: QualifiedName) => [schema, name].map((item) => mysql.escapeId(item, true)).join(".");
-const relationKey = ({schema, name}: QualifiedName) => JSON.stringify([schema, name]);
-const routineKey = (routine: Routine) => routine.kind + relationKey({...routine.name, name: routine.name.name.toLowerCase()});
-const ownerKey = (connectionId: string, {name, kind}: Routine) => [connectionId, name.schema, name.name.toLowerCase(), kind];
+const ownerKey = (connectionId: string, {name, kind}: Routine, lowerCase: boolean) =>
+	[connectionId, lowerCase ? name.schema.toLowerCase() : name.schema, name.name.toLowerCase(), kind];
+
+function metadataNameMatch(column: "TABLE_SCHEMA" | "TABLE_NAME" | "ROUTINE_SCHEMA", lowerCase: boolean): string {
+	return lowerCase ? `BINARY LOWER(${column}) = BINARY LOWER(?)` : `BINARY ${column} = BINARY ?`;
+}
 
 export function parseMcpMysqlBatch(sql: string, permissions: ReadonlySet<McpDatabasePermission>): Statement[] {
 	let statements: Statement[] = [];
@@ -63,27 +66,27 @@ function checkPermissions(permissions: ReadonlySet<McpDatabasePermission>, requi
 	if (missing.length) databaseError(403, "第 " + (index + 1) + " 条 SQL 缺少 MCP 权限 · " + missing.join(", "));
 }
 
-function routineOwner(connectionId: string, routine: Routine, definition: Definition) {
+function routineOwner(connectionId: string, routine: Routine, definition: Definition, lowerCase: boolean) {
 	const found = getVaultDb().prepare(
 		"SELECT key_id AS owner, fingerprint FROM mcp_mysql_routine " +
 		"WHERE connection_id = ? AND schema_name = ? AND routine_name = ? AND routine_kind = ?"
-	).get(...ownerKey(connectionId, routine)) as {owner: string; fingerprint: string} | undefined;
+	).get(...ownerKey(connectionId, routine, lowerCase)) as {owner: string; fingerprint: string} | undefined;
 	return found?.fingerprint === definition.fingerprint ? found.owner : undefined;
 }
 
-function rememberRoutine(connectionId: string, {target, owner, definition}: KnownRoutine) {
+function rememberRoutine(connectionId: string, {target, owner, definition}: KnownRoutine, lowerCase: boolean) {
 	if (!owner || !definition) return;
 	getVaultDb().prepare(
 		"INSERT INTO mcp_mysql_routine (connection_id, schema_name, routine_name, routine_kind, key_id, fingerprint) " +
 		"VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (connection_id, schema_name, routine_name, routine_kind) " +
 		"DO UPDATE SET key_id = excluded.key_id, fingerprint = excluded.fingerprint"
-	).run(...ownerKey(connectionId, target), owner, definition.fingerprint);
+	).run(...ownerKey(connectionId, target, lowerCase), owner, definition.fingerprint);
 }
 
-async function storedRoutine(conn: Connection, target: Routine): Promise<Definition | undefined> {
+async function storedRoutine(conn: Connection, target: Routine, lowerCase: boolean): Promise<Definition | undefined> {
 	const [rows] = await conn.execute<RowDataPacket[]>({
 		sql: "SELECT CREATED AS created, LAST_ALTERED AS altered, SQL_MODE AS mode FROM INFORMATION_SCHEMA.ROUTINES " +
-			"WHERE BINARY ROUTINE_SCHEMA = BINARY ? AND LOWER(ROUTINE_NAME) = LOWER(?) AND ROUTINE_TYPE = ?",
+			`WHERE ${metadataNameMatch("ROUTINE_SCHEMA", lowerCase)} AND LOWER(ROUTINE_NAME) = LOWER(?) AND ROUTINE_TYPE = ?`,
 		timeout: metadataTimeout
 	}, [target.name.schema, target.name.name, target.kind]);
 	const metadata = rows[0];
@@ -97,16 +100,15 @@ async function storedRoutine(conn: Connection, target: Routine): Promise<Definit
 	};
 }
 
-async function viewDefinition(conn: Connection, name: QualifiedName): Promise<string | null> {
+async function viewDefinition(conn: Connection, name: QualifiedName, lowerCase: boolean): Promise<string | null> {
+	const match = `WHERE ${metadataNameMatch("TABLE_SCHEMA", lowerCase)} AND ${metadataNameMatch("TABLE_NAME", lowerCase)}`;
 	const [rows] = await conn.execute<RowDataPacket[]>({
-		sql: "SELECT TABLE_TYPE AS type FROM INFORMATION_SCHEMA.TABLES " +
-			"WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?",
+		sql: "SELECT TABLE_TYPE AS type FROM INFORMATION_SCHEMA.TABLES " + match,
 		timeout: metadataTimeout
 	}, [name.schema, name.name]);
 	if (rows[0]?.type !== "VIEW") return null;
 	const [views] = await conn.execute<RowDataPacket[]>({
-		sql: "SELECT VIEW_DEFINITION AS definition FROM INFORMATION_SCHEMA.VIEWS " +
-			"WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?",
+		sql: "SELECT VIEW_DEFINITION AS definition FROM INFORMATION_SCHEMA.VIEWS " + match,
 		timeout: metadataTimeout
 	}, [name.schema, name.name]);
 	const sql = views[0]?.definition;
@@ -130,6 +132,8 @@ export async function authorizeMcpMysqlBatch(
 	const session = sessionRows[0]!;
 	const lowerCase = Number(session.lowerCase) !== 0;
 	const normalize = (value: string) => lowerCase ? value.toLowerCase() : value;
+	const relationKey = ({schema, name}: QualifiedName) => JSON.stringify([normalize(schema), normalize(name)]);
+	const routineKey = ({kind, name}: Routine) => kind + JSON.stringify([normalize(name.schema), name.name.toLowerCase()]);
 	const liveTemporary = temporaryTables.get(conn) ?? new Set<string>();
 	temporaryTables.set(conn, liveTemporary);
 	const state: Preflight = {
@@ -139,18 +143,18 @@ export async function authorizeMcpMysqlBatch(
 	const qualify = (name: SqlName, schema: string | undefined): QualifiedName => {
 		const schemaName = name.schema ?? schema;
 		if (!schemaName) databaseError(400, "请指定默认数据库，或在 SQL 对象名称中注明库名");
-		return {schema: normalize(schemaName), name: normalize(name.name)};
+		return {schema: schemaName, name: name.name};
 	};
 	const getRoutine = async (routine: Routine): Promise<KnownRoutine | null> => {
 		const key = routineKey(routine);
 		if (state.routines.has(key)) return state.routines.get(key)!;
-		const definition = await storedRoutine(conn, routine);
-		const known = definition ? {target: routine, definition, owner: routineOwner(connectionId, routine, definition)} : null;
+		const definition = await storedRoutine(conn, routine, lowerCase);
+		const known = definition ? {target: routine, definition, owner: routineOwner(connectionId, routine, definition, lowerCase)} : null;
 		state.routines.set(key, known);
 		return known;
 	};
 	const matchesRoutine = async (routine: Routine, known: KnownRoutine | null) => {
-		const current = await storedRoutine(conn, routine);
+		const current = await storedRoutine(conn, routine, lowerCase);
 		if (current?.fingerprint !== known?.definition?.fingerprint || Boolean(current) !== Boolean(known)) {
 			databaseError(409, "MySQL 例程定义已变化，请重新执行 SQL · " + quoteName(routine.name));
 		}
@@ -182,7 +186,7 @@ export async function authorizeMcpMysqlBatch(
 				if (!definition?.sql || /(?:^|,)(?:ANSI_QUOTES|NO_BACKSLASH_ESCAPES)(?:,|$)/.test(definition.mode)) {
 					databaseError(403, "无法解析 MySQL 例程定义 · " + quoteName(routine.name));
 				}
-				const parsed = analyzeMcpMysql(definition.sql, true);
+				const parsed = analyzeMcpMysql(definition.sql, true, lowerCase);
 				if (parsed.change?.kind !== "createRoutine" || !parsed.change.invoker) {
 					databaseError(403, "MCP 调用的 MySQL 例程需要 SQL SECURITY INVOKER · " + quoteName(routine.name));
 				}
@@ -200,20 +204,22 @@ export async function authorizeMcpMysqlBatch(
 			deps.seen.add(visitKey);
 			if (!state.views.has(key)) {
 				verifyPreflight();
-				state.views.set(key, await viewDefinition(conn, table));
+				state.views.set(key, await viewDefinition(conn, table, lowerCase));
 			}
 			const sql = state.views.get(key);
 			deps.checks.push(async () => {
-				if (await viewDefinition(conn, table) !== sql) {
+				if (await viewDefinition(conn, table, lowerCase) !== sql) {
 					databaseError(409, "MySQL 视图定义已变化，请重新执行 SQL · " + quoteName(table));
 				}
 			});
-			if (sql) await inspect(analyzeMcpMysql(sql, true), table.schema, index, deps);
+			if (sql) await inspect(analyzeMcpMysql(sql, true, lowerCase), table.schema, index, deps);
 		}
 	};
 
 	const planned: GuardedMysqlStatement[] = [];
-	for (const [index, {sql, analysis}] of statements.entries()) {
+	for (const [index, statement] of statements.entries()) {
+		const {sql} = statement;
+		const analysis = lowerCase && /\bWITH\b/i.test(sql) ? analyzeMcpMysql(sql, false, lowerCase) : statement.analysis;
 		const change = analysis.change;
 		const deps: Dependencies = {seen: new Set(), checks: [], touchesTemporaryTables: false, readsTemporaryTables: false};
 		const edits: SqlEdit[] = [];
@@ -224,7 +230,7 @@ export async function authorizeMcpMysqlBatch(
 		let rewritten: string | undefined;
 		let completed: GuardedMysqlStatement["completed"];
 		let invalidateTemporary: (() => void) | undefined;
-		if (change?.kind === "use") state.schema = normalize(change.schema);
+		if (change?.kind === "use") state.schema = change.schema;
 		if (change?.kind === "createTemp" || change?.kind === "dropTable") {
 			const apply = (tables: Set<string>) => {
 				if (change.kind === "createTemp") tables.add(relationKey(qualify(change.table, schema)));
@@ -246,9 +252,9 @@ export async function authorizeMcpMysqlBatch(
 					const created: KnownRoutine = {target, analysis, owner: keyId};
 					state.routines.set(key, created);
 					completed = async () => {
-						created.definition = await storedRoutine(conn, target);
+							created.definition = await storedRoutine(conn, target, lowerCase);
 						if (!created.definition?.sql) databaseError(409, "例程已创建，无法登记其定义 · " + quoteName(target.name));
-						rememberRoutine(connectionId, created);
+							rememberRoutine(connectionId, created, lowerCase);
 					};
 				}
 			} else {
@@ -260,7 +266,7 @@ export async function authorizeMcpMysqlBatch(
 				completed = () => {
 					getVaultDb().prepare(
 						"DELETE FROM mcp_mysql_routine WHERE connection_id = ? AND schema_name = ? AND routine_name = ? AND routine_kind = ?"
-					).run(...ownerKey(connectionId, target));
+						).run(...ownerKey(connectionId, target, lowerCase));
 				};
 			}
 		}

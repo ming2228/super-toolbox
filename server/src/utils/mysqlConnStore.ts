@@ -1,6 +1,6 @@
 import {nextSnowflakeId} from "./snowflake.js";
 import {vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
-import {deleteAllMysqlConns, getVaultDb, unixNow} from "./vaultDb.js";
+import {deleteAllMysqlConns as deleteAllMysqlConnRows, getVaultDb, unixNow} from "./vaultDb.js";
 import {requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
 import type {MysqlProfile, MysqlSettings, MysqlTransport} from "../../../shared/databaseManager.js";
 
@@ -31,6 +31,18 @@ type MysqlConnRow = {
 };
 
 const NAME_MAX = 255;
+const connectionChangeListeners = new Set<(id: string) => void>();
+
+export function onMysqlConnChange(listener: (id: string) => void): () => void {
+	connectionChangeListeners.add(listener);
+	return () => {
+		connectionChangeListeners.delete(listener);
+	};
+}
+
+function notifyConnectionChange(id: string): void {
+	for (const listener of connectionChangeListeners) listener(id);
+}
 
 function normalizeName(name: string): string {
 	const n = name.trim();
@@ -81,6 +93,27 @@ export function listMysqlConns(): MysqlConnPublic[] {
 		.prepare(`SELECT id, update_at, name, host, port, user, transport_json, settings_json FROM mysql_conn ORDER BY update_at DESC`)
 		.all() as MysqlConnRow[];
 	return rows.map(rowToPublic);
+}
+
+export function listMcpMysqlConns() {
+	const rows = getVaultDb().prepare(`
+		SELECT id, name, host, port, settings_json,
+			json_extract(transport_json, '$.tls') = 1 AS tls,
+			json_type(transport_json, '$.ssh') = 'object' AS ssh
+		FROM mysql_conn ORDER BY update_at DESC
+	`).all() as {
+		id: string; name: string; host: string; port: number; settings_json: string; tls: number | null; ssh: number | null;
+	}[];
+	return rows.map(({id, name, host, port, settings_json, tls, ssh}) => {
+		const settings = JSON.parse(settings_json) as MysqlSettings;
+		return {
+			id, name, host, port, readOnly: Boolean(settings.readOnly),
+			transaction: settings.transaction === "manual" ? "manual" : "auto",
+			switchSchema: settings.switchSchema === "manual" || settings.switchSchema === "disabled" ? settings.switchSchema : "auto",
+			databases: Array.isArray(settings.databases) ? settings.databases.filter((name) => typeof name === "string") : null,
+			transport: {tls: Boolean(tls), ssh: Boolean(ssh)}
+		};
+	});
 }
 
 export function getMysqlConn(id: string): MysqlConnPublic | null {
@@ -137,6 +170,7 @@ export function updateMysqlConn(id: string, input: Partial<MysqlConnInput>): Mys
 		)
 		.run(now, name, host, port, user, passwordEnc, input.transport ? JSON.stringify(input.transport) : existing.transport_json,
 			input.settings ? JSON.stringify(input.settings) : existing.settings_json, sshSecretEnc, id);
+	notifyConnectionChange(id);
 	return rowToPublic(getRow(id)!);
 }
 
@@ -145,6 +179,7 @@ export function deleteMysqlConn(id: string): void {
 	const existing = getRow(id);
 	if (!existing) throw Object.assign(new Error("连接不存在"), {statusCode: 404});
 	getVaultDb().prepare(`DELETE FROM mysql_conn WHERE id = ?`).run(id);
+	notifyConnectionChange(id);
 }
 
 export function getMysqlConnSecrets(
@@ -202,4 +237,8 @@ export function clearMysqlConnSecrets(): void {
 	getVaultDb().prepare(`UPDATE mysql_conn SET password_enc = '', ssh_secret_enc = ''`).run();
 }
 
-export {deleteAllMysqlConns};
+export function deleteAllMysqlConns(): void {
+	const connections = getVaultDb().prepare("SELECT id FROM mysql_conn").all() as {id: string}[];
+	deleteAllMysqlConnRows();
+	for (const {id} of connections) notifyConnectionChange(id);
+}

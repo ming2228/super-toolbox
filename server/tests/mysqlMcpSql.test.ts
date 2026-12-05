@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
+import type {Connection} from "mysql2/promise";
 import {analyzeMcpMysql, editMysqlSql} from "../src/utils/mysqlMcpSql.js";
-import {parseMcpMysqlBatch} from "../src/utils/mysqlMcpPolicy.js";
+import {authorizeMcpMysqlBatch, parseMcpMysqlBatch} from "../src/utils/mysqlMcpPolicy.js";
 
 test("classifies MySQL compound statements through their sources, JOINs and conflict actions", () => {
 	const joined = analyzeMcpMysql("UPDATE sample t JOIN rates r ON t.id = r.id SET t.amount = r.amount");
@@ -36,4 +37,47 @@ test("rejects unauditable effects and checks every statement in a batch before a
 	assert.throws(() => analyzeMcpMysql("CREATE PROCEDURE p() SQL SECURITY DEFINER SELECT 1"), /SQL SECURITY INVOKER/);
 	assert.throws(() => analyzeMcpMysql("SET SESSION sql_mode = ''"), /SET 仅支持/);
 	assert.doesNotThrow(() => analyzeMcpMysql("SELECT '/*! literal text */'"));
+});
+
+test("resolves CTE references using their query scope", () => {
+	const analyze = (sql: string) => analyzeMcpMysql(sql).reads;
+	assert.deepEqual(analyze("WITH demo AS (SELECT 1 AS n) SELECT n FROM demo"), []);
+	assert.deepEqual(analyze("WITH demo AS (SELECT 1 AS n), report AS " +
+		"(WITH detail AS (SELECT n FROM demo) SELECT n FROM detail) SELECT n FROM report"), []);
+	assert.deepEqual(analyze("WITH RECURSIVE nums(n) AS " +
+		"(SELECT 1 UNION ALL SELECT n + 1 FROM nums WHERE n < 3) SELECT n FROM nums"), []);
+	assert.deepEqual(analyze("WITH report AS (SELECT * FROM archive.report) SELECT * FROM report"),
+		[{schema: "archive", name: "report"}]);
+	assert.deepEqual(analyze("WITH report AS (SELECT * FROM report) SELECT * FROM report"), [{name: "report"}]);
+	assert.deepEqual(analyze("WITH first_rows AS (SELECT * FROM later_rows), later_rows AS (SELECT 1) " +
+		"SELECT * FROM first_rows"), [{name: "later_rows"}]);
+	assert.deepEqual(analyze("WITH report AS (SELECT 1) SELECT * FROM archive.report"), [{schema: "archive", name: "report"}]);
+	assert.deepEqual(analyze("WITH ids AS (SELECT id FROM archive.rates) " +
+		"DELETE FROM archive.sample WHERE id IN (SELECT id FROM ids)"), [{schema: "archive", name: "rates"}]);
+
+	const mixedCase = "WITH Report AS (SELECT 1) SELECT * FROM report";
+	assert.deepEqual(analyze(mixedCase), [{name: "report"}]);
+	assert.deepEqual(analyzeMcpMysql(mixedCase, false, true).reads, []);
+});
+
+test("uses the connected instance's name comparison for view metadata and rechecks", async () => {
+	for (const lowerCase of [0, 1, 2]) {
+		const statements = parseMcpMysqlBatch("SELECT * FROM SalesDb.MonthlyReport", new Set(["database.read"]));
+		const queries: string[] = [];
+		const conn = {
+			query: async () => [[{name: null, lowerCase}]],
+			execute: async ({sql}: {sql: string}, parameters: string[]) => {
+				queries.push(sql);
+				assert.deepEqual(parameters, ["SalesDb", "MonthlyReport"]);
+				return [sql.includes("INFORMATION_SCHEMA.TABLES") ? [{type: "VIEW"}] : [{definition: "SELECT 1"}]];
+			}
+		} as unknown as Connection;
+		const [plan] = await authorizeMcpMysqlBatch(conn, "connection", "key", new Set(["database.read"]), statements, () => {});
+		await plan?.check?.();
+		const expected = lowerCase === 0 ? "BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?" :
+			"BINARY LOWER(TABLE_SCHEMA) = BINARY LOWER(?) AND BINARY LOWER(TABLE_NAME) = BINARY LOWER(?)";
+		assert.equal(queries.length, 4);
+		assert.ok(queries.every((query) => query.endsWith(expected)));
+		assert.ok(queries.some((query) => query.includes("INFORMATION_SCHEMA.VIEWS")));
+	}
 });

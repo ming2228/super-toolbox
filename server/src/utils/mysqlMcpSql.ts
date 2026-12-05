@@ -53,15 +53,16 @@ function denied(message: string): never {
 	return databaseError(403, message);
 }
 
+function identifierName(text: string): string {
+	if (/^\x60(?:\x60\x60|[^\x60])+\x60$/.test(text)) return text.slice(1, -1).replace(/\x60\x60/g, "\x60");
+	if (/^[\w$\u0080-\uffff]+$/.test(text)) return text;
+	return denied("无法确认 SQL 标识符");
+}
+
 function sqlName(node: Rule | undefined): SqlName {
 	const id = node && (kindOf(node) === "fullId" ? node : child(node, "fullId"));
 	if (!id) return denied("无法确认 SQL 对象名称");
-	const parts = rules(id).map((part) => part.getText().replace(/^\./, ""));
-	const identifiers = parts.map((part) => {
-		if (/^\x60(?:\x60\x60|[^\x60])+\x60$/.test(part)) return part.slice(1, -1).replace(/\x60\x60/g, "\x60");
-		if (/^[\w$\u0080-\uffff]+$/.test(part)) return part;
-		return denied("无法确认 SQL 标识符");
-	});
+	const identifiers = rules(id).map((part) => identifierName(part.getText().replace(/^\./, "")));
 	if (identifiers.length === 1) return {name: identifiers[0]!};
 	if (identifiers.length === 2) return {schema: identifiers[0]!, name: identifiers[1]!};
 	return denied("无法确认 SQL 对象的库名");
@@ -81,8 +82,43 @@ function command(node: Rule): Rule {
 	return node;
 }
 
-function viewSourceTables(node: Rule): SqlName[] {
-	return collect(node, "tableName").map(sqlName);
+function findCteReferences(roots: readonly Rule[], lowerCase: boolean): Set<Rule> {
+	const references = new Set<Rule>();
+	// Only fold ASCII, where MySQL's filesystem charset and JavaScript agree.
+	const cteKey = (name: string) => lowerCase ? name.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : name;
+
+	const visit = (node: Rule, enclosing: ReadonlySet<string>): ReadonlySet<string> => {
+		if (kindOf(node) === "tableName" && enclosing.size && node.parent &&
+			["tableSourceItem", "tableStatement"].includes(kindOf(node.parent)!)) {
+			const {schema, name} = sqlName(node);
+			if (!schema && enclosing.has(cteKey(name))) references.add(node);
+		}
+		const declaration = child(node, "withClause") ?? node;
+		const list = child(declaration, "commonTableExpressions");
+		let visible = enclosing;
+		if (list) {
+			const names = new Set(enclosing);
+			const recursive = token(declaration, "RECURSIVE");
+			for (let entry: Rule | undefined = list; entry; entry = child(entry, "commonTableExpressions")) {
+				const alias = child(entry, "uid");
+				const query = child(entry, "dmlStatement");
+				if (!alias || !query) denied("无法确认 CTE 定义");
+				const name = cteKey(identifierName(alias.getText()));
+				if (recursive) names.add(name);
+				visit(query, names);
+				names.add(name);
+			}
+			visible = names;
+		}
+		for (const item of rules(node)) {
+			if (item !== list && item !== declaration) visit(item, visible);
+		}
+		return visible;
+	};
+
+	let visible: ReadonlySet<string> = new Set();
+	for (const root of roots) visible = visit(root, visible);
+	return references;
 }
 
 function distinctNames(names: SqlName[]): SqlName[] {
@@ -102,7 +138,7 @@ export function editMysqlSql(sql: string, edits: readonly SqlEdit[]): string {
 	return chars.join("");
 }
 
-export function analyzeMcpMysql(sql: string, definition = false): McpSqlAnalysis {
+export function analyzeMcpMysql(sql: string, definition = false, lowerCaseTables = false): McpSqlAnalysis {
 	// Versioned comments can execute on MySQL while being skipped by the parser.
 	if (/\/\*(?:!|M!)/i.test(sql)) {
 		const scanner = new MysqlQueryBatch(sql, {limitResults: false, rejectExecutableComments: true});
@@ -123,6 +159,9 @@ export function analyzeMcpMysql(sql: string, definition = false): McpSqlAnalysis
 		? commands : commands.length === 1 && kindOf(commands[0]!) !== "withStatement" ? commands : [];
 	if (!roots.length) denied("无法确认单条 MySQL 语句");
 
+	const cteReferences = /\bWITH\b/i.test(sql) ? findCteReferences(roots, lowerCaseTables) : new Set<Rule>();
+	const viewSourceTables = (node: Rule) => collect(node, "tableName")
+		.filter((table) => !cteReferences.has(table)).map(sqlName);
 	const result: McpSqlAnalysis = {
 		permissions: new Set(), reads: [], tables: [], references: [], changesTemporaryTables: false
 	};
