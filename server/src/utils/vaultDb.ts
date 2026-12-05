@@ -198,6 +198,17 @@ function initSchema(database: Database.Database): void {
 			transport_json TEXT NOT NULL DEFAULT '{}'
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_mysql_conn_name ON mysql_conn(name);
+		CREATE TABLE IF NOT EXISTS database_console (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			generation INTEGER NOT NULL DEFAULT 1,
+			name TEXT,
+			connection_id TEXT NOT NULL,
+			connection_name TEXT NOT NULL,
+			database_name TEXT,
+			sql TEXT NOT NULL,
+			opened_at INTEGER NOT NULL,
+			closed_at INTEGER
+		);
 		CREATE TABLE IF NOT EXISTS http_collection (
 			id TEXT PRIMARY KEY NOT NULL,
 			update_at INTEGER NOT NULL,
@@ -410,6 +421,8 @@ function initSchema(database: Database.Database): void {
 	addColumnIfMissing(database, "mysql_conn", "transport_json", "TEXT NOT NULL DEFAULT '{}'");
 	addColumnIfMissing(database, "mysql_conn", "settings_json", "TEXT NOT NULL DEFAULT '{}'");
 	addColumnIfMissing(database, "mysql_conn", "ssh_secret_enc", "TEXT NOT NULL DEFAULT ''");
+	addColumnIfMissing(database, "database_console", "generation", "INTEGER NOT NULL DEFAULT 1");
+	addColumnIfMissing(database, "database_console", "name", "TEXT");
 	seedDefaults(database);
 }
 

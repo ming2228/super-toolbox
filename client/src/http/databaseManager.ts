@@ -1,7 +1,8 @@
 import request from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 import type {
-	DatabaseCollation, DatabaseDdl, DatabaseDdlChange, DatabaseFieldValue, DatabasePage, DatabaseQuery,
+	DatabaseAutomaticQueryPage, DatabaseCollation, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
+	DatabaseDdl, DatabaseDdlChange, DatabaseFieldValue, DatabasePage, DatabaseQuery,
 	DatabaseQueryPage, DatabaseQueryResult, DatabaseTable, DatabaseTableSchema, DatabaseTarget, MysqlProfile, MysqlSettings, MysqlTransport
 } from "../../../shared/databaseManager.ts";
 
@@ -12,6 +13,7 @@ export type LoginInput = {
 export type ConnectionInput = LoginInput & {name: string};
 
 const root = apiUrl("/databaseManager/connections");
+const consoles = apiUrl("/databaseManager/query-consoles");
 const changes = {headers: {"X-Node-Tools-Database": "1"}};
 const connection = (id: string) => `${root}/${encodeURIComponent(id)}`;
 const tableParams = ({database, table}: DatabaseTarget) => ({database, table});
@@ -22,6 +24,17 @@ const rowUrl = (target: DatabaseTarget, suffix = "", session?: string) => {
 };
 
 export default {
+	listConsoles: () => request.get<DatabaseConsole[]>(consoles),
+	consoleHistory: () => request.get<DatabaseConsoleHistoryItem[]>(`${consoles}/history`),
+	createConsole: (connectionId: string, draft: DatabaseConsoleDraft) =>
+		request.post<DatabaseConsole>(consoles, {connectionId, ...draft}, changes),
+	saveConsole: ({id, generation}: DatabaseConsoleVersion, draft: DatabaseConsoleDraft) =>
+		request.patch<null>(`${consoles}/${id}`, {generation, ...draft}, changes),
+	renameConsole: ({id, generation}: DatabaseConsoleVersion, name: string) =>
+		request.patch<null>(`${consoles}/${id}/name`, {generation, name}, changes),
+	closeConsoles: (items: DatabaseConsoleVersion[]) => request.post<null>(`${consoles}/close`, {consoles: items}, changes),
+	reopenConsole: (id: number) => request.post<DatabaseConsole>(`${consoles}/${id}/reopen`, undefined, changes),
+	deleteConsole: (id: number) => request.delete<null>(`${consoles}/${id}`, changes),
 	list: () => request.get<MysqlProfile[]>(root),
 	test: (params: LoginInput & {id?: string}) => request.post<{version: string; databases: string[]}>(`${root}/test`, params, changes),
 	create: (form: ConnectionInput) => request.post<MysqlProfile>(root, form, changes),
@@ -42,6 +55,8 @@ export default {
 		request.post<DatabaseQueryResult>(`${connection(id)}/query`, {session, sql, database}, changes),
 	queryPage: (id: string, session: string, batchId: string, index: number, page: number, size: number) =>
 		request.get<DatabaseQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, {session, index, page, size}),
+	automaticQueryPage: (id: string, session: string, batchId: string, index: number, page: number) =>
+		request.post<DatabaseAutomaticQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, {session, index, page}, changes),
 	session: (id: string, session: string, action: "commit" | "rollback" | "close") =>
 		request.post<null>(`${connection(id)}/session`, {session, action}, changes),
 	rows: (target: DatabaseTarget, query: DatabaseQuery, session?: string) => request.get<DatabasePage>(`${connection(target.connectionId)}/rows`, {

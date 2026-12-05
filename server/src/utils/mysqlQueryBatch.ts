@@ -1,7 +1,9 @@
-export const automaticQueryLimit = 1000;
+import {databaseQueryPageSize} from "../../../shared/databaseManager.js";
+
+export const automaticQueryLimit = databaseQueryPageSize;
 
 type Token = {text: string; keyword: string; start: number; end: number; depth: number};
-type Statement = {sql: string; summary: string; autoLimit?: number};
+type Statement = {sql: string; summary: string; autoLimit?: number; sqlAtOffset?: (offset: number) => string};
 type BatchOptions = {limitResults?: boolean; rejectExecutableComments?: boolean};
 const word = /[a-zA-Z0-9_$\u0080-\uffff]/;
 const queryKeywords = new Set(["SELECT", "TABLE", "VALUES"]);
@@ -125,8 +127,11 @@ function prepare(script: string, start: number, end: number, tokens: Token[], li
 		(keyword === "LOCK" && outer[index + 1]?.keyword === "IN"));
 	const insertAt = tail?.start ?? content.at(-1)?.end;
 	if (insertAt === undefined) return {sql, summary};
+	const head = script.slice(start, insertAt);
+	const suffix = script.slice(insertAt, end);
+	const sqlAtOffset = (offset: number) =>
+		`${head} LIMIT ${automaticQueryLimit}${offset ? ` OFFSET ${offset}` : ""} ${suffix}`.trim();
 	return {
-		sql: (script.slice(start, insertAt) + " LIMIT " + automaticQueryLimit + " " + script.slice(insertAt, end)).trim(),
-		summary, autoLimit: automaticQueryLimit
+		sql: sqlAtOffset(0), summary, autoLimit: automaticQueryLimit, sqlAtOffset: tail ? undefined : sqlAtOffset
 	};
 }

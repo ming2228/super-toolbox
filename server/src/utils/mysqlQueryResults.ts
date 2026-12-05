@@ -1,12 +1,14 @@
 import {randomBytes} from "node:crypto";
-import {databaseQueryPageSize, type DatabaseCell, type DatabaseQueryPage, type DatabaseResultSet} from "../../../shared/databaseManager.js";
+import {
+	databaseQueryPageSize, type DatabaseAutomaticQueryPage, type DatabaseCell, type DatabaseQueryPage, type DatabaseResultSet
+} from "../../../shared/databaseManager.js";
 
 const expiryMs = 300_000;
 const cacheBudget = 96 * 1024 * 1024;
 const batchBudget = 32 * 1024 * 1024;
 const resultBudget = 16 * 1024 * 1024;
 
-type StoredResult = {info: DatabaseResultSet; rows: Buffer[]; bytes: number; full: boolean};
+type StoredResult = {info: DatabaseResultSet; rows: Buffer[]; bytes: number; full: boolean; sqlAtOffset?: (offset: number) => string};
 type Batch = {
 	id: string; connectionId: string; sessionId: string; results: StoredResult[]; bytes: number; running: boolean; accessed: number;
 };
@@ -58,27 +60,54 @@ export class MysqlQueryResults {
 		result.full = true;
 	}
 
-	complete(batch: Batch): DatabaseResultSet[] {
+	setAutomaticQuery(batch: Batch, index: number, sqlAtOffset: (offset: number) => string): void {
+		const result = batch.results[index];
+		if (result?.info.columns && batch.results.length === index + 1) result.sqlAtOffset = sqlAtOffset;
+	}
+
+	clearAutomaticQueries(batch: Batch): void {
+		for (const result of batch.results) result.sqlAtOffset = undefined;
+	}
+
+	complete(batch: Batch, size = databaseQueryPageSize): DatabaseResultSet[] {
 		batch.running = false;
 		batch.accessed = Date.now();
-		return batch.results.map(({info, rows}) => info.columns
-			? {...info, rows: readRows(rows, 0, databaseQueryPageSize), rowCount: rows.length}
+		return batch.results.map(({info, rows, full, sqlAtOffset}) => info.columns
+			? {...info, rows: readRows(rows, 0, size), rowCount: rows.length,
+				...(sqlAtOffset ? {hasNext: !full && rows.length >= databaseQueryPageSize} : {})}
 			: info);
 	}
 
 	page(connectionId: string, sessionId: string, batchId: string, index: number, page: number, size: number, includeColumns = false):
 		(DatabaseQueryPage & {columns?: string[]}) | undefined {
-		const batch = this.batches.get(sessionId);
-		if (!batch || batch.id !== batchId || batch.connectionId !== connectionId || batch.running) return undefined;
-		if (Date.now() - batch.accessed > expiryMs) {
-			this.remove(batch);
-			return undefined;
-		}
+		const batch = this.findBatch(connectionId, sessionId, batchId);
+		if (!batch) return undefined;
 		const result = batch.results[index];
 		if (!result?.info.columns) return undefined;
 		batch.accessed = Date.now();
 		return {rows: readRows(result.rows, (page - 1) * size, size), total: result.rows.length,
 			...(includeColumns ? {columns: result.info.columns} : {})};
+	}
+
+	async automaticPage(connectionId: string, sessionId: string, batchId: string, index: number, page: number,
+		read: (batch: Batch, sql: string, info: DatabaseResultSet) => Promise<void>): Promise<Omit<DatabaseAutomaticQueryPage, "pendingTransaction"> | undefined> {
+		const batch = this.findBatch(connectionId, sessionId, batchId);
+		const original = batch?.results[index];
+		if (!batch || !original?.sqlAtOffset) return undefined;
+		const savedResults = batch.results.length;
+		batch.running = true;
+		try {
+			// Stream the requested page under the existing budgets without replacing any original result.
+			await read(batch, original.sqlAtOffset((page - 1) * databaseQueryPageSize), original.info);
+			const result = batch.results[savedResults];
+			if (this.batches.get(sessionId) !== batch || !result?.info.columns || batch.results.length !== savedResults + 1) return undefined;
+			return {rows: readRows(result.rows, 0, databaseQueryPageSize), truncated: Boolean(result.info.truncated),
+				hasNext: !result.full && result.rows.length >= databaseQueryPageSize};
+		} finally {
+			while (batch.results.length > savedResults) this.discardLast(batch, batch.results.at(-1));
+			batch.running = false;
+			batch.accessed = Date.now();
+		}
 	}
 
 	release(connectionId: string, sessionId: string): void {
@@ -99,6 +128,13 @@ export class MysqlQueryResults {
 
 	clear(): void {
 		for (const batch of this.batches.values()) this.remove(batch);
+	}
+
+	private findBatch(connectionId: string, sessionId: string, batchId: string): Batch | undefined {
+		const batch = this.batches.get(sessionId);
+		if (!batch || batch.id !== batchId || batch.connectionId !== connectionId || batch.running) return undefined;
+		if (Date.now() - batch.accessed <= expiryMs) return batch;
+		this.remove(batch);
 	}
 
 	private reserve(bytes: number): boolean {

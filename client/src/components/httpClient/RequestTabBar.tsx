@@ -6,7 +6,7 @@ import {
 	type RequestTabCloseScope
 } from "./requestTabs.ts";
 
-export type RequestTab = {key: string; name: string; method: string; title: string};
+export type RequestTab = {key: string; name: string; method: string; title: string; onDoubleClick?: () => void};
 
 export function RequestTabBar({tabs, activeKey, onSelect, onClose, workspaceId = REQUEST_WORKSPACE_ID, label = "已打开的请求"}: {
 	tabs: RequestTab[];
@@ -117,7 +117,7 @@ export function RequestTabBar({tabs, activeKey, onSelect, onClose, workspaceId =
 			)}
 			<div ref={viewportRef} onScroll={updateScrollButtons} className="http-client-request-tabs"
 				role={tabs.length ? "tablist" : undefined} aria-label={label}>
-				{tabs.map(({key, name, method, title}, index) => (
+				{tabs.map(({key, name, method, title, onDoubleClick}, index) => (
 					<Dropdown key={key} trigger={["contextMenu"]} destroyOnHidden menu={{
 						items: [
 							{key: "right", label: "关闭右侧标签", disabled: index === tabs.length - 1},
@@ -137,6 +137,7 @@ export function RequestTabBar({tabs, activeKey, onSelect, onClose, workspaceId =
 								tabIndex={key === (activeKey ?? tabs[0]?.key) ? 0 : -1}
 								title={title}
 								onClick={() => onSelect(key)}
+								onDoubleClick={onDoubleClick}
 								onKeyDown={(event) => handleKeyDown(event, index)}
 							>
 								<span className="http-client-request-tab-method">{method}</span>

@@ -2,7 +2,7 @@ import {createHash} from "node:crypto";
 import type {Connection as RawConnection, FieldPacket, ResultSetHeader, RowDataPacket} from "mysql2";
 import mysql, {type Connection} from "mysql2/promise";
 import nodeSqlParser from "node-sql-parser";
-import type {DatabaseCell, DatabaseQueryResult, DatabaseResultSet} from "../../../shared/databaseManager.js";
+import type {DatabaseAutomaticQueryPage, DatabaseCell, DatabaseQueryResult, DatabaseResultSet} from "../../../shared/databaseManager.js";
 import {getDatabaseCredentials} from "./mysqlConnStore.js";
 import {openManagerConnection, type MysqlCredentials} from "./mysqlManagerConnection.js";
 import {requireVaultUnlocked} from "./vaultService.js";
@@ -37,20 +37,27 @@ function queryNodesAreReadOnly(value: unknown): boolean {
 	return Object.values(node).every(queryNodesAreReadOnly);
 }
 
-export function assertReadOnlySql(sql: string): void {
-	if (/\/\*[!]|\/\*M!/i.test(sql)) databaseError(403, "只读连接不允许使用可执行 SQL 注释");
+const executableComment = /\/\*[!]|\/\*M!/i;
+
+function isReadOnlySql(sql: string): boolean {
+	if (executableComment.test(sql)) return false;
 	try {
 		const ast = parser.astify(sql, {database: "MySQL"});
 		const statement = Array.isArray(ast) ? ast.length === 1 ? ast[0] : undefined : ast;
 		if (statement && ["select", "show", "desc", "describe", "explain"].includes(statement.type) &&
 			queryNodesAreReadOnly(statement)) {
 			const explain = statement as unknown as {type: string; expr?: {type: string}; analyze?: unknown};
-			if (explain.type !== "explain" || (!explain.analyze && explain.expr?.type === "select")) return;
+			return explain.type !== "explain" || (!explain.analyze && explain.expr?.type === "select");
 		}
 	} catch {
 		// Fail closed for grammar the parser cannot verify.
 	}
-	databaseError(403, "只读连接仅允许可验证的查询和元数据查看");
+	return false;
+}
+
+export function assertReadOnlySql(sql: string): void {
+	if (executableComment.test(sql)) databaseError(403, "只读连接不允许使用可执行 SQL 注释");
+	if (!isReadOnlySql(sql)) databaseError(403, "只读连接仅允许可验证的查询和元数据查看");
 }
 
 type Session = {
@@ -89,6 +96,8 @@ const batchTimeoutMs = 25_000;
 const statementLimit = 100;
 const maxColumns = 256;
 const maxResultsPerStatement = 16;
+const mcpQueryLimit = 1000;
+const mcpPreviewSize = 25;
 const hasAnsiQuotes = (mode: string) => mode.split(",").includes("ANSI_QUOTES");
 
 function errorMessage(error: unknown): string {
@@ -228,7 +237,7 @@ export class MysqlWorkbench {
 		return this.use(id, key, async (conn, entry, describeError) => {
 			if (!entry.queryConfigured) {
 				// Covers SELECT syntax that cannot be rewritten without changing its meaning.
-				await conn.query(`SET SESSION sql_select_limit = ${automaticQueryLimit}, session_track_system_variables =
+				await conn.query(`SET SESSION sql_select_limit = ${this.guarded ? mcpQueryLimit : automaticQueryLimit}, session_track_system_variables =
 					IF(@@SESSION.session_track_system_variables = '*' OR FIND_IN_SET('sql_mode', @@SESSION.session_track_system_variables),
 					   @@SESSION.session_track_system_variables,
 					   CONCAT_WS(',', NULLIF(@@SESSION.session_track_system_variables, ''), 'sql_mode'))`);
@@ -250,11 +259,15 @@ export class MysqlWorkbench {
 				const firstResult = batch.results.length;
 				try {
 					const checked = planned?.[statement - 1];
-					const next = planned ? checked : reader.next(Boolean(raw.serverStatus & noBackslashEscapesFlag), entry.ansiQuotes);
+					const noBackslashEscapes = Boolean(raw.serverStatus & noBackslashEscapesFlag);
+					const scanned = planned ? undefined : reader.next(noBackslashEscapes, entry.ansiQuotes);
+					const next = planned ? checked : scanned;
 					if (!next) break;
 					summary = next.summary;
 					if (statement > statementLimit) databaseError(400, `单次最多执行 ${statementLimit} 条语句`);
-					if (entry.readOnly && !planned) assertReadOnlySql(next.sql);
+					const repeatable = scanned && isReadOnlySql(scanned.sql);
+					if (entry.readOnly && !planned && !repeatable) assertReadOnlySql(next.sql);
+					if (scanned && !repeatable) this.results.clearAutomaticQueries(batch);
 					if (guard) {
 						await checked?.check?.();
 						guard.verify();
@@ -266,6 +279,9 @@ export class MysqlWorkbench {
 					await executeSql(conn, entry, this.results, batch, {
 						statement, summary, autoLimit: next.autoLimit
 					}, next.sql, remaining);
+					if (repeatable && scanned?.sqlAtOffset && !noBackslashEscapes && !entry.ansiQuotes) {
+						this.results.setAutomaticQuery(batch, firstResult, scanned.sqlAtOffset);
+					}
 					if (checked?.completed) await checked.completed();
 				} catch (error) {
 					const failure = error as {statusCode?: number; disconnected?: boolean} | null;
@@ -282,7 +298,8 @@ export class MysqlWorkbench {
 			// The script may have used USE. The next run starts with the console's chosen schema.
 			if (!entry.readOnly) entry.defaultDatabase = undefined;
 			entry.pending = (entry.manual || this.guarded) && this.sessions.get(key) === entry && Boolean(raw.serverStatus & inTransactionFlag);
-			return {batchId: batch.id, results: this.results.complete(batch), elapsedMs: Date.now() - start, pendingTransaction: entry.pending};
+			return {batchId: batch.id, results: this.results.complete(batch, this.guarded ? mcpPreviewSize : undefined),
+				elapsedMs: Date.now() - start, pendingTransaction: entry.pending};
 		}, database, guard?.existingSession);
 	}
 
@@ -290,6 +307,22 @@ export class MysqlWorkbench {
 		const result = this.results.page(id, key, batchId, index, page, size, includeColumns);
 		if (!result) databaseError(404, "查询结果已过期或已清除，请重新执行");
 		return result;
+	}
+
+	automaticPage(id: string, key: string, batchId: string, index: number, page: number): Promise<DatabaseAutomaticQueryPage> {
+		return this.use(id, key, async (conn, entry) => {
+			const pageResult = await this.results.automaticPage(id, key, batchId, index, page, async (batch, sql, {statement, summary}) => {
+				try {
+					await executeSql(conn, entry, this.results, batch, {statement, summary}, sql, batchTimeoutMs);
+				} catch (error) {
+					if ((error as {disconnected?: boolean} | null)?.disconnected) this.drop(key, entry);
+					throw error;
+				}
+			});
+			if (!pageResult) databaseError(404, "查询结果已过期或无法继续分页，请重新执行");
+			entry.pending = entry.manual && Boolean(driverConnection(conn).serverStatus & inTransactionFlag);
+			return {...pageResult, pendingTransaction: entry.pending};
+		}, undefined, true);
 	}
 
 	async finish(id: string, key: string, action: "commit" | "rollback"): Promise<void> {

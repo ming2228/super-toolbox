@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import Database from "better-sqlite3";
 
 let tmp: string;
 
@@ -35,6 +36,34 @@ describe("vaultDb", () => {
 			.get(CONFIG_ID_USER_KEY_ENABLED) as {note: string};
 		assert.equal(row.note, USER_KEY_ENABLED_NOTE);
 		assert.ok(fs.existsSync(path.join(tmp, "app-store.db")));
+	});
+
+	it("adds generation and name columns to older database consoles and preserves their drafts and status", async () => {
+		const {closeVaultDb, ensureVaultDb, VAULT_DB_FILENAME} = await import("../src/utils/vaultDb.js");
+		const old = new Database(path.join(tmp, VAULT_DB_FILENAME));
+		try {
+			old.exec(`
+				CREATE TABLE database_console (
+					id INTEGER PRIMARY KEY AUTOINCREMENT, connection_id TEXT NOT NULL, connection_name TEXT NOT NULL,
+					database_name TEXT, sql TEXT NOT NULL, opened_at INTEGER NOT NULL, closed_at INTEGER
+				);
+				INSERT INTO database_console (id, connection_id, connection_name, database_name, sql, opened_at, closed_at)
+				VALUES (3, 'fixture', 'Fixture', 'sample', 'SELECT 1', 10, NULL),
+					(4, 'fixture', 'Fixture', 'sample', 'SELECT 2', 12, 15);
+			`);
+		} finally {
+			old.close();
+		}
+		const db = ensureVaultDb();
+		const rows = `SELECT id, database_name, sql, closed_at, generation, name FROM database_console ORDER BY id`;
+		assert.deepEqual(db.prepare(rows).all(), [
+			{id: 3, database_name: "sample", sql: "SELECT 1", closed_at: null, generation: 1, name: null},
+			{id: 4, database_name: "sample", sql: "SELECT 2", closed_at: 15, generation: 1, name: null}
+		]);
+		db.prepare(`UPDATE database_console SET generation = 2, name = '订单核对' WHERE id = 4`).run();
+		closeVaultDb();
+		assert.deepEqual(ensureVaultDb().prepare(`SELECT generation, name FROM database_console WHERE id = 4`).get(),
+			{generation: 2, name: "订单核对"});
 	});
 
 	it("stores Redis key filter preference in app_config", async () => {

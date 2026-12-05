@@ -209,9 +209,29 @@
 	overflow-wrap: anywhere;
 }
 
-.database-operations > .http-client-request-tab-bar {
+.database-workspace-tabs {
+	display: flex;
+	align-items: center;
+	flex-shrink: 0;
+	border-bottom: 1px solid #303030;
+}
+
+.database-workspace-tabs > .http-client-request-tab-bar {
+	flex: 1;
+	min-width: 0;
 	margin: 0;
 	padding-inline: 8px;
+	border-bottom: 0;
+}
+
+.database-workspace-tabs > .ant-btn {
+	flex-shrink: 0;
+	margin-inline-end: 8px;
+}
+
+.database-console-history-sql-tooltip {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 
 .database-workspace-body, .database-workspace-pane, .database-query-console {
@@ -327,6 +347,14 @@
 
 .database-console-results, .database-query-pagination {
 	flex-shrink: 0;
+}
+
+.database-query-page-numbers > :is(.ant-pagination-prev, .ant-pagination-next) {
+	display: none;
+}
+
+.database-query-page-jump {
+	width: 80px;
 }
 
 .database-console-results > .ant-tabs-content-holder {

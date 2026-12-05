@@ -46,11 +46,26 @@ export type MysqlProfile = {
 	settings?: MysqlSettings;
 };
 
+export type DatabaseConsoleDraft = {sql: string; database: string | null};
+export type DatabaseConsoleVersion = {id: number; generation: number};
+export const databaseConsoleNameLimit = 80;
+export type DatabaseConsole = DatabaseConsoleDraft & DatabaseConsoleVersion & {connectionId: string; name: string};
+export type DatabaseConsoleHistoryItem = {
+	id: number;
+	name: string;
+	connectionName: string;
+	connectionAvailable: boolean;
+	database: string | null;
+	closedAt: number;
+	preview: string;
+};
+
 export type DatabaseResultSet = {
 	statement: number;
 	part: number;
 	summary: string;
 	autoLimit?: number;
+	hasNext?: boolean;
 	columns?: string[];
 	rows?: DatabaseCell[][];
 	rowCount?: number;
@@ -60,9 +75,10 @@ export type DatabaseResultSet = {
 	truncated?: boolean;
 };
 
-export const databaseQueryPageSize = 25;
+export const databaseQueryPageSize = 500;
 export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean};
 export type DatabaseQueryPage = {rows: DatabaseCell[][]; total: number};
+export type DatabaseAutomaticQueryPage = {rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean};
 export type DatabaseCollation = {charset: string; collation: string};
 export type DatabaseDdlChange =
 	| {kind: "database"; collation: string}

@@ -1,8 +1,13 @@
 import {createPublicKey} from "node:crypto";
 import type {FastifyInstance} from "fastify";
 import {z} from "zod";
+import {databaseConsoleNameLimit, databaseQueryPageSize} from "../../../shared/databaseManager.js";
 import {Result} from "../entity/Result.js";
 import {DatabaseManager, testDatabaseLogin} from "../utils/databaseManager.js";
+import {
+	closeDatabaseConsoles, createDatabaseConsole, deleteClosedDatabaseConsole, listClosedDatabaseConsoles,
+	listOpenDatabaseConsoles, renameDatabaseConsole, reopenDatabaseConsole, saveDatabaseConsole
+} from "../utils/databaseConsoleStore.js";
 import {
 	createMysqlConn, deleteMysqlConn, getDatabaseCredentials, listMysqlConns, onMysqlConnChange, updateMysqlConn
 } from "../utils/mysqlConnStore.js";
@@ -11,6 +16,9 @@ import {requireVaultUnlocked} from "../utils/vaultService.js";
 const identifier = z.string().min(1).max(64).refine((name) => !name.includes("\0"), "名称不能包含空字符");
 const id = z.string().min(1).max(128);
 const connectionParams = z.object({id});
+const consoleParams = z.object({id: z.coerce.number().int().positive()});
+const consoleGeneration = z.number().int().positive();
+const consoleDraft = z.object({sql: z.string().max(300_000), database: identifier.nullable()});
 const session = z.string().regex(/^[a-f0-9]{32}$/);
 const targetQuery = z.object({database: identifier, table: identifier, session: session.optional()});
 const ssh = z.object({
@@ -94,6 +102,37 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 	});
 	app.setErrorHandler((error, _request, reply) => reply.send(handle(error)));
 
+	app.get("/query-consoles", async () => Result.ok(listOpenDatabaseConsoles()));
+	app.get("/query-consoles/history", async () => Result.ok(listClosedDatabaseConsoles()));
+	app.post("/query-consoles", async (request) => {
+		const {connectionId, ...draft} = consoleDraft.extend({connectionId: id}).parse(request.body);
+		return Result.ok(createDatabaseConsole(connectionId, draft));
+	});
+	app.patch("/query-consoles/:id", async (request) => {
+		const {id} = consoleParams.parse(request.params);
+		const {generation, ...draft} = consoleDraft.extend({generation: consoleGeneration}).parse(request.body);
+		saveDatabaseConsole(id, generation, draft);
+		return Result.ok();
+	});
+	app.patch("/query-consoles/:id/name", async (request) => {
+		const {id} = consoleParams.parse(request.params);
+		const {generation, name} = z.object({generation: consoleGeneration,
+			name: z.string().trim().min(1).max(databaseConsoleNameLimit)}).parse(request.body);
+		renameDatabaseConsole(id, generation, name);
+		return Result.ok();
+	});
+	app.post("/query-consoles/close", async (request) => {
+		const {consoles} = z.object({consoles: z.array(z.object({id: z.number().int().positive(), generation: consoleGeneration})).min(1)}).parse(request.body);
+		closeDatabaseConsoles(consoles);
+		return Result.ok();
+	});
+	app.post("/query-consoles/:id/reopen", async (request) =>
+		Result.ok(reopenDatabaseConsole(consoleParams.parse(request.params).id)));
+	app.delete("/query-consoles/:id", async (request) => {
+		deleteClosedDatabaseConsole(consoleParams.parse(request.params).id);
+		return Result.ok();
+	});
+
 	app.get("/connections", async () => Result.ok(listMysqlConns()));
 	app.post("/connections/test", async (request) => {
 		const input = login.extend({id: id.optional()}).parse(request.body);
@@ -150,8 +189,14 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 	app.get("/connections/:id/query/results/:batchId", async (request) => {
 		const {id, batchId} = connectionParams.extend({batchId: session}).parse(request.params);
 		const input = z.object({session, index: z.coerce.number().int().min(0).max(2000),
-			page: z.coerce.number().int().min(1).max(1_000_000), size: z.coerce.number().int().min(1).max(100)}).parse(request.query);
+			page: z.coerce.number().int().min(1).max(1_000_000), size: z.coerce.number().int().min(1).max(databaseQueryPageSize)}).parse(request.query);
 		return Result.ok(manager.workbench.page(id, input.session, batchId, input.index, input.page, input.size));
+	});
+	app.post("/connections/:id/query/results/:batchId", async (request) => {
+		const {id, batchId} = connectionParams.extend({batchId: session}).parse(request.params);
+		const input = z.object({session, index: z.number().int().min(0).max(2000),
+			page: z.number().int().min(2).max(1_000_000)}).parse(request.body);
+		return Result.ok(await manager.workbench.automaticPage(id, input.session, batchId, input.index, input.page));
 	});
 	app.post("/connections/:id/session", async (request) => {
 		const input = z.object({session, action: z.enum(["commit", "rollback", "close"])}).parse(request.body);

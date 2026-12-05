@@ -2,13 +2,14 @@ import {useEffect, useMemo, useRef, useState} from "react";
 import {CaretRightOutlined, ReloadOutlined} from "@ant-design/icons";
 import {Alert, Button, Empty, Flex, Select, Splitter, Tag} from "antd";
 import type {SQLNamespace} from "@codemirror/lang-sql";
-import type {DatabaseQueryResult, MysqlProfile} from "../../../shared/databaseManager.ts";
+import type {DatabaseConsoleDraft, DatabaseQueryResult, MysqlProfile} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
 import SqlEditor from "./quickSql/SqlEditor.tsx";
 import DatabaseConsoleResults from "./DatabaseConsoleResults.tsx";
 
-export default function DatabaseQueryConsole({profile, session, initialDatabase, initialSql, onPending}: {
+export default function DatabaseQueryConsole({profile, session, initialDatabase, initialSql, onPending, onDraftChange, draftError, onRetryDraft}: {
 	profile: MysqlProfile; session: string; initialDatabase?: string; initialSql?: string; onPending: (pending: boolean) => void;
+	onDraftChange: (draft: DatabaseConsoleDraft) => void; draftError?: string; onRetryDraft: () => void;
 }) {
 	const [database, setDatabase] = useState(initialDatabase);
 	const [databases, setDatabases] = useState<string[]>([]);
@@ -55,43 +56,48 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 		};
 	}, [columns, database]);
 
+	const updateBusy = (value: boolean) => {
+		activeRequest.current = value;
+		setBusy(value);
+	};
+	const updatePending = (value: boolean) => {
+		setPending(value);
+		onPending(value);
+	};
+
 	const run = async (text = sql) => {
 		if (!text.trim() || activeRequest.current) return;
-		activeRequest.current = true;
-		setBusy(true);
+		updateBusy(true);
 		setError("");
 		setResult(undefined);
 		try {
 			const response = await manager.query(profile.id, session, text, mode === "disabled" ? undefined : database);
 			if (response.success) {
 				setResult(response.result);
-				setPending(response.result.pendingTransaction);
-				onPending(response.result.pendingTransaction);
+				updatePending(response.result.pendingTransaction);
 			} else {
 				setError(response.message);
 				if (profile.settings?.transaction === "manual" && response.code !== 403 && response.code !== 408) {
-					setPending(true);
-					onPending(true);
+					updatePending(true);
 				}
 			}
 		} finally {
-			activeRequest.current = false;
-			setBusy(false);
+			updateBusy(false);
 		}
 	};
 
 	const finish = async (action: "commit" | "rollback") => {
-		setBusy(true);
+		if (activeRequest.current) return;
+		updateBusy(true);
 		try {
 			const response = await manager.session(profile.id, session, action);
 			if (!response.success) setError(response.message);
 			else {
 				setError("");
-				setPending(false);
-				onPending(false);
+				updatePending(false);
 			}
 		} finally {
-			setBusy(false);
+			updateBusy(false);
 		}
 	};
 
@@ -112,18 +118,27 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 				<Select size="small" showSearch style={{minWidth: 160}} aria-label="默认架构" placeholder="默认架构"
 					disabled={mode === "disabled" || busy} value={mode === "disabled" ? undefined : database}
 					options={databaseOptions.map((name) => ({value: name, label: name}))}
-					onChange={setDatabase} />
+					onChange={(value) => {
+						setDatabase(value);
+						onDraftChange({sql, database: value ?? null});
+					}} />
 			</Flex>
 		</Flex>
+		{draftError && <Alert type="error" showIcon title="SQL 草稿保存失败" description={draftError}
+			action={<Button size="small" onClick={onRetryDraft}>重试保存</Button>} />}
 		<Splitter layout="vertical" className="database-console-splitter">
 			<Splitter.Panel defaultSize="43%" min={100}>
-				<SqlEditor dialect="mysql" schema={editorSchema} value={sql} onChange={setSql}
+				<SqlEditor dialect="mysql" schema={editorSchema} value={sql} onChange={(value) => {
+					setSql(value);
+					onDraftChange({sql: value, database: database ?? null});
+				}}
 					completionSchema={namespace} defaultSchema={database} onExecute={run} />
 			</Splitter.Panel>
 			<Splitter.Panel min={100}>
 				<div className="database-console-result">
 					{error && <Alert type="error" showIcon title={error} />}
-					{result ? <DatabaseConsoleResults key={result.batchId} result={result} connectionId={profile.id} session={session} />
+					{result ? <DatabaseConsoleResults key={result.batchId} result={result} connectionId={profile.id} session={session}
+						busy={busy} onBusyChange={updateBusy} onPendingChange={updatePending} />
 						: !error && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={busy ? "正在执行查询…" : "查询结果"} />}
 				</div>
 			</Splitter.Panel>

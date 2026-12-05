@@ -1,14 +1,16 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {
-	AimOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, EyeOutlined, LoadingOutlined,
+	AimOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, EyeOutlined, LoadingOutlined, MoreOutlined,
 	PlusOutlined, ReloadOutlined, SearchOutlined, ShrinkOutlined, TableOutlined
 } from "@ant-design/icons";
-import {Alert, App, Button, Dropdown, Empty, Flex, Input, Popconfirm, Tag, Tree} from "antd";
-import type {MenuProps, TreeDataNode} from "antd";
-import type {DatabaseTable, MysqlProfile} from "../../../shared/databaseManager.ts";
+import {Alert, App, Button, Dropdown, Empty, Flex, Input, Modal, Popconfirm, Tag, Tree} from "antd";
+import type {InputRef, MenuProps, TreeDataNode} from "antd";
+import {databaseConsoleNameLimit, type DatabaseConsole, type DatabaseTable, type MysqlProfile} from "../../../shared/databaseManager.ts";
 import DatabaseConnectionModal from "../components/DatabaseConnectionModal.tsx";
 import DatabaseTableWorkspace from "../components/DatabaseTableWorkspace.tsx";
 import DatabaseQueryConsole from "../components/DatabaseQueryConsole.tsx";
+import DatabaseConsoleHistory from "../components/DatabaseConsoleHistory.tsx";
+import {useDatabaseConsoleDrafts} from "../components/useDatabaseConsoleDrafts.ts";
 import DatabaseDdlModal, {type DatabaseDdlTarget} from "../components/DatabaseDdlModal.tsx";
 import {RequestTabBar} from "../components/httpClient/RequestTabBar.tsx";
 import {getRequestTabCloseKeys, nextRequestTabAfterClose, requestTabId, type RequestTabCloseScope} from "../components/httpClient/requestTabs.ts";
@@ -20,11 +22,13 @@ type Path = [connectionId: string, database?: string, table?: string];
 type Loaded = {databases: string[]; version: string} | DatabaseTable[];
 type ExplorerState = {loading?: boolean; error?: string; value?: Loaded};
 type SearchResult = {databases: string[]; matches: (DatabaseTable & {database: string})[]};
-type WorkspaceTab = {id: string; connectionId: string; database?: string; table?: string; sql?: string; revision: number};
+type WorkspaceTab = {id: string; session: string; connectionId: string; database?: string; table?: string; console?: DatabaseConsole; revision: number};
 const pathKey = (path: Path) => JSON.stringify(path.filter((part) => part !== undefined));
 const workspaceId = "database-tab-workspace";
 const sessionId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, "0")).join("");
 const quote = (identifier: string) => "`" + identifier.replace(/`/g, "``") + "`";
+const consoleTab = (console: DatabaseConsole): WorkspaceTab => ({id: `query:${console.id}`, session: sessionId(),
+	connectionId: console.connectionId, database: console.database ?? undefined, console, revision: 0});
 
 export default function DatabaseManagerPage() {
 	const active = useKeepAliveActive();
@@ -40,6 +44,15 @@ export default function DatabaseManagerPage() {
 	const [searching, setSearching] = useState(false);
 	const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
 	const [activeKey, setActiveKey] = useState<string | null>(null);
+	const [historyOpen, setHistoryOpen] = useState(false);
+	const [nameEntry, setNameEntry] = useState<{console: DatabaseConsole; name: string}>();
+	const [renaming, setRenaming] = useState(false);
+	const nameInput = useRef<InputRef>(null);
+	const [closingTabs, setClosingTabs] = useState<ReadonlySet<string>>();
+	const [consoleLoadError, setConsoleLoadError] = useState("");
+	const consolesLoaded = useRef(false);
+	const consoleOperation = useRef(false);
+	const drafts = useDatabaseConsoleDrafts();
 	const [editor, setEditor] = useState<{profile: MysqlProfile | null}>();
 	const [ddl, setDdl] = useState<DatabaseDdlTarget>();
 	const [removingId, setRemovingId] = useState<string>();
@@ -62,6 +75,24 @@ export default function DatabaseManagerPage() {
 			}
 			setProfiles(response.result);
 			setListError("");
+		});
+		return () => {valid = false;};
+	}, [active, revision]);
+
+	useEffect(() => {
+		if (!active || consolesLoaded.current) return;
+		let valid = true;
+		setConsoleLoadError("");
+		void manager.listConsoles().then((response) => {
+			if (!valid) return;
+			if (!response.success) {
+				setConsoleLoadError(response.message);
+				return;
+			}
+			consolesLoaded.current = true;
+			const restored = response.result.map(consoleTab);
+			setTabs((current) => [...restored.filter((tab) => !current.some(({id}) => id === tab.id)), ...current]);
+			setActiveKey((key) => key ?? restored.at(-1)?.id ?? null);
 		});
 		return () => {valid = false;};
 	}, [active, revision]);
@@ -155,53 +186,132 @@ export default function DatabaseManagerPage() {
 		for (const tab of tabs) if (tab.connectionId === profile.id) dirtyTabs.current.delete(tab.id);
 	};
 
-	const remove = async (id: string) => {
-		const response = await manager.remove(id);
-		if (!response.success) {
-			void message.error(response.message);
-			throw new Error(response.message);
-		}
-		setRemovingId(undefined);
-		forget(id);
-		setProfiles((current) => current.filter((profile) => profile.id !== id));
-		const removed = new Set(tabs.filter((tab) => tab.connectionId === id).map((tab) => tab.id));
-		removed.forEach((key) => dirtyTabs.current.delete(key));
-		setTabs((current) => current.filter((tab) => !removed.has(tab.id)));
-		setActiveKey((key) => nextRequestTabAfterClose(tabs.map((tab) => tab.id), removed, key));
-	};
-
-	const addTab = (tab: Omit<WorkspaceTab, "id" | "revision">) => {
-		const existing = tab.table ? tabs.find((item) => item.connectionId === tab.connectionId &&
-			item.database === tab.database && item.table === tab.table) : undefined;
+	const addTableTab = (tab: {connectionId: string; database: string; table: string}) => {
+		const existing = tabs.find((item) => item.connectionId === tab.connectionId &&
+			item.database === tab.database && item.table === tab.table);
 		const id = existing?.id ?? sessionId();
-		if (!existing) setTabs((items) => [...items, {...tab, id, revision: 0}]);
+		if (!existing) setTabs((items) => [...items, {...tab, id, session: id, revision: 0}]);
 		setActiveKey(id);
 	};
 
+	const openConsole = async (request: () => Promise<AppClient.Result<DatabaseConsole>>): Promise<boolean> => {
+		if (consoleOperation.current) return false;
+		consoleOperation.current = true;
+		try {
+			const response = await request();
+			if (!response.success) {
+				void message.error(response.message);
+				return false;
+			}
+			const tab = consoleTab(response.result);
+			setTabs((current) => current.some(({id}) => id === tab.id) ? current : [...current, tab]);
+			setActiveKey(tab.id);
+			return true;
+		} finally {
+			consoleOperation.current = false;
+		}
+	};
+
+	const submitConsoleName = async () => {
+		const name = nameEntry?.name.trim();
+		if (!nameEntry || !name || consoleOperation.current) return;
+		const target = nameEntry.console;
+		if (name === target.name) {
+			setNameEntry(undefined);
+			return;
+		}
+		consoleOperation.current = true;
+		setRenaming(true);
+		try {
+			const response = await manager.renameConsole(target, name);
+			if (!response.success) {
+				void message.error(response.message);
+				return;
+			}
+			setTabs((current) => current.map((tab) => tab.console?.id === target.id && tab.console.generation === target.generation
+				? {...tab, console: {...tab.console, name}} : tab));
+			setNameEntry(undefined);
+		} finally {
+			setRenaming(false);
+			consoleOperation.current = false;
+		}
+	};
+
+	const remove = async (id: string) => {
+		if (consoleOperation.current) return;
+		consoleOperation.current = true;
+		const removedTabs = tabs.filter((tab) => tab.connectionId === id);
+		const removed = new Set(removedTabs.map((tab) => tab.id));
+		setClosingTabs(removed);
+		try {
+			const saved = await Promise.all(removedTabs.flatMap(({console}) => console ? [drafts.flush(console)] : []));
+			if (saved.some((ok) => !ok)) {
+				void message.error("SQL 草稿保存失败，连接未移除");
+				return;
+			}
+			const response = await manager.remove(id);
+			if (!response.success) {
+				void message.error(response.message);
+				return;
+			}
+			setRemovingId(undefined);
+			forget(id);
+			setProfiles((current) => current.filter((profile) => profile.id !== id));
+			removed.forEach((key) => dirtyTabs.current.delete(key));
+			setTabs((current) => current.filter((tab) => !removed.has(tab.id)));
+			setActiveKey((key) => nextRequestTabAfterClose(tabs.map((tab) => tab.id), removed, key));
+		} finally {
+			setClosingTabs(undefined);
+			consoleOperation.current = false;
+		}
+	};
+
 	const closeTabs = async (key: string, scope: RequestTabCloseScope) => {
+		if (consoleOperation.current) return false;
 		const keys = tabs.map((tab) => tab.id);
 		const removed = new Set(getRequestTabCloseKeys(keys, key, scope));
 		if (!removed.size) return false;
-		if ([...removed].some((item) => dirtyTabs.current.has(item))) {
-			const confirmed = await new Promise<boolean>((resolve) => modal.confirm({
-				title: "关闭标签并回滚事务？", content: "关闭的标签中有未提交的修改。", okText: "回滚并关闭", cancelText: "取消",
-				onOk: () => resolve(true), onCancel: () => resolve(false)
-			}));
-			if (!confirmed) return false;
+		consoleOperation.current = true;
+		setClosingTabs(removed);
+		try {
+			if ([...removed].some((item) => dirtyTabs.current.has(item))) {
+				const confirmed = await new Promise<boolean>((resolve) => modal.confirm({
+					title: "关闭标签并回滚事务？", content: "关闭的标签中有未提交的修改。", okText: "回滚并关闭", cancelText: "取消",
+					onOk: () => resolve(true), onCancel: () => resolve(false)
+				}));
+				if (!confirmed) return false;
+			}
+			const removedTabs = tabs.filter((tab) => removed.has(tab.id));
+			const consoles = removedTabs.flatMap(({console}) => console ? [console] : []);
+			if (consoles.length) {
+				const saved = await Promise.all(consoles.map(drafts.flush));
+				if (saved.some((ok) => !ok)) {
+					void message.error("SQL 草稿保存失败，标签未关闭");
+					return false;
+				}
+				const response = await manager.closeConsoles(consoles.map(({id, generation}) => ({id, generation})));
+				if (!response.success) {
+					void message.error(response.message);
+					return false;
+				}
+			}
+			setTabs((items) => items.filter((item) => !removed.has(item.id)));
+			setActiveKey((current) => nextRequestTabAfterClose(keys, removed, current));
+			for (const tab of removedTabs) {
+				dirtyTabs.current.delete(tab.id);
+				void manager.session(tab.connectionId, tab.session, "close");
+			}
+			return true;
+		} finally {
+			setClosingTabs(undefined);
+			consoleOperation.current = false;
 		}
-		setTabs((items) => items.filter((item) => !removed.has(item.id)));
-		setActiveKey((current) => nextRequestTabAfterClose(keys, removed, current));
-		for (const tab of tabs) {
-			if (!removed.has(tab.id)) continue;
-			dirtyTabs.current.delete(tab.id);
-			void manager.session(tab.connectionId, tab.id, "close");
-		}
-		return true;
 	};
 
 	const onNewQuery = (profile: MysqlProfile, database?: string, table?: string) => {
-		addTab({connectionId: profile.id, database: (profile.settings?.switchSchema ?? "auto") === "auto" ? database : undefined,
-			sql: database && table ? "SELECT * FROM " + quote(database) + "." + quote(table) + " LIMIT 100;" : undefined});
+		const initialDatabase = (profile.settings?.switchSchema ?? "auto") === "auto" ? database : undefined;
+		const sql = database && table ? "SELECT * FROM " + quote(database) + "." + quote(table) + " LIMIT 100;" : "";
+		void openConsole(() => manager.createConsole(profile.id, {database: initialDatabase ?? null, sql}));
 	};
 	const contextMenu = (profile: MysqlProfile, database: string, item?: DatabaseTable): MenuProps => ({
 		onClick: ({domEvent}) => domEvent.stopPropagation(),
@@ -286,10 +396,16 @@ export default function DatabaseManagerPage() {
 	});
 
 	const visibleOpened = query ? searchOpened ?? autoExpanded : opened;
-	const descriptors = useMemo(() => tabs.map((tab, index) => ({
-		key: tab.id, name: tab.table ?? `查询 ${index + 1}`, method: tab.table ? "表" : "SQL",
-		title: [profiles.find(({id}) => id === tab.connectionId)?.name, tab.database, tab.table ?? "查询"].filter(Boolean).join(" / ")
-	})), [tabs, profiles]);
+	const descriptors = useMemo(() => tabs.map((tab) => {
+		const console = tab.console;
+		const name = tab.table ?? console?.name ?? "查询";
+		return {
+			key: tab.id, name, method: tab.table ? "表" : "SQL",
+			title: [profiles.find(({id}) => id === tab.connectionId)?.name, tab.database,
+				console ? `${name}（双击重命名）` : name].filter(Boolean).join(" / "),
+			onDoubleClick: console ? () => setNameEntry({console, name}) : undefined
+		};
+	}), [tabs, profiles]);
 
 	return (
 		<div className="database-manager-page">
@@ -327,14 +443,21 @@ export default function DatabaseManagerPage() {
 							onSelect={(keys) => {
 								if (!keys.length) return;
 								const [connectionId, database, table] = JSON.parse(String(keys[0])) as Path;
-								if (database && table) addTab({connectionId, database, table});
+								if (database && table) addTableTab({connectionId, database, table});
 							}} />
 					</div>
 				)}
 			</aside>
 			<section className="database-operations" aria-label="表操作区">
-				<RequestTabBar tabs={descriptors} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs}
-					workspaceId={workspaceId} label="数据库工作区标签" />
+				<div className="database-workspace-tabs">
+					<RequestTabBar tabs={descriptors} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs}
+						workspaceId={workspaceId} label="数据库工作区标签" />
+					<Button type="text" size="small" icon={<MoreOutlined />} title="已关闭的查询控制台"
+						aria-label="已关闭的查询控制台" aria-haspopup="dialog" disabled={Boolean(closingTabs)}
+						onClick={() => setHistoryOpen(true)} />
+				</div>
+				{consoleLoadError && <Alert type="error" title="无法加载已打开的查询控制台" description={consoleLoadError}
+					action={<Button size="small" onClick={() => setRevision((value) => value + 1)}>重试</Button>} />}
 				<div className="database-workspace-body" id={workspaceId} tabIndex={-1} role={activeKey ? "tabpanel" : undefined}
 					aria-labelledby={activeKey ? requestTabId(activeKey) : undefined}>
 					{!activeTab && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="在左侧选择表或新建查询" />}
@@ -342,18 +465,30 @@ export default function DatabaseManagerPage() {
 						const profile = profiles.find(({id}) => id === tab.connectionId);
 						if (!profile) return null;
 						const onPending = (value: boolean) => value ? dirtyTabs.current.add(tab.id) : dirtyTabs.current.delete(tab.id);
-						return <div className="database-workspace-pane" hidden={tab.id !== activeKey} key={tab.id}>
+						const console = tab.console;
+						return <div className="database-workspace-pane" hidden={tab.id !== activeKey} inert={closingTabs?.has(tab.id)} key={tab.id}>
 							{tab.table && tab.database ? <DatabaseTableWorkspace profile={profile}
 								target={{connectionId: tab.connectionId, database: tab.database, table: tab.table}}
-								session={tab.id} revisionKey={tab.revision} onPending={onPending} onDdl={setDdl} />
-								: <DatabaseQueryConsole profile={profile} session={tab.id} initialSql={tab.sql}
-									initialDatabase={tab.database} onPending={onPending} />}
+								session={tab.session} revisionKey={tab.revision} onPending={onPending} onDdl={setDdl} />
+								: console && <DatabaseQueryConsole profile={profile} session={tab.session} initialSql={console.sql}
+									initialDatabase={tab.database} onPending={onPending} draftError={drafts.errorFor(console)}
+									onDraftChange={(draft) => drafts.update(console, draft)} onRetryDraft={() => void drafts.flush(console)} />}
 						</div>;
 					})}
 				</div>
 			</section>
 			{editor && <DatabaseConnectionModal profile={editor.profile} onClose={() => setEditor(undefined)} onSaved={saved} />}
 			{ddl && <DatabaseDdlModal target={ddl} onClose={() => setDdl(undefined)} onChanged={() => refresh([ddl.connectionId, ddl.database, ddl.table])} />}
+			<Modal open={active && Boolean(nameEntry)} title="重命名查询标签" okText="保存" cancelText="取消"
+				onOk={() => void submitConsoleName()} onCancel={() => {if (!renaming) setNameEntry(undefined);}}
+				confirmLoading={renaming} okButtonProps={{disabled: !nameEntry?.name.trim()}}
+				afterOpenChange={(open) => {if (open) nameInput.current?.focus({cursor: "all"});}}>
+				<Input ref={nameInput} aria-label="查询标签名称" value={nameEntry?.name ?? ""} maxLength={databaseConsoleNameLimit}
+					disabled={renaming} onChange={(event) => setNameEntry((entry) => entry && {...entry, name: event.target.value})}
+					onPressEnter={(event) => {if (!event.nativeEvent.isComposing) void submitConsoleName();}} />
+			</Modal>
+			{active && historyOpen && <DatabaseConsoleHistory onClose={() => setHistoryOpen(false)}
+				onRestore={(id) => openConsole(() => manager.reopenConsole(id))} />}
 		</div>
 	);
 }

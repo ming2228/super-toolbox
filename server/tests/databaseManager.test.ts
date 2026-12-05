@@ -1,10 +1,17 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import type {DatabaseColumn, DatabaseTableSchema} from "../../shared/databaseManager.js";
+import {mkdtemp, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import Fastify from "fastify";
+import {databaseQueryPageSize, type DatabaseColumn, type DatabaseTableSchema} from "../../shared/databaseManager.js";
+import {databaseManagerRoutes} from "../src/routes/databaseManager.js";
 import {buildRowMutation, buildRowsQuery} from "../src/utils/databaseManager.js";
 import {assertReadOnlySql, mcpMysqlErrorMessage} from "../src/utils/mysqlWorkbench.js";
 import {MysqlQueryBatch} from "../src/utils/mysqlQueryBatch.js";
 import {MysqlQueryResults} from "../src/utils/mysqlQueryResults.js";
+import {rejectMcpDatabaseHttp} from "../src/utils/mcpDatabaseHttp.js";
+import {closeVaultDb} from "../src/utils/vaultDb.js";
 
 const baseCol: DatabaseColumn = {
 	name: "id", type: "bigint unsigned", dataType: "bigint", nullable: false, defaultValue: null,
@@ -94,17 +101,17 @@ test("splits MySQL statements around quoted delimiters, comments and DELIMITER d
 		CREATE PROCEDURE my_proc() BEGIN SELECT ';'; SELECT 2; END$$
 		DELIMITER ;
 		# trailing comment ;`);
-	assert.match(reader.next()!.sql, /SELECT ';' AS `value;`, 'it''s fine' LIMIT 1000$/);
-	assert.equal(reader.next()!.sql, "SELECT 2--1 LIMIT 1000");
+	assert.match(reader.next()!.sql, /SELECT ';' AS `value;`, 'it''s fine' LIMIT 500$/);
+	assert.equal(reader.next()!.sql, "SELECT 2--1 LIMIT 500");
 	assert.equal(reader.next()!.sql, "CREATE PROCEDURE my_proc() BEGIN SELECT ';'; SELECT 2; END");
 	assert.equal(reader.next(), undefined);
 	const mode = new MysqlQueryBatch("SET sql_mode='NO_BACKSLASH_ESCAPES'; SELECT 'a\\'; SELECT 3;");
 	assert.match(mode.next()!.sql, /^SET /);
-	assert.equal(mode.next(true)!.sql, "SELECT 'a\\' LIMIT 1000");
-	assert.equal(mode.next(true)!.sql, "SELECT 3 LIMIT 1000");
+	assert.equal(mode.next(true)!.sql, "SELECT 'a\\' LIMIT 500");
+	assert.equal(mode.next(true)!.sql, "SELECT 3 LIMIT 500");
 	const doubleQuoted = new MysqlQueryBatch(String.raw`SELECT "a\";b"; SELECT 4;`);
-	assert.match(doubleQuoted.next()!.sql, /;b" LIMIT 1000$/);
-	assert.equal(doubleQuoted.next()!.sql, "SELECT 4 LIMIT 1000");
+	assert.match(doubleQuoted.next()!.sql, /;b" LIMIT 500$/);
+	assert.equal(doubleQuoted.next()!.sql, "SELECT 4 LIMIT 500");
 });
 
 test("inserts an outer LIMIT without changing nested limits, user offsets, writes or locking clauses", () => {
@@ -120,16 +127,22 @@ test("inserts an outer LIMIT without changing nested limits, user offsets, write
 		"SELECT * FROM orders INTO OUTFILE '/tmp/fixture'",
 		"SELECT * FROM orders # trailing comment LIMIT 16"
 	].join(";\n"));
-	assert.match(reader.next()!.sql, /LIMIT 3\) t LIMIT 1000$/);
-	assert.equal(reader.next()!.sql, "SELECT * FROM orders LIMIT 8 OFFSET 6");
+	const nested = reader.next()!;
+	assert.match(nested.sql, /LIMIT 3\) t LIMIT 500$/);
+	assert.match(nested.sqlAtOffset!(1000), /LIMIT 3\) t LIMIT 500 OFFSET 1000$/);
+	const manual = reader.next()!;
+	assert.equal(manual.sql, "SELECT * FROM orders LIMIT 8 OFFSET 6");
+	assert.equal(manual.sqlAtOffset, undefined);
 	assert.equal(reader.next()!.sql, "SELECT * FROM orders LIMIT 8,6");
-	assert.match(reader.next()!.sql, /SELECT \* FROM c LIMIT 1000$/);
+	assert.match(reader.next()!.sql, /SELECT \* FROM c LIMIT 500$/);
 	assert.equal(reader.next()!.sql, "WITH c AS (SELECT 1) UPDATE orders SET id=4");
 	assert.equal(reader.next()!.sql, "INSERT INTO archive SELECT * FROM orders");
-	assert.match(reader.next()!.sql, /ORDER BY id LIMIT 1000$/);
-	assert.match(reader.next()!.sql, /LIMIT 1000 FOR UPDATE$/);
+	assert.match(reader.next()!.sql, /ORDER BY id LIMIT 500$/);
+	const locking = reader.next()!;
+	assert.match(locking.sql, /LIMIT 500 FOR UPDATE$/);
+	assert.equal(locking.sqlAtOffset, undefined);
 	assert.equal(reader.next()!.sql, "SELECT * FROM orders INTO OUTFILE '/tmp/fixture'");
-	assert.match(reader.next()!.sql, /LIMIT 1000\s+# trailing comment LIMIT 16$/);
+	assert.match(reader.next()!.sqlAtOffset!(500), /LIMIT 500 OFFSET 500\s+# trailing comment LIMIT 16$/);
 });
 
 test("caches and pages the results separately, and rejects stale or foreign batch lookups", () => {
@@ -137,15 +150,109 @@ test("caches and pages the results separately, and rejects stale or foreign batc
 	const batch = store.start("connection", "console");
 	const first = store.addResult(batch, {statement: 1, part: 1, columns: ["id"], summary: "orders"});
 	const second = store.addResult(batch, {statement: 2, part: 1, columns: ["id"], summary: "payments"});
-	for (let index = 0; index < 60; index++) store.addRow(batch, first, [String(index)]);
+	for (let index = 0; index < 1060; index++) store.addRow(batch, first, [String(index)]);
 	store.addRow(batch, second, ["different result"]);
 	assert.equal(store.page("connection", "console", batch.id, 0, 1, 25), undefined);
 	const metadata = store.complete(batch);
-	assert.equal(metadata[0]?.rows?.length, 25);
-	assert.equal(metadata[0]?.rowCount, 60);
+	assert.equal(metadata[0]?.rows?.length, 500);
+	assert.equal(metadata[0]?.rowCount, 1060);
+	assert.deepEqual(store.page("connection", "console", batch.id, 0, 2, databaseQueryPageSize)?.rows.at(-1), ["999"]);
+	assert.equal(store.page("connection", "console", batch.id, 0, 3, databaseQueryPageSize)?.rows.length, 60);
 	assert.deepEqual(store.page("connection", "console", batch.id, 0, 3, 25)?.rows[0], ["50"]);
 	assert.deepEqual(store.page("connection", "console", batch.id, 1, 1, 25)?.rows, [["different result"]]);
 	assert.equal(store.page("another", "console", batch.id, 0, 1, 25), undefined);
 	store.start("connection", "console");
 	assert.equal(store.page("connection", "console", batch.id, 0, 1, 25), undefined);
+});
+
+test("fetches a full automatic next page and stops on a short or empty page without replacing cached results", async () => {
+	const store = new MysqlQueryResults();
+	const batch = store.start("connection", "console");
+	const info = {statement: 1, part: 1, columns: ["id"], summary: "orders", autoLimit: 500};
+	const initial = store.addResult(batch, info);
+	for (let index = 0; index < 500; index++) store.addRow(batch, initial, [String(index)]);
+	store.setAutomaticQuery(batch, 0, (offset) => `SELECT id FROM orders ORDER BY id LIMIT 500 OFFSET ${offset}`);
+	const other = store.addResult(batch, {...info, statement: 2});
+	store.addRow(batch, other, ["other"]);
+	assert.equal(store.complete(batch)[0]?.hasNext, true);
+	for (const [page, count] of [[2, 500], [3, 21], [4, 0]] as const) {
+		const offset = (page - 1) * 500;
+		const result = await store.automaticPage("connection", "console", batch.id, 0, page, async (current, sql) => {
+			assert.equal(sql, `SELECT id FROM orders ORDER BY id LIMIT 500 OFFSET ${offset}`);
+			const fetched = store.addResult(current, info);
+			for (let index = 0; index < count; index++) store.addRow(current, fetched, [String(offset + index)]);
+		});
+		assert.equal(result?.rows.length, count);
+		assert.equal(result?.hasNext, count === 500);
+		assert.deepEqual(result?.rows[0], count ? [String(offset)] : undefined);
+	}
+	assert.deepEqual(store.page("connection", "console", batch.id, 0, 1, 500)?.rows[0], ["0"]);
+	assert.deepEqual(store.page("connection", "console", batch.id, 1, 1, 500)?.rows, [["other"]]);
+	store.clearAutomaticQueries(batch);
+	assert.equal(await store.automaticPage("connection", "console", batch.id, 0, 2, async () => assert.fail("Query must not run")), undefined);
+});
+
+test("persists console drafts, archives them in bulk, restores them, and only deletes closed consoles", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "node-tools-database-consoles-"));
+	const previousDir = process.env.SQLITE_DIR;
+	process.env.SQLITE_DIR = directory;
+	const app = Fastify();
+	t.after(async () => {
+		await app.close();
+		closeVaultDb();
+		if (previousDir === undefined) delete process.env.SQLITE_DIR;
+		else process.env.SQLITE_DIR = previousDir;
+		await rm(directory, {recursive: true, force: true});
+	});
+	app.addHook("onRequest", rejectMcpDatabaseHttp);
+	await app.register(databaseManagerRoutes, {prefix: "/databaseManager"});
+	const call = async (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, payload?: object) =>
+		(await app.inject({method, url: `/databaseManager${path}`, headers: {"x-node-tools-database": "1"}, payload})).json();
+	const base = "/query-consoles";
+	const connection = await call("POST", "/connections", {name: "Fixture", host: "127.0.0.1", port: 3306, user: "fixture"});
+	assert.equal(connection.code, 200);
+	const connectionId = connection.result.id;
+	const created = await call("POST", base, {connectionId, sql: "", database: null});
+	const second = await call("POST", base, {connectionId, sql: "SELECT 2", database: null});
+	assert.equal(created.code, 200);
+	assert.equal(second.code, 200);
+	const {id, generation} = created.result;
+	const name = "订单核对";
+	assert.equal(created.result.name, `查询 ${id}`);
+	assert.equal((await call("PATCH", `${base}/${id}/name`, {generation, name: " "})).code, 400);
+	assert.equal((await call("PATCH", `${base}/${id}/name`, {generation, name: ` ${name} `})).code, 200);
+	const script = "  SELECT 1;\n  SELECT 2;\n";
+	assert.equal((await call("PATCH", `${base}/${id}`, {generation, sql: script, database: "fixture_db"})).code, 200);
+	closeVaultDb();
+	const reopenedDb = (await call("GET", base)).result;
+	assert.deepEqual(reopenedDb.map((item: {sql: string}) => item.sql), [script, "SELECT 2"]);
+	assert.equal(reopenedDb[0].name, name);
+	assert.equal((await call("DELETE", `${base}/${id}`)).code, 409);
+	assert.equal((await call("POST", `${base}/close`, {consoles: [{id, generation}, second.result]})).code, 200);
+	assert.deepEqual((await call("GET", base)).result, []);
+	const history = (await call("GET", `${base}/history`)).result;
+	assert.deepEqual(history.map((item: {id: number}) => item.id), [second.result.id, id]);
+	assert.equal(history[1].preview, script);
+	assert.equal(history[1].database, "fixture_db");
+	assert.equal(history[1].name, name);
+	assert.equal((await call("PATCH", `${base}/${id}/name`, {generation, name: "已关闭"})).code, 409);
+	const restored = (await call("POST", `${base}/${id}/reopen`)).result;
+	assert.deepEqual(restored, {id, generation: generation + 1, connectionId, sql: script, database: "fixture_db", name});
+	assert.equal((await call("PATCH", `${base}/${id}`, {generation, sql: "stale", database: null})).code, 409);
+	await call("POST", `${base}/close`, {consoles: [{id, generation}]});
+	assert.deepEqual((await call("GET", base)).result, [restored]);
+	assert.equal((await call("DELETE", `${base}/${second.result.id}`)).code, 200);
+	assert.equal((await call("POST", `${base}/${second.result.id}/reopen`)).code, 404);
+	const denied = await app.inject({url: `/databaseManager${base}`, headers: {authorization: "Bearer ntmcp_fixture"}});
+	assert.equal(denied.statusCode, 403);
+	assert.doesNotMatch(denied.body, /SELECT 1/);
+	assert.equal((await call("DELETE", `/connections/${connectionId}`)).code, 200);
+	assert.deepEqual((await call("GET", base)).result, []);
+	const orphan = (await call("GET", `${base}/history`)).result[0];
+	assert.equal(orphan.id, id);
+	assert.equal(orphan.connectionName, "Fixture");
+	assert.equal(orphan.connectionAvailable, false);
+	assert.equal((await call("POST", `${base}/${id}/reopen`)).code, 404);
+	assert.equal((await call("DELETE", `${base}/${id}`)).code, 200);
+	assert.deepEqual((await call("GET", `${base}/history`)).result, []);
 });
