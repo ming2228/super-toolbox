@@ -1,6 +1,7 @@
 import {hostHeaderValidation} from "@modelcontextprotocol/fastify";
 import {createMcpHandler, McpServer, type AuthInfo} from "@modelcontextprotocol/server";
 import type {FastifyInstance, FastifyRequest} from "fastify";
+import {registerDatabaseTools} from "../mcp/databaseTools.js";
 import {registerHttpTools} from "../mcp/httpTools.js";
 import {registerLogTools} from "../mcp/logTools.js";
 import {registerRedisTools} from "../mcp/redisTools.js";
@@ -8,9 +9,11 @@ import {registerStringTools} from "../mcp/stringTools.js";
 import {toolRegistrar} from "../mcp/tools.js";
 import {listLanIpv4Addresses} from "../utils/lanAddresses.js";
 import {mcpKeyFromAuthorization} from "../utils/mcpSettingsStore.js";
+import {MysqlWorkbench} from "../utils/mysqlWorkbench.js";
 
 export async function mcpRoutes(fastify: FastifyInstance) {
 	const credentials = new WeakMap<FastifyRequest, AuthInfo>();
+	const databaseWorkbench = new MysqlWorkbench(true);
 	const mcp = createMcpHandler(({authInfo}) => {
 		const scopes = authInfo?.scopes ?? [];
 		const server = new McpServer({name: "node-tools", version: "1.0.0"});
@@ -19,10 +22,14 @@ export async function mcpRoutes(fastify: FastifyInstance) {
 		registerRedisTools(tool, scopes);
 		registerLogTools(tool);
 		registerHttpTools(tool, scopes);
+		if (authInfo?.clientId) registerDatabaseTools(tool, scopes, authInfo.clientId, databaseWorkbench);
 		return server;
 	});
 
-	fastify.addHook("onClose", async () => mcp.close());
+	fastify.addHook("onClose", async () => {
+		databaseWorkbench.close();
+		await mcp.close();
+	});
 	fastify.route({
 		method: ["POST", "GET", "DELETE"],
 		url: "/mcp",

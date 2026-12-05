@@ -66,7 +66,8 @@ export class MysqlQueryResults {
 			: info);
 	}
 
-	page(connectionId: string, sessionId: string, batchId: string, index: number, page: number, size: number): DatabaseQueryPage | undefined {
+	page(connectionId: string, sessionId: string, batchId: string, index: number, page: number, size: number, includeColumns = false):
+		(DatabaseQueryPage & {columns?: string[]}) | undefined {
 		const batch = this.batches.get(sessionId);
 		if (!batch || batch.id !== batchId || batch.connectionId !== connectionId || batch.running) return undefined;
 		if (Date.now() - batch.accessed > expiryMs) {
@@ -76,7 +77,8 @@ export class MysqlQueryResults {
 		const result = batch.results[index];
 		if (!result?.info.columns) return undefined;
 		batch.accessed = Date.now();
-		return {rows: readRows(result.rows, (page - 1) * size, size), total: result.rows.length};
+		return {rows: readRows(result.rows, (page - 1) * size, size), total: result.rows.length,
+			...(includeColumns ? {columns: result.info.columns} : {})};
 	}
 
 	release(connectionId: string, sessionId: string): void {

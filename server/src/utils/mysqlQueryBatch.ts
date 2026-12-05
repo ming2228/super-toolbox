@@ -2,6 +2,7 @@ export const automaticQueryLimit = 1000;
 
 type Token = {text: string; keyword: string; start: number; end: number; depth: number};
 type Statement = {sql: string; summary: string; autoLimit?: number};
+type BatchOptions = {limitResults?: boolean; rejectExecutableComments?: boolean};
 const word = /[a-zA-Z0-9_$\u0080-\uffff]/;
 const queryKeywords = new Set(["SELECT", "TABLE", "VALUES"]);
 const cteKeywords = new Set([...queryKeywords, "UPDATE", "INSERT", "DELETE", "REPLACE"]);
@@ -10,7 +11,7 @@ export class MysqlQueryBatch {
 	private offset = 0;
 	private delimiter = ";";
 
-	constructor(private readonly script: string) {}
+	constructor(private readonly script: string, private readonly options: BatchOptions = {}) {}
 
 	next(noBackslashEscapes = false, ansiQuotes = false): Statement | undefined {
 		let start = this.offset;
@@ -34,7 +35,7 @@ export class MysqlQueryBatch {
 			}
 			if (this.script.startsWith(this.delimiter, position)) {
 				this.offset += this.delimiter.length;
-				if (tokens.length) return prepare(this.script, start, position, tokens);
+				if (tokens.length) return prepare(this.script, start, position, tokens, this.options.limitResults !== false);
 				start = this.offset;
 				continue;
 			}
@@ -52,7 +53,10 @@ export class MysqlQueryBatch {
 				if (end < 0) throw new Error("SQL 块注释未闭合");
 				this.offset = end + 2;
 				const text = this.script.slice(position, this.offset);
-				if (/^\/\*(?:!|M!)/i.test(text)) tokens.push({text, keyword: "EXECUTABLE_COMMENT", start: position, end: this.offset, depth});
+				if (/^\/\*(?:!|M!)/i.test(text)) {
+					if (this.options.rejectExecutableComments) throw new Error("MCP SQL 不支持可执行注释");
+					tokens.push({text, keyword: "EXECUTABLE_COMMENT", start: position, end: this.offset, depth});
+				}
 				continue;
 			}
 			let keyword = character;
@@ -71,7 +75,7 @@ export class MysqlQueryBatch {
 			tokens.push({text: this.script.slice(position, this.offset), keyword, start: position, end: this.offset, depth});
 			if (character === "(") depth++;
 		}
-		return tokens.length ? prepare(this.script, start, this.offset, tokens) : undefined;
+		return tokens.length ? prepare(this.script, start, this.offset, tokens, this.options.limitResults !== false) : undefined;
 	}
 
 	private endOfQuote(start: number, quote: string, allowBackslashEscapes: boolean): number {
@@ -88,9 +92,10 @@ export class MysqlQueryBatch {
 	}
 }
 
-function prepare(script: string, start: number, end: number, tokens: Token[]): Statement {
+function prepare(script: string, start: number, end: number, tokens: Token[], limitResults: boolean): Statement {
 	const sql = script.slice(start, end).trim();
 	const prefix = sql.replace(/\s+/g, " ").slice(0, 85);
+	if (!limitResults) return {sql, summary: prefix};
 	const allTokens = tokens.filter(({keyword}) => keyword !== "EXECUTABLE_COMMENT");
 	const depthCounts = new Map<number, number>();
 	for (const {depth} of allTokens) depthCounts.set(depth, (depthCounts.get(depth) ?? 0) + 1);

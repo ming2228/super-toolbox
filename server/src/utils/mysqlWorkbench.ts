@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import type {Connection as RawConnection, FieldPacket, ResultSetHeader, RowDataPacket} from "mysql2";
-import type {Connection} from "mysql2/promise";
+import mysql, {type Connection} from "mysql2/promise";
 import nodeSqlParser from "node-sql-parser";
 import type {DatabaseCell, DatabaseQueryResult, DatabaseResultSet} from "../../../shared/databaseManager.js";
 import {getDatabaseCredentials} from "./mysqlConnStore.js";
@@ -16,7 +16,7 @@ export function databaseError(statusCode: number, message: string): never {
 }
 
 const parser = new nodeSqlParser.Parser();
-const readFunctions = new Set(("ABS ACOS ASCII ASIN ATAN AVG BIN BIT_COUNT CAST CEIL CEILING CHAR CHAR_LENGTH COALESCE CONCAT CONCAT_WS " +
+export const mysqlReadFunctions = new Set(("ABS ACOS ASCII ASIN ATAN AVG BIN BIT_COUNT CAST CEIL CEILING CHAR CHAR_LENGTH COALESCE CONCAT CONCAT_WS " +
 	"CONVERT COS COUNT CRC32 CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER CURDATE CURTIME DATABASE DATE DATE_ADD DATE_DIFF DATE_FORMAT EXISTS " +
 	"DATE_SUB DATEDIFF DAY DAYOFMONTH DAYOFWEEK DAYOFYEAR EXP EXTRACT FLOOR FROM_UNIXTIME GREATEST GROUP_CONCAT HEX HOUR IF IFNULL " +
 	"JSON_ARRAY JSON_ARRAYAGG JSON_CONTAINS JSON_EXTRACT JSON_LENGTH JSON_OBJECT JSON_OBJECTAGG JSON_UNQUOTE LCASE LEAST LEFT LENGTH " +
@@ -32,7 +32,7 @@ function queryNodesAreReadOnly(value: unknown): boolean {
 		node.operator === ":=") return false;
 	if (node.type === "function" || node.type === "aggr_func" || node.type === "window_func") {
 		const parts = typeof node.name === "string" ? [{value: node.name}] : (node.name as {name?: {value?: string}[]} | undefined)?.name;
-		if (!parts || parts.length !== 1 || !readFunctions.has(parts[0]?.value?.toUpperCase() ?? "")) return false;
+		if (!parts || parts.length !== 1 || !mysqlReadFunctions.has(parts[0]?.value?.toUpperCase() ?? "")) return false;
 	}
 	return Object.values(node).every(queryNodesAreReadOnly);
 }
@@ -67,6 +67,20 @@ type Session = {
 	touched: number;
 };
 
+export type GuardedMysqlStatement = {
+	sql: string;
+	summary: string;
+	autoLimit?: number;
+	check?: () => Promise<void>;
+	completed?: () => Promise<void> | void;
+};
+
+export type MysqlQueryGuard = {
+	existingSession: boolean;
+	verify: () => void;
+	prepare: (conn: Connection) => Promise<GuardedMysqlStatement[]>;
+};
+
 type DriverConnection = RawConnection & {serverStatus: number};
 const driverConnection = (conn: Connection) => (conn as Connection & {connection: DriverConnection}).connection;
 const inTransactionFlag = 1;
@@ -83,6 +97,8 @@ function errorMessage(error: unknown) {
 }
 
 export class MysqlWorkbench {
+	constructor(private readonly guarded = false) {}
+
 	private sessions = new Map<string, Session>();
 	private results = new MysqlQueryResults();
 	private sweep = setInterval(() => {
@@ -134,12 +150,13 @@ export class MysqlWorkbench {
 			const conn = openManagerConnection(cfg, database).then(async (connection) => {
 				try {
 					if (manual) await connection.query("SET SESSION autocommit = 0");
-					if (readOnly) {
+					if (readOnly || this.guarded) {
 						// Keep the SQL parser and the MySQL quote/escape rules consistent.
 						const [rows] = await connection.query<RowDataPacket[]>("SELECT @@SESSION.sql_mode AS sqlMode");
 						const original = String(rows[0]?.sqlMode ?? "");
 						const normalized = original.split(",").filter((value) =>
-							value !== "ANSI_QUOTES" && value !== "NO_BACKSLASH_ESCAPES").join(",");
+							value !== "ANSI_QUOTES" && value !== "NO_BACKSLASH_ESCAPES" &&
+							(!this.guarded || !["ANSI", "DB2", "MAXDB", "MSSQL", "ORACLE", "POSTGRESQL"].includes(value))).join(",");
 						if (original !== normalized) await connection.execute("SET SESSION sql_mode = ?", [normalized]);
 					}
 					return connection;
@@ -162,7 +179,7 @@ export class MysqlWorkbench {
 			if (this.sessions.get(key) !== entry) databaseError(409, "查询会话已关闭");
 			requireVaultUnlocked();
 			if (database && entry.defaultDatabase !== database) {
-				await conn.query("USE " + conn.escapeId(database));
+				await conn.query("USE " + mysql.escapeId(database, true));
 				entry.defaultDatabase = database;
 			}
 			return await run(conn, entry);
@@ -172,7 +189,7 @@ export class MysqlWorkbench {
 		}
 	}
 
-	query(id: string, key: string, text: string, database?: string): Promise<DatabaseQueryResult> {
+	query(id: string, key: string, text: string, database?: string, guard?: MysqlQueryGuard): Promise<DatabaseQueryResult> {
 		return this.use(id, key, async (conn, entry) => {
 			if (!entry.queryConfigured) {
 				// Covers SELECT syntax that cannot be rewritten without changing its meaning.
@@ -185,6 +202,10 @@ export class MysqlWorkbench {
 				entry.queryConfigured = true;
 			}
 			const start = Date.now();
+			const planned = guard ? await guard.prepare(conn) : undefined;
+			if (planned && entry.readOnly) {
+				for (const statement of planned) assertReadOnlySql(statement.sql);
+			}
 			const reader = new MysqlQueryBatch(text);
 			const batch = this.results.start(id, key);
 			const raw = driverConnection(conn);
@@ -192,17 +213,23 @@ export class MysqlWorkbench {
 				let summary = "SQL 解析";
 				const firstResult = batch.results.length;
 				try {
-					const next = reader.next(Boolean(raw.serverStatus & noBackslashEscapesFlag), entry.ansiQuotes);
+					const checked = planned?.[statement - 1];
+					const next = planned ? checked : reader.next(Boolean(raw.serverStatus & noBackslashEscapesFlag), entry.ansiQuotes);
 					if (!next) break;
 					summary = next.summary;
 					if (statement > statementLimit) databaseError(400, `单次最多执行 ${statementLimit} 条语句`);
-					if (entry.readOnly) assertReadOnlySql(next.sql);
+					if (entry.readOnly && !planned) assertReadOnlySql(next.sql);
+					if (guard) {
+						await checked?.check?.();
+						guard.verify();
+					}
 					const remaining = batchTimeoutMs - (Date.now() - start);
 					if (remaining <= 0) databaseError(408, "达到批次执行时限，当前语句尚未执行");
 					requireVaultUnlocked();
 					await executeSql(conn, entry, this.results, batch, {
 						statement, summary, autoLimit: next.autoLimit
 					}, next.sql, remaining);
+					if (checked?.completed) await checked.completed();
 				} catch (error) {
 					const failure = error as {statusCode?: number; disconnected?: boolean} | null;
 					if (failure?.disconnected) this.drop(key, entry);
@@ -217,13 +244,13 @@ export class MysqlWorkbench {
 			}
 			// The script may have used USE. The next run starts with the console's chosen schema.
 			if (!entry.readOnly) entry.defaultDatabase = undefined;
-			entry.pending = entry.manual && this.sessions.get(key) === entry && Boolean(raw.serverStatus & inTransactionFlag);
+			entry.pending = (entry.manual || this.guarded) && this.sessions.get(key) === entry && Boolean(raw.serverStatus & inTransactionFlag);
 			return {batchId: batch.id, results: this.results.complete(batch), elapsedMs: Date.now() - start, pendingTransaction: entry.pending};
-		}, database);
+		}, database, guard?.existingSession);
 	}
 
-	page(id: string, key: string, batchId: string, index: number, page: number, size: number) {
-		const result = this.results.page(id, key, batchId, index, page, size);
+	page(id: string, key: string, batchId: string, index: number, page: number, size: number, includeColumns = false) {
+		const result = this.results.page(id, key, batchId, index, page, size, includeColumns);
 		if (!result) databaseError(404, "查询结果已过期或已清除，请重新执行");
 		return result;
 	}

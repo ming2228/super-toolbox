@@ -91,6 +91,12 @@ export function mcpKeyFromAuthorization(authorization: string | undefined): McpK
 	return row ? toPublic(row) : null;
 }
 
+export function getEnabledMcpPermissions(id: string): McpPermission[] | undefined {
+	const row = getVaultDb().prepare("SELECT permissions FROM mcp_key WHERE id = ? AND enabled = 1").get(id) as
+		{permissions: string} | undefined;
+	return row ? JSON.parse(row.permissions) as McpPermission[] : undefined;
+}
+
 export function listMcpLogDirectories(): McpLogDirectory[] {
 	const raw = getConfigContent(LOG_ROOTS_CONFIG);
 	return raw ? JSON.parse(raw) as McpLogDirectory[] : [];

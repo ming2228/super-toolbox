@@ -4,10 +4,12 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, beforeEach, test} from "node:test";
 import Fastify, {type FastifyInstance} from "fastify";
+import mysql, {type RowDataPacket} from "mysql2/promise";
 import {mcpRoutes} from "../src/routes/mcp.js";
 import {mcpSettingsRoutes} from "../src/routes/mcpSettings.js";
 import {vaultRoutes} from "../src/routes/vault.js";
 import {createCollection, createRequest, createRequestCase, getRequest, listSendLogs} from "../src/utils/httpClientStore.js";
+import {createMysqlConn} from "../src/utils/mysqlConnStore.js";
 import {closeVaultDb, getVaultDb} from "../src/utils/vaultDb.js";
 import {resetToDefaultKey, setUserKey} from "../src/utils/vaultService.js";
 import {clearVaultSession, resetUnlockFailures} from "../src/utils/vaultSession.js";
@@ -77,6 +79,107 @@ async function call(token: string, name: string, args: object = {}) {
 	assert.ok(body.result, JSON.stringify(body));
 	return body.result;
 }
+
+test("exposes MySQL tools only to database keys and checks all direct actions before connecting", async () => {
+	const admin = await unlockSettings();
+	const reader = await createKey(admin, ["database.read"], "reader");
+	const unrelated = await createKey(admin, ["strings"], "unrelated");
+	const listed = (await rpc(reader.token, "tools/list")).body.result.tools;
+	assert.ok(listed.some(({name}: {name: string}) => name === "mysql_execute_sql"));
+	assert.ok((await rpc(unrelated.token, "tools/list")).body.result.tools
+		.every(({name}: {name: string}) => !name.startsWith("mysql_")));
+	assert.deepEqual((await call(reader.token, "mysql_list_connections")).structuredContent,
+		{connections: [], permissions: ["database.read"]});
+	const refused = await call(reader.token, "mysql_execute_sql", {
+		connectionId: "missing", sql: "SELECT 1; DELETE FROM fixture WHERE id = 42"
+	});
+	assert.equal(refused.isError, true);
+	assert.match(refused.content[0].text, /第 2 条 SQL.*database\.delete/);
+});
+
+const mysqlFixturePort = Number(process.env.NODE_TOOLS_MCP_MYSQL_PORT);
+test("enforces compound SQL, routines, temporary objects and session ownership against MySQL",
+	{skip: !mysqlFixturePort, timeout: 45_000}, async () => {
+		const password = process.env.NODE_TOOLS_MCP_MYSQL_PASSWORD ?? "";
+		const serverPublicKey = process.env.NODE_TOOLS_MCP_MYSQL_PUBLIC_KEY;
+		const mysqlFixture = await mysql.createConnection({host: "127.0.0.1", port: mysqlFixturePort, user: "root",
+			password, serverPublicKey});
+		const schema = "mcp_fixture_" + Date.now();
+		const quoted = mysql.escapeId(schema, true);
+		try {
+			await mysqlFixture.query("CREATE DATABASE " + quoted);
+			await mysqlFixture.query("USE " + quoted);
+			await mysqlFixture.query("CREATE TABLE items (id INT PRIMARY KEY, amount INT)");
+			await mysqlFixture.query("CREATE TABLE rates (id INT PRIMARY KEY, amount INT)");
+			await mysqlFixture.query("INSERT INTO items VALUES (1, 10), (2, 20)");
+			await mysqlFixture.query("INSERT INTO rates VALUES (1, 40)");
+			await mysqlFixture.query("CREATE FUNCTION delete_item() RETURNS INT MODIFIES SQL DATA SQL SECURITY INVOKER " +
+				"BEGIN DELETE FROM items WHERE id = 2; RETURN 1; END");
+			await mysqlFixture.query("CREATE VIEW indirect AS SELECT " + quoted + ".delete_item() AS result");
+			const admin = await unlockSettings();
+			const profile = createMysqlConn({name: "Isolated MySQL", host: "127.0.0.1", port: mysqlFixturePort,
+				user: "root", password, transport: {serverPublicKey}});
+			const read = await createKey(admin, ["database.read"], "read");
+			const otherReader = await createKey(admin, ["database.read"], "other");
+			const update = await createKey(admin, ["database.update"], "update");
+			const insert = await createKey(admin, ["database.insert"], "insert");
+			const del = await createKey(admin, ["database.delete"], "delete");
+			const drop = await createKey(admin, ["database.drop"], "drop");
+			const execute = (token: string, sql: string, sessionId?: string) =>
+				call(token, "mysql_execute_sql", {connectionId: profile.id, database: schema, sql, sessionId});
+			const success = async (...args: Parameters<typeof execute>) => {
+				const result = await execute(...args);
+				assert.equal(result.isError, undefined, JSON.stringify(result));
+				assert.ok(result.structuredContent.results.every(({error}: {error?: string}) => !error), JSON.stringify(result));
+				return result.structuredContent;
+			};
+			const denied = async (token: string, sql: string, permission: McpPermission) => {
+				const result = await execute(token, sql);
+				assert.equal(result.isError, true, JSON.stringify(result));
+				assert.ok(result.content[0].text.includes(permission), JSON.stringify(result));
+			};
+			await success(update.token, "UPDATE items SET amount = 11 WHERE id = 1");
+			await denied(update.token, "UPDATE items SET amount = 41 WHERE id = 1; SELECT * FROM rates", "database.read");
+			await denied(update.token, "UPDATE items SET amount = (SELECT MAX(amount) FROM rates) WHERE id = 1", "database.read");
+			await denied(insert.token, "INSERT INTO items SELECT * FROM rates", "database.read");
+			await denied(read.token, "SELECT delete_item()", "database.delete");
+			await denied(read.token, "SELECT * FROM indirect", "database.delete");
+			const [rows] = await mysqlFixture.query<RowDataPacket[]>("SELECT amount FROM items ORDER BY id");
+			assert.deepEqual(rows.map(({amount}) => amount), [11, 20]);
+
+			const created = await success(read.token, "CREATE TEMPORARY TABLE items AS SELECT 123 AS amount");
+			const selected = await success(read.token, "SELECT amount FROM items", created.sessionId);
+			assert.deepEqual(selected.results[0].rows, [["123"]]);
+			const foreignPage = await call(otherReader.token, "mysql_query_results", {
+				connectionId: profile.id, sessionId: created.sessionId, batchId: selected.batchId, index: 0
+			});
+			assert.equal(foreignPage.isError, true);
+			await denied(read.token, "DROP TABLE items", "database.drop");
+			await success(read.token, "DROP TEMPORARY TABLE items", created.sessionId);
+			assert.deepEqual((await success(read.token, "SELECT amount FROM items WHERE id = 1", created.sessionId)).results[0].rows, [["11"]]);
+
+			const routine = await success(update.token,
+				"CREATE PROCEDURE calculate(IN n INT) BEGIN DECLARE total INT; SET total = n + 1; SELECT total; END");
+			assert.deepEqual((await success(update.token, "CALL calculate(4)", routine.sessionId)).results[0].rows, [["5"]]);
+			await denied(otherReader.token, "DROP PROCEDURE calculate", "database.drop");
+			await success(update.token, "DROP PROCEDURE calculate", routine.sessionId);
+			const functions = await success(read.token,
+				"CREATE FUNCTION add_one(n INT) RETURNS INT DETERMINISTIC NO SQL RETURN n+1; SELECT add_one(4)");
+			assert.deepEqual(functions.results[1].rows, [["5"]]);
+			await success(read.token, "DROP FUNCTION add_one", functions.sessionId);
+
+			const [preserved] = await mysqlFixture.query<RowDataPacket[]>("SELECT id FROM items ORDER BY id");
+			assert.deepEqual(preserved.map(({id}) => id), [1, 2]);
+			await success(del.token, "DELETE FROM items WHERE id = 2");
+			await success(drop.token, "DROP TABLE rates");
+			await app.inject({method: "PATCH", url: "/mcpSettings/keys/" + read.key.id, headers: admin,
+				payload: {permissions: ["database.update"]}});
+			assert.equal((await execute(read.token, "SELECT 1", created.sessionId)).isError, true);
+		} finally {
+			await mysqlFixture.query("DROP DATABASE IF EXISTS " + quoted);
+			await mysqlFixture.end();
+		}
+	});
 
 test("requires a Vault password to administer multiple hashed keys and enforces revocation", async () => {
 	const locked = await app.inject({url: "/mcpSettings/"});

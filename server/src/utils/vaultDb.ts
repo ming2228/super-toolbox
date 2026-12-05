@@ -106,6 +106,15 @@ function initSchema(database: Database.Database): void {
 			permissions TEXT NOT NULL,
 			created_at INTEGER NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS mcp_mysql_routine (
+			connection_id TEXT NOT NULL REFERENCES mysql_conn(id) ON DELETE CASCADE,
+			schema_name TEXT NOT NULL,
+			routine_name TEXT NOT NULL,
+			routine_kind TEXT NOT NULL,
+			key_id TEXT NOT NULL REFERENCES mcp_key(id) ON DELETE CASCADE,
+			fingerprint TEXT NOT NULL,
+			PRIMARY KEY (connection_id, schema_name, routine_name, routine_kind)
+		);
 		CREATE TABLE IF NOT EXISTS redis_account (
 			id TEXT PRIMARY KEY NOT NULL,
 			update_at INTEGER NOT NULL,
