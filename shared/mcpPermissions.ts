@@ -9,6 +9,7 @@ export const MCP_PERMISSIONS = [
 ] as const;
 
 export type McpPermission = typeof MCP_PERMISSIONS[number]["value"];
+export type McpKeyPatch = {enabled?: boolean; permissions?: McpPermission[]};
 
 export type McpKeyInfo = {
 	id: string;
@@ -17,6 +18,7 @@ export type McpKeyInfo = {
 	enabled: boolean;
 	permissions: McpPermission[];
 	createdAt: number;
+	canCopy: boolean;
 };
 
 export type McpLogDirectory = {id: string; path: string; name: string};

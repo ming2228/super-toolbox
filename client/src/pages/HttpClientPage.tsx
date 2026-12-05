@@ -116,7 +116,10 @@ import {
 import {HttpResponsePanel} from "../components/httpClient/HttpResponsePanel.tsx";
 import {HttpClientWorkspace} from "../components/httpClient/HttpClientWorkspace.tsx";
 import {RequestTabBar, type RequestTab} from "../components/httpClient/RequestTabBar.tsx";
-import {closeRequestTab, openRequestTab, readRequestTabs, saveRequestTabs} from "../components/httpClient/requestTabs.ts";
+import {
+	getRequestTabCloseKeys, nextRequestTabAfterClose, openRequestTab, readRequestTabs, saveRequestTabs,
+	type RequestTabCloseScope
+} from "../components/httpClient/requestTabs.ts";
 import {LoadtestPanel} from "../components/httpClient/LoadtestPanel.tsx";
 import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
@@ -1074,24 +1077,22 @@ export default function HttpClientPage() {
 		return log ? openHistoryItem(log) : false;
 	};
 
-	const closeEditorTab = async (key: string) => {
+	const closeEditorTabs = async (key: string, scope: RequestTabCloseScope) => {
+		const closed = new Set(getRequestTabCloseKeys(requestTabKeys, key, scope));
+		if (closed.size === 0) return false;
 		const current = responseKeyRef.current;
-		if (key === current) {
-			const {activeKey} = closeRequestTab(requestTabs.map((tab) => tab.key), key, current);
-			if (!(await selectRequestTab(activeKey))) return;
-		} else if (pendingTabKeyRef.current === key) {
+		if (current && closed.has(current)) {
+			const next = nextRequestTabAfterClose(requestTabs.map((tab) => tab.key), closed, current);
+			if (!(await selectRequestTab(next))) return false;
+		} else if (pendingTabKeyRef.current && closed.has(pendingTabKeyRef.current)) {
 			// An in-progress load must not reopen a tab the user just closed.
 			editorNavigationRef.current += 1;
 			pendingTabKeyRef.current = null;
 		}
-		setRequestTabKeys((keys) => closeRequestTab(keys, key, null).keys);
-		historyDraftsRef.current.delete(key);
-		setFilesByTab((previous) => {
-			if (!previous[key]) return previous;
-			const next = {...previous};
-			delete next[key];
-			return next;
-		});
+		setRequestTabKeys((keys) => keys.filter((item) => !closed.has(item)));
+		for (const item of closed) historyDraftsRef.current.delete(item);
+		setFilesByTab((previous) => Object.fromEntries(Object.entries(previous).filter(([item]) => !closed.has(item))));
+		return true;
 	};
 
 	const pickMultipartFile = (id: string, file: File | null) => {
@@ -2632,7 +2633,7 @@ export default function HttpClientPage() {
 						tabs={requestTabs}
 						activeKey={activeRequestTabKey}
 						onSelect={(key) => void selectRequestTab(key)}
-						onClose={(key) => void closeEditorTab(key)}
+						onClose={closeEditorTabs}
 					/>
 					<HttpClientWorkspace activeTabKey={activeRequestTabKey} response={draft && (
 						response ? (

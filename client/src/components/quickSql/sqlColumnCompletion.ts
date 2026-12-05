@@ -7,7 +7,6 @@ import {
 	type Completion,
 	type CompletionSource
 } from "@codemirror/autocomplete";
-import type {SqlSchema, SqlTable} from "../../http/quickSql.ts";
 import {
 	JDBC_TYPES,
 	matchJdbcTypeCompletion,
@@ -60,6 +59,8 @@ const SQL_KEYWORD = new Set([
 const TOKEN_RE = /--[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'|`[^`]*`|"[^"]*"|[A-Za-z_][\w$]*|\S/g;
 
 type SqlContext = "dot" | "table" | "column" | "other";
+type CompletionTable = {name: string; columns: {name: string; type?: string}[]};
+export type ColumnCompletionSchema = {tables: CompletionTable[]};
 
 function stripPrefix(text: string): string {
 	return text.replace(/(?:`[\w$]*|"[\w$]*|[A-Za-z_]\w*)$/, "");
@@ -100,12 +101,12 @@ function statementAround(doc: string, pos: number): string {
 	return doc.slice(start, end);
 }
 
-function mentionedTables(statement: string, schema: SqlSchema): SqlTable[] {
+function mentionedTables(statement: string, schema: ColumnCompletionSchema): CompletionTable[] {
 	const stripped = statement
 		.replace(/--[^\n]*/g, " ")
 		.replace(/\/\*[\s\S]*?\*\//g, " ")
 		.replace(/'(?:''|[^'])*'/g, " ");
-	const found: SqlTable[] = [];
+	const found: CompletionTable[] = [];
 	const seen = new Set<string>();
 	const re = /`([^`]+)`|"([^"]+)"|\[([^\]]+)\]|\b([A-Za-z_][\w$]*)\b/g;
 	for (let m = re.exec(stripped); m; m = re.exec(stripped)) {
@@ -124,7 +125,7 @@ function quoteIdent(name: string, quote: string): string {
 	return quote + name + quote;
 }
 
-function columnOptions(tables: SqlTable[], quote: string): Completion[] {
+function columnOptions(tables: CompletionTable[], quote: string): Completion[] {
 	return tables.flatMap((table) =>
 		table.columns.map((col) => ({
 			label: col.name,
@@ -200,7 +201,7 @@ export function placeholderCompletionTrigger() {
 	});
 }
 
-export function columnCompletionSource(schema: SqlSchema, quote = "`"): CompletionSource {
+export function columnCompletionSource(schema: ColumnCompletionSchema, quote = "`"): CompletionSource {
 	return ifNotIn(["String", "LineComment", "BlockComment"], (context) => {
 		if (schema.tables.length === 0) return null;
 

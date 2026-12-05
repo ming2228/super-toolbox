@@ -1,0 +1,123 @@
+import {randomBytes} from "node:crypto";
+import {databaseQueryPageSize, type DatabaseCell, type DatabaseQueryPage, type DatabaseResultSet} from "../../../shared/databaseManager.js";
+
+const expiryMs = 300_000;
+const cacheBudget = 96 * 1024 * 1024;
+const batchBudget = 32 * 1024 * 1024;
+const resultBudget = 16 * 1024 * 1024;
+
+type StoredResult = {info: DatabaseResultSet; rows: Buffer[]; bytes: number; full: boolean};
+type Batch = {
+	id: string; connectionId: string; sessionId: string; results: StoredResult[]; bytes: number; running: boolean; accessed: number;
+};
+
+export class MysqlQueryResults {
+	private batches = new Map<string, Batch>();
+	private bytes = 0;
+
+	get hasBatches() {
+		return this.batches.size > 0;
+	}
+
+	start(connectionId: string, sessionId: string) {
+		this.release(connectionId, sessionId);
+		const batch: Batch = {id: randomBytes(16).toString("hex"), connectionId, sessionId,
+			results: [], bytes: 0, running: true, accessed: Date.now()};
+		this.batches.set(sessionId, batch);
+		return batch;
+	}
+
+	addResult(batch: Batch, info: DatabaseResultSet): StoredResult {
+		const result = {info, rows: [], bytes: 0, full: false};
+		batch.results.push(result);
+		return result;
+	}
+
+	addRow(batch: Batch, result: StoredResult, row: DatabaseCell[]): void {
+		if (result.full) return;
+		const encoded = Buffer.from(JSON.stringify(row));
+		const bytes = encoded.length + 64;
+		if (result.bytes + bytes > resultBudget || batch.bytes + bytes > batchBudget ||
+			this.batches.get(batch.sessionId) !== batch || !this.reserve(bytes)) {
+			result.full = true;
+			result.info.truncated = true;
+			return;
+		}
+		result.rows.push(encoded);
+		result.bytes += bytes;
+		batch.bytes += bytes;
+		this.bytes += bytes;
+	}
+
+	discardLast(batch: Batch, result: StoredResult | undefined): void {
+		if (!result || batch.results.at(-1) !== result) return;
+		batch.results.pop();
+		batch.bytes -= result.bytes;
+		if (this.batches.get(batch.sessionId) === batch) this.bytes -= result.bytes;
+		result.rows.length = 0;
+		result.full = true;
+	}
+
+	complete(batch: Batch): DatabaseResultSet[] {
+		batch.running = false;
+		batch.accessed = Date.now();
+		return batch.results.map(({info, rows}) => info.columns
+			? {...info, rows: readRows(rows, 0, databaseQueryPageSize), rowCount: rows.length}
+			: info);
+	}
+
+	page(connectionId: string, sessionId: string, batchId: string, index: number, page: number, size: number): DatabaseQueryPage | undefined {
+		const batch = this.batches.get(sessionId);
+		if (!batch || batch.id !== batchId || batch.connectionId !== connectionId || batch.running) return undefined;
+		if (Date.now() - batch.accessed > expiryMs) {
+			this.remove(batch);
+			return undefined;
+		}
+		const result = batch.results[index];
+		if (!result?.info.columns) return undefined;
+		batch.accessed = Date.now();
+		return {rows: readRows(result.rows, (page - 1) * size, size), total: result.rows.length};
+	}
+
+	release(connectionId: string, sessionId: string): void {
+		const batch = this.batches.get(sessionId);
+		if (batch?.connectionId === connectionId) this.remove(batch);
+	}
+
+	forget(connectionId: string): void {
+		for (const batch of this.batches.values()) if (batch.connectionId === connectionId) this.remove(batch);
+	}
+
+	sweep(locked: boolean): void {
+		const now = Date.now();
+		for (const batch of this.batches.values()) {
+			if (locked || (!batch.running && now - batch.accessed > expiryMs)) this.remove(batch);
+		}
+	}
+
+	clear(): void {
+		for (const batch of this.batches.values()) this.remove(batch);
+	}
+
+	private reserve(bytes: number): boolean {
+		if (this.bytes + bytes <= cacheBudget) return true;
+		const candidates = [...this.batches.values()].filter((batch) => !batch.running).sort((a, b) => a.accessed - b.accessed);
+		for (const batch of candidates) {
+			this.remove(batch);
+			if (this.bytes + bytes <= cacheBudget) return true;
+		}
+		return false;
+	}
+
+	private remove(batch: Batch): void {
+		if (this.batches.get(batch.sessionId) !== batch) return;
+		this.batches.delete(batch.sessionId);
+		this.bytes -= batch.bytes;
+		// Release the row buffers even if an interrupted command still holds this batch.
+		for (const result of batch.results) result.rows.length = 0;
+	}
+}
+
+function readRows(rows: Buffer[], start: number, size: number): DatabaseCell[][] {
+	return rows.slice(start, start + size).map((row) => JSON.parse(row.toString("utf8")) as DatabaseCell[]);
+}

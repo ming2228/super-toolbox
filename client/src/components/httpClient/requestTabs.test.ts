@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {closeRequestTab, openRequestTab, parseRequestTabs} from "./requestTabs.ts";
+import {getRequestTabCloseKeys, nextRequestTabAfterClose, openRequestTab, parseRequestTabs} from "./requestTabs.ts";
 
 test("restores ordered, unique request, case and replay keys", () => {
 	assert.deepEqual(parseRequestTabs(JSON.stringify({
@@ -24,10 +24,32 @@ test("opening an existing tab keeps its position", () => {
 
 test("closing the active tab prefers its right neighbor, then its left", () => {
 	const keys = ["request:a", "case:b", "historyItem:c"];
-	assert.equal(closeRequestTab(keys, "case:b", "case:b").activeKey, "historyItem:c");
-	assert.equal(closeRequestTab(keys, "historyItem:c", "historyItem:c").activeKey, "case:b");
-	assert.equal(closeRequestTab(["case:b"], "case:b", "case:b").activeKey, null);
-	assert.deepEqual(closeRequestTab(keys, "case:b", "request:a"), {
-		keys: ["request:a", "historyItem:c"], activeKey: "request:a"
-	});
+	const closeCase = new Set(getRequestTabCloseKeys(keys, "case:b", "one"));
+	assert.deepEqual([...closeCase], ["case:b"]);
+	assert.equal(nextRequestTabAfterClose(keys, closeCase, "case:b"), "historyItem:c");
+	assert.equal(nextRequestTabAfterClose(keys, new Set(["historyItem:c"]), "historyItem:c"), "case:b");
+	assert.equal(nextRequestTabAfterClose(["case:b"], closeCase, "case:b"), null);
+	assert.equal(nextRequestTabAfterClose(keys, closeCase, "request:a"), "request:a");
+});
+
+test("closing tabs to either side preserves the clicked tab and any surviving selection", () => {
+	const keys = ["request:a", "case:b", "historyItem:c", "request:d"];
+	const closeRight = getRequestTabCloseKeys(keys, "case:b", "right");
+	const closeLeft = getRequestTabCloseKeys(keys, "case:b", "left");
+	assert.deepEqual(closeRight, ["historyItem:c", "request:d"]);
+	assert.deepEqual(closeLeft, ["request:a"]);
+	assert.equal(nextRequestTabAfterClose(keys, new Set(closeRight), "request:d"), "case:b");
+	assert.equal(nextRequestTabAfterClose(keys, new Set(closeRight), "request:a"), "request:a");
+	assert.equal(nextRequestTabAfterClose(keys, new Set(closeLeft), "request:a"), "case:b");
+	assert.equal(nextRequestTabAfterClose(keys, new Set(closeLeft), "historyItem:c"), "historyItem:c");
+	assert.deepEqual(getRequestTabCloseKeys(keys, "request:d", "right"), []);
+	assert.deepEqual(getRequestTabCloseKeys(keys, "request:a", "left"), []);
+});
+
+test("closing all tabs clears selection and commands for a missing tab do nothing", () => {
+	const keys = ["request:a", "case:b", "historyItem:c"];
+	const closed = getRequestTabCloseKeys(keys, "case:b", "all");
+	assert.deepEqual(closed, keys);
+	assert.equal(nextRequestTabAfterClose(keys, new Set(closed), "case:b"), null);
+	assert.deepEqual(getRequestTabCloseKeys(keys, "request:missing", "all"), []);
 });

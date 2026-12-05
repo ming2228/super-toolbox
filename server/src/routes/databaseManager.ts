@@ -1,0 +1,184 @@
+import {createPublicKey} from "node:crypto";
+import type {FastifyInstance} from "fastify";
+import {z} from "zod";
+import {Result} from "../entity/Result.js";
+import {DatabaseManager, testDatabaseLogin} from "../utils/databaseManager.js";
+import {
+	createMysqlConn, deleteMysqlConn, getDatabaseCredentials, listMysqlConns, updateMysqlConn
+} from "../utils/mysqlConnStore.js";
+import {requireVaultUnlocked} from "../utils/vaultService.js";
+
+const identifier = z.string().min(1).max(64).refine((name) => !name.includes("\0"), "名称不能包含空字符");
+const id = z.string().min(1).max(128);
+const connectionParams = z.object({id});
+const session = z.string().regex(/^[a-f0-9]{32}$/);
+const targetQuery = z.object({database: identifier, table: identifier, session: session.optional()});
+const ssh = z.object({
+	host: z.string().trim().min(1).max(255), port: z.number().int().min(1).max(65535),
+	user: z.string().trim().min(1).max(128), fingerprint: z.string().trim().regex(/^SHA256:[a-zA-Z0-9+/]{43}$/),
+	auth: z.enum(["password", "key"])
+});
+const transport = z.object({
+	ssh: ssh.optional(),
+	tls: z.boolean().optional(),
+	ca: z.string().trim().max(24_000).refine((text) => !text || (text.startsWith("-----BEGIN CERTIFICATE-----") &&
+		!text.includes("PRIVATE KEY")), "请输入 CA 证书 PEM").optional(),
+	serverPublicKey: z.string().trim().max(8_000).refine((text) => {
+		if (!text) return true;
+		if (!/^-----BEGIN (RSA )?PUBLIC KEY-----/.test(text)) return false;
+		try {
+			return !text.includes("PRIVATE KEY") && createPublicKey(text).asymmetricKeyType === "rsa";
+		} catch {
+			return false;
+		}
+	}, "请输入 RSA 公钥 PEM").optional()
+});
+const login = z.object({
+	host: z.string().trim().min(1).max(255), port: z.number().int().min(1).max(65535),
+	user: z.string().trim().min(1).max(128), password: z.string().max(1024).optional(), transport: transport.optional(),
+	sshSecret: z.string().max(48_000).optional(), settings: z.object({
+		readOnly: z.boolean().optional(), transaction: z.enum(["auto", "manual"]).optional(),
+		switchSchema: z.enum(["auto", "manual", "disabled"]).optional(),
+		databases: z.array(identifier).max(10_000).nullable().optional()
+	}).optional()
+});
+const profile = login.extend({name: z.string().trim().min(1).max(255)});
+const page = targetQuery.extend({
+	page: z.coerce.number().int().min(1).max(10_000).default(1),
+	size: z.coerce.number().int().min(1).max(100).default(25),
+	filterColumn: identifier.optional(), filter: z.string().max(1000).optional()
+});
+const fields = z.array(z.object({column: identifier, value: z.string().max(262_144).nullable()})).max(1017);
+const rowKey = z.array(z.string().max(4096)).min(1).max(16);
+const column = z.object({name: identifier, dataType: z.string().min(1).max(100), nullable: z.boolean(),
+	comment: z.string().max(1024), defaultValue: z.string().max(4096).nullable().optional(), autoIncrement: z.boolean().optional()});
+const ddlChange = z.discriminatedUnion("kind", [
+	z.object({kind: z.literal("database"), collation: identifier}),
+	z.object({kind: z.literal("comment"), comment: z.string().max(2048)}),
+	column.extend({kind: z.literal("addColumn")}),
+	column.extend({kind: z.literal("changeColumn"), from: identifier}),
+	z.object({kind: z.literal("dropColumn"), name: identifier}),
+	z.object({kind: z.literal("addIndex"), name: identifier, columns: z.array(identifier).min(1).max(16), unique: z.boolean()}),
+	z.object({kind: z.literal("dropIndex"), name: identifier})
+]);
+
+function handle(error: unknown) {
+	if (error instanceof z.ZodError) return Result.error(400, error.issues[0]?.message ?? "参数无效");
+	const e = error as Error & {statusCode?: number; vaultLocked?: boolean; code?: string; sqlMessage?: string};
+	if (e.vaultLocked) return Result.vaultLockedError(e.message);
+	if (e.statusCode) return Result.error(e.statusCode, e.message);
+	if (e.code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED") return Result.error(400, "此 MySQL 账户需要 TLS 或已验证的服务器 RSA 公钥");
+	if (e.code === "ER_ACCESS_DENIED_ERROR") return Result.error(403, "MySQL 拒绝登录，请检查账号、密码与主机授权");
+	return Result.error(502, e.sqlMessage || e.message || e.code || "MySQL 操作失败");
+}
+
+export async function databaseManagerRoutes(app: FastifyInstance) {
+	const manager = new DatabaseManager();
+	app.addHook("onClose", async () => manager.close());
+	app.addHook("onRequest", async (request, reply) => {
+		reply.header("Cache-Control", "no-store");
+		const site = request.headers["sec-fetch-site"];
+		if ((site && site !== "same-origin" && site !== "none") ||
+			(!["GET", "HEAD"].includes(request.method) && request.headers["x-node-tools-database"] !== "1")) {
+			return reply.send(Result.error(403, "请求来源未授权"));
+		}
+		try {
+			requireVaultUnlocked();
+		} catch (error) {
+			return reply.send(handle(error));
+		}
+	});
+	app.setErrorHandler((error, _request, reply) => reply.send(handle(error)));
+
+	app.get("/connections", async () => Result.ok(listMysqlConns()));
+	app.post("/connections/test", async (request) => {
+		const input = login.extend({id: id.optional()}).parse(request.body);
+		const saved = input.id ? getDatabaseCredentials(input.id) : undefined;
+		const sshSecret = input.sshSecret ?? (input.transport?.ssh?.auth === saved?.transport?.ssh?.auth ? saved?.sshSecret : undefined);
+		return Result.ok(await testDatabaseLogin({...input, password: input.password ?? saved?.password ?? "", sshSecret}));
+	});
+	app.post("/connections", async (request) => {
+		const input = profile.parse(request.body);
+		return Result.ok(createMysqlConn({...input, password: input.password ?? ""}));
+	});
+	app.patch("/connections/:id", async (request) => {
+		const {id} = connectionParams.parse(request.params);
+		const result = updateMysqlConn(id, profile.parse(request.body));
+		manager.forget(id);
+		return Result.ok(result);
+	});
+	app.delete("/connections/:id", async (request) => {
+		const {id} = connectionParams.parse(request.params);
+		deleteMysqlConn(id);
+		manager.forget(id);
+		return Result.ok();
+	});
+	app.get("/connections/:id/databases", async (request) =>
+		Result.ok(await manager.databases(connectionParams.parse(request.params).id)));
+	app.get("/connections/:id/tables", async (request) => {
+		const {database} = targetQuery.pick({database: true}).parse(request.query);
+		return Result.ok(await manager.tables(connectionParams.parse(request.params).id, database));
+	});
+	app.get("/connections/:id/search", async (request) => {
+		const {q} = z.object({q: z.string().trim().min(1).max(128)}).parse(request.query);
+		return Result.ok(await manager.search(connectionParams.parse(request.params).id, q));
+	});
+	app.get("/connections/:id/schema", async (request) => Result.ok(await manager.schema({
+		connectionId: connectionParams.parse(request.params).id, ...targetQuery.parse(request.query)
+	})));
+	app.get("/connections/:id/completion", async (request) => {
+		const {database} = z.object({database: identifier.optional()}).parse(request.query);
+		return Result.ok(await manager.completion(connectionParams.parse(request.params).id, database));
+	});
+	app.get("/connections/:id/ddl", async (request) => Result.ok(await manager.ddl({
+		connectionId: connectionParams.parse(request.params).id, ...targetQuery.parse(request.query)
+	})));
+	app.get("/connections/:id/collations", async (request) => {
+		const {database} = z.object({database: identifier}).parse(request.query);
+		return Result.ok(await manager.collations(connectionParams.parse(request.params).id, database));
+	});
+	app.post("/connections/:id/ddl", async (request) => {
+		const {database, table, change, apply} = z.object({database: identifier, table: identifier.optional(),
+			change: ddlChange, apply: z.boolean()}).parse(request.body);
+		return Result.ok(await manager.changeDdl(connectionParams.parse(request.params).id, database, table, change, apply));
+	});
+	app.post("/connections/:id/query", async (request) => {
+		const input = z.object({session, sql: z.string().trim().min(1).max(300_000), database: identifier.optional()}).parse(request.body);
+		return Result.ok(await manager.workbench.query(connectionParams.parse(request.params).id, input.session, input.sql, input.database));
+	});
+	app.get("/connections/:id/query/results/:batchId", async (request) => {
+		const {id, batchId} = connectionParams.extend({batchId: session}).parse(request.params);
+		const input = z.object({session, index: z.coerce.number().int().min(0).max(2000),
+			page: z.coerce.number().int().min(1).max(1_000_000), size: z.coerce.number().int().min(1).max(100)}).parse(request.query);
+		return Result.ok(manager.workbench.page(id, input.session, batchId, input.index, input.page, input.size));
+	});
+	app.post("/connections/:id/session", async (request) => {
+		const input = z.object({session, action: z.enum(["commit", "rollback", "close"])}).parse(request.body);
+		const {id} = connectionParams.parse(request.params);
+		if (input.action === "close") manager.workbench.release(id, input.session);
+		else await manager.workbench.finish(id, input.session, input.action);
+		return Result.ok();
+	});
+	app.get("/connections/:id/rows", async (request) => {
+		const {database, table, session, ...query} = page.parse(request.query);
+		return Result.ok(await manager.rows({connectionId: connectionParams.parse(request.params).id, database, table}, query, session));
+	});
+	app.post("/connections/:id/rows", async (request) => {
+		const target = {connectionId: connectionParams.parse(request.params).id, ...targetQuery.parse(request.query)};
+		const payload = z.object({values: fields}).parse(request.body);
+		await manager.mutate(target, "insert", payload.values, undefined, target.session);
+		return Result.ok();
+	});
+	app.patch("/connections/:id/rows", async (request) => {
+		const target = {connectionId: connectionParams.parse(request.params).id, ...targetQuery.parse(request.query)};
+		const payload = z.object({values: fields, key: rowKey}).parse(request.body);
+		await manager.mutate(target, "update", payload.values, payload.key, target.session);
+		return Result.ok();
+	});
+	app.post("/connections/:id/rows/delete", async (request) => {
+		const target = {connectionId: connectionParams.parse(request.params).id, ...targetQuery.parse(request.query)};
+		const payload = z.object({key: rowKey}).parse(request.body);
+		await manager.mutate(target, "delete", [], payload.key, target.session);
+		return Result.ok();
+	});
+}

@@ -3,6 +3,7 @@ const STORAGE_KEY = "http-client-open-request-tabs";
 export const REQUEST_WORKSPACE_ID = "http-client-request-workspace";
 
 type RequestTabState = {keys: string[]; activeKey: string | null};
+export type RequestTabCloseScope = "one" | "right" | "left" | "all";
 
 export function parseRequestTabs(raw: string | null): RequestTabState {
 	try {
@@ -38,13 +39,23 @@ export function openRequestTab(keys: string[], key: string) {
 	return keys.includes(key) ? keys : [...keys, key];
 }
 
-export function closeRequestTab(keys: string[], key: string, activeKey: string | null): RequestTabState {
+export function getRequestTabCloseKeys(keys: string[], key: string, scope: RequestTabCloseScope) {
 	const index = keys.indexOf(key);
-	if (index === -1) return {keys, activeKey};
-	return {
-		keys: keys.filter((item) => item !== key),
-		activeKey: key === activeKey ? keys[index + 1] ?? keys[index - 1] ?? null : activeKey
-	};
+	if (index === -1) return [];
+	switch (scope) {
+		case "one": return [key];
+		case "right": return keys.slice(index + 1);
+		case "left": return keys.slice(0, index);
+		case "all": return keys;
+	}
+}
+
+export function nextRequestTabAfterClose(keys: string[], closed: ReadonlySet<string>, activeKey: string | null) {
+	if (!activeKey || !closed.has(activeKey)) return activeKey;
+	const index = keys.indexOf(activeKey);
+	return keys.slice(index + 1).find((key) => !closed.has(key))
+		?? keys.slice(0, index).findLast((key) => !closed.has(key))
+		?? null;
 }
 
 export function requestTabId(key: string) {

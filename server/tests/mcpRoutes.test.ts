@@ -11,7 +11,7 @@ import {createCollection, createRequest, createRequestCase, getRequest, listSend
 import {closeVaultDb, getVaultDb} from "../src/utils/vaultDb.js";
 import {resetToDefaultKey, setUserKey} from "../src/utils/vaultService.js";
 import {clearVaultSession, resetUnlockFailures} from "../src/utils/vaultSession.js";
-import type {McpPermission} from "../../shared/mcpPermissions.js";
+import type {McpKeyInfo, McpPermission} from "../../shared/mcpPermissions.js";
 
 const vaultPassword = "fixture-mcp-key";
 let directory: string;
@@ -50,7 +50,7 @@ async function unlockSettings() {
 async function createKey(headers: Awaited<ReturnType<typeof unlockSettings>>, permissions: McpPermission[], name = "fixture") {
 	const response = await app.inject({method: "POST", url: "/mcpSettings/keys", headers, payload: {name, permissions}});
 	assert.equal(response.json().code, 200, response.body);
-	return response.json().result as {token: string; key: {id: string; name: string}};
+	return response.json().result as {token: string; key: McpKeyInfo};
 }
 
 function readRpc(response: Awaited<ReturnType<FastifyInstance["inject"]>>) {
@@ -156,6 +156,72 @@ test("shares the Vault browser session across reloads and revokes it when Vault 
 	} finally {
 		Date.now = realNow;
 	}
+});
+
+test("copies a newly created key with an unlocked Vault and preserves it across Vault key changes", async () => {
+	const admin = await unlockSettings();
+	const created = await createKey(admin, ["strings"]);
+	assert.equal(created.key.canCopy, true);
+	const keyUrl = `/mcpSettings/keys/${created.key.id}`;
+	const copy = (headers: Record<string, string>) => app.inject({method: "POST", url: keyUrl + "/copy", headers});
+	const ciphertext = () => (getVaultDb().prepare("SELECT token_enc FROM mcp_key WHERE id = ?")
+		.get(created.key.id) as {token_enc: string}).token_enc;
+	const before = ciphertext();
+	assert.ok(before && before !== created.token);
+	assert.equal((await copy({cookie: admin.cookie})).json().code, 403);
+	assert.equal((await copy({...admin, "sec-fetch-site": "cross-site"})).json().code, 403);
+	assert.equal((await copy({"x-node-tools-mcp-settings": "1", authorization: `Bearer ${created.token}`})).json().code, 403);
+	const copied = await copy(admin);
+	assert.equal(copied.headers["cache-control"], "no-store");
+	assert.equal(copied.json().result.token, created.token);
+	const list = await app.inject({url: "/mcpSettings/", headers: admin});
+	assert.equal(list.json().result.keys[0].canCopy, true);
+	assert.ok(!list.body.includes(created.token) && !list.body.includes(before));
+
+	const replacement = "fixture-next-vault-key";
+	const changed = await app.inject({method: "POST", url: "/vault/modify-key", payload: {
+		oldKey: vaultPassword, newKey: replacement, confirmNewKey: replacement
+	}});
+	assert.equal(changed.json().code, 200);
+	assert.notEqual(ciphertext(), before);
+	assert.equal((await copy(admin)).json().code, 403);
+	const nextAdmin = {...admin, cookie: String(changed.headers["set-cookie"]).split(";")[0]!};
+	assert.equal((await copy(nextAdmin)).json().result.token, created.token);
+	await app.inject({method: "POST", url: "/vault/lock"});
+	assert.equal((await copy(nextAdmin)).json().code, 403);
+	assert.equal((await rpc(created.token, "tools/list")).status, 200);
+});
+
+test("upgrades the old SQLite schema and updates permissions independently of key state and token", async () => {
+	const admin = await unlockSettings();
+	const created = await createKey(admin, ["strings"], "legacy");
+	getVaultDb().exec("ALTER TABLE mcp_key DROP COLUMN token_enc");
+	closeVaultDb();
+	const {key, token} = created;
+	const keyUrl = `/mcpSettings/keys/${key.id}`;
+	const patch = (payload: object, headers: Record<string, string> = admin) =>
+		app.inject({method: "PATCH", url: keyUrl, headers, payload});
+	const listed = (await app.inject({url: "/mcpSettings/", headers: admin})).json().result.keys[0];
+	assert.equal(listed.canCopy, false);
+	assert.equal((await app.inject({method: "POST", url: keyUrl + "/copy", headers: admin})).json().code, 409);
+	assert.equal((await patch({permissions: ["logs.read"]}, {})).json().code, 403);
+	assert.equal((await patch({permissions: []})).json().code, 400);
+	assert.equal((await patch({permissions: ["unknown"]})).json().code, 400);
+	assert.equal((await call(token, "string_json_format", {input: "{}"})).isError, undefined);
+
+	assert.equal((await patch({permissions: ["logs.read"]})).json().code, 200);
+	const tools = (await rpc(token, "tools/list")).body.result.tools;
+	assert.ok(tools.length > 0 && tools.every(({name}: {name: string}) => name.startsWith("log_")));
+	assert.equal((await rpc(token, "tools/call", {name: "string_json_format", arguments: {input: "{}"}})).body.error.code, -32602);
+	assert.deepEqual((await call(token, "log_list_directories")).structuredContent, {directories: []});
+
+	assert.equal((await patch({enabled: false})).json().code, 200);
+	assert.equal((await patch({permissions: ["strings"]})).json().code, 200);
+	assert.equal((await rpc(token, "tools/list")).status, 401);
+	assert.equal((await patch({enabled: true})).json().code, 200);
+	assert.equal((await rpc(token, "tools/list")).status, 200);
+	const fresh = await createKey(admin, ["strings"], "fresh");
+	assert.equal(fresh.key.canCopy, true);
 });
 
 test("searches, reads, and time-locates logs inside the authorized directory", async () => {

@@ -5,8 +5,11 @@ allowBuilds:
   # and fails on machines without Python and a C++ toolchain.
   better-sqlite3: false
   core-js: true
+  # SSH uses ssh2's JavaScript implementation.
+  cpu-features: false
   esbuild: true
   ffmpeg-static: true
+  ssh2: false
   ttf2woff2: true
 minimumReleaseAgeExclude:
   - '@ant-design/icons-svg@4.6.0'

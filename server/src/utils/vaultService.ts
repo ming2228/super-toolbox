@@ -5,7 +5,7 @@ import {deleteAllRedisAccounts, reencryptAllRedisAccounts} from "./redisAccountS
 import {clearSqlProjectSecrets, reencryptAllSqlProjectSecrets} from "./sqlProjectStore.js";
 import {clearHttpClientSecrets, reencryptHttpClientSecrets} from "./httpClientStore.js";
 import {clearLoopConfig, reencryptLoopConfig} from "./httpClientLoopStore.js";
-import {clearMcpSettings} from "./mcpSettingsStore.js";
+import {clearMcpSettings, reencryptMcpKeyTokens} from "./mcpSettingsStore.js";
 import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {
 	CIPHER_ID_CANARY,
@@ -147,6 +147,18 @@ export function reencryptAllCiphers(fromKey: string, toKey: string): void {
 	reencrypt();
 }
 
+function reencryptVaultData(fromKey: string, toKey: string): void {
+	reencryptAllCiphers(fromKey, toKey);
+	reencryptAllRedisAccounts(fromKey, toKey);
+	reencryptAllCosAccounts(fromKey, toKey);
+	reencryptAllSqlProjectSecrets(fromKey, toKey);
+	reencryptAllMysqlConns(fromKey, toKey);
+	reencryptHttpClientSecrets(fromKey, toKey);
+	reencryptLoopConfig(fromKey, toKey);
+	reencryptMcpKeyTokens(fromKey, toKey);
+	writeCanary(toKey);
+}
+
 export function putCipherPlain(id: string, plaintext: string): void {
 	assertBusinessCipherId(id);
 	const keyMaterial = resolveActiveKeyMaterial();
@@ -189,16 +201,11 @@ export function setUserKey(input: {
 	}
 	const normalizedHint = normalizeUserKeyHint(input.hint ?? "");
 	const fromKey = getDeviceKeyMaterial();
-	reencryptAllCiphers(fromKey, input.key);
-	reencryptAllRedisAccounts(fromKey, input.key);
-	reencryptAllCosAccounts(fromKey, input.key);
-	reencryptAllSqlProjectSecrets(fromKey, input.key);
-	reencryptAllMysqlConns(fromKey, input.key);
-	reencryptHttpClientSecrets(fromKey, input.key);
-	reencryptLoopConfig(fromKey, input.key);
-	writeCanary(input.key);
-	setUserKeyEnabled(true);
-	setUserKeyHint(normalizedHint);
+	getVaultDb().transaction(() => {
+		reencryptVaultData(fromKey, input.key);
+		setUserKeyEnabled(true);
+		setUserKeyHint(normalizedHint);
+	})();
 	setVaultSession(input.key, idleToMs(input.idleTimeout, input.idleUnit));
 	resetUnlockFailures();
 }
@@ -228,17 +235,10 @@ export function modifyUserKey(input: {
 	}
 	const normalizedHint = input.hint !== undefined ? normalizeUserKeyHint(input.hint) : undefined;
 	verifyKeyViaCanary(input.oldKey);
-	reencryptAllCiphers(input.oldKey, input.newKey);
-	reencryptAllRedisAccounts(input.oldKey, input.newKey);
-	reencryptAllCosAccounts(input.oldKey, input.newKey);
-	reencryptAllSqlProjectSecrets(input.oldKey, input.newKey);
-	reencryptAllMysqlConns(input.oldKey, input.newKey);
-	reencryptHttpClientSecrets(input.oldKey, input.newKey);
-	reencryptLoopConfig(input.oldKey, input.newKey);
-	writeCanary(input.newKey);
-	if (normalizedHint !== undefined) {
-		setUserKeyHint(normalizedHint);
-	}
+	getVaultDb().transaction(() => {
+		reencryptVaultData(input.oldKey, input.newKey);
+		if (normalizedHint !== undefined) setUserKeyHint(normalizedHint);
+	})();
 	const idleMs = getVaultSessionIdleTimeoutMs() || 30 * 60_000;
 	setVaultSession(input.newKey, idleMs);
 }

@@ -10,6 +10,7 @@ import type {
 } from "../types/dbMigrate.js";
 import * as jobStore from "./migrateJobStore.js";
 import {splitCreateTableAndForeignKeys, stripDefiner} from "./mysqlDdlNormalize.js";
+import {mysqlTransportOptions} from "./mysqlTransport.js";
 import {
 	buildDataQueryBatchSql,
 	filterRowToColumns,
@@ -41,6 +42,7 @@ export function toPoolOptions(cfg: MysqlConnectionConfig) {
 		user: cfg.user,
 		password: cfg.password,
 		database: cfg.database,
+		...mysqlTransportOptions(cfg.transport),
 		multipleStatements: false
 	};
 }
@@ -78,6 +80,7 @@ export function toServerPoolOptions(cfg: MysqlServerConfig) {
 		port: cfg.port ?? 3306,
 		user: cfg.user,
 		password: cfg.password,
+		...mysqlTransportOptions(cfg.transport),
 		multipleStatements: false
 	};
 }

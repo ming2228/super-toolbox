@@ -9,7 +9,7 @@ import type {
 import * as jobStore from "../utils/migrateJobStore.js";
 import {validateDataQuery} from "../utils/mysqlDataQuery.js";
 import * as migrate from "../utils/mysqlMigrateService.js";
-import {getMysqlConnSecrets} from "../utils/mysqlConnStore.js";
+import {getMysqlConn, getMysqlConnSecrets} from "../utils/mysqlConnStore.js";
 
 function isConn(v: unknown): v is MysqlConnectionConfig {
 	if (!v || typeof v !== "object") return false;
@@ -56,26 +56,16 @@ function isMapping(v: unknown): v is DbMapping {
 async function resolveServerConfig(cfg: MysqlServerConfig): Promise<MysqlServerConfig> {
 	if (cfg.connId) {
 		const secrets = getMysqlConnSecrets(cfg.connId);
-		return {
-			host: secrets.host,
-			port: secrets.port,
-			user: secrets.user,
-			password: secrets.password
-		};
+		if (secrets.transport?.ssh) throw Object.assign(new Error("SSH 隧道连接请在数据库管理中使用"), {statusCode: 400});
+		return secrets;
 	}
 	return cfg;
 }
 
 async function resolveConnectionConfig(cfg: MysqlConnectionConfig): Promise<MysqlConnectionConfig> {
 	if (cfg.connId) {
-		const secrets = getMysqlConnSecrets(cfg.connId);
-		return {
-			host: secrets.host,
-			port: secrets.port,
-			user: secrets.user,
-			password: secrets.password,
-			database: cfg.database
-		};
+		const secrets = await resolveServerConfig(cfg);
+		return {...secrets, database: cfg.database};
 	}
 	return cfg;
 }
@@ -162,6 +152,10 @@ export async function dbMigrateRoutes(fastify: FastifyInstance) {
 				return Result.error(400, "参数不完整");
 			}
 
+			if (body.target.connId && getMysqlConn(body.target.connId)?.settings?.readOnly) {
+				jobStore.markFailed(job.id, "只读连接不能用作迁移目标");
+				return Result.error(403, "只读连接不能用作迁移目标");
+			}
 			const resolvedSource = await resolveServerConfig(body.source);
 			const resolvedTarget = await resolveServerConfig(body.target);
 

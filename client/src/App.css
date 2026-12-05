@@ -1806,23 +1806,71 @@ body {
 	min-width: 0;
 }
 
-.http-client-request-tabs {
+.http-client-request-tab-bar {
+	--http-client-request-tab-height: 32px;
+	container-type: inline-size;
 	display: flex;
 	align-items: flex-end;
-	gap: 4px;
+	gap: 6px;
 	height: 40px;
 	flex-shrink: 0;
 	margin-bottom: 8px;
 	border-bottom: 1px solid #303030;
+}
+
+.http-client-request-tab-bar > .http-client-request-tab-scroll.ant-btn {
+	flex-shrink: 0;
+	width: 27px;
+	height: var(--http-client-request-tab-height);
+	padding: 0;
+	border: 1px solid #363d49;
+	border-radius: 7px;
+	background: linear-gradient(#242a34, #1a1f28);
+	color: #c3cddd;
+	font-size: 12px;
+	box-shadow: inset 0 1px 0 rgb(255 255 255 / 5%);
+}
+
+.http-client-request-tab-bar > .http-client-request-tab-scroll.ant-btn:not(:disabled):hover {
+	border-color: #486489;
+	background: #263449;
+	color: #e3edff;
+}
+
+.http-client-request-tab-bar > .http-client-request-tab-scroll.ant-btn:not(:disabled):active {
+	background: #1b2839;
+}
+
+.http-client-request-tab-bar > .http-client-request-tab-scroll.ant-btn:disabled {
+	border-color: #282e38;
+	background: #161a20;
+	color: #636d7a;
+	box-shadow: none;
+}
+
+.http-client-request-tabs {
+	display: flex;
+	align-items: flex-end;
+	gap: 4px;
+	flex: 1;
+	min-width: 0;
+	height: 100%;
 	overflow-x: auto;
-	scrollbar-width: thin;
+	overflow-y: hidden;
+	scrollbar-width: none;
+}
+
+.http-client-request-tabs::-webkit-scrollbar {
+	display: none;
 }
 
 .http-client-request-tab {
 	display: flex;
 	align-items: center;
 	flex: 0 0 auto;
-	max-width: min(240px, 90%);
+	box-sizing: border-box;
+	height: var(--http-client-request-tab-height);
+	max-width: min(240px, 90cqw);
 	min-width: 0;
 	padding-right: 3px;
 	border: 1px solid #303030;
@@ -1846,9 +1894,9 @@ body {
 .http-client-request-tab-select {
 	display: flex;
 	align-items: center;
+	align-self: stretch;
 	gap: 6px;
 	min-width: 0;
-	min-height: 31px;
 	padding: 0 7px 0 9px;
 	border: 0;
 	border-radius: 5px 5px 0 0;

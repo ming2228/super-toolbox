@@ -1,8 +1,8 @@
 import {useCallback, useEffect, useRef, useState} from "react";
-import {CheckOutlined, CopyOutlined, DeleteOutlined, LockOutlined, PlusOutlined} from "@ant-design/icons";
+import {CheckOutlined, CopyOutlined, DeleteOutlined, LockOutlined, PlusOutlined, SettingOutlined} from "@ant-design/icons";
 import {
 	Alert, Button, Card, Checkbox, Empty, Flex, Form, Input, Modal, Popconfirm, Select, Space,
-	Spin, Switch, Table, Tag, Typography, message
+	Spin, Switch, Table, Tag, Tooltip, Typography, message
 } from "antd";
 import type {TableColumnsType} from "antd";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
@@ -30,8 +30,8 @@ export default function McpSettingsPage() {
 	const [busy, setBusy] = useState("");
 	const [address, setAddress] = useState("");
 	const [directoryDraft, setDirectoryDraft] = useState<string | null>(null);
-	const [createOpen, setCreateOpen] = useState(false);
-	const [newToken, setNewToken] = useState("");
+	const [keyEditor, setKeyEditor] = useState<"create" | McpKeyInfo | null>(null);
+	const [tokenDialog, setTokenDialog] = useState<{token: string; created: boolean} | null>(null);
 	const [keyForm] = Form.useForm<KeyValues>();
 
 	const clearSettings = useCallback(() => {
@@ -39,8 +39,8 @@ export default function McpSettingsPage() {
 		setSettings(null);
 		setAddress("");
 		setDirectoryDraft(null);
-		setCreateOpen(false);
-		setNewToken("");
+		setKeyEditor(null);
+		setTokenDialog(null);
 	}, []);
 
 	const refresh = useCallback(async () => {
@@ -75,10 +75,15 @@ export default function McpSettingsPage() {
 		window.addEventListener("focus", reload);
 		return () => {
 			readVersion.current += 1;
+			accessVersion.current += 1;
 			unsubscribe();
 			window.removeEventListener("focus", reload);
 		};
 	}, [active, refresh]);
+
+	useEffect(() => {
+		if (!active) setTokenDialog(null);
+	}, [active]);
 
 	useEffect(() => {
 		if (!active || !settings) return;
@@ -96,7 +101,7 @@ export default function McpSettingsPage() {
 		}
 	};
 
-	const apply = async <T,>(id: string, run: () => Promise<AppClient.Result<T>>, onSuccess: (value: T) => void) => {
+	const apply = async <T,>(id: string, run: () => Promise<AppClient.Result<T>>, onSuccess: (value: T) => void | Promise<void>) => {
 		if (!settings || busy) return;
 		const version = accessVersion.current;
 		setBusy(id);
@@ -105,7 +110,7 @@ export default function McpSettingsPage() {
 			if (version !== accessVersion.current) return;
 			if (result.success) {
 				readVersion.current += 1;
-				onSuccess(result.result);
+				await onSuccess(result.result);
 			} else {
 				if (result.code === 403) void refresh();
 				message.error(result.message || "操作失败");
@@ -121,15 +126,44 @@ export default function McpSettingsPage() {
 		notifyVaultStatusChanged();
 	});
 
-	const createKey = (values: KeyValues) => void apply("create", () => mcp.createKey(values), ({key, token}) => {
-		setSettings((current) => current && {...current, keys: [key, ...current.keys]});
-		setCreateOpen(false);
-		keyForm.resetFields();
-		setNewToken(token);
-	});
+	const openKeyEditor = (key?: McpKeyInfo) => {
+		keyForm.setFieldsValue({name: key?.name ?? "", permissions: key?.permissions ?? defaultPermissions});
+		setKeyEditor(key ?? "create");
+	};
+
+	const submitKey = (values: KeyValues) => {
+		if (!keyEditor) return;
+		if (keyEditor === "create") {
+			void apply("create", () => mcp.createKey(values), ({key, token}) => {
+				setSettings((current) => current && {...current, keys: [key, ...current.keys]});
+				setKeyEditor(null);
+				setTokenDialog({token, created: true});
+			});
+			return;
+		}
+		const {id} = keyEditor;
+		void apply(`permissions:${id}`, () => mcp.updateKey(id, {permissions: values.permissions}), () => {
+			setSettings((current) => current && {...current, keys: current.keys.map((row) =>
+				row.id === id ? {...row, permissions: values.permissions} : row)});
+			setKeyEditor(null);
+			message.success("已更新 MCP 权限");
+		});
+	};
+
+	const copyKey = (id: string) => {
+		const version = accessVersion.current;
+		void apply(`copy:${id}`, () => mcp.copyKey(id), async ({token}) => {
+			try {
+				await copyToClipboard(token);
+				if (version === accessVersion.current) message.success("已复制密钥");
+			} catch {
+				if (version === accessVersion.current) setTokenDialog({token, created: false});
+			}
+		});
+	};
 
 	const changeKeyState = (key: McpKeyInfo, enabled: boolean) => {
-		void apply(key.id, () => mcp.setEnabled(key.id, enabled), () => {
+		void apply(key.id, () => mcp.updateKey(key.id, {enabled}), () => {
 			setSettings((current) => current && {...current, keys: current.keys.map((row) =>
 				row.id === key.id ? {...row, enabled} : row)});
 			message.success(enabled ? "已启用密钥" : "已禁用密钥");
@@ -168,11 +202,22 @@ export default function McpSettingsPage() {
 		)},
 		{title: "创建时间", dataIndex: "createdAt", width: 184, render: (time: number) =>
 			new Date(time * 1000).toLocaleString("zh-CN", {hour12: false})},
-		{title: "操作", key: "actions", width: 80, render: (_, key) => (
-			<Popconfirm title={`删除「${key.name}」密钥？`} okText="删除" cancelText="取消"
-				okButtonProps={{danger: true}} onConfirm={() => deleteKey(key.id)}>
-				<Button type="text" danger size="small" icon={<DeleteOutlined />} disabled={Boolean(busy)}>删除</Button>
-			</Popconfirm>
+		{title: "操作", key: "actions", width: 226, render: (_, key) => (
+			<Space size={4}>
+				<Tooltip title={key.canCopy ? undefined : "此旧密钥只保存了哈希，无法复制完整密钥"}>
+					<span>
+						<Button type="text" size="small" icon={<CopyOutlined />} aria-label={`复制密钥 ${key.name}`}
+							disabled={!key.canCopy || Boolean(busy)} loading={busy === `copy:${key.id}`}
+							onClick={() => copyKey(key.id)}>复制密钥</Button>
+					</span>
+				</Tooltip>
+				<Button type="text" size="small" icon={<SettingOutlined />} aria-label={`设置权限 ${key.name}`}
+					disabled={Boolean(busy)} onClick={() => openKeyEditor(key)}>设置</Button>
+				<Popconfirm title={`删除「${key.name}」密钥？`} okText="删除" cancelText="取消"
+					okButtonProps={{danger: true}} onConfirm={() => deleteKey(key.id)}>
+					<Button type="text" danger size="small" icon={<DeleteOutlined />} disabled={Boolean(busy)}>删除</Button>
+				</Popconfirm>
+			</Space>
 		)}
 	];
 
@@ -212,13 +257,11 @@ export default function McpSettingsPage() {
 						) : <Alert type="warning" showIcon title="未检测到局域网 IPv4 地址" />}
 					</Card>
 					<Card title="MCP 密钥" extra={
-						<Button type="primary" icon={<PlusOutlined />} disabled={Boolean(busy)} onClick={() => {
-							keyForm.setFieldsValue({name: "", permissions: defaultPermissions});
-							setCreateOpen(true);
-						}}>添加密钥</Button>
+						<Button type="primary" icon={<PlusOutlined />} disabled={Boolean(busy)}
+							onClick={() => openKeyEditor()}>添加密钥</Button>
 					}>
 						<Table size="small" rowKey="id" columns={columns} dataSource={settings.keys}
-							scroll={{x: 860}} pagination={{pageSize: 10, hideOnSinglePage: true}}
+							scroll={{x: 980}} pagination={{pageSize: 10, hideOnSinglePage: true}}
 							locale={{emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无 MCP 密钥" />}} />
 					</Card>
 					<Card title="授权日志目录">
@@ -238,29 +281,36 @@ export default function McpSettingsPage() {
 			<VaultUnlockModal open={active && unlockOpen} onCancel={() => setUnlockOpen(false)}
 				onUnlocked={() => setUnlockOpen(false)} />
 
-			<Modal title="添加 MCP 密钥" open={createOpen} destroyOnHidden
-				onCancel={() => setCreateOpen(false)} onOk={() => keyForm.submit()}
-				okText="创建" cancelText="取消" confirmLoading={busy === "create"}>
-				<Form form={keyForm} layout="vertical" onFinish={createKey}>
-					<Form.Item name="name" label="名称" rules={[{required: true, whitespace: true, max: 80}]}>
-						<Input autoComplete="off" maxLength={80} />
-					</Form.Item>
+			<Modal title={!keyEditor || keyEditor === "create" ? "添加 MCP 密钥" : `设置权限 · ${keyEditor.name}`}
+				open={active && Boolean(keyEditor)} destroyOnHidden
+				onCancel={() => setKeyEditor(null)} onOk={() => keyForm.submit()}
+				okText={keyEditor === "create" ? "创建" : "保存"} cancelText="取消"
+				confirmLoading={busy === "create" || busy.startsWith("permissions:")}>
+				<Form form={keyForm} layout="vertical" onFinish={submitKey}>
+					{keyEditor === "create" && (
+						<Form.Item name="name" label="名称" rules={[{required: true, whitespace: true, max: 80}]}>
+							<Input autoComplete="off" maxLength={80} />
+						</Form.Item>
+					)}
 					<Form.Item name="permissions" label="权限" rules={[{type: "array", min: 1, required: true, message: "至少选择一项权限"}]}>
 						<Checkbox.Group className="mcp-settings-permissions" options={permissionOptions} />
 					</Form.Item>
 				</Form>
 			</Modal>
 
-			<Modal title="MCP 密钥已创建" open={Boolean(newToken)} onCancel={() => setNewToken("")}
-				footer={<Button type="primary" onClick={() => setNewToken("")}>完成</Button>}>
-				<Flex vertical gap={12}>
-					<Text>完整密钥仅在此处显示，请复制到你的 AI 客户端。</Text>
-					<Space.Compact block>
-						<Input aria-label="新 MCP 密钥" readOnly value={newToken} />
-						<Button icon={<CopyOutlined />} onClick={() => void copy(newToken, "密钥")}>复制密钥</Button>
-					</Space.Compact>
-				</Flex>
-			</Modal>
+			{active && tokenDialog && (
+				<Modal title={tokenDialog.created ? "MCP 密钥已创建" : "复制 MCP 密钥"}
+					open onCancel={() => setTokenDialog(null)}
+					footer={<Button type="primary" onClick={() => setTokenDialog(null)}>完成</Button>}>
+					<Flex vertical gap={12}>
+						{!tokenDialog.created && <Text>自动复制失败，可再次点击复制或选中文本手动复制。</Text>}
+						<Space.Compact block>
+							<Input aria-label="完整 MCP 密钥" readOnly value={tokenDialog.token} />
+							<Button icon={<CopyOutlined />} onClick={() => void copy(tokenDialog.token, "密钥")}>复制密钥</Button>
+						</Space.Compact>
+					</Flex>
+				</Modal>
+			)}
 		</div>
 	);
 }

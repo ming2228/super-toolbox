@@ -1,0 +1,359 @@
+import {useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
+import {
+	AimOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, EyeOutlined, LoadingOutlined,
+	PlusOutlined, ReloadOutlined, SearchOutlined, ShrinkOutlined, TableOutlined
+} from "@ant-design/icons";
+import {Alert, App, Button, Dropdown, Empty, Flex, Input, Popconfirm, Tag, Tree} from "antd";
+import type {MenuProps, TreeDataNode} from "antd";
+import type {DatabaseTable, MysqlProfile} from "../../../shared/databaseManager.ts";
+import DatabaseConnectionModal from "../components/DatabaseConnectionModal.tsx";
+import DatabaseTableWorkspace from "../components/DatabaseTableWorkspace.tsx";
+import DatabaseQueryConsole from "../components/DatabaseQueryConsole.tsx";
+import DatabaseDdlModal, {type DatabaseDdlTarget} from "../components/DatabaseDdlModal.tsx";
+import {RequestTabBar} from "../components/httpClient/RequestTabBar.tsx";
+import {getRequestTabCloseKeys, nextRequestTabAfterClose, requestTabId, type RequestTabCloseScope} from "../components/httpClient/requestTabs.ts";
+import manager from "../http/databaseManager.ts";
+import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
+import "./DatabaseManagerPage.css";
+
+type Path = [connectionId: string, database?: string, table?: string];
+type Loaded = {databases: string[]; version: string} | DatabaseTable[];
+type ExplorerState = {loading?: boolean; error?: string; value?: Loaded};
+type SearchResult = {databases: string[]; matches: (DatabaseTable & {database: string})[]};
+type WorkspaceTab = {id: string; connectionId: string; database?: string; table?: string; sql?: string; revision: number};
+const pathKey = (path: Path) => JSON.stringify(path.filter((part) => part !== undefined));
+const workspaceId = "database-tab-workspace";
+const sessionId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, "0")).join("");
+const quote = (identifier: string) => "`" + identifier.replace(/`/g, "``") + "`";
+
+export default function DatabaseManagerPage() {
+	const active = useKeepAliveActive();
+	const {message, modal} = App.useApp();
+	const [profiles, setProfiles] = useState<MysqlProfile[]>([]);
+	const [listError, setListError] = useState("");
+	const [revision, setRevision] = useState(0);
+	const [opened, setOpened] = useState<React.Key[]>([]);
+	const [nodes, setNodes] = useState(new Map<string, ExplorerState>());
+	const [filter, setFilter] = useState("");
+	const [searchOpened, setSearchOpened] = useState<React.Key[]>();
+	const [search, setSearch] = useState<{query: string; values: Map<string, SearchResult>}>();
+	const [searching, setSearching] = useState(false);
+	const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
+	const [activeKey, setActiveKey] = useState<string | null>(null);
+	const [editor, setEditor] = useState<{profile: MysqlProfile | null}>();
+	const [ddl, setDdl] = useState<DatabaseDdlTarget>();
+	const [removingId, setRemovingId] = useState<string>();
+	const pending = useRef(new Map<string, symbol>());
+	const dirtyTabs = useRef(new Set<string>());
+	const treeScrollRef = useRef<HTMLDivElement>(null);
+	const pendingLocate = useRef(false);
+	const activeTab = tabs.find(({id}) => id === activeKey);
+	const selected = activeTab?.table && activeTab.database ? activeTab : undefined;
+	const query = filter.trim().toLowerCase();
+
+	useEffect(() => {
+		if (!active) return;
+		let valid = true;
+		void manager.list().then((response) => {
+			if (!valid) return;
+			if (!response.success) {
+				setListError(response.message);
+				return;
+			}
+			setProfiles(response.result);
+			setListError("");
+		});
+		return () => {valid = false;};
+	}, [active, revision]);
+
+	useLayoutEffect(() => {
+		if (!pendingLocate.current) return;
+		pendingLocate.current = false;
+		const row = treeScrollRef.current?.querySelector(".ant-tree-node-selected");
+		if (row) row.scrollIntoView({block: "nearest", inline: "nearest"});
+		else void message.warning("当前表未在连接树中找到");
+	}, [opened, message]);
+
+	useEffect(() => {
+		if (!active || !query) {
+			setSearching(false);
+			return;
+		}
+		let valid = true;
+		setSearching(true);
+		const timer = setTimeout(() => {
+			const values = new Map<string, SearchResult>();
+			const queue = [...profiles];
+			const next = async () => {
+				while (valid && queue.length) {
+					const profile = queue.shift()!;
+					const response = await manager.search(profile.id, query);
+					if (valid && response.success) values.set(profile.id, response.result);
+				}
+			};
+			void Promise.all(Array.from({length: Math.min(4, queue.length)}, next)).then(() => {
+				if (!valid) return;
+				setSearch({query, values});
+				setSearching(false);
+			});
+		}, 300);
+		return () => {valid = false; clearTimeout(timer);};
+	}, [active, query, profiles, revision]);
+
+	const locateSelected = async () => {
+		if (!selected?.database) return;
+		const {connectionId, database} = selected;
+		const connectionKey = pathKey([connectionId]);
+		const databaseKey = pathKey([connectionId, database]);
+		const loads = [];
+		if (!nodes.get(connectionKey)?.value) loads.push(loadNode([connectionId]));
+		if (!nodes.get(databaseKey)?.value) loads.push(loadNode([connectionId, database]));
+		if (loads.length) await Promise.all(loads);
+		pendingLocate.current = true;
+		setFilter("");
+		setOpened((keys) => [...new Set([...keys, connectionKey, databaseKey])]);
+	};
+
+	const forget = (id: string) => {
+		const isProfileNode = (key: string) => (JSON.parse(key) as Path)[0] === id;
+		for (const key of pending.current.keys()) if (isProfileNode(key)) pending.current.delete(key);
+		setNodes((current) => new Map([...current].filter(([key]) => !isProfileNode(key))));
+		setOpened((current) => current.filter((key) => !isProfileNode(String(key))));
+	};
+
+	const loadNode = async (path: Path) => {
+		const key = pathKey(path);
+		if (pending.current.has(key)) return;
+		const request = Symbol();
+		pending.current.set(key, request);
+		setNodes((current) => new Map(current).set(key, {...current.get(key), loading: true, error: undefined}));
+		const [id, database] = path;
+		const response = await (database ? manager.tables(id, database) : manager.databases(id));
+		if (pending.current.get(key) !== request) return;
+		pending.current.delete(key);
+		setNodes((current) => new Map(current).set(key,
+			response.success ? {value: response.result} : {...current.get(key), loading: false, error: response.message}));
+	};
+
+	const refresh = (path: Path) => {
+		const parent: Path = [path[0], path[1]];
+		const key = pathKey(parent);
+		setOpened((keys) => keys.includes(key) ? keys : [...keys, key]);
+		if (path[2]) {
+			setTabs((items) => items.map((item) => item.connectionId === path[0] && item.database === path[1] && item.table === path[2]
+				? {...item, revision: item.revision + 1} : item));
+		}
+		void loadNode(parent);
+	};
+
+	const saved = (profile: MysqlProfile) => {
+		setProfiles((current) => current.some(({id}) => id === profile.id)
+			? current.map((item) => item.id === profile.id ? profile : item) : [profile, ...current]);
+		setEditor(undefined);
+		forget(profile.id);
+		refresh([profile.id]);
+		for (const tab of tabs) if (tab.connectionId === profile.id) dirtyTabs.current.delete(tab.id);
+	};
+
+	const remove = async (id: string) => {
+		const response = await manager.remove(id);
+		if (!response.success) {
+			void message.error(response.message);
+			throw new Error(response.message);
+		}
+		setRemovingId(undefined);
+		forget(id);
+		setProfiles((current) => current.filter((profile) => profile.id !== id));
+		const removed = new Set(tabs.filter((tab) => tab.connectionId === id).map((tab) => tab.id));
+		removed.forEach((key) => dirtyTabs.current.delete(key));
+		setTabs((current) => current.filter((tab) => !removed.has(tab.id)));
+		setActiveKey((key) => nextRequestTabAfterClose(tabs.map((tab) => tab.id), removed, key));
+	};
+
+	const addTab = (tab: Omit<WorkspaceTab, "id" | "revision">) => {
+		const existing = tab.table ? tabs.find((item) => item.connectionId === tab.connectionId &&
+			item.database === tab.database && item.table === tab.table) : undefined;
+		const id = existing?.id ?? sessionId();
+		if (!existing) setTabs((items) => [...items, {...tab, id, revision: 0}]);
+		setActiveKey(id);
+	};
+
+	const closeTabs = async (key: string, scope: RequestTabCloseScope) => {
+		const keys = tabs.map((tab) => tab.id);
+		const removed = new Set(getRequestTabCloseKeys(keys, key, scope));
+		if (!removed.size) return false;
+		if ([...removed].some((item) => dirtyTabs.current.has(item))) {
+			const confirmed = await new Promise<boolean>((resolve) => modal.confirm({
+				title: "关闭标签并回滚事务？", content: "关闭的标签中有未提交的修改。", okText: "回滚并关闭", cancelText: "取消",
+				onOk: () => resolve(true), onCancel: () => resolve(false)
+			}));
+			if (!confirmed) return false;
+		}
+		setTabs((items) => items.filter((item) => !removed.has(item.id)));
+		setActiveKey((current) => nextRequestTabAfterClose(keys, removed, current));
+		for (const tab of tabs) {
+			if (!removed.has(tab.id)) continue;
+			dirtyTabs.current.delete(tab.id);
+			void manager.session(tab.connectionId, tab.id, "close");
+		}
+		return true;
+	};
+
+	const onNewQuery = (profile: MysqlProfile, database?: string, table?: string) => {
+		addTab({connectionId: profile.id, database: (profile.settings?.switchSchema ?? "auto") === "auto" ? database : undefined,
+			sql: database && table ? "SELECT * FROM " + quote(database) + "." + quote(table) + " LIMIT 100;" : undefined});
+	};
+	const contextMenu = (profile: MysqlProfile, database: string, item?: DatabaseTable): MenuProps => ({
+		onClick: ({domEvent}) => domEvent.stopPropagation(),
+		items: [
+			{key: "query", label: "新建查询", onClick: () => onNewQuery(profile, database, item?.name)},
+			{key: "edit", label: item ? "修改表" : "修改架构", disabled: profile.settings?.readOnly || item?.type === "view",
+				onClick: () => setDdl({connectionId: profile.id, database, table: item?.name})},
+			{key: "reload", label: "刷新", onClick: () => refresh([profile.id, database, item?.name])}
+		]
+	});
+
+	const autoExpanded: string[] = [];
+	const matches = (name: string) => name.toLowerCase().includes(query);
+	const tree = profiles.flatMap((profile): TreeDataNode[] => {
+		const profileKey = pathKey([profile.id]);
+		const entry = nodes.get(profileKey);
+		const discovery = entry?.value && !Array.isArray(entry.value) ? entry.value : undefined;
+		const results = search?.query === query ? search?.values.get(profile.id) : undefined;
+		const allDatabases = [...new Set([...(discovery?.databases ?? []), ...(results?.databases ?? [])])];
+		const databaseNodes = allDatabases.flatMap((database): TreeDataNode[] => {
+			const visible = profile.settings?.databases;
+			if (visible && !visible.includes(database)) return [];
+			const key = pathKey([profile.id, database]);
+			const state = nodes.get(key);
+			const tables = new Map<string, DatabaseTable>();
+			for (const item of Array.isArray(state?.value) ? state.value : []) tables.set(item.name, item);
+			for (const item of results?.matches ?? []) if (item.database === database) tables.set(item.name, item);
+			const items = [...tables.values()].filter((item) => !query || matches(profile.name) || matches(database) || matches(item.name));
+			if (query && !matches(profile.name) && !matches(database) && !items.length) return [];
+			if (query && items.length) autoExpanded.push(key);
+			return [{
+				key, isLeaf: false, icon: state?.loading ? <LoadingOutlined /> : <DatabaseOutlined />,
+				title: <Dropdown trigger={["contextMenu"]} menu={contextMenu(profile, database)}>
+					<div className="database-tree-title">
+						<span className="database-tree-label" title={database}>{database}</span>
+						<Button className="database-tree-action" type="text" size="small" icon={<ReloadOutlined />} aria-label={`刷新表 ${database}`}
+							onClick={(event) => {event.stopPropagation(); refresh([profile.id, database]);}} />
+					</div>
+				</Dropdown>,
+				children: state?.error && !items.length ? [{key: key + "-error", selectable: false, isLeaf: true,
+					title: <Button type="link" size="small" danger title={state.error} onClick={() => refresh([profile.id, database])}>加载失败，重试</Button>}]
+					: items.map((item) => ({
+						key: pathKey([profile.id, database, item.name]), isLeaf: true,
+						title: <Dropdown trigger={["contextMenu"]} menu={contextMenu(profile, database, item)}>
+							<span className="database-tree-label" title={item.name}>{item.name}</span>
+						</Dropdown>,
+						icon: item.type === "view" ? <EyeOutlined /> : <TableOutlined />
+					}))
+			}];
+		});
+		if (query && !matches(profile.name) && !databaseNodes.length) return [];
+		if (query && databaseNodes.length) autoExpanded.push(profileKey);
+		return [{
+			key: profileKey, isLeaf: false,
+			icon: () => null,
+			title: <Dropdown trigger={["contextMenu"]} menu={{onClick: ({domEvent}) => domEvent.stopPropagation(), items: [
+				{key: "query", label: "新建查询", onClick: () => onNewQuery(profile)},
+				{key: "reload", label: "刷新数据库", icon: <ReloadOutlined />, onClick: () => refresh([profile.id])},
+				{key: "edit", label: "编辑连接", icon: <EditOutlined />, onClick: () => setEditor({profile})},
+				{key: "remove", label: "移除连接", icon: <DeleteOutlined />, danger: true, onClick: () => setRemovingId(profile.id)}
+			]}}>
+				<span className="database-tree-title database-tree-connection">
+					<span className="database-tree-connection-icon" aria-hidden="true">
+						{entry?.loading ? <LoadingOutlined /> : <DatabaseOutlined />}
+					</span>
+					<Popconfirm title={`移除连接「${profile.name}」？`} description="只移除本地保存的连接配置。" trigger={[]}
+						open={removingId === profile.id} placement="bottomRight" okText="移除" cancelText="取消"
+						okButtonProps={{danger: true}} onConfirm={() => remove(profile.id)}
+						onPopupClick={(event) => event.stopPropagation()}
+						onOpenChange={(open) => {
+							if (!open) setRemovingId((current) => current === profile.id ? undefined : current);
+						}}>
+						<span className="database-tree-label" title={`${profile.host}:${profile.port}`}>{profile.name}</span>
+					</Popconfirm>
+					{discovery?.version && <Tag>{discovery.version.split(/[ -]/)[0]}</Tag>}
+				</span>
+			</Dropdown>,
+			children: entry?.error && !databaseNodes.length ? [{key: profileKey + "-error", selectable: false, isLeaf: true,
+				title: <Button type="link" size="small" danger title={entry.error} onClick={() => refresh([profile.id])}>加载失败，重试</Button>}]
+				: databaseNodes
+		}];
+	});
+
+	const visibleOpened = query ? searchOpened ?? autoExpanded : opened;
+	const descriptors = useMemo(() => tabs.map((tab, index) => ({
+		key: tab.id, name: tab.table ?? `查询 ${index + 1}`, method: tab.table ? "表" : "SQL",
+		title: [profiles.find(({id}) => id === tab.connectionId)?.name, tab.database, tab.table ?? "查询"].filter(Boolean).join(" / ")
+	})), [tabs, profiles]);
+
+	return (
+		<div className="database-manager-page">
+			<aside className="database-explorer" aria-label="MySQL 连接列表">
+				<Flex className="database-explorer-header" justify="space-between" align="center" wrap gap={8}>
+					<strong>数据库连接</strong>
+					<Flex align="center" gap={4}>
+						<Button type="text" size="small" icon={<ReloadOutlined />} title="刷新连接" aria-label="刷新连接"
+							onClick={() => setRevision((value) => value + 1)} />
+						<Button size="small" icon={<ShrinkOutlined />} title="全部收起" aria-label="全部收起"
+							disabled={visibleOpened.length === 0} onClick={() => {setOpened([]); setSearchOpened([]);}} />
+						<Button size="small" icon={<AimOutlined />} title="定位当前表" aria-label="定位当前表"
+							disabled={!selected} onClick={() => void locateSelected()} />
+						<Button type="primary" size="small" icon={<PlusOutlined />} title="新建连接" aria-label="新建连接"
+							onClick={() => setEditor({profile: null})} />
+					</Flex>
+				</Flex>
+				<div className="database-explorer-search">
+					<Input size="small" allowClear prefix={searching ? <LoadingOutlined /> : <SearchOutlined />} maxLength={128}
+						aria-label="搜索数据库连接树" placeholder="搜索连接、数据库或表" value={filter}
+						onChange={(event) => {setFilter(event.target.value); setSearchOpened(undefined);}} />
+				</div>
+				{listError && <Alert showIcon type="error" title={listError} />}
+				{!tree.length && !listError ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+					description={query ? searching ? "搜索中…" : "没有匹配的连接、库或表" : "暂无 MySQL 连接"} /> : (
+					<div ref={treeScrollRef} className="database-tree-scroll">
+						<Tree className="database-tree" blockNode showIcon motion={false} expandAction="click" treeData={tree} expandedKeys={visibleOpened}
+							selectedKeys={selected ? [pathKey([selected.connectionId, selected.database, selected.table])] : []}
+							onExpand={(keys, event) => {
+								if (query) setSearchOpened(keys);
+								else setOpened(keys);
+								const key = String(event.node.key);
+								if (event.expanded && !nodes.get(key)?.value) void loadNode(JSON.parse(key) as Path);
+							}}
+							onSelect={(keys) => {
+								if (!keys.length) return;
+								const [connectionId, database, table] = JSON.parse(String(keys[0])) as Path;
+								if (database && table) addTab({connectionId, database, table});
+							}} />
+					</div>
+				)}
+			</aside>
+			<section className="database-operations" aria-label="表操作区">
+				<RequestTabBar tabs={descriptors} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs}
+					workspaceId={workspaceId} label="数据库工作区标签" />
+				<div className="database-workspace-body" id={workspaceId} tabIndex={-1} role={activeKey ? "tabpanel" : undefined}
+					aria-labelledby={activeKey ? requestTabId(activeKey) : undefined}>
+					{!activeTab && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="在左侧选择表或新建查询" />}
+					{tabs.map((tab) => {
+						const profile = profiles.find(({id}) => id === tab.connectionId);
+						if (!profile) return null;
+						const onPending = (value: boolean) => value ? dirtyTabs.current.add(tab.id) : dirtyTabs.current.delete(tab.id);
+						return <div className="database-workspace-pane" hidden={tab.id !== activeKey} key={tab.id}>
+							{tab.table && tab.database ? <DatabaseTableWorkspace profile={profile}
+								target={{connectionId: tab.connectionId, database: tab.database, table: tab.table}}
+								session={tab.id} revisionKey={tab.revision} onPending={onPending} onDdl={setDdl} />
+								: <DatabaseQueryConsole profile={profile} session={tab.id} initialSql={tab.sql}
+									initialDatabase={tab.database} onPending={onPending} />}
+						</div>;
+					})}
+				</div>
+			</section>
+			{editor && <DatabaseConnectionModal profile={editor.profile} onClose={() => setEditor(undefined)} onSaved={saved} />}
+			{ddl && <DatabaseDdlModal target={ddl} onClose={() => setDdl(undefined)} onChanged={() => refresh([ddl.connectionId, ddl.database, ddl.table])} />}
+		</div>
+	);
+}

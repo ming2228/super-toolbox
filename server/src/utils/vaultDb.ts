@@ -101,6 +101,7 @@ function initSchema(database: Database.Database): void {
 			name TEXT NOT NULL,
 			hint TEXT NOT NULL,
 			token_hash TEXT NOT NULL UNIQUE,
+			token_enc TEXT,
 			enabled INTEGER NOT NULL,
 			permissions TEXT NOT NULL,
 			created_at INTEGER NOT NULL
@@ -184,7 +185,8 @@ function initSchema(database: Database.Database): void {
 			host TEXT NOT NULL,
 			port INTEGER NOT NULL,
 			user TEXT NOT NULL,
-			password_enc TEXT NOT NULL
+			password_enc TEXT NOT NULL,
+			transport_json TEXT NOT NULL DEFAULT '{}'
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_mysql_conn_name ON mysql_conn(name);
 		CREATE TABLE IF NOT EXISTS http_collection (
@@ -393,8 +395,12 @@ function initSchema(database: Database.Database): void {
 	`);
 	migrateRedisAccountDropHasFlags(database);
 	migrateHttpRequestOpsColumns(database);
+	addColumnIfMissing(database, "mcp_key", "token_enc", "TEXT");
 	addColumnIfMissing(database, "mind_map", "kind", "TEXT NOT NULL DEFAULT 'mind-map'");
 	addColumnIfMissing(database, "mind_map", "flow_json", "TEXT");
+	addColumnIfMissing(database, "mysql_conn", "transport_json", "TEXT NOT NULL DEFAULT '{}'");
+	addColumnIfMissing(database, "mysql_conn", "settings_json", "TEXT NOT NULL DEFAULT '{}'");
+	addColumnIfMissing(database, "mysql_conn", "ssh_secret_enc", "TEXT NOT NULL DEFAULT ''");
 	seedDefaults(database);
 }
 

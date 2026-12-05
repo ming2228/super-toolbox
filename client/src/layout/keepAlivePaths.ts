@@ -6,6 +6,7 @@ export const KEEP_ALIVE_PATHS = [
 	"/batch-download",
 	"/iconfont",
 	"/redis",
+	"/database-manager",
 	"/code-convert",
 	"/db-migrate",
 	"/lan-share",

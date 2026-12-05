@@ -17,6 +17,7 @@ import {jsonEditorRoutes} from "./routes/jsonEditor.js";
 import {mindMapRoutes} from "./routes/mindMap.js";
 import {quickSqlRoutes} from "./routes/quickSql.js";
 import {mysqlConnRoutes} from "./routes/mysqlConn.js";
+import {databaseManagerRoutes} from "./routes/databaseManager.js";
 import {dataShareRoutes} from "./routes/dataShare.js";
 import {httpClientRoutes} from "./routes/httpClient.js";
 import {gitRoutes} from "./routes/git.js";
@@ -78,6 +79,7 @@ await fastify.register(jsonEditorRoutes, {prefix: "/jsonEditor"});
 await fastify.register(mindMapRoutes, {prefix: "/mindMap"});
 	await fastify.register(quickSqlRoutes, {prefix: "/quickSql"});
 	await fastify.register(mysqlConnRoutes, {prefix: "/mysqlConn"});
+await fastify.register(databaseManagerRoutes, {prefix: "/databaseManager"});
 await fastify.register(dataShareRoutes, {prefix: "/dataShare"});
 await fastify.register(httpClientRoutes, {prefix: "/httpClient"});
 await fastify.register(gitRoutes, {prefix: "/git"});
@@ -121,6 +123,7 @@ if (fs.existsSync(clientDist)) {
 		"/batch-download",
 		"/iconfont",
 		"/redis",
+		"/database-manager",
 		"/code-convert",
 		"/db-migrate",
 		"/lan-share",
@@ -136,6 +139,7 @@ if (fs.existsSync(clientDist)) {
 		"/lan-upload"
 	]);
 	const API_PREFIXES = [
+		"/databaseManager",
 		"/json",
 		"/jsonEditor",
 		"/mindMap",

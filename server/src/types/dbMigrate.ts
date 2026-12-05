@@ -1,3 +1,5 @@
+import type {MysqlTransport} from "../../../shared/databaseManager.js";
+
 export interface MysqlConnectionConfig {
 	host: string;
 	port?: number;
@@ -5,6 +7,7 @@ export interface MysqlConnectionConfig {
 	password: string;
 	database: string;
 	connId?: string;
+	transport?: MysqlTransport;
 }
 
 export interface MysqlServerConfig {
@@ -13,6 +16,7 @@ export interface MysqlServerConfig {
 	user: string;
 	password: string;
 	connId?: string;
+	transport?: MysqlTransport;
 }
 
 export interface DbMapping {

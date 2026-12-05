@@ -34,6 +34,7 @@ export const TOOL_MENU_ITEMS: ToolMenuItem[] = [
 	{path: "/batch-download", title: "批量下载", icon: DownloadOutlined},
 	{path: "/iconfont", title: "SVG → Iconfont", icon: FontSizeOutlined},
 	{path: "/redis", title: "Redis 管理", icon: DatabaseOutlined},
+	{path: "/database-manager", title: "数据库管理", icon: DatabaseOutlined},
 	{path: "/code-convert", title: "代码转换", icon: SwapOutlined},
 	{path: "/db-migrate", title: "数据库迁移", icon: CloudSyncOutlined},
 	{path: "/lan-share", title: "局域网共享", icon: ShareAltOutlined},

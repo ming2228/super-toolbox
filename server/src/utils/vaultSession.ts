@@ -38,7 +38,7 @@ export function getVaultBrowserSessionExpiry(cookies: string | undefined, touch 
 }
 
 export function getVaultSessionKey(): string | null {
-	if (!sessionKeyMaterial || Date.now() >= sessionExpiresAt) {
+	if (!hasVaultSession()) {
 		sessionKeyMaterial = null;
 		sessionExpiresAt = 0;
 		browserToken = null;
@@ -46,6 +46,10 @@ export function getVaultSessionKey(): string | null {
 	}
 	sessionExpiresAt = Date.now() + sessionIdleTimeoutMs;
 	return sessionKeyMaterial;
+}
+
+export function hasVaultSession(): boolean {
+	return sessionKeyMaterial !== null && Date.now() < sessionExpiresAt;
 }
 
 export function getVaultSessionIdleTimeoutMs(): number {

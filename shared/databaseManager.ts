@@ -1,0 +1,76 @@
+export type DatabaseTable = {name: string; type: "table" | "view"};
+
+export type DatabaseColumn = {
+	name: string;
+	type: string;
+	dataType: string;
+	nullable: boolean;
+	defaultValue: string | null;
+	extra: string;
+	comment: string;
+	writable: boolean;
+};
+
+export type DatabaseTableSchema = {
+	type: DatabaseTable["type"];
+	columns: DatabaseColumn[];
+	primaryKey: string[];
+};
+
+export type DatabaseCell = string | null | {kind: "binary"; bytes: string} | {kind: "truncated"; text: string};
+export type DatabaseRow = {cells: DatabaseCell[]; key?: string[]};
+export type DatabasePage = {rows: DatabaseRow[]; hasNext: boolean};
+export type DatabaseQuery = {page: number; size: number; filterColumn?: string; filter?: string};
+export type DatabaseFieldValue = {column: string; value: string | null};
+export type DatabaseTarget = {connectionId: string; database: string; table: string};
+export type MysqlSsh = {
+	host: string; port: number; user: string; fingerprint: string; auth: "password" | "key";
+};
+
+export type MysqlTransport = {tls?: boolean; ca?: string; serverPublicKey?: string; ssh?: MysqlSsh};
+export type MysqlSettings = {
+	readOnly?: boolean;
+	transaction?: "auto" | "manual";
+	switchSchema?: "auto" | "manual" | "disabled";
+	databases?: string[] | null;
+};
+
+export type MysqlProfile = {
+	id: string;
+	name: string;
+	host: string;
+	port: number;
+	user: string;
+	updateAt: number;
+	transport?: MysqlTransport;
+	settings?: MysqlSettings;
+};
+
+export type DatabaseResultSet = {
+	statement: number;
+	part: number;
+	summary: string;
+	autoLimit?: number;
+	columns?: string[];
+	rows?: DatabaseCell[][];
+	rowCount?: number;
+	affectedRows?: number;
+	message?: string;
+	error?: string;
+	truncated?: boolean;
+};
+
+export const databaseQueryPageSize = 25;
+export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean};
+export type DatabaseQueryPage = {rows: DatabaseCell[][]; total: number};
+export type DatabaseCollation = {charset: string; collation: string};
+export type DatabaseDdlChange =
+	| {kind: "database"; collation: string}
+	| {kind: "comment"; comment: string}
+	| {kind: "addColumn" | "changeColumn"; from?: string; name: string; dataType: string; nullable: boolean; comment: string; defaultValue?: string | null; autoIncrement?: boolean}
+	| {kind: "dropColumn"; name: string}
+	| {kind: "addIndex"; name: string; columns: string[]; unique: boolean}
+	| {kind: "dropIndex"; name: string};
+
+export type DatabaseDdl = {sql: string; comment: string; indexes: string[]};
+

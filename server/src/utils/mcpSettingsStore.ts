@@ -1,6 +1,7 @@
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {basename} from "node:path";
-import type {McpKeyInfo, McpLogDirectory, McpPermission} from "../../../shared/mcpPermissions.js";
+import type {McpKeyInfo, McpKeyPatch, McpLogDirectory, McpPermission} from "../../../shared/mcpPermissions.js";
+import {vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {getConfigContent, getVaultDb, unixNow, upsertConfig} from "./vaultDb.js";
 
 const LOG_ROOTS_CONFIG = "mcp_log_directories";
@@ -12,7 +13,10 @@ type McpKeyRow = {
 	enabled: number;
 	permissions: string;
 	created_at: number;
+	can_copy: number;
 };
+
+const KEY_SUMMARY_COLUMNS = "id, name, hint, enabled, permissions, created_at, token_enc IS NOT NULL AS can_copy";
 
 function toPublic(row: McpKeyRow): McpKeyInfo {
 	return {
@@ -21,7 +25,8 @@ function toPublic(row: McpKeyRow): McpKeyInfo {
 		hint: row.hint,
 		enabled: Boolean(row.enabled),
 		permissions: JSON.parse(row.permissions) as McpPermission[],
-		createdAt: row.created_at
+		createdAt: row.created_at,
+		canCopy: Boolean(row.can_copy)
 	};
 }
 
@@ -31,24 +36,46 @@ function hashKey(key: string): string {
 
 export function listMcpKeys(): McpKeyInfo[] {
 	return (getVaultDb().prepare(
-		"SELECT id, name, hint, enabled, permissions, created_at FROM mcp_key ORDER BY created_at DESC, rowid DESC"
+		`SELECT ${KEY_SUMMARY_COLUMNS} FROM mcp_key ORDER BY created_at DESC, rowid DESC`
 	).all() as McpKeyRow[]).map(toPublic);
 }
 
-export function createMcpKey(name: string, permissions: McpPermission[]): {key: McpKeyInfo; token: string} {
+export function createMcpKey(name: string, permissions: McpPermission[], keyMaterial: string): {key: McpKeyInfo; token: string} {
 	const token = `ntmcp_${randomBytes(32).toString("base64url")}`;
 	const row: McpKeyRow = {
 		id: randomUUID(), name, hint: `ntmcp_…${token.slice(-6)}`, enabled: 1,
-		permissions: JSON.stringify([...new Set(permissions)]), created_at: unixNow()
+		permissions: JSON.stringify([...new Set(permissions)]), created_at: unixNow(), can_copy: 1
 	};
 	getVaultDb().prepare(
-		"INSERT INTO mcp_key (id, name, hint, token_hash, enabled, permissions, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-	).run(row.id, row.name, row.hint, hashKey(token), row.enabled, row.permissions, row.created_at);
+		"INSERT INTO mcp_key (id, name, hint, token_hash, token_enc, enabled, permissions, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+	).run(row.id, row.name, row.hint, hashKey(token), vaultEncrypt(token, keyMaterial), row.enabled, row.permissions, row.created_at);
 	return {key: toPublic(row), token};
 }
 
-export function setMcpKeyEnabled(id: string, enabled: boolean): boolean {
-	return getVaultDb().prepare("UPDATE mcp_key SET enabled = ? WHERE id = ?").run(Number(enabled), id).changes > 0;
+export function updateMcpKey(id: string, {enabled, permissions}: McpKeyPatch): boolean {
+	const encoded = permissions ? JSON.stringify([...new Set(permissions)]) : null;
+	return getVaultDb().prepare("UPDATE mcp_key SET enabled = COALESCE(?, enabled), permissions = COALESCE(?, permissions) WHERE id = ?")
+		.run(enabled === undefined ? null : Number(enabled), encoded, id).changes > 0;
+}
+
+export function readMcpKeyToken(id: string, keyMaterial: string): string | null | undefined {
+	const row = getVaultDb().prepare("SELECT token_enc, token_hash FROM mcp_key WHERE id = ?").get(id) as
+		{token_enc: string | null; token_hash: string} | undefined;
+	if (!row) return undefined;
+	if (row.token_enc === null) return null;
+	const token = vaultDecrypt(row.token_enc, keyMaterial);
+	if (hashKey(token) !== row.token_hash) throw new Error("MCP 密钥数据不一致");
+	return token;
+}
+
+export function reencryptMcpKeyTokens(fromKey: string, toKey: string): void {
+	const db = getVaultDb();
+	const rows = db.prepare("SELECT id, token_enc FROM mcp_key WHERE token_enc IS NOT NULL").all() as
+		{id: string; token_enc: string}[];
+	const update = db.prepare("UPDATE mcp_key SET token_enc = ? WHERE id = ?");
+	for (const row of rows) {
+		update.run(vaultEncrypt(vaultDecrypt(row.token_enc, fromKey), toKey), row.id);
+	}
 }
 
 export function deleteMcpKey(id: string): boolean {
@@ -59,7 +86,7 @@ export function mcpKeyFromAuthorization(authorization: string | undefined): McpK
 	const match = /^Bearer (ntmcp_[A-Za-z0-9_-]{43})$/i.exec(authorization ?? "");
 	if (!match) return null;
 	const row = getVaultDb().prepare(
-		"SELECT id, name, hint, enabled, permissions, created_at FROM mcp_key WHERE token_hash = ? AND enabled = 1"
+		`SELECT ${KEY_SUMMARY_COLUMNS} FROM mcp_key WHERE token_hash = ? AND enabled = 1`
 	).get(hashKey(match[1]!)) as McpKeyRow | undefined;
 	return row ? toPublic(row) : null;
 }

@@ -19,6 +19,7 @@ import McpSettingsPage from "../pages/McpSettingsPage";
 import GitPage from "../pages/GitPage";
 
 const MindMapPage = lazy(() => import("../pages/MindMapPage"));
+const DatabaseManagerPage = lazy(() => import("../pages/DatabaseManagerPage"));
 
 function keep(Page: ComponentType): ComponentType {
 	return memo(Page);
@@ -32,6 +33,11 @@ export const KEEP_ALIVE_PAGES: Record<KeepAlivePath, ComponentType> = {
 	"/batch-download": keep(BatchDownloadPage),
 	"/iconfont": keep(IconfontPage),
 	"/redis": keep(RedisPage),
+	"/database-manager": keep(() => (
+		<Suspense fallback={<Spin style={{margin: 16}} />}>
+			<DatabaseManagerPage />
+		</Suspense>
+	)),
 	"/code-convert": keep(CodeConvertPage),
 	"/db-migrate": keep(DbMigratePage),
 	"/lan-share": keep(LanShareConfigPage),

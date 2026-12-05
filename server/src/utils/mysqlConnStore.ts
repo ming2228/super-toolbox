@@ -2,15 +2,9 @@ import {nextSnowflakeId} from "./snowflake.js";
 import {vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {deleteAllMysqlConns, getVaultDb, unixNow} from "./vaultDb.js";
 import {requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
+import type {MysqlProfile, MysqlSettings, MysqlTransport} from "../../../shared/databaseManager.js";
 
-export type MysqlConnPublic = {
-	id: string;
-	name: string;
-	host: string;
-	port: number;
-	user: string;
-	updateAt: number;
-};
+export type MysqlConnPublic = MysqlProfile;
 
 export type MysqlConnInput = {
 	name: string;
@@ -18,6 +12,9 @@ export type MysqlConnInput = {
 	port: number;
 	user: string;
 	password: string;
+	transport?: MysqlTransport;
+	settings?: MysqlSettings;
+	sshSecret?: string;
 };
 
 type MysqlConnRow = {
@@ -28,6 +25,9 @@ type MysqlConnRow = {
 	port: number;
 	user: string;
 	password_enc: string;
+	transport_json: string;
+	settings_json: string;
+	ssh_secret_enc: string;
 };
 
 const NAME_MAX = 255;
@@ -57,13 +57,16 @@ function assertUniqueName(name: string, excludeId?: string): void {
 }
 
 function rowToPublic(row: MysqlConnRow): MysqlConnPublic {
+	const transport = JSON.parse(row.transport_json) as MysqlTransport;
 	return {
 		id: row.id,
 		name: row.name,
 		host: row.host,
 		port: row.port,
 		user: row.user,
-		updateAt: row.update_at
+		updateAt: row.update_at,
+		...(transport.tls || transport.serverPublicKey || transport.ssh ? {transport} : {}),
+		settings: JSON.parse(row.settings_json) as MysqlSettings
 	};
 }
 
@@ -75,7 +78,7 @@ function getRow(id: string): MysqlConnRow | null {
 
 export function listMysqlConns(): MysqlConnPublic[] {
 	const rows = getVaultDb()
-		.prepare(`SELECT id, update_at, name, host, port, user, password_enc FROM mysql_conn ORDER BY update_at DESC`)
+		.prepare(`SELECT id, update_at, name, host, port, user, transport_json, settings_json FROM mysql_conn ORDER BY update_at DESC`)
 		.all() as MysqlConnRow[];
 	return rows.map(rowToPublic);
 }
@@ -87,6 +90,7 @@ export function getMysqlConn(id: string): MysqlConnPublic | null {
 
 export function createMysqlConn(input: MysqlConnInput): MysqlConnPublic {
 	requireVaultUnlocked();
+	if (input.transport?.ssh && !input.sshSecret) throw Object.assign(new Error("请填写 SSH 密码或私钥"), {statusCode: 400});
 	const name = normalizeName(input.name);
 	assertUniqueName(name);
 	const keyMaterial = resolveActiveKeyMaterial();
@@ -94,10 +98,12 @@ export function createMysqlConn(input: MysqlConnInput): MysqlConnPublic {
 	const now = unixNow();
 	getVaultDb()
 		.prepare(
-			`INSERT INTO mysql_conn (id, update_at, name, host, port, user, password_enc)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`
+			`INSERT INTO mysql_conn (id, update_at, name, host, port, user, password_enc, transport_json, settings_json, ssh_secret_enc)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
-		.run(id, now, name, input.host.trim(), input.port, input.user.trim(), vaultEncrypt(input.password, keyMaterial));
+		.run(id, now, name, input.host.trim(), input.port, input.user.trim(), vaultEncrypt(input.password, keyMaterial),
+			JSON.stringify(input.transport ?? {}), JSON.stringify(input.settings ?? {}),
+			input.transport?.ssh && input.sshSecret ? vaultEncrypt(input.sshSecret, keyMaterial) : "");
 	return rowToPublic(getRow(id)!);
 }
 
@@ -114,13 +120,23 @@ export function updateMysqlConn(id: string, input: Partial<MysqlConnInput>): Mys
 	const user = input.user !== undefined ? input.user.trim() : existing.user;
 	const passwordEnc =
 		input.password !== undefined ? vaultEncrypt(input.password, keyMaterial) : existing.password_enc;
+	const previousSsh = (JSON.parse(existing.transport_json) as MysqlTransport).ssh;
+	const ssh = input.transport === undefined ? previousSsh : input.transport.ssh;
+	if (ssh && input.sshSecret === undefined && (previousSsh?.auth !== ssh.auth || !existing.ssh_secret_enc)) {
+		throw Object.assign(new Error("请填写 SSH 密码或私钥"), {statusCode: 400});
+	}
+	const sshSecretEnc = !ssh ? "" : input.sshSecret !== undefined
+		? vaultEncrypt(input.sshSecret, keyMaterial)
+		: previousSsh?.auth === ssh.auth ? existing.ssh_secret_enc : "";
 
 	const now = unixNow();
 	getVaultDb()
 		.prepare(
-			`UPDATE mysql_conn SET update_at = ?, name = ?, host = ?, port = ?, user = ?, password_enc = ? WHERE id = ?`
+			`UPDATE mysql_conn SET update_at = ?, name = ?, host = ?, port = ?, user = ?, password_enc = ?,
+			 transport_json = ?, settings_json = ?, ssh_secret_enc = ? WHERE id = ?`
 		)
-		.run(now, name, host, port, user, passwordEnc, id);
+		.run(now, name, host, port, user, passwordEnc, input.transport ? JSON.stringify(input.transport) : existing.transport_json,
+			input.settings ? JSON.stringify(input.settings) : existing.settings_json, sshSecretEnc, id);
 	return rowToPublic(getRow(id)!);
 }
 
@@ -133,16 +149,18 @@ export function deleteMysqlConn(id: string): void {
 
 export function getMysqlConnSecrets(
 	id: string
-): {host: string; port: number; user: string; password: string} {
+): {host: string; port: number; user: string; password: string; transport?: MysqlTransport} {
 	requireVaultUnlocked();
 	const row = getRow(id);
 	if (!row) throw Object.assign(new Error("连接不存在"), {statusCode: 404});
 	const keyMaterial = resolveActiveKeyMaterial();
+	const {transport} = rowToPublic(row);
 	return {
 		host: row.host,
 		port: row.port,
 		user: row.user,
-		password: vaultDecrypt(row.password_enc, keyMaterial)
+		password: vaultDecrypt(row.password_enc, keyMaterial),
+		...(transport ? {transport} : {})
 	};
 }
 
@@ -154,28 +172,34 @@ export function getOrBuildName(host: string, port: number): string {
 	return existing ? displayName : `MySQL @ ${displayName}`;
 }
 
+export function getDatabaseCredentials(id: string): Omit<MysqlConnInput, "name"> {
+	const login = getMysqlConnSecrets(id);
+	const row = getRow(id)!;
+	return {
+		...login,
+		settings: JSON.parse(row.settings_json) as MysqlSettings,
+		sshSecret: row.ssh_secret_enc ? vaultDecrypt(row.ssh_secret_enc, resolveActiveKeyMaterial()) : undefined
+	};
+}
+
 export function reencryptAllMysqlConns(fromKey: string, toKey: string): void {
 	const database = getVaultDb();
 	const reencrypt = database.transaction(() => {
 		const rows = database
-			.prepare(`SELECT id, password_enc FROM mysql_conn ORDER BY id`)
-			.all() as {id: string; password_enc: string}[];
+			.prepare(`SELECT id, password_enc, ssh_secret_enc FROM mysql_conn ORDER BY id`)
+			.all() as Pick<MysqlConnRow, "id" | "password_enc" | "ssh_secret_enc">[];
 		const now = unixNow();
-		const update = database.prepare(`UPDATE mysql_conn SET password_enc = ?, update_at = ? WHERE id = ?`);
+		const update = database.prepare(`UPDATE mysql_conn SET password_enc = ?, ssh_secret_enc = ?, update_at = ? WHERE id = ?`);
+		const rotate = (encoded: string) => encoded ? vaultEncrypt(vaultDecrypt(encoded, fromKey), toKey) : "";
 		for (const row of rows) {
-			if (!row.password_enc) {
-				update.run("", now, row.id);
-				continue;
-			}
-			const plain = vaultDecrypt(row.password_enc, fromKey);
-			update.run(vaultEncrypt(plain, toKey), now, row.id);
+			update.run(rotate(row.password_enc), rotate(row.ssh_secret_enc), now, row.id);
 		}
 	});
 	reencrypt();
 }
 
 export function clearMysqlConnSecrets(): void {
-	getVaultDb().prepare(`UPDATE mysql_conn SET password_enc = ''`).run();
+	getVaultDb().prepare(`UPDATE mysql_conn SET password_enc = '', ssh_secret_enc = ''`).run();
 }
 
 export {deleteAllMysqlConns};

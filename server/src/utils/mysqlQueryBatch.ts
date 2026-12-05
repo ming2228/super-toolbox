@@ -1,0 +1,127 @@
+export const automaticQueryLimit = 1000;
+
+type Token = {text: string; keyword: string; start: number; end: number; depth: number};
+type Statement = {sql: string; summary: string; autoLimit?: number};
+const word = /[a-zA-Z0-9_$\u0080-\uffff]/;
+const queryKeywords = new Set(["SELECT", "TABLE", "VALUES"]);
+const cteKeywords = new Set([...queryKeywords, "UPDATE", "INSERT", "DELETE", "REPLACE"]);
+
+export class MysqlQueryBatch {
+	private offset = 0;
+	private delimiter = ";";
+
+	constructor(private readonly script: string) {}
+
+	next(noBackslashEscapes = false, ansiQuotes = false): Statement | undefined {
+		let start = this.offset;
+		let depth = 0;
+		const tokens: Token[] = [];
+		while (this.offset < this.script.length) {
+			const position = this.offset;
+			const character = this.script[position]!;
+			if (!tokens.length && character.toUpperCase() === "D" &&
+				(this.script.slice(this.script.lastIndexOf("\n", position - 1) + 1, position).trim() === "")) {
+				const directive = /^DELIMITER[ \t]+([^ \t\r\n]+)[ \t]*(?:\r?\n|$)/i.exec(this.script.slice(position));
+				if (directive) {
+					const delimiter = directive[1]!;
+					if (delimiter.length > 16 || /[\\'"`]/.test(delimiter) || delimiter.startsWith("/*") ||
+						delimiter.startsWith("--") || delimiter.startsWith("#")) throw new Error("DELIMITER 分隔符无效");
+					this.delimiter = delimiter;
+					this.offset += directive[0].length;
+					start = this.offset;
+					continue;
+				}
+			}
+			if (this.script.startsWith(this.delimiter, position)) {
+				this.offset += this.delimiter.length;
+				if (tokens.length) return prepare(this.script, start, position, tokens);
+				start = this.offset;
+				continue;
+			}
+			if (/\s/.test(character)) {
+				this.offset++;
+				continue;
+			}
+			if (character === "#" || (this.script.startsWith("--", position) && /[\s\x00-\x1f]/.test(this.script[position + 2] ?? " "))) {
+				const end = this.script.indexOf("\n", position);
+				this.offset = end < 0 ? this.script.length : end + 1;
+				continue;
+			}
+			if (this.script.startsWith("/*", position)) {
+				const end = this.script.indexOf("*/", position + 2);
+				if (end < 0) throw new Error("SQL 块注释未闭合");
+				this.offset = end + 2;
+				const text = this.script.slice(position, this.offset);
+				if (/^\/\*(?:!|M!)/i.test(text)) tokens.push({text, keyword: "EXECUTABLE_COMMENT", start: position, end: this.offset, depth});
+				continue;
+			}
+			let keyword = character;
+			if (character === "'" || character === '"' || character === "`") {
+				const escapedString = !noBackslashEscapes && (character === "'" || (character === '"' && !ansiQuotes));
+				this.offset = this.endOfQuote(position, character, escapedString);
+				keyword = "";
+			} else if (word.test(character)) {
+				this.offset++;
+				while (word.test(this.script[this.offset] ?? "") && !this.script.startsWith(this.delimiter, this.offset)) this.offset++;
+				keyword = this.script.slice(position, this.offset).toUpperCase();
+			} else {
+				this.offset++;
+			}
+			if (character === ")") depth--;
+			tokens.push({text: this.script.slice(position, this.offset), keyword, start: position, end: this.offset, depth});
+			if (character === "(") depth++;
+		}
+		return tokens.length ? prepare(this.script, start, this.offset, tokens) : undefined;
+	}
+
+	private endOfQuote(start: number, quote: string, allowBackslashEscapes: boolean): number {
+		let index = start + 1;
+		while (index < this.script.length) {
+			if (this.script[index] === quote) {
+				if (this.script[index + 1] !== quote) return index + 1;
+				index += 2;
+			} else if (this.script[index] === "\\" && allowBackslashEscapes) {
+				index += 2;
+			} else index++;
+		}
+		throw new Error("SQL 字符串或标识符未闭合");
+	}
+}
+
+function prepare(script: string, start: number, end: number, tokens: Token[]): Statement {
+	const sql = script.slice(start, end).trim();
+	const prefix = sql.replace(/\s+/g, " ").slice(0, 85);
+	const allTokens = tokens.filter(({keyword}) => keyword !== "EXECUTABLE_COMMENT");
+	const depthCounts = new Map<number, number>();
+	for (const {depth} of allTokens) depthCounts.set(depth, (depthCounts.get(depth) ?? 0) + 1);
+	let startDepth = 0;
+	// A complete parenthesized query can be limited inside its surrounding parentheses.
+	while (allTokens[startDepth]?.keyword === "(" && allTokens.at(-1 - startDepth)?.keyword === ")" &&
+		allTokens.at(-1 - startDepth)?.depth === startDepth && depthCounts.get(startDepth) === 2) {
+		startDepth++;
+	}
+	const content = allTokens.slice(startDepth, allTokens.length - startDepth);
+	const outer = content.filter(({depth}) => depth === startDepth);
+	const first = content.find((token) => token.keyword !== "(");
+	let command = first?.keyword;
+	if (command === "WITH") command = outer.slice(1).find((token) => cteKeywords.has(token.keyword))?.keyword;
+	if (!command || !queryKeywords.has(command)) return {sql, summary: prefix};
+
+	const from = outer.findIndex(({keyword}) => keyword === "FROM");
+	const table = from === -1 ? undefined : outer[from + 1];
+	const summary = table && (table.text[0] === '`' || /^[\w$\u0080-\uffff]+$/.test(table.text))
+		? (outer[from + 2]?.keyword === "." ? outer[from + 3]?.text ?? table.text : table.text).replace(/^\x60|\x60$/g, "")
+		: prefix;
+	if (outer.some(({keyword}) => keyword === "LIMIT" || keyword === "INTO") ||
+		tokens.some(({keyword}) => keyword === "EXECUTABLE_COMMENT")) return {sql, summary};
+
+	const tail = outer.find(({keyword}, index) => keyword === "PROCEDURE" ||
+		(keyword === "FOR" && ["UPDATE", "SHARE"].includes(outer[index + 1]?.keyword ?? "")) ||
+		(keyword === "LOCK" && outer[index + 1]?.keyword === "IN"));
+	const insertAt = tail?.start ?? content.at(-1)?.end;
+	if (insertAt === undefined) return {sql, summary};
+	return {
+		sql: (script.slice(start, insertAt) + " LIMIT " + automaticQueryLimit + " " + script.slice(insertAt, end)).trim(),
+		summary, autoLimit: automaticQueryLimit
+	};
+}
