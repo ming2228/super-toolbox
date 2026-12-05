@@ -6,14 +6,14 @@ import {
 	type Connection, type Edge, type EdgeProps, type Node, type NodeProps, type NodeTypes, type OnNodesChange,
 	type ReactFlowInstance, type XYPosition
 } from "@xyflow/react";
-import {FLOW_HANDLES, FLOW_MAX_EDGES, flowNodePairKey, newDiagramId, type FlowConnection, type FlowGraph, type FlowNode} from "../../../shared/diagram.ts";
+import {FLOW_HANDLES, FLOW_MAX_EDGES, flowConnectionKey, flowNodePairKey, newDiagramId, type FlowConnection, type FlowGraph, type FlowNode} from "../../../shared/diagram.ts";
 import {MIND_MAP_MAX_NODES} from "../../../shared/mindMap.ts";
 import {DiagramNodeText, editDiagramNodes, newDiagramComment, type TopicEdit, type TopicField, type TopicTextData} from "./DiagramNodeText.tsx";
 import DiagramContextMenu from "./DiagramContextMenu.tsx";
 import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
 import {openDiagramPosition, separateDiagramNodes} from "../utils/diagramPlacement.ts";
 
-type StepNode = Node<TopicTextData, "step">;
+type StepNode = Node<TopicTextData & {canStartConnection: boolean}, "step">;
 type StepEdge = Edge<{onRemove: (id: string) => void}, "step-link">;
 type Selection = {kind: "node" | "edge"; id: string};
 type Placement = {x: number; y: number} & ({kind: "node"; id: string} | {kind: "pane"; position: XYPosition});
@@ -26,7 +26,7 @@ const Step = memo(function Step({id, data, selected}: NodeProps<StepNode>) {
 	return (
 		<div className={`mind-map-topic flow-chart-step${selected ? " is-selected" : ""}`} onDoubleClick={() => data.onEdit(id)}>
 			{FLOW_HANDLES.map((side) => <Handle key={side} id={side} type="source" position={positions[side]}
-				className="flow-chart-port" title="拖动连线" />)}
+				className="flow-chart-port" title="拖动连线" isConnectableStart={data.canStartConnection} />)}
 			<DiagramNodeText id={id} data={data} />
 			{!data.editing && (
 				<button type="button" className={`mind-map-quick-add is-comment nodrag nopan${data.comments?.length ? " has-comment" : ""}`}
@@ -57,6 +57,12 @@ function hasEndpoints(connection: Connection | Edge): connection is FlowConnecti
 		FLOW_HANDLES.some((side) => side === connection.targetHandle);
 }
 
+function canConnect(graph: FlowGraph, connection: FlowConnection, reconnectingId?: string): boolean {
+	const pair = flowNodePairKey(connection);
+	return graph.nodes.some(({id}) => id === connection.source) && graph.nodes.some(({id}) => id === connection.target) &&
+		!graph.edges.some((edge) => edge.id !== reconnectingId && flowNodePairKey(edge) === pair);
+}
+
 export default function FlowChartCanvas({graph, updateGraph, showComments, onToggleComments, saveStatus}: {
 	graph: FlowGraph;
 	updateGraph: (update: (current: FlowGraph) => FlowGraph) => void;
@@ -73,10 +79,19 @@ export default function FlowChartCanvas({graph, updateGraph, showComments, onTog
 	const [menu, setMenu] = useState<Placement | null>(null);
 	const flowRef = useRef<ReactFlowInstance<StepNode, StepEdge> | null>(null);
 	const canvasRef = useRef<HTMLDivElement>(null);
+	const reconnectingId = useRef<string | undefined>(undefined);
 	const selectedNode = selection?.kind === "node" ? graph.nodes.find(({id}) => id === selection.id) : undefined;
 	const deleteNode = graph.nodes.find(({id}) => id === deleting);
 	const atLimit = graph.nodes.length >= MIND_MAP_MAX_NODES;
-	const connectedPairs = useMemo(() => new Set(graph.edges.map(flowNodePairKey)), [graph.edges]);
+	const canStartConnection = graph.edges.length < FLOW_MAX_EDGES;
+	const connectedPairs = useMemo(() => {
+		const pairs = new Map<string, string | null>();
+		for (const edge of graph.edges) {
+			const pair = flowNodePairKey(edge);
+			pairs.set(pair, pairs.has(pair) ? null : edge.id);
+		}
+		return pairs;
+	}, [graph.edges]);
 	const closeMenu = useCallback(() => setMenu(null), []);
 	const sizeOf = useCallback(({id}: FlowNode) => ({width, height: heights.get(id) ?? 48}), [heights]);
 
@@ -168,12 +183,27 @@ export default function FlowChartCanvas({graph, updateGraph, showComments, onTog
 		let id = newDiagramId();
 		const ids = new Set(graph.edges.map(({id}) => id));
 		while (ids.has(id)) id = newDiagramId();
-		const pair = flowNodePairKey(connection);
 		updateGraph((current) => {
-			if (current.edges.length >= FLOW_MAX_EDGES || current.edges.some((edge) => flowNodePairKey(edge) === pair) ||
-				!current.nodes.some((node) => node.id === connection.source) || !current.nodes.some((node) => node.id === connection.target)) return current;
+			if (current.edges.length >= FLOW_MAX_EDGES || !canConnect(current, connection)) return current;
 			return {...current, edges: [...current.edges, {...connection, id}]};
 		});
+	};
+
+	const reconnect = (edge: StepEdge, connection: Connection) => {
+		if (!hasEndpoints(connection) || !hasEndpoints(edge)) return;
+		const previous = flowConnectionKey(edge);
+		if (flowConnectionKey(connection) === previous) return;
+		updateGraph((current) => {
+			const existing = current.edges.find(({id}) => id === edge.id);
+			if (!existing || flowConnectionKey(existing) !== previous || !canConnect(current, connection, edge.id)) return current;
+			return {...current, edges: current.edges.map((item) => item === existing ? {...item, ...connection} : item)};
+		});
+	};
+
+	const isValidConnection = (connection: Connection | Edge) => {
+		if (!hasEndpoints(connection) || (!canStartConnection && reconnectingId.current === undefined)) return false;
+		const existingId = connectedPairs.get(flowNodePairKey(connection));
+		return existingId === undefined || existingId === reconnectingId.current;
 	};
 
 	const removeEdge = (id: string) => {
@@ -210,13 +240,14 @@ export default function FlowChartCanvas({graph, updateGraph, showComments, onTog
 			id, type: "step", width, measured: height === undefined ? undefined : {width, height},
 			position: drag?.id === id ? drag.position : position, dragging: drag?.id === id,
 			selected: selectedNode?.id === id, ariaLabel: label,
-			data: {label, comments, showComments, editing: editing?.id === id ? editing : undefined, onEdit: edit, onCancel: closeEditor, onSave: saveField}
+			data: {label, comments, showComments, canStartConnection, editing: editing?.id === id ? editing : undefined,
+				onEdit: edit, onCancel: closeEditor, onSave: saveField}
 		};
 	});
 	const edges: StepEdge[] = graph.edges.map((edge) => {
 		const selected = selection?.kind === "edge" && selection.id === edge.id;
 		const color = selected ? "#91caff" : "#6686ae";
-		return {...edge, selected, type: "step-link", data: {onRemove: removeEdge},
+		return {...edge, selected, reconnectable: selected, type: "step-link", data: {onRemove: removeEdge},
 			markerEnd: {type: MarkerType.ArrowClosed, color}, style: {stroke: color, strokeWidth: selected ? 2.5 : 1.6}};
 	});
 	const selectMenuItem = (key: string) => {
@@ -246,9 +277,10 @@ export default function FlowChartCanvas({graph, updateGraph, showComments, onTog
 				<ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodeOrigin={origin}
 					onInit={(flow) => {flowRef.current = flow;}} fitView fitViewOptions={fitOptions}
 					connectionMode={ConnectionMode.Loose} connectionLineType={ConnectionLineType.SmoothStep}
-					nodesConnectable={edges.length < FLOW_MAX_EDGES} isValidConnection={(connection) => hasEndpoints(connection) &&
-						!connectedPairs.has(flowNodePairKey(connection))}
-					onConnect={connect} edgesReconnectable={false} deleteKeyCode={null} multiSelectionKeyCode={null}
+					isValidConnection={isValidConnection} onConnect={connect} onReconnect={reconnect} reconnectRadius={8}
+					onReconnectStart={(_, edge) => {reconnectingId.current = edge.id;}}
+					onReconnectEnd={() => {reconnectingId.current = undefined;}}
+					deleteKeyCode={null} multiSelectionKeyCode={null}
 					onNodesChange={onNodesChange} onNodeClick={(_, node) => setSelection({kind: "node", id: node.id})}
 					onEdgesChange={(changes) => {
 						const selected = changes.getByType("select").find((change) => change.selected);

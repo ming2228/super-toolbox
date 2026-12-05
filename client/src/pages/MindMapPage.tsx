@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import {
-	ApartmentOutlined, BranchesOutlined, CheckOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, EllipsisOutlined, ExclamationCircleOutlined,
-	LoadingOutlined, PlusOutlined, UploadOutlined
+	ApartmentOutlined, BranchesOutlined, CheckOutlined, DeleteOutlined, EditOutlined, EllipsisOutlined, ExclamationCircleOutlined, ExportOutlined,
+	ImportOutlined, LoadingOutlined, PlusOutlined
 } from "@ant-design/icons";
 import {Alert, Button, Checkbox, Dropdown, Empty, Input, Modal, Popover, Space, Spin, Tooltip, message} from "antd";
 import MindMapCanvas from "../components/MindMapCanvas.tsx";
@@ -328,7 +328,7 @@ export default function MindMapPage() {
 									event.currentTarget.value = "";
 									if (file) importFile(file);
 								}} />
-							<Button icon={<UploadOutlined />} disabled={busy || exporting} onClick={() => importInput.current?.click()}>导入 JSON</Button>
+							<Button icon={<ImportOutlined />} disabled={busy || exporting} onClick={() => importInput.current?.click()}>导入 JSON</Button>
 							<Dropdown trigger={["click"]} menu={{items: exportFormats.map((format) => ({key: format, label: format.toUpperCase()})),
 								onClick: ({key}) => {
 									if (key === "pdf") {
@@ -336,7 +336,7 @@ export default function MindMapPage() {
 										setPdfOptions(true);
 									} else void download(key as DiagramExportFormat);
 								}}}>
-								<Button icon={<DownloadOutlined />} loading={exporting} disabled={!document || busy}>导出</Button>
+								<Button icon={<ExportOutlined />} loading={exporting} disabled={!document || busy}>导出</Button>
 							</Dropdown>
 						</div>
 						<div className="mind-map-document-list">

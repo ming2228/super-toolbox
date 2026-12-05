@@ -241,6 +241,13 @@
 	background: #69a9ef;
 }
 
+.mind-map-canvas .react-flow__edge.selected .react-flow__edgeupdater {
+	fill: #25384e;
+	stroke: #91caff;
+	stroke-width: 1.5;
+	cursor: grab;
+}
+
 .flow-edge-control {
 	pointer-events: none;
 }

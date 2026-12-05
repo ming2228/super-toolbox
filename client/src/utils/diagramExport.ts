@@ -1,9 +1,11 @@
-import {diagramFile, type DiagramDocument} from "../../../shared/diagram.ts";
+import {diagramFile, type DiagramDocument, type FlowConnection, type FlowHandle} from "../../../shared/diagram.ts";
 
 export type DiagramExportFormat = "json" | "svg" | "png" | "webp" | "pdf";
 
 type Projection = {x: (screenX: number) => number; y: (screenY: number) => number; zoom: number};
+type DiagramBounds = {x: number; y: number; width: number; height: number};
 const padding = 28;
+const nodeVerticalPadding = 8;
 const edgeColor = "#6686ae";
 
 function xml(value: string): string {
@@ -51,36 +53,68 @@ function textLines(element: HTMLElement, project: Projection): string {
 	return output.join("");
 }
 
-function diagramSvg(canvas: HTMLElement): {markup: string; width: number; height: number} {
+function pointOnNodeBorder(node: DiagramBounds, side: FlowHandle, {x, y}: DOMPoint) {
+	switch (side) {
+		case "top": return {x, y: node.y};
+		case "right": return {x: node.x + node.width, y};
+		case "bottom": return {x, y: node.y + node.height};
+		case "left": return {x: node.x, y};
+	}
+}
+
+function attachFlowPath(path: SVGPathElement, d: string, edge: FlowConnection, nodeBounds: ReadonlyMap<string, DiagramBounds>): string {
+	const source = nodeBounds.get(edge.source);
+	const target = nodeBounds.get(edge.target);
+	if (!source || !target || !d.startsWith("M")) return d;
+	const start = pointOnNodeBorder(source, edge.sourceHandle, path.getPointAtLength(0));
+	const end = pointOnNodeBorder(target, edge.targetHandle, path.getPointAtLength(path.getTotalLength()));
+	// Keep the smooth-step bends and bridge the gaps left by the editor's circular handles.
+	return `M${start.x} ${start.y}L${d.slice(1)}L${end.x} ${end.y}`;
+}
+
+function diagramSvg(canvas: HTMLElement, diagram: DiagramDocument): {markup: string; width: number; height: number} {
 	const viewport = canvas.querySelector<HTMLElement>(".react-flow__viewport");
 	if (!viewport) throw new Error("画布还未加载完成");
 	const flowRect = viewport.getBoundingClientRect();
 	const zoom = new DOMMatrixReadOnly(getComputedStyle(viewport).transform).a;
 	const project = {x: (x: number) => (x - flowRect.left) / zoom, y: (y: number) => (y - flowRect.top) / zoom, zoom};
-	const bounds: {x: number; y: number; width: number; height: number}[] = [];
+	const bounds: DiagramBounds[] = [];
+	const nodeBounds = new Map<string, DiagramBounds>();
+	const flowEdges = new Map(diagram.kind === "flowchart" ? diagram.flow.edges.map((edge) => [edge.id, edge] as const) : []);
+	const nodes = Array.from(viewport.querySelectorAll<HTMLElement>(".react-flow__node .mind-map-topic"), (node) => {
+		const rect = node.getBoundingClientRect();
+		const style = getComputedStyle(node);
+		const paddingTop = parseFloat(style.paddingTop);
+		const paddingBottom = parseFloat(style.paddingBottom);
+		const renderedHeight = rect.height / zoom;
+		const height = Math.max(parseFloat(style.minHeight) || 0, renderedHeight - paddingTop - paddingBottom + 2 * nodeVerticalPadding);
+		const x = project.x(rect.left);
+		// Keep the node center fixed so the exported paths still meet the same side anchors.
+		const y = project.y(rect.top) + (renderedHeight - height) / 2;
+		const width = rect.width / zoom;
+		const box = {x, y, width, height};
+		bounds.push(box);
+		const id = node.closest<HTMLElement>(".react-flow__node")?.dataset.id;
+		if (id) nodeBounds.set(id, box);
+		const contentProject = {...project, y: (top: number) => project.y(top) + (paddingBottom - paddingTop) / 2};
+		const separators = Array.from(node.querySelectorAll<HTMLElement>(".mind-map-comment"), (comment) => {
+			const rect = comment.getBoundingClientRect();
+			const color = getComputedStyle(comment).borderTopColor;
+			return `<path d="M${project.x(rect.left)} ${contentProject.y(rect.top)} h${rect.width / zoom}" stroke="${xml(color)}"/>`;
+		}).join("");
+		const texts = Array.from(node.querySelectorAll<HTMLElement>(".mind-map-node-text"), (text) => textLines(text, contentProject)).join("");
+		return `<rect x="${x}" y="${y}" width="${width}" height="${height}" rx="${parseFloat(style.borderRadius)}" fill="${xml(style.backgroundColor)}" stroke="${xml(style.borderTopColor)}" stroke-width="${parseFloat(style.borderTopWidth)}"/>${separators}${texts}`;
+	});
 	const paths = Array.from(viewport.querySelectorAll<SVGPathElement>(".react-flow__edge-path"), (path) => {
 		const {x, y, width, height} = path.getBBox();
 		bounds.push({x, y, width, height});
 		const style = getComputedStyle(path);
 		const arrow = path.hasAttribute("marker-end");
 		const stroke = arrow ? edgeColor : style.stroke;
-		return `<path d="${xml(path.getAttribute("d") ?? "")}" fill="none" stroke="${xml(stroke)}" stroke-width="${arrow ? 1.6 : parseFloat(style.strokeWidth)}"${arrow ? ' marker-end="url(#arrow)"' : ""}/>`;
-	});
-	const nodes = Array.from(viewport.querySelectorAll<HTMLElement>(".react-flow__node .mind-map-topic"), (node) => {
-		const rect = node.getBoundingClientRect();
-		const x = project.x(rect.left);
-		const y = project.y(rect.top);
-		const width = rect.width / zoom;
-		const height = rect.height / zoom;
-		bounds.push({x, y, width, height});
-		const style = getComputedStyle(node);
-		const separators = Array.from(node.querySelectorAll<HTMLElement>(".mind-map-comment"), (comment) => {
-			const rect = comment.getBoundingClientRect();
-			const color = getComputedStyle(comment).borderTopColor;
-			return `<path d="M${project.x(rect.left)} ${project.y(rect.top)} h${rect.width / zoom}" stroke="${xml(color)}"/>`;
-		}).join("");
-		const texts = Array.from(node.querySelectorAll<HTMLElement>(".mind-map-node-text"), (text) => textLines(text, project)).join("");
-		return `<rect x="${x}" y="${y}" width="${width}" height="${height}" rx="${parseFloat(style.borderRadius)}" fill="${xml(style.backgroundColor)}" stroke="${xml(style.borderTopColor)}" stroke-width="${parseFloat(style.borderTopWidth)}"/>${separators}${texts}`;
+		const edge = flowEdges.get(path.id);
+		const d = path.getAttribute("d") ?? "";
+		const exportedPath = edge ? attachFlowPath(path, d, edge, nodeBounds) : d;
+		return `<path d="${xml(exportedPath)}" fill="none" stroke="${xml(stroke)}" stroke-width="${arrow ? 1.6 : parseFloat(style.strokeWidth)}"${arrow ? ' marker-end="url(#arrow)"' : ""}/>`;
 	});
 	if (!bounds.length) throw new Error("画布中还没有节点");
 	const x = Math.floor(Math.min(...bounds.map((item) => item.x)) - padding);
@@ -89,7 +123,7 @@ function diagramSvg(canvas: HTMLElement): {markup: string; width: number; height
 	const height = Math.ceil(Math.max(...bounds.map((item) => item.y + item.height)) + padding - y);
 	if (![x, y, width, height].every(Number.isFinite)) throw new Error("画布坐标无效");
 	const markup = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${x} ${y} ${width} ${height}">`
-		+ `<defs><marker id="arrow" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="9" refY="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 Z" fill="${edgeColor}"/></marker></defs>`
+		+ `<defs><marker id="arrow" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="10" refY="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 Z" fill="${edgeColor}"/></marker></defs>`
 		+ `<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="#10151c"/>${paths.join("")}${nodes.join("")}</svg>`;
 	return {markup, width, height};
 }
@@ -123,7 +157,7 @@ export async function exportDiagram(
 ): Promise<Blob> {
 	if (format === "json") return new Blob([JSON.stringify(diagramFile(document), null, 2) + "\n"], {type: "application/json"});
 	if (!canvas) throw new Error("画布还未加载完成");
-	const {markup, width, height} = diagramSvg(canvas);
+	const {markup, width, height} = diagramSvg(canvas, document);
 	if (format === "svg") return new Blob([markup], {type: "image/svg+xml;charset=utf-8"});
 	const picture = await rasterize(markup, width, height, format === "webp" ? "image/webp" : "image/png");
 	if (format !== "pdf") return picture;
