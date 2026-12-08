@@ -8,6 +8,7 @@ import {
 	closeDatabaseConsoles, createDatabaseConsole, deleteClosedDatabaseConsole, listClosedDatabaseConsoles,
 	listOpenDatabaseConsoles, renameDatabaseConsole, reopenDatabaseConsole, saveDatabaseConsole
 } from "../utils/databaseConsoleStore.js";
+import {closeDatabaseWorkspaceTabs, listDatabaseWorkspaceTabs, openDatabaseTableTab} from "../utils/databaseWorkspaceStore.js";
 import {
 	createMysqlConn, deleteMysqlConn, getDatabaseCredentials, listMysqlConns, onMysqlConnChange, updateMysqlConn
 } from "../utils/mysqlConnStore.js";
@@ -53,7 +54,7 @@ const login = z.object({
 const profile = login.extend({name: z.string().trim().min(1).max(255)});
 const page = targetQuery.extend({
 	page: z.coerce.number().int().min(1).max(10_000).default(1),
-	size: z.coerce.number().int().min(1).max(100).default(25),
+	size: z.coerce.number().int().min(1).max(databaseQueryPageSize).default(databaseQueryPageSize),
 	filterColumn: identifier.optional(), filter: z.string().max(1000).optional()
 });
 const fields = z.array(z.object({column: identifier, value: z.string().max(262_144).nullable()})).max(1017);
@@ -101,6 +102,19 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 		}
 	});
 	app.setErrorHandler((error, _request, reply) => reply.send(handle(error)));
+
+	app.get("/workspace-tabs", async () => Result.ok(listDatabaseWorkspaceTabs()));
+	app.post("/workspace-tabs/tables", async (request) => Result.ok(openDatabaseTableTab(
+		targetQuery.pick({database: true, table: true}).extend({connectionId: id}).parse(request.body)
+	)));
+	app.post("/workspace-tabs/close", async (request) => {
+		const {consoles, tableTabs} = z.object({
+			consoles: z.array(z.object({id: z.number().int().positive(), generation: consoleGeneration})),
+			tableTabs: z.array(z.number().int().positive()),
+		}).parse(request.body);
+		closeDatabaseWorkspaceTabs(consoles, tableTabs);
+		return Result.ok();
+	});
 
 	app.get("/query-consoles", async () => Result.ok(listOpenDatabaseConsoles()));
 	app.get("/query-consoles/history", async () => Result.ok(listClosedDatabaseConsoles()));
@@ -206,9 +220,25 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 		return Result.ok();
 	});
 	app.get("/connections/:id/rows", async (request) => {
-		const {database, table, session, ...query} = page.parse(request.query);
-		return Result.ok(await manager.rows({connectionId: connectionParams.parse(request.params).id, database, table}, query, session));
+		const {database, table, session: activeSession, previewSession, ...query} = page.extend({
+			previewSession: session.optional(),
+		}).parse(request.query);
+		return Result.ok(await manager.rows({connectionId: connectionParams.parse(request.params).id, database, table},
+			query, activeSession, previewSession));
 	});
+	app.get("/connections/:id/cell-text/:textId", async (request) => {
+		const {id, textId} = connectionParams.extend({textId: session}).parse(request.params);
+		const input = z.object({session: session.optional()}).parse(request.query);
+		return Result.ok(manager.cellText(id, textId, input.session));
+	});
+	app.post("/connections/:id/cell-edit", {bodyLimit: 25 * 1024 * 1024}, async (request) => {
+		const {id} = connectionParams.parse(request.params);
+		const {apply, ...input} = z.object({
+			session, editId: session, column: z.number().int().min(0).max(1016), value: z.string().max(4_194_304), apply: z.boolean(),
+		}).parse(request.body);
+		return Result.ok(await manager.editCell(id, input, apply));
+	});
+
 	app.post("/connections/:id/rows", async (request) => {
 		const target = {connectionId: connectionParams.parse(request.params).id, ...targetQuery.parse(request.query)};
 		const payload = z.object({values: fields}).parse(request.body);

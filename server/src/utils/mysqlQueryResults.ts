@@ -8,7 +8,7 @@ const cacheBudget = 96 * 1024 * 1024;
 const batchBudget = 32 * 1024 * 1024;
 const resultBudget = 16 * 1024 * 1024;
 
-type StoredResult = {info: DatabaseResultSet; rows: Buffer[]; bytes: number; full: boolean; sqlAtOffset?: (offset: number) => string};
+type StoredResult = {info: DatabaseResultSet; rows: Buffer[]; editIds: (string | null)[]; bytes: number; full: boolean; sqlAtOffset?: (offset: number) => string};
 type Batch = {
 	id: string; connectionId: string; sessionId: string; results: StoredResult[]; bytes: number; running: boolean; accessed: number;
 };
@@ -30,12 +30,12 @@ export class MysqlQueryResults {
 	}
 
 	addResult(batch: Batch, info: DatabaseResultSet): StoredResult {
-		const result = {info, rows: [], bytes: 0, full: false};
+		const result = {info, rows: [], editIds: [], bytes: 0, full: false};
 		batch.results.push(result);
 		return result;
 	}
 
-	addRow(batch: Batch, result: StoredResult, row: DatabaseCell[]): void {
+	addRow(batch: Batch, result: StoredResult, row: DatabaseCell[], editId?: string): void {
 		if (result.full) return;
 		const encoded = Buffer.from(JSON.stringify(row));
 		const bytes = encoded.length + 64;
@@ -46,6 +46,7 @@ export class MysqlQueryResults {
 			return;
 		}
 		result.rows.push(encoded);
+		if (result.info.editableColumns) result.editIds.push(editId ?? null);
 		result.bytes += bytes;
 		batch.bytes += bytes;
 		this.bytes += bytes;
@@ -57,6 +58,7 @@ export class MysqlQueryResults {
 		batch.bytes -= result.bytes;
 		if (this.batches.get(batch.sessionId) === batch) this.bytes -= result.bytes;
 		result.rows.length = 0;
+		result.editIds.length = 0;
 		result.full = true;
 	}
 
@@ -69,11 +71,19 @@ export class MysqlQueryResults {
 		for (const result of batch.results) result.sqlAtOffset = undefined;
 	}
 
+	clearEdits(batch: Batch): void {
+		for (const result of batch.results) {
+			delete result.info.editableColumns;
+			result.editIds.length = 0;
+		}
+	}
+
 	complete(batch: Batch, size = databaseQueryPageSize): DatabaseResultSet[] {
 		batch.running = false;
 		batch.accessed = Date.now();
-		return batch.results.map(({info, rows, full, sqlAtOffset}) => info.columns
+		return batch.results.map(({info, rows, editIds, full, sqlAtOffset}) => info.columns
 			? {...info, rows: readRows(rows, 0, size), rowCount: rows.length,
+				...(editIds.length ? {editIds: editIds.slice(0, size)} : {}),
 				...(sqlAtOffset ? {hasNext: !full && rows.length >= databaseQueryPageSize} : {})}
 			: info);
 	}
@@ -85,7 +95,9 @@ export class MysqlQueryResults {
 		const result = batch.results[index];
 		if (!result?.info.columns) return undefined;
 		batch.accessed = Date.now();
-		return {rows: readRows(result.rows, (page - 1) * size, size), total: result.rows.length,
+		const start = (page - 1) * size;
+		return {rows: readRows(result.rows, start, size), total: result.rows.length,
+			...(result.editIds.length ? {editIds: result.editIds.slice(start, start + size)} : {}),
 			...(includeColumns ? {columns: result.info.columns} : {})};
 	}
 
@@ -102,6 +114,7 @@ export class MysqlQueryResults {
 			const result = batch.results[savedResults];
 			if (this.batches.get(sessionId) !== batch || !result?.info.columns || batch.results.length !== savedResults + 1) return undefined;
 			return {rows: readRows(result.rows, 0, databaseQueryPageSize), truncated: Boolean(result.info.truncated),
+				...(result.editIds.length ? {editIds: result.editIds.slice(0, databaseQueryPageSize)} : {}),
 				hasNext: !result.full && result.rows.length >= databaseQueryPageSize};
 		} finally {
 			while (batch.results.length > savedResults) this.discardLast(batch, batch.results.at(-1));

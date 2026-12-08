@@ -10,6 +10,8 @@ import {buildRowMutation, buildRowsQuery} from "../src/utils/databaseManager.js"
 import {assertReadOnlySql, mcpMysqlErrorMessage} from "../src/utils/mysqlWorkbench.js";
 import {MysqlQueryBatch} from "../src/utils/mysqlQueryBatch.js";
 import {MysqlQueryResults} from "../src/utils/mysqlQueryResults.js";
+import {editStrategy, MysqlRowEdits, planCellEdit, previewCellEdit, type MysqlRowSource} from "../src/utils/mysqlRowEdits.js";
+import {MysqlCellTexts} from "../src/utils/mysqlCellTexts.js";
 import {rejectMcpDatabaseHttp} from "../src/utils/mcpDatabaseHttp.js";
 import {closeVaultDb} from "../src/utils/vaultDb.js";
 
@@ -27,6 +29,59 @@ const schema: DatabaseTableSchema = {
 	]
 };
 const target = {connectionId: "fixture", database: "sample-db", table: "odd`table"};
+
+test("inline edits prioritize complete keys and compare nullable original values when no key is usable", () => {
+	const columns = schema.columns.map(({name}) => name);
+	const original = ["18446744073709551615", "east", null, Buffer.from([0, 255])];
+	const source: MysqlRowSource = {
+		target, columns, session: "pool", allowAll: true,
+		schema: {...schema, uniqueKeys: [["id", "tenant"]], engine: "InnoDB"},
+	};
+	const primary = planCellEdit(source, original, 2, "line one\nline two", source.schema);
+	assert.equal(editStrategy(source, original)?.kind, "primary");
+	assert.match(primary.sql, /`id` = CAST\(\? AS DECIMAL\(20,0\)\).*`tenant` = \?.*`remark` IS NULL LIMIT 1/);
+	assert.match(previewCellEdit(primary), /line one\\nline two/);
+	assert.equal(primary.lockSql, undefined);
+	assert.equal(editStrategy({...source, columns: ["tenant", "remark"]}, ["east", null]), undefined);
+
+	const noPrimary = {...source, schema: {...source.schema, primaryKey: []}};
+	assert.equal(editStrategy(noPrimary, original)?.kind, "unique");
+	const unkeyed = [original[0]!, null, "", original[3]!];
+	const fallback = planCellEdit(noPrimary, unkeyed, 2, "new", noPrimary.schema);
+	assert.match(fallback.lockSql!, /`tenant` IS NULL.*`remark`.*`payload`.*LIMIT 2 FOR UPDATE/);
+	assert.deepEqual(fallback.params, ["new", unkeyed[0], "", unkeyed[3]]);
+	assert.match(previewCellEdit(fallback), /X'00ff'/i);
+	assert.equal(editStrategy({...noPrimary, schema: {...noPrimary.schema, engine: "MyISAM"}}, unkeyed), undefined);
+	assert.throws(() => planCellEdit(noPrimary, unkeyed, 2, "new", {...noPrimary.schema, uniqueKeys: [["id"]]}), /无法可靠定位/);
+});
+
+test("inline edit references are scoped to one connection and session and can be consumed once", () => {
+	const source: MysqlRowSource = {target, columns: ["id", "tenant", "remark"], session: "query", allowAll: true,
+		schema: {...schema, uniqueKeys: [], engine: "InnoDB"}};
+	const snapshots = new MysqlRowEdits();
+	const id = snapshots.save(source, "console", ["9007199254740993", "east", "old"]);
+	assert.ok(id);
+	assert.deepEqual(snapshots.read(target.connectionId, "console", id).values, ["9007199254740993", "east", "old"]);
+	assert.throws(() => snapshots.read(target.connectionId, "different", id), /已过期/);
+	assert.throws(() => snapshots.read("different", "console", id), /已过期/);
+	snapshots.consume(id);
+	assert.throws(() => snapshots.read(target.connectionId, "console", id), /已过期/);
+});
+
+test("keeps long cell text apart from its preview and scopes it to the connection and session", () => {
+	const texts = new MysqlCellTexts();
+	const full = "第一行\n" + "数据".repeat(2600) + "\n完整结尾";
+	const cell = texts.preview(full, "fixture", "session");
+	assert.ok(typeof cell === "object" && cell?.kind === "truncated" && cell.textId);
+	assert.equal(cell.text, full.slice(0, 4096));
+	assert.equal(texts.read("fixture", cell.textId, "other"), undefined);
+	assert.equal(texts.read("other", cell.textId, "session"), undefined);
+	assert.equal(texts.read("fixture", cell.textId, "session"), full);
+	assert.deepEqual(texts.preview(full), {kind: "truncated", text: cell.text});
+	assert.equal(texts.preview("短文本"), "短文本");
+	texts.forget("fixture", "session");
+	assert.equal(texts.read("fixture", cell.textId, "session"), undefined);
+});
 
 test("builds bounded MySQL pages with a literal filter and a composite-key sort", () => {
 	const plan = buildRowsQuery(target, schema, {page: 3, size: 25, filterColumn: "remark", filter: "%_='"});
@@ -192,7 +247,7 @@ test("fetches a full automatic next page and stops on a short or empty page with
 	assert.equal(await store.automaticPage("connection", "console", batch.id, 0, 2, async () => assert.fail("Query must not run")), undefined);
 });
 
-test("persists console drafts, archives them in bulk, restores them, and only deletes closed consoles", async (t) => {
+test("persists workspace tabs and keeps query console history when closing mixed tabs", async (t) => {
 	const directory = await mkdtemp(join(tmpdir(), "node-tools-database-consoles-"));
 	const previousDir = process.env.SQLITE_DIR;
 	process.env.SQLITE_DIR = directory;
@@ -209,6 +264,7 @@ test("persists console drafts, archives them in bulk, restores them, and only de
 	const call = async (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, payload?: object) =>
 		(await app.inject({method, url: `/databaseManager${path}`, headers: {"x-node-tools-database": "1"}, payload})).json();
 	const base = "/query-consoles";
+	const workspace = "/workspace-tabs";
 	const connection = await call("POST", "/connections", {name: "Fixture", host: "127.0.0.1", port: 3306, user: "fixture"});
 	assert.equal(connection.code, 200);
 	const connectionId = connection.result.id;
@@ -216,6 +272,11 @@ test("persists console drafts, archives them in bulk, restores them, and only de
 	const second = await call("POST", base, {connectionId, sql: "SELECT 2", database: null});
 	assert.equal(created.code, 200);
 	assert.equal(second.code, 200);
+	const tableTarget = {connectionId, database: "fixture_db", table: "orders"};
+	const openedTable = await call("POST", `${workspace}/tables`, tableTarget);
+	assert.equal(openedTable.code, 200);
+	assert.deepEqual(openedTable.result, {id: openedTable.result.id, ...tableTarget});
+	assert.deepEqual((await call("POST", `${workspace}/tables`, tableTarget)).result, openedTable.result);
 	const {id, generation} = created.result;
 	const name = "订单核对";
 	assert.equal(created.result.name, `查询 ${id}`);
@@ -227,9 +288,15 @@ test("persists console drafts, archives them in bulk, restores them, and only de
 	const reopenedDb = (await call("GET", base)).result;
 	assert.deepEqual(reopenedDb.map((item: {sql: string}) => item.sql), [script, "SELECT 2"]);
 	assert.equal(reopenedDb[0].name, name);
+	const reopenedWorkspace = (await call("GET", workspace)).result;
+	assert.equal(reopenedWorkspace.length, 3);
+	assert.deepEqual(reopenedWorkspace.find(({kind}: {kind: string}) => kind === "table"), {kind: "table", tab: openedTable.result});
 	assert.equal((await call("DELETE", `${base}/${id}`)).code, 409);
-	assert.equal((await call("POST", `${base}/close`, {consoles: [{id, generation}, second.result]})).code, 200);
+	assert.equal((await call("POST", `${workspace}/close`, {
+		consoles: [{id, generation}, second.result], tableTabs: [openedTable.result.id],
+	})).code, 200);
 	assert.deepEqual((await call("GET", base)).result, []);
+	assert.deepEqual((await call("GET", workspace)).result, []);
 	const history = (await call("GET", `${base}/history`)).result;
 	assert.deepEqual(history.map((item: {id: number}) => item.id), [second.result.id, id]);
 	assert.equal(history[1].preview, script);
@@ -246,8 +313,14 @@ test("persists console drafts, archives them in bulk, restores them, and only de
 	const denied = await app.inject({url: `/databaseManager${base}`, headers: {authorization: "Bearer ntmcp_fixture"}});
 	assert.equal(denied.statusCode, 403);
 	assert.doesNotMatch(denied.body, /SELECT 1/);
+	assert.equal((await app.inject({url: `/databaseManager${workspace}`, headers: {authorization: "Bearer ntmcp_fixture"}})).statusCode, 403);
+	const newTable = await call("POST", `${workspace}/tables`, tableTarget);
+	assert.equal(newTable.code, 200);
+	assert.notEqual(newTable.result.id, openedTable.result.id);
 	assert.equal((await call("DELETE", `/connections/${connectionId}`)).code, 200);
 	assert.deepEqual((await call("GET", base)).result, []);
+	assert.deepEqual((await call("GET", workspace)).result, []);
+	assert.equal((await call("POST", `${workspace}/tables`, tableTarget)).code, 404);
 	const orphan = (await call("GET", `${base}/history`)).result[0];
 	assert.equal(orphan.id, id);
 	assert.equal(orphan.connectionName, "Fixture");

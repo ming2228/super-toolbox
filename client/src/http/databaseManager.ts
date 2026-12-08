@@ -1,9 +1,10 @@
 import request from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 import type {
-	DatabaseAutomaticQueryPage, DatabaseCollation, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
+	DatabaseAutomaticQueryPage, DatabaseCellEdit, DatabaseCellEditResult, DatabaseCollation, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
 	DatabaseDdl, DatabaseDdlChange, DatabaseFieldValue, DatabasePage, DatabaseQuery,
-	DatabaseQueryPage, DatabaseQueryResult, DatabaseTable, DatabaseTableSchema, DatabaseTarget, MysqlProfile, MysqlSettings, MysqlTransport
+	DatabaseQueryPage, DatabaseQueryResult, DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
+	DatabaseWorkspaceEntry, MysqlProfile, MysqlSettings, MysqlTransport
 } from "../../../shared/databaseManager.ts";
 
 export type LoginInput = {
@@ -14,6 +15,7 @@ export type ConnectionInput = LoginInput & {name: string};
 
 const root = apiUrl("/databaseManager/connections");
 const consoles = apiUrl("/databaseManager/query-consoles");
+const workspace = apiUrl("/databaseManager/workspace-tabs");
 const changes = {headers: {"X-Node-Tools-Database": "1"}};
 const connection = (id: string) => `${root}/${encodeURIComponent(id)}`;
 const tableParams = ({database, table}: DatabaseTarget) => ({database, table});
@@ -24,7 +26,10 @@ const rowUrl = (target: DatabaseTarget, suffix = "", session?: string) => {
 };
 
 export default {
-	listConsoles: () => request.get<DatabaseConsole[]>(consoles),
+	listWorkspaceTabs: () => request.get<DatabaseWorkspaceEntry[]>(workspace),
+	openTableTab: (target: DatabaseTarget) => request.post<DatabaseTableTab>(`${workspace}/tables`, target, changes),
+	closeWorkspaceTabs: (consoles: DatabaseConsoleVersion[], tableTabs: number[]) =>
+		request.post<null>(`${workspace}/close`, {consoles, tableTabs}, changes),
 	consoleHistory: () => request.get<DatabaseConsoleHistoryItem[]>(`${consoles}/history`),
 	createConsole: (connectionId: string, draft: DatabaseConsoleDraft) =>
 		request.post<DatabaseConsole>(consoles, {connectionId, ...draft}, changes),
@@ -32,7 +37,6 @@ export default {
 		request.patch<null>(`${consoles}/${id}`, {generation, ...draft}, changes),
 	renameConsole: ({id, generation}: DatabaseConsoleVersion, name: string) =>
 		request.patch<null>(`${consoles}/${id}/name`, {generation, name}, changes),
-	closeConsoles: (items: DatabaseConsoleVersion[]) => request.post<null>(`${consoles}/close`, {consoles: items}, changes),
 	reopenConsole: (id: number) => request.post<DatabaseConsole>(`${consoles}/${id}/reopen`, undefined, changes),
 	deleteConsole: (id: number) => request.delete<null>(`${consoles}/${id}`, changes),
 	list: () => request.get<MysqlProfile[]>(root),
@@ -44,6 +48,13 @@ export default {
 	tables: (id: string, database: string) => request.get<DatabaseTable[]>(`${connection(id)}/tables`, {database}),
 	search: (id: string, q: string) => request.get<{databases: string[]; matches: (DatabaseTable & {database: string})[]}>(`${connection(id)}/search`, {q}),
 	schema: (target: DatabaseTarget) => request.get<DatabaseTableSchema>(`${connection(target.connectionId)}/schema`, tableParams(target)),
+	cellText: (id: string, textId: string, session: string | undefined, signal: AbortSignal) =>
+		request.get<{text: string}>(`${connection(id)}/cell-text/${encodeURIComponent(textId)}`, session ? {session} : undefined, {signal}),
+	previewCellEdit: (id: string, input: DatabaseCellEdit) =>
+		request.post<{sql: string}>(`${connection(id)}/cell-edit`, {...input, apply: false}, changes),
+	applyCellEdit: (id: string, input: DatabaseCellEdit) =>
+		request.post<DatabaseCellEditResult>(`${connection(id)}/cell-edit`, {...input, apply: true}, changes),
+
 	ddl: (target: DatabaseTarget) => request.get<DatabaseDdl>(`${connection(target.connectionId)}/ddl`, tableParams(target)),
 	collations: (id: string, database: string) =>
 		request.get<{current: string; entries: DatabaseCollation[]}>(`${connection(id)}/collations`, {database}),
@@ -59,9 +70,10 @@ export default {
 		request.post<DatabaseAutomaticQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, {session, index, page}, changes),
 	session: (id: string, session: string, action: "commit" | "rollback" | "close") =>
 		request.post<null>(`${connection(id)}/session`, {session, action}, changes),
-	rows: (target: DatabaseTarget, query: DatabaseQuery, session?: string) => request.get<DatabasePage>(`${connection(target.connectionId)}/rows`, {
+	rows: (target: DatabaseTarget, query: DatabaseQuery, session?: string, previewSession?: string) => request.get<DatabasePage>(`${connection(target.connectionId)}/rows`, {
 		...tableParams(target), page: query.page, size: query.size,
 		...(session ? {session} : {}),
+		...(previewSession ? {previewSession} : {}),
 		...(query.filterColumn && query.filter ? {filterColumn: query.filterColumn, filter: query.filter} : {})
 	}),
 	insert: (target: DatabaseTarget, values: DatabaseFieldValue[], session?: string) => request.post<null>(rowUrl(target, "", session), {values}, changes),

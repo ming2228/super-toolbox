@@ -2,13 +2,17 @@ import type {DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, 
 import {databaseError} from "./mysqlWorkbench.js";
 import {getVaultDb} from "./vaultDb.js";
 
-export function listOpenDatabaseConsoles(): DatabaseConsole[] {
+export function listOpenDatabaseConsolesWithTime(): (DatabaseConsole & {openedAt: number})[] {
 	return getVaultDb().prepare(`
 		SELECT q.id, q.generation, COALESCE(q.name, '查询 ' || q.id) AS name,
-			q.connection_id AS connectionId, q.database_name AS database, q.sql
+			q.connection_id AS connectionId, q.database_name AS database, q.sql, q.opened_at AS openedAt
 		FROM database_console q JOIN mysql_conn c ON c.id = q.connection_id
 		WHERE q.closed_at IS NULL ORDER BY q.opened_at, q.id
-	`).all() as DatabaseConsole[];
+	`).all() as (DatabaseConsole & {openedAt: number})[];
+}
+
+export function listOpenDatabaseConsoles(): DatabaseConsole[] {
+	return listOpenDatabaseConsolesWithTime().map(({openedAt, ...console}) => console);
 }
 
 export function listClosedDatabaseConsoles(): DatabaseConsoleHistoryItem[] {

@@ -1,21 +1,24 @@
-import {useEffect, useMemo, useState} from "react";
-import {DeleteOutlined, EditOutlined, LeftOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SearchOutlined} from "@ant-design/icons";
+import {useCallback, useEffect, useMemo, useState} from "react";
+import {DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined} from "@ant-design/icons";
 import {Alert, App, Button, Empty, Flex, Input, Modal, Popconfirm, Select, Space, Spin, Tag, Typography} from "antd";
-import type {TableColumnsType} from "antd";
-import type {DatabaseCell, DatabaseFieldValue, DatabasePage, DatabaseQuery, DatabaseRow,
-	DatabaseTableSchema, DatabaseTarget, MysqlProfile} from "../../../shared/databaseManager.ts";
+import {databaseQueryPageSize, type DatabaseCell, type DatabaseFieldValue, type DatabasePage,
+	type DatabaseQuery, type DatabaseRow, type DatabaseTableSchema, type DatabaseTarget, type MysqlProfile} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
-import DatabaseGrid from "./DatabaseGrid.tsx";
+import DatabaseGrid, {type DatabaseGridColumn} from "./DatabaseGrid.tsx";
+import DatabasePagination from "./DatabasePagination.tsx";
+import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
 import type {DatabaseDdlTarget} from "./DatabaseDdlModal.tsx";
 
 type EditorMode = "omit" | "value" | "null";
 type EditorValue = {mode: EditorMode; value: string};
+type TableQuery = DatabaseQuery & {fallbackPage?: number};
+type LoadedPage = {page: number; confirmedPages: number; result: DatabasePage};
 
 function display(value: DatabaseCell) {
 	if (value === null) return <Typography.Text type="secondary">NULL</Typography.Text>;
 	if (typeof value === "object" && value.kind === "binary") return <Typography.Text type="secondary">{value.bytes} B · 二进制</Typography.Text>;
-	const text = typeof value === "string" ? value : value.text + "…";
-	return <span className="database-cell" title={text}>{text}</span>;
+	const text = databaseCellText(value);
+	return <span className="database-cell">{databaseCellSingleLine(text)}</span>;
 }
 
 function RowEditor({schema, row, onClose, onSave}: {
@@ -63,8 +66,10 @@ function RowEditor({schema, row, onClose, onSave}: {
 						...(column.nullable ? [{label: "NULL", value: "null"}] : [])
 					];
 					return <div className="database-row-field" key={column.name}>
-						<div className="database-field-name" title={column.comment}>
+						<div className="database-field-name">
 							<strong>{column.name}</strong> <Typography.Text type="secondary">{column.type}</Typography.Text>
+							{column.comment && <Typography.Text type="secondary" className="database-field-comment"
+								copyable={{text: column.comment}}>{column.comment}</Typography.Text>}
 						</div>
 						<Select<EditorMode> className="database-field-mode" aria-label={`${column.name} 输入方式`} value={current.mode}
 							options={modes} disabled={pending} onChange={(mode) => change(column.name, {...current, mode})} />
@@ -91,18 +96,27 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 	const manual = profile.settings?.transaction === "manual";
 	const readOnly = Boolean(profile.settings?.readOnly);
 	const scopedSession = manual ? session : undefined;
+	const loadCellText = useCallback((id: string, signal: AbortSignal) =>
+		manager.cellText(connectionId, id, session, signal), [connectionId, session]);
 	const [schema, setSchema] = useState<DatabaseTableSchema>();
 	const [schemaError, setSchemaError] = useState("");
-	const [query, setQuery] = useState<DatabaseQuery>({page: 1, size: 25});
+	const [query, setQuery] = useState<TableQuery>({page: 1, size: databaseQueryPageSize});
 	const [filter, setFilter] = useState("");
 	const [column, setColumn] = useState<string>();
-	const [result, setResult] = useState<DatabasePage>();
+	const [loaded, setLoaded] = useState<LoadedPage>();
 	const [rowsError, setRowsError] = useState("");
 	const [loading, setLoading] = useState(true);
 	const [revision, setRevision] = useState(0);
 	const [editor, setEditor] = useState<{row: DatabaseRow | null}>();
 	const [pending, setPending] = useState(false);
 	const [finishing, setFinishing] = useState(false);
+	const [editingCell, setEditingCell] = useState(false);
+	const busy = loading || finishing || editingCell;
+	const currentPage = loaded?.page ?? 1;
+	const confirmedPages = loaded?.confirmedPages ?? 1;
+	const result = loaded?.result;
+	const rows = useMemo(() => result?.rows.map((row, index) => ({...row, index})), [result]);
+	const canFetchNext = Boolean(result?.hasNext) && currentPage === confirmedPages && currentPage < 10_000;
 	const refresh = () => setRevision((current) => current + 1);
 
 	useEffect(() => {
@@ -119,14 +133,25 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 		let valid = true;
 		setLoading(true);
 		setRowsError("");
-		void manager.rows(target, query, scopedSession).then((response) => {
+		void manager.rows(target, query, scopedSession, session).then((response) => {
 			if (!valid) return;
-			setResult(response.success ? response.result : undefined);
-			setRowsError(response.success ? "" : response.message);
+			if (!response.success) {
+				setRowsError(response.message);
+			} else if (query.page > 1 && !response.result.rows.length) {
+				// Rows may have been deleted since this page was discovered.
+				setQuery((current) => ({...current, page: current.fallbackPage ?? 1, fallbackPage: 1}));
+				return;
+			} else {
+				const result = response.result;
+				setLoaded((previous) => ({
+					page: query.page, result,
+					confirmedPages: result.hasNext ? Math.max(previous?.confirmedPages ?? 1, query.page) : query.page,
+				}));
+			}
 			setLoading(false);
 		});
 		return () => {valid = false;};
-	}, [target, query, revision, revisionKey, scopedSession, profile]);
+	}, [target, query, revision, revisionKey, scopedSession, session, profile]);
 
 	const markPending = () => {
 		if (!manual) return;
@@ -157,8 +182,9 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 		}
 		markPending();
 		void message.success(manual ? "删除已加入事务" : "已删除记录");
-		if (result?.rows.length === 1 && query.page > 1) setQuery((current) => ({...current, page: current.page - 1}));
-		else refresh();
+		if (result?.rows.length === 1 && currentPage > 1) {
+			setQuery((current) => ({...current, page: currentPage - 1, fallbackPage: 1}));
+		} else refresh();
 	};
 
 	const save = async (fields: DatabaseFieldValue[]) => {
@@ -171,24 +197,39 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 		refresh();
 	};
 
-	const applyFilter = () => setQuery((current) => ({...current, page: 1,
-		filter: filter.trim(), filterColumn: column ?? schema?.columns.find(({writable}) => writable)?.name ?? schema?.columns[0]?.name}));
-	const fields = schema?.columns.map(({name, type}, index) => ({
-		title: <span title={type}>{name}{schema.primaryKey.includes(name) && <small className="database-pk">PK</small>}</span>,
-		key: name,
-		render: (_: unknown, row: DatabaseRow) => display(row.cells[index] ?? null)
-	})) ?? [];
-	const tableColumns: TableColumnsType<DatabaseRow & {index: number}> = [...fields];
+	const applyFilter = () => {
+		setLoading(true);
+		setLoaded(undefined);
+		setQuery((current) => ({...current, page: 1, fallbackPage: undefined, filter: filter.trim(),
+			filterColumn: column ?? schema?.columns.find(({writable}) => writable)?.name ?? schema?.columns[0]?.name}));
+	};
+	const goToPage = (page: number, fetchNext = false) => {
+		if (busy || page < 1 || page === currentPage) return;
+		if (page > confirmedPages && !(fetchNext && canFetchNext && page === confirmedPages + 1)) return;
+		setLoading(true);
+		setQuery((current) => ({...current, page, fallbackPage: Math.min(currentPage, page - 1)}));
+	};
+	const fields = schema?.columns.map(({name, type}, index) => {
+		const primaryKey = schema.primaryKey.includes(name);
+		return {
+			filterName: name,
+			primaryKey,
+			title: <span title={type}>{primaryKey && <small className="database-pk">PK</small>}{name}</span>,
+			key: name,
+			render: (_: unknown, row: DatabaseRow) => display(row.cells[index] ?? null)
+		};
+	}) ?? [];
+	const tableColumns: DatabaseGridColumn<DatabaseRow & {index: number}>[] = [...fields];
 	if (!readOnly && schema?.type === "table" && schema.primaryKey.length) tableColumns.push({
 		title: "操作", key: "actions", fixed: "right", width: 126,
 		render: (_, row) => <Space size={3}>
-			<Button size="small" type="text" icon={<EditOutlined />} disabled={!row.key || loading}
+			<Button size="small" type="text" icon={<EditOutlined />} disabled={!row.key || busy}
 				onClick={() => setEditor({row})}>编辑</Button>
 			<Popconfirm title="删除这条记录？" placement="bottomRight" okText="删除" cancelText="取消"
 				description={<span className="database-delete-description">{target.database}.{target.table} · {row.key?.join(" / ")}</span>}
-				disabled={!row.key || loading} okButtonProps={{danger: true}}
+				disabled={!row.key || busy} okButtonProps={{danger: true}}
 				onConfirm={() => row.key && remove(row.key)}>
-				<Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={!row.key || loading}>删除</Button>
+				<Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={!row.key || busy}>删除</Button>
 			</Popconfirm>
 		</Space>
 	});
@@ -199,39 +240,40 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 				<Typography.Text type="secondary">{profile.name} / {target.database}</Typography.Text>
 				<div><strong>{target.table}</strong> {schema && <>
 					<Tag>{schema.type === "view" ? "视图" : "表"}</Tag>
-					<Button size="small" onClick={() => onDdl({...target, viewOnly: true})}>DDL</Button>
+					<Button className="database-table-ddl" size="small" onClick={() => onDdl({...target, viewOnly: true})}>DDL</Button>
 				</>}</div>
 			</header>
 			{schemaError ? <Alert type="error" showIcon title={schemaError} action={<Button onClick={refresh}>重试</Button>} /> : !schema ? <Spin /> : <>
 					<Flex className="database-table-toolbar" wrap gap={8} align="center">
-						{!readOnly && schema.type === "table" && <Button icon={<PlusOutlined />} type="primary" onClick={() => setEditor({row: null})}>新增记录</Button>}
+						{!readOnly && schema.type === "table" && <Button icon={<PlusOutlined />} type="primary" disabled={busy} onClick={() => setEditor({row: null})}>新增记录</Button>}
 						{manual && !readOnly && <>
-							<Button disabled={!pending || finishing || loading} onClick={() => void finish("commit")}>提交</Button>
-							<Button disabled={!pending || finishing || loading} onClick={() => void finish("rollback")}>回滚</Button>
+							<Button disabled={!pending || busy} onClick={() => void finish("commit")}>提交</Button>
+							<Button disabled={!pending || busy} onClick={() => void finish("rollback")}>回滚</Button>
 						</>}
 						{readOnly && <Tag>只读</Tag>}
-						<Button icon={<ReloadOutlined />} onClick={refresh} aria-label="刷新表数据" />
+						<Button icon={<ReloadOutlined />} disabled={busy} onClick={refresh} aria-label="刷新表数据" />
 						<Space.Compact className="database-filter">
 							<Select aria-label="筛选字段" value={column ?? schema.columns.find(({writable}) => writable)?.name ?? schema.columns[0]?.name}
 								options={schema.columns.map(({name}) => ({value: name, label: name}))} onChange={setColumn} />
-							<Input aria-label="筛选值" placeholder="包含…" allowClear value={filter} maxLength={1000}
+							<Input aria-label="筛选值" disabled={busy} placeholder="包含…" allowClear value={filter} maxLength={1000}
 								onChange={(event) => setFilter(event.target.value)} onPressEnter={applyFilter} />
-							<Button icon={<SearchOutlined />} onClick={applyFilter} aria-label="筛选" />
+							<Button icon={<SearchOutlined />} disabled={busy} onClick={applyFilter} aria-label="筛选" />
 						</Space.Compact>
-						{!readOnly && schema.type === "table" && !schema.primaryKey.length && <Typography.Text type="secondary">此表没有主键，可查看和新增记录</Typography.Text>}
+						{!readOnly && schema.type === "table" && !schema.primaryKey.length && <Typography.Text type="secondary">此表没有主键，双击单元格可修改能唯一定位的记录</Typography.Text>}
 					</Flex>
-					{rowsError ? <Alert type="error" showIcon title={rowsError} /> : <DatabaseGrid
-						rowKey={(row) => row.key ? JSON.stringify(row.key) : `page-${query.page}-${row.index}`}
-						columns={tableColumns} loading={loading} dataSource={result?.rows.map((row, index) => ({...row, index}))} />}
-					<Flex className="database-table-footer" align="center" justify="end" gap={8}>
-						<Select aria-label="每页行数" size="small" value={query.size}
-							options={[25, 50, 100].map((value) => ({value, label: `${value} 行/页`}))}
-							onChange={(size) => setQuery((current) => ({...current, size, page: 1}))} />
-						<Button icon={<LeftOutlined />} aria-label="上一页" size="small" disabled={loading || query.page <= 1}
-							onClick={() => setQuery((current) => ({...current, page: current.page - 1}))} />
-						<Typography.Text>第 {query.page} 页</Typography.Text>
-						<Button icon={<RightOutlined />} aria-label="下一页" size="small" disabled={loading || !result?.hasNext || query.page >= 10_000}
-							onClick={() => setQuery((current) => ({...current, page: current.page + 1}))} />
+					{rowsError && <Alert type="error" showIcon title={rowsError} />}
+					<DatabaseGrid page={currentPage} loadCellText={loadCellText}
+						rowKey={(row) => row.key ? JSON.stringify(row.key) : `page-${currentPage}-${row.index}`}
+						columns={tableColumns} loading={busy} dataSource={rows} exportName={target.table}
+						editing={readOnly || schema.type !== "table" ? undefined : {
+							connectionId, session, canEdit: (index) => schema.columns[index]?.writable === true,
+							onBusyChange: setEditingCell,
+							onApplied: () => {markPending(); refresh();},
+						}} />
+					<Flex className="database-table-footer" align="center" justify="space-between" gap={8} wrap>
+						<Typography.Text type="secondary">本页 {result?.rows.length.toLocaleString() ?? 0} 行</Typography.Text>
+						<DatabasePagination page={currentPage} confirmedPages={confirmedPages} canFetchNext={canFetchNext}
+							busy={busy} onPage={goToPage} />
 					</Flex>
 			</>}
 			{schema && editor && <RowEditor schema={schema} row={editor.row} onClose={() => setEditor(undefined)} onSave={save} />}

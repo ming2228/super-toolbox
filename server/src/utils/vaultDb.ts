@@ -198,6 +198,14 @@ function initSchema(database: Database.Database): void {
 			transport_json TEXT NOT NULL DEFAULT '{}'
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_mysql_conn_name ON mysql_conn(name);
+		CREATE TABLE IF NOT EXISTS database_table_tab (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			connection_id TEXT NOT NULL REFERENCES mysql_conn(id) ON DELETE CASCADE,
+			database_name TEXT NOT NULL,
+			table_name TEXT NOT NULL,
+			opened_at INTEGER NOT NULL,
+			UNIQUE (connection_id, database_name, table_name)
+		);
 		CREATE TABLE IF NOT EXISTS database_console (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			generation INTEGER NOT NULL DEFAULT 1,

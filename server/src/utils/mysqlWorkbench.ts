@@ -10,6 +10,9 @@ import {isUserKeyEnabled} from "./vaultDb.js";
 import {hasVaultSession} from "./vaultSession.js";
 import {automaticQueryLimit, MysqlQueryBatch} from "./mysqlQueryBatch.js";
 import {MysqlQueryResults} from "./mysqlQueryResults.js";
+import {MysqlCellTexts} from "./mysqlCellTexts.js";
+import {editableColumns, isPersistentTable, MysqlRowEdits, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
+import {tableSchema} from "./mysqlTableSchema.js";
 
 export function databaseError(statusCode: number, message: string): never {
 	throw Object.assign(new Error(message), {statusCode});
@@ -71,6 +74,7 @@ type Session = {
 	pending: boolean;
 	queryConfigured?: boolean;
 	ansiQuotes?: boolean;
+	transactionMayBeOverridden?: boolean;
 	touched: number;
 };
 
@@ -89,9 +93,11 @@ export type MysqlQueryGuard = {
 };
 
 type DriverConnection = RawConnection & {serverStatus: number};
-const driverConnection = (conn: Connection) => (conn as Connection & {connection: DriverConnection}).connection;
-const inTransactionFlag = 1;
-const noBackslashEscapesFlag = 512;
+export const driverConnection = (conn: Connection) => (conn as Connection & {connection: DriverConnection}).connection;
+export const inTransactionFlag = 1;
+export const autocommitFlag = 2;
+export const readOnlyTransactionFlag = 0x2000;
+export const noBackslashEscapesFlag = 512;
 const batchTimeoutMs = 25_000;
 const statementLimit = 100;
 const maxColumns = 256;
@@ -135,10 +141,14 @@ export class MysqlWorkbench {
 
 	private sessions = new Map<string, Session>();
 	private results = new MysqlQueryResults();
+	readonly cellTexts = new MysqlCellTexts();
+	readonly rowEdits = new MysqlRowEdits();
 	private sweep = setInterval(() => {
-		if (!this.sessions.size && !this.results.hasBatches) return;
+		if (!this.sessions.size && !this.results.hasBatches && !this.cellTexts.hasEntries && !this.rowEdits.hasEntries) return;
 		const locked = isUserKeyEnabled() && !hasVaultSession();
 		this.results.sweep(locked);
+		this.cellTexts.sweep(locked);
+		this.rowEdits.sweep(locked);
 		for (const [key, entry] of this.sessions) {
 			if (locked || (!entry.busy && Date.now() - entry.touched > 300_000)) this.drop(key, entry);
 		}
@@ -146,6 +156,7 @@ export class MysqlWorkbench {
 
 	private drop(key: string, entry: Session): void {
 		if (this.sessions.get(key) === entry) this.sessions.delete(key);
+		this.rowEdits.forget(entry.id, key);
 		void entry.conn.then((conn) => conn.destroy(), () => {});
 	}
 
@@ -155,17 +166,23 @@ export class MysqlWorkbench {
 
 	forget(id: string): void {
 		this.results.forget(id);
+		this.cellTexts.forget(id);
+		this.rowEdits.forget(id);
 		for (const [key, entry] of this.sessions) if (entry.id === id) this.drop(key, entry);
 	}
 
 	close(): void {
 		clearInterval(this.sweep);
 		this.results.clear();
+		this.cellTexts.sweep(true);
+		this.rowEdits.sweep(true);
 		for (const [key, entry] of this.sessions) this.drop(key, entry);
 	}
 
 	release(id: string, key: string): void {
 		this.results.release(id, key);
+		this.cellTexts.forget(id, key);
+		this.rowEdits.forget(id, key);
 		const entry = this.sessions.get(key);
 		if (entry?.id === id) this.drop(key, entry);
 	}
@@ -253,6 +270,8 @@ export class MysqlWorkbench {
 			}
 			const reader = new MysqlQueryBatch(text);
 			const batch = this.results.start(id, key);
+			this.cellTexts.forget(id, key);
+		this.rowEdits.forget(id, key);
 			const raw = driverConnection(conn);
 			for (let statement = 1; ; statement++) {
 				let summary = "SQL 解析";
@@ -267,7 +286,15 @@ export class MysqlWorkbench {
 					if (statement > statementLimit) databaseError(400, `单次最多执行 ${statementLimit} 条语句`);
 					const repeatable = scanned && isReadOnlySql(scanned.sql);
 					if (entry.readOnly && !planned && !repeatable) assertReadOnlySql(next.sql);
-					if (scanned && !repeatable) this.results.clearAutomaticQueries(batch);
+					if (scanned && !repeatable) {
+						this.results.clearAutomaticQueries(batch);
+						this.results.clearEdits(batch);
+						this.rowEdits.forget(id, key);
+						// Session settings and stored routines can change the isolation of the next transaction.
+						if (!/^\s*(?:START\s+TRANSACTION|BEGIN|COMMIT|ROLLBACK|INSERT|UPDATE|DELETE|REPLACE)\b/i.test(next.sql)) {
+							entry.transactionMayBeOverridden = true;
+						}
+					}
 					if (guard) {
 						await checked?.check?.();
 						guard.verify();
@@ -278,7 +305,7 @@ export class MysqlWorkbench {
 					requireVaultUnlocked();
 					await executeSql(conn, entry, this.results, batch, {
 						statement, summary, autoLimit: next.autoLimit
-					}, next.sql, remaining);
+					}, next.sql, remaining, this.cellTexts, this.guarded ? undefined : this.rowEdits);
 					if (repeatable && scanned?.sqlAtOffset && !noBackslashEscapes && !entry.ansiQuotes) {
 						this.results.setAutomaticQuery(batch, firstResult, scanned.sqlAtOffset);
 					}
@@ -297,9 +324,11 @@ export class MysqlWorkbench {
 			}
 			// The script may have used USE. The next run starts with the console's chosen schema.
 			if (!entry.readOnly) entry.defaultDatabase = undefined;
+			const results = this.results.complete(batch, this.guarded ? mcpPreviewSize : undefined);
+			const readOnly = !this.guarded && (entry.readOnly || Boolean(raw.serverStatus & readOnlyTransactionFlag));
 			entry.pending = (entry.manual || this.guarded) && this.sessions.get(key) === entry && Boolean(raw.serverStatus & inTransactionFlag);
-			return {batchId: batch.id, results: this.results.complete(batch, this.guarded ? mcpPreviewSize : undefined),
-				elapsedMs: Date.now() - start, pendingTransaction: entry.pending};
+			return {batchId: batch.id, results, elapsedMs: Date.now() - start, pendingTransaction: entry.pending,
+				...(readOnly ? {readOnly} : {})};
 		}, database, guard?.existingSession);
 	}
 
@@ -313,15 +342,16 @@ export class MysqlWorkbench {
 		return this.use(id, key, async (conn, entry) => {
 			const pageResult = await this.results.automaticPage(id, key, batchId, index, page, async (batch, sql, {statement, summary}) => {
 				try {
-					await executeSql(conn, entry, this.results, batch, {statement, summary}, sql, batchTimeoutMs);
+					await executeSql(conn, entry, this.results, batch, {statement, summary}, sql, batchTimeoutMs, this.cellTexts, this.guarded ? undefined : this.rowEdits);
 				} catch (error) {
 					if ((error as {disconnected?: boolean} | null)?.disconnected) this.drop(key, entry);
 					throw error;
 				}
 			});
 			if (!pageResult) databaseError(404, "查询结果已过期或无法继续分页，请重新执行");
+			const readOnly = entry.readOnly || Boolean(driverConnection(conn).serverStatus & readOnlyTransactionFlag);
 			entry.pending = entry.manual && Boolean(driverConnection(conn).serverStatus & inTransactionFlag);
-			return {...pageResult, pendingTransaction: entry.pending};
+			return {...pageResult, pendingTransaction: entry.pending, readOnly};
 		}, undefined, true);
 	}
 
@@ -329,23 +359,52 @@ export class MysqlWorkbench {
 		await this.use(id, key, async (conn, session) => {
 			if (!session.pending) databaseError(409, "当前没有待提交的事务");
 			await conn[action]();
+			this.rowEdits.forget(id, key);
 			session.pending = false;
 		}, undefined, true);
 	}
 }
 
-function consoleCell(value: unknown): DatabaseCell {
-	if (value == null) return null;
-	if (Buffer.isBuffer(value)) return {kind: "binary", bytes: String(value.length)};
-	const text = String(value);
-	return text.length > 4096 ? {kind: "truncated", text: text.slice(0, 4096)} : text;
+async function queryRowSource(conn: Connection, entry: Session, sql: string): Promise<Omit<MysqlRowSource, "columns"> | undefined> {
+	if (entry.readOnly || (driverConnection(conn).serverStatus & readOnlyTransactionFlag) || !/^\s*SELECT\b/i.test(sql) ||
+		executableComment.test(sql) || entry.ansiQuotes || (driverConnection(conn).serverStatus & noBackslashEscapesFlag)) return;
+	try {
+		const statement = parser.astify(sql, {database: "MySQL"});
+		if (Array.isArray(statement) || statement.type !== "select") return;
+		const {from, columns, groupby, distinct, with: cte, _next} = statement as typeof statement & {_next?: unknown};
+		const relation = Array.isArray(from) && from.length === 1 ? from[0] : undefined;
+		if (!relation || !("table" in relation) || !relation.table || groupby || distinct || cte?.length || _next ||
+			!Array.isArray(columns) || columns.some(({expr}) => expr.type !== "column_ref") || !queryNodesAreReadOnly(statement)) return;
+		const settings = await transactionSettings(conn);
+		if (settings.readOnly) return;
+		const [context] = await conn.query<RowDataPacket[]>("SELECT DATABASE() AS name, @@lower_case_table_names AS caseMode");
+		const database = relation.db ?? context[0]?.name;
+		if (typeof database !== "string") return;
+		const fold = context[0]?.caseMode === 1 ? (name: string) => name.toLowerCase() : (name: string) => name;
+		const target = {connectionId: entry.id, database: fold(database), table: fold(relation.table)};
+		const schema = await tableSchema(conn, target);
+		if (schema.type !== "table" || !schema.columns.some(({writable}) => writable)) return;
+		// A temporary table can shadow a persistent table with the same name.
+		if (!await isPersistentTable(conn, target)) return;
+		return {target, schema, session: "query", allowAll: !entry.transactionMayBeOverridden && settings.repeatableRead};
+	} catch {
+		// Metadata access is optional for executing the user's query.
+		return;
+	}
 }
 
-function executeSql(connection: Connection, entry: Session, cache: MysqlQueryResults, batch: ReturnType<MysqlQueryResults["start"]>,
-	info: Omit<DatabaseResultSet, "part">, sql: string, remaining: number): Promise<void> {
+async function executeSql(connection: Connection, entry: Session, cache: MysqlQueryResults, batch: ReturnType<MysqlQueryResults["start"]>,
+	info: Omit<DatabaseResultSet, "part">, sql: string, remaining: number, cellTexts: MysqlCellTexts, rowEdits?: MysqlRowEdits): Promise<void> {
+	const candidate = rowEdits && await queryRowSource(connection, entry, sql);
+	const cell = (value: unknown): DatabaseCell => {
+		if (value == null) return null;
+		if (Buffer.isBuffer(value)) return {kind: "binary", bytes: String(value.length)};
+		return cellTexts.preview(String(value), rowEdits ? batch.connectionId : undefined, batch.sessionId);
+	};
 	return new Promise((resolve, reject) => {
 		const raw = driverConnection(connection);
 		let current: ReturnType<MysqlQueryResults["addResult"]> | undefined;
+		let source: MysqlRowSource | undefined;
 		let part = 0;
 		let last: DatabaseResultSet | undefined;
 		const query = raw.query({sql, rowsAsArray: true});
@@ -362,6 +421,18 @@ function executeSql(connection: Connection, entry: Session, cache: MysqlQueryRes
 			}
 			last = {...info, part, ...(fields ? {columns: fields.slice(0, maxColumns).map(({name}) => name),
 				truncated: fields.length > maxColumns} : {})};
+			source = undefined;
+			if (candidate && fields && fields.length <= maxColumns) {
+				const columns = fields.map(({orgName}) => orgName);
+				if (new Set(columns).size === columns.length && fields.every(({db, orgTable, orgName}) =>
+					db === candidate.target.database && orgTable === candidate.target.table &&
+						candidate.schema.columns.some(({name}) => name === orgName))) {
+					source = {...candidate, columns};
+					const editable = editableColumns(source);
+					if (editable.length) last.editableColumns = editable;
+					else source = undefined;
+				}
+			}
 			current = cache.addResult(batch, last);
 		});
 		query.on("result", (row: unknown[] | (ResultSetHeader & {stateChanges?: {systemVariables?: {sql_mode?: string}}})) => {
@@ -371,7 +442,10 @@ function executeSql(connection: Connection, entry: Session, cache: MysqlQueryRes
 				if (current) Object.assign(current.info, {affectedRows: row.affectedRows, message: row.info});
 				return;
 			}
-			if (current?.info.columns && !current.full) cache.addRow(batch, current, row.slice(0, maxColumns).map(consoleCell));
+			if (current?.info.columns && !current.full) {
+				const editId = source && rowEdits?.save(source, batch.sessionId, row);
+				cache.addRow(batch, current, row.slice(0, maxColumns).map(cell), editId);
+			}
 		});
 		query.once("error", (error) => {
 			clearTimeout(timeout);

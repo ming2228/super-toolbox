@@ -1,71 +1,58 @@
-import {useMemo, useState} from "react";
-import {Alert, Button, Flex, Input, Pagination, Tabs, Tag, Tooltip, Typography} from "antd";
-import {databaseQueryPageSize, type DatabaseCell, type DatabaseQueryResult, type DatabaseResultSet} from "../../../shared/databaseManager.ts";
+import {useCallback, useMemo, useState} from "react";
+import {Alert, Flex, Tabs, Tag, Tooltip, Typography} from "antd";
+import {databaseQueryPageSize, type DatabaseCell, type DatabaseCellEdit, type DatabaseCellEditResult, type DatabaseQueryResult, type DatabaseResultSet} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
 import DatabaseGrid from "./DatabaseGrid.tsx";
+import type {DatabaseGridEditing} from "./DatabaseGridToolbar.tsx";
+import type {LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
+import DatabasePagination from "./DatabasePagination.tsx";
+import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
 
-type Page = {page: number; rows: DatabaseCell[][]; truncated?: boolean};
+type Page = {page: number; rows: DatabaseCell[][]; editIds?: (string | null)[]; truncated?: boolean; readOnly?: boolean};
 type DiscoveredPages = {count: number; hasNext: boolean};
-type QueryRow = {index: number; cells: DatabaseCell[]};
+type QueryRow = {index: number; cells: DatabaseCell[]; editId?: string};
+type AppliedEdits = ReadonlyMap<string, {column: number; cell: DatabaseCell} | null>;
 type ChangePage = (page: number, fetchNext?: boolean) => void;
 
-// Ant Design's numbered pagination shows the first, last, current and up to four neighboring pages.
-const unfoldedPageCount = 7;
-
-function QueryPagination({page, confirmedPages, automatic, canFetchNext, busy, onPage}: {
-	page: number; confirmedPages: number; automatic: boolean; canFetchNext: boolean; busy: boolean; onPage: ChangePage;
-}) {
-	const [jump, setJump] = useState("");
-	const target = /^\d+$/.test(jump.trim()) ? Number(jump) : 0;
-	const valid = target >= 1 && target <= confirmedPages;
-	const submit = () => {
-		if (!valid || busy) return;
-		onPage(target);
-		setJump("");
-	};
-	return <Flex gap={6} align="center" wrap>
-		{automatic && <Button size="small" disabled={busy || page === 1} onClick={() => onPage(page - 1)}>上一页</Button>}
-		<Pagination size="small" className={automatic ? "database-query-page-numbers" : undefined}
-			current={page} pageSize={1} total={confirmedPages} disabled={busy} showSizeChanger={false}
-			onChange={(next) => onPage(next)} />
-		{automatic && <Button size="small" disabled={busy || (page >= confirmedPages && !canFetchNext)}
-			onClick={() => onPage(page + 1, true)}>下一页</Button>}
-		{confirmedPages > unfoldedPageCount && <Flex gap={4} align="center">
-			<Input className="database-query-page-jump" size="small" aria-label="跳转页码" inputMode="numeric"
-				placeholder={`1–${confirmedPages}`} value={jump} disabled={busy} aria-invalid={Boolean(jump) && !valid}
-				onChange={(event) => setJump(event.target.value)} onPressEnter={submit} />
-			<Button size="small" disabled={busy || !valid} onClick={submit}>跳转</Button>
-		</Flex>}
-	</Flex>;
-}
-
-function QueryRows({item, current, confirmedPages, canFetchNext, busy, error, onPage}: {
+function QueryRows({item, current, confirmedPages, canFetchNext, busy, error, onPage, loadCellText, editing, applied}: {
 	item: DatabaseResultSet; current?: Page; confirmedPages: number; canFetchNext: boolean;
 	busy: boolean; error?: string; onPage: ChangePage;
+	loadCellText: LoadDatabaseCellText; editing?: DatabaseGridEditing; applied: AppliedEdits;
 }) {
 	const columns = useMemo(() => (item.columns ?? []).map((name, column) => ({
+		filterName: name,
 		title: name, key: column, render: (_: unknown, {cells}: QueryRow) => {
 			const value = cells[column];
+			const text = databaseCellText(value);
 			return value == null ? <Typography.Text type="secondary">NULL</Typography.Text>
-				: <span className="database-cell">{typeof value === "string" ? value
-					: value.kind === "binary" ? `二进制 · ${value.bytes} B` : value.text + "…"}</span>;
+				: <span className="database-cell">{databaseCellSingleLine(text)}</span>;
 		}
 	})), [item.columns]);
 	const page = current?.page ?? 1;
-	const visible = current?.rows ?? item.rows ?? [];
-	const rows = visible.map((cells, index) => ({cells, index: (page - 1) * databaseQueryPageSize + index}));
+	const visible = current?.rows ?? item.rows;
+	const editIds = current ? current.editIds : item.editIds;
+	const rows = useMemo(() => (visible ?? []).map((cells, index) => {
+		const editId = editIds?.[index] ?? undefined;
+		const edit = editId ? applied.get(editId) : undefined;
+		return {
+			cells: edit ? cells.map((cell, column) => column === edit.column ? edit.cell : cell) : cells,
+			index: (page - 1) * databaseQueryPageSize + index,
+			editId: edit === undefined ? editId : undefined,
+		};
+	}), [page, visible, editIds, applied]);
 	const total = item.rowCount ?? item.rows?.length ?? 0;
 	const automatic = item.hasNext !== undefined;
 
 	return <>
 		{(current?.truncated ?? item.truncated) && <Alert type="info" title="结果读取中断或超出缓存上限，当前显示已保存的部分" />}
 		{error && <Alert showIcon type="error" title={error} />}
-		<DatabaseGrid<QueryRow> key={page} fillHeight rowKey="index" loading={busy} dataSource={rows} columns={columns} />
+		<DatabaseGrid<QueryRow> page={page} rowKey="index" loading={busy} dataSource={rows} columns={columns} loadCellText={loadCellText}
+			editing={editing} exportName={`查询结果-${item.statement}`} />
 		<Flex className="database-table-footer database-query-pagination" align="center" justify="space-between" gap={8} wrap>
 			<Typography.Text type="secondary">{automatic ? `本页 ${rows.length.toLocaleString()} 行`
 				: `${item.autoLimit === undefined ? "共" : "已返回"} ${total.toLocaleString()} 行`}</Typography.Text>
-			<QueryPagination page={page} confirmedPages={confirmedPages} automatic={automatic}
-				canFetchNext={canFetchNext} busy={busy} onPage={onPage} />
+			<DatabasePagination page={page} confirmedPages={confirmedPages}
+				canFetchNext={automatic ? canFetchNext : undefined} busy={busy} onPage={onPage} />
 		</Flex>
 	</>;
 }
@@ -75,9 +62,12 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 	onBusyChange: (busy: boolean) => void; onPendingChange: (pending: boolean) => void;
 }) {
 	const [activeIndex, setActiveIndex] = useState(0);
+	const [applied, setApplied] = useState<AppliedEdits>(() => new Map());
 	const [pages, setPages] = useState<Partial<Record<number, Page>>>({});
 	const [discoveries, setDiscoveries] = useState<Partial<Record<number, DiscoveredPages>>>({});
 	const [pageError, setPageError] = useState<{index: number; message: string}>();
+	const loadCellText = useCallback((id: string, signal: AbortSignal) =>
+		manager.cellText(connectionId, id, session, signal), [connectionId, session]);
 	const item = result.results[activeIndex];
 	if (!item) return <Typography.Text className="database-console-timing" type="secondary">没有可执行的 SQL</Typography.Text>;
 	const current = pages[activeIndex];
@@ -87,6 +77,17 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 	const confirmedPages = automatic ? discovered.count
 		: Math.max(1, Math.ceil((item.rowCount ?? item.rows?.length ?? 0) / databaseQueryPageSize));
 	const canFetchNext = automatic && discovered.hasNext && currentPage === confirmedPages;
+	const editing = result.readOnly || current?.readOnly || !item.editableColumns?.length ? undefined : {
+		connectionId, session,
+		canEdit: (column: number) => item.editableColumns?.includes(column) === true,
+		onBusyChange,
+		onApplied: (edit: DatabaseCellEdit, response: DatabaseCellEditResult) => {
+			onPendingChange(response.pendingTransaction);
+			// Keep the query snapshot intact while the transaction can still be rolled back.
+			setApplied((previous) => new Map(previous).set(edit.editId,
+				response.pendingTransaction ? null : {column: edit.column, cell: response.cell}));
+		},
+	};
 	const loadPage = async (page: number, fetchNext = false) => {
 		if (busy || !Number.isInteger(page) || page < 1 || page === currentPage) return;
 		if (page > confirmedPages && !(fetchNext && canFetchNext && page === confirmedPages + 1)) return;
@@ -105,9 +106,10 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 				return;
 			}
 			const data = response.result;
-			const next: Page = {page, rows: data.rows};
+			const next: Page = {page, rows: data.rows, editIds: data.editIds};
 			if ("hasNext" in data) {
 				next.truncated = data.truncated;
+				next.readOnly = data.readOnly;
 				onPendingChange(data.pendingTransaction);
 				if (page > confirmedPages) {
 					const hasRows = data.rows.length > 0;
@@ -142,8 +144,8 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 			})} />
 		<section className="database-result-set" aria-label={`语句 ${item.statement} 的结果`}>
 			{item.error ? <Alert type="error" showIcon title={`第 ${item.statement} 条语句执行失败`} description={item.error} />
-				: item.columns ? <QueryRows key={activeIndex} item={item} current={current} busy={busy}
-					confirmedPages={confirmedPages} canFetchNext={canFetchNext}
+				: item.columns ? <QueryRows key={activeIndex} item={item} current={current} busy={busy} loadCellText={loadCellText}
+					confirmedPages={confirmedPages} canFetchNext={canFetchNext} editing={editing} applied={applied}
 					error={pageError?.index === activeIndex ? pageError.message : undefined} onPage={(page, fetchNext) => void loadPage(page, fetchNext)} />
 					: <Typography.Text className="database-console-timing">{item.affectedRows ?? 0} 行受影响 {item.message}</Typography.Text>}
 		</section>

@@ -17,12 +17,15 @@ export type DatabaseTableSchema = {
 	primaryKey: string[];
 };
 
-export type DatabaseCell = string | null | {kind: "binary"; bytes: string} | {kind: "truncated"; text: string};
-export type DatabaseRow = {cells: DatabaseCell[]; key?: string[]};
+export type DatabaseCell = string | null | {kind: "binary"; bytes: string} | {kind: "truncated"; text: string; textId?: string};
+export type DatabaseRow = {cells: DatabaseCell[]; key?: string[]; editId?: string};
 export type DatabasePage = {rows: DatabaseRow[]; hasNext: boolean};
+export type DatabaseCellEdit = {session: string; editId: string; column: number; value: string};
+export type DatabaseCellEditResult = {cell: DatabaseCell; pendingTransaction: boolean};
 export type DatabaseQuery = {page: number; size: number; filterColumn?: string; filter?: string};
 export type DatabaseFieldValue = {column: string; value: string | null};
 export type DatabaseTarget = {connectionId: string; database: string; table: string};
+export type DatabaseTableTab = DatabaseTarget & {id: number};
 export type MysqlSsh = {
 	host: string; port: number; user: string; fingerprint: string; auth: "password" | "key";
 };
@@ -48,6 +51,7 @@ export type MysqlProfile = {
 
 export type DatabaseConsoleDraft = {sql: string; database: string | null};
 export type DatabaseConsoleVersion = {id: number; generation: number};
+export type DatabaseWorkspaceEntry = {kind: "table"; tab: DatabaseTableTab} | {kind: "query"; console: DatabaseConsole};
 export const databaseConsoleNameLimit = 80;
 export type DatabaseConsole = DatabaseConsoleDraft & DatabaseConsoleVersion & {connectionId: string; name: string};
 export type DatabaseConsoleHistoryItem = {
@@ -68,6 +72,8 @@ export type DatabaseResultSet = {
 	hasNext?: boolean;
 	columns?: string[];
 	rows?: DatabaseCell[][];
+	editableColumns?: number[];
+	editIds?: (string | null)[];
 	rowCount?: number;
 	affectedRows?: number;
 	message?: string;
@@ -76,9 +82,9 @@ export type DatabaseResultSet = {
 };
 
 export const databaseQueryPageSize = 500;
-export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean};
-export type DatabaseQueryPage = {rows: DatabaseCell[][]; total: number};
-export type DatabaseAutomaticQueryPage = {rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean};
+export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean; readOnly?: boolean};
+export type DatabaseQueryPage = {rows: DatabaseCell[][]; total: number; editIds?: (string | null)[]};
+export type DatabaseAutomaticQueryPage = {rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean; readOnly?: boolean; editIds?: (string | null)[]};
 export type DatabaseCollation = {charset: string; collation: string};
 export type DatabaseDdlChange =
 	| {kind: "database"; collation: string}

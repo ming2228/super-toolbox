@@ -5,7 +5,9 @@ import {
 } from "@ant-design/icons";
 import {Alert, App, Button, Dropdown, Empty, Flex, Input, Modal, Popconfirm, Tag, Tree} from "antd";
 import type {InputRef, MenuProps, TreeDataNode} from "antd";
-import {databaseConsoleNameLimit, type DatabaseConsole, type DatabaseTable, type MysqlProfile} from "../../../shared/databaseManager.ts";
+import {
+	databaseConsoleNameLimit, type DatabaseConsole, type DatabaseTable, type DatabaseTableTab, type DatabaseTarget, type MysqlProfile,
+} from "../../../shared/databaseManager.ts";
 import DatabaseConnectionModal from "../components/DatabaseConnectionModal.tsx";
 import DatabaseTableWorkspace from "../components/DatabaseTableWorkspace.tsx";
 import DatabaseQueryConsole from "../components/DatabaseQueryConsole.tsx";
@@ -22,13 +24,17 @@ type Path = [connectionId: string, database?: string, table?: string];
 type Loaded = {databases: string[]; version: string} | DatabaseTable[];
 type ExplorerState = {loading?: boolean; error?: string; value?: Loaded};
 type SearchResult = {databases: string[]; matches: (DatabaseTable & {database: string})[]};
-type WorkspaceTab = {id: string; session: string; connectionId: string; database?: string; table?: string; console?: DatabaseConsole; revision: number};
+type WorkspaceTab = {id: string; session: string; connectionId: string; database?: string; table?: string;
+	tableTabId?: number; console?: DatabaseConsole; revision: number};
 const pathKey = (path: Path) => JSON.stringify(path.filter((part) => part !== undefined));
 const workspaceId = "database-tab-workspace";
 const sessionId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, "0")).join("");
 const quote = (identifier: string) => "`" + identifier.replace(/`/g, "``") + "`";
 const consoleTab = (console: DatabaseConsole): WorkspaceTab => ({id: `query:${console.id}`, session: sessionId(),
 	connectionId: console.connectionId, database: console.database ?? undefined, console, revision: 0});
+const tableTab = ({id, ...target}: DatabaseTableTab): WorkspaceTab => ({
+	...target, id: `table:${id}`, tableTabId: id, session: sessionId(), revision: 0,
+});
 
 export default function DatabaseManagerPage() {
 	const active = useKeepAliveActive();
@@ -49,8 +55,8 @@ export default function DatabaseManagerPage() {
 	const [renaming, setRenaming] = useState(false);
 	const nameInput = useRef<InputRef>(null);
 	const [closingTabs, setClosingTabs] = useState<ReadonlySet<string>>();
-	const [consoleLoadError, setConsoleLoadError] = useState("");
-	const consolesLoaded = useRef(false);
+	const [workspaceLoadError, setWorkspaceLoadError] = useState("");
+	const workspaceLoaded = useRef(false);
 	const consoleOperation = useRef(false);
 	const drafts = useDatabaseConsoleDrafts();
 	const [editor, setEditor] = useState<{profile: MysqlProfile | null}>();
@@ -80,17 +86,17 @@ export default function DatabaseManagerPage() {
 	}, [active, revision]);
 
 	useEffect(() => {
-		if (!active || consolesLoaded.current) return;
+		if (!active || workspaceLoaded.current) return;
 		let valid = true;
-		setConsoleLoadError("");
-		void manager.listConsoles().then((response) => {
+		setWorkspaceLoadError("");
+		void manager.listWorkspaceTabs().then((response) => {
 			if (!valid) return;
 			if (!response.success) {
-				setConsoleLoadError(response.message);
+				setWorkspaceLoadError(response.message);
 				return;
 			}
-			consolesLoaded.current = true;
-			const restored = response.result.map(consoleTab);
+			workspaceLoaded.current = true;
+			const restored = response.result.map((entry) => entry.kind === "table" ? tableTab(entry.tab) : consoleTab(entry.console));
 			setTabs((current) => [...restored.filter((tab) => !current.some(({id}) => id === tab.id)), ...current]);
 			setActiveKey((key) => key ?? restored.at(-1)?.id ?? null);
 		});
@@ -186,12 +192,27 @@ export default function DatabaseManagerPage() {
 		for (const tab of tabs) if (tab.connectionId === profile.id) dirtyTabs.current.delete(tab.id);
 	};
 
-	const addTableTab = (tab: {connectionId: string; database: string; table: string}) => {
-		const existing = tabs.find((item) => item.connectionId === tab.connectionId &&
-			item.database === tab.database && item.table === tab.table);
-		const id = existing?.id ?? sessionId();
-		if (!existing) setTabs((items) => [...items, {...tab, id, session: id, revision: 0}]);
-		setActiveKey(id);
+	const addTableTab = async (target: DatabaseTarget) => {
+		const existing = tabs.find((item) => item.connectionId === target.connectionId &&
+			item.database === target.database && item.table === target.table);
+		if (existing) {
+			setActiveKey(existing.id);
+			return;
+		}
+		if (consoleOperation.current) return;
+		consoleOperation.current = true;
+		try {
+			const response = await manager.openTableTab(target);
+			if (!response.success) {
+				void message.error(response.message);
+				return;
+			}
+			const tab = tableTab(response.result);
+			setTabs((current) => current.some(({id}) => id === tab.id) ? current : [...current, tab]);
+			setActiveKey(tab.id);
+		} finally {
+			consoleOperation.current = false;
+		}
 	};
 
 	const openConsole = async (request: () => Promise<AppClient.Result<DatabaseConsole>>): Promise<boolean> => {
@@ -260,6 +281,7 @@ export default function DatabaseManagerPage() {
 			removed.forEach((key) => dirtyTabs.current.delete(key));
 			setTabs((current) => current.filter((tab) => !removed.has(tab.id)));
 			setActiveKey((key) => nextRequestTabAfterClose(tabs.map((tab) => tab.id), removed, key));
+			if (!workspaceLoaded.current) setRevision((current) => current + 1);
 		} finally {
 			setClosingTabs(undefined);
 			consoleOperation.current = false;
@@ -283,20 +305,20 @@ export default function DatabaseManagerPage() {
 			}
 			const removedTabs = tabs.filter((tab) => removed.has(tab.id));
 			const consoles = removedTabs.flatMap(({console}) => console ? [console] : []);
-			if (consoles.length) {
-				const saved = await Promise.all(consoles.map(drafts.flush));
-				if (saved.some((ok) => !ok)) {
-					void message.error("SQL 草稿保存失败，标签未关闭");
-					return false;
-				}
-				const response = await manager.closeConsoles(consoles.map(({id, generation}) => ({id, generation})));
-				if (!response.success) {
-					void message.error(response.message);
-					return false;
-				}
+			const tableTabs = removedTabs.flatMap(({tableTabId}) => tableTabId === undefined ? [] : [tableTabId]);
+			const saved = await Promise.all(consoles.map(drafts.flush));
+			if (saved.some((ok) => !ok)) {
+				void message.error("SQL 草稿保存失败，标签未关闭");
+				return false;
+			}
+			const response = await manager.closeWorkspaceTabs(consoles.map(({id, generation}) => ({id, generation})), tableTabs);
+			if (!response.success) {
+				void message.error(response.message);
+				return false;
 			}
 			setTabs((items) => items.filter((item) => !removed.has(item.id)));
 			setActiveKey((current) => nextRequestTabAfterClose(keys, removed, current));
+			if (!workspaceLoaded.current) setRevision((current) => current + 1);
 			for (const tab of removedTabs) {
 				dirtyTabs.current.delete(tab.id);
 				void manager.session(tab.connectionId, tab.session, "close");
@@ -443,7 +465,7 @@ export default function DatabaseManagerPage() {
 							onSelect={(keys) => {
 								if (!keys.length) return;
 								const [connectionId, database, table] = JSON.parse(String(keys[0])) as Path;
-								if (database && table) addTableTab({connectionId, database, table});
+								if (database && table) void addTableTab({connectionId, database, table});
 							}} />
 					</div>
 				)}
@@ -456,7 +478,7 @@ export default function DatabaseManagerPage() {
 						aria-label="已关闭的查询控制台" aria-haspopup="dialog" disabled={Boolean(closingTabs)}
 						onClick={() => setHistoryOpen(true)} />
 				</div>
-				{consoleLoadError && <Alert type="error" title="无法加载已打开的查询控制台" description={consoleLoadError}
+				{workspaceLoadError && <Alert type="error" title="无法加载已打开的数据库标签" description={workspaceLoadError}
 					action={<Button size="small" onClick={() => setRevision((value) => value + 1)}>重试</Button>} />}
 				<div className="database-workspace-body" id={workspaceId} tabIndex={-1} role={activeKey ? "tabpanel" : undefined}
 					aria-labelledby={activeKey ? requestTabId(activeKey) : undefined}>

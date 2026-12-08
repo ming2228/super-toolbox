@@ -19,6 +19,10 @@
 	background: #141414;
 }
 
+.database-operations {
+	border-radius: 0;
+}
+
 .database-explorer-header, .database-table-heading {
 	padding: 10px 12px;
 	border-bottom: 1px solid #303030;
@@ -108,6 +112,10 @@
 	overflow-wrap: anywhere;
 }
 
+.database-table-ddl {
+	margin-inline-start: 8px;
+}
+
 .database-table-toolbar, .database-table-footer {
 	padding-inline: 12px;
 }
@@ -125,12 +133,90 @@
 	min-width: 110px;
 }
 
+.database-local-filter {
+	width: min(320px, calc(100vw - 24px));
+	padding: 10px 12px;
+}
+
+.database-local-filter-values {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-height: min(285px, 38vh);
+	overflow-y: auto;
+	padding-block: 6px;
+	border-block: 1px solid #303030;
+}
+
+.database-local-filter-values .ant-checkbox-label {
+	min-width: 0;
+}
+
+.database-local-filter-value {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 .database-cell {
 	display: block;
 	max-width: 290px;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.database-cell-preview {
+	min-width: 0;
+}
+
+.database-grid .ant-table-cell.database-cell-inline-active {
+	box-shadow: inset 0 0 0 1px #1677ff;
+}
+
+.database-cell-preview-text {
+	box-sizing: border-box;
+	display: block;
+	width: 100%;
+	min-height: 20px;
+	max-height: 4lh;
+	min-width: 0;
+	border: 0;
+	padding: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	resize: none;
+	outline: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	line-height: 20px;
+	white-space: pre-line;
+	word-break: break-all;
+	text-align: justify;
+	user-select: text;
+}
+
+.database-grid-toolbar {
+	flex-shrink: 0;
+	padding: 4px 12px;
+	border-bottom: 1px solid #303030;
+}
+
+.database-edit-sql {
+	max-height: 50vh;
+	margin: 0;
+	overflow: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+.database-cell-preview-note {
+	margin-top: 6px;
+	color: #aaa;
+	font-size: 12px;
 }
 
 .database-delete-description {
@@ -140,7 +226,7 @@
 }
 
 .database-pk {
-	margin-inline-start: 5px;
+	margin-inline-end: 5px;
 	color: #91caff;
 }
 
@@ -172,16 +258,19 @@
 
 .database-row-field {
 	grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1.7fr);
-	align-items: center;
-}
-
-.database-row-field .database-field-mode.ant-select {
-	align-items: center;
-	align-self: stretch;
+	align-items: start;
 }
 
 .database-field-name {
+	padding-block-start: 5px;
 	overflow-wrap: anywhere;
+}
+
+.database-field-comment {
+	display: block;
+	margin-block-start: 3px;
+	white-space: pre-wrap;
+	user-select: text;
 }
 
 @media (max-width: 700px) {
@@ -256,42 +345,57 @@
 }
 
 .database-grid {
-	display: flex;
-	flex: 1;
-	min-width: 0;
-	min-height: 0;
-	flex-direction: column;
-}
-
-.database-grid-viewport {
 	flex: 1;
 	min-width: 0;
 	min-height: 0;
 	overflow: hidden;
+	--rc-virtual-list-scrollbar-bg: #555;
 }
 
-.database-grid .ant-table-body {
-	overflow-x: hidden !important;
+.database-grid .ant-table-wrapper .ant-table.ant-table-bordered > .ant-table-container {
+	border-inline-start: 0;
 }
 
-.database-grid-fill .ant-table-body {
-	height: var(--database-grid-body-height);
+.database-grid .ant-table-wrapper .ant-table.ant-table-bordered > .ant-table-container
+	:is(.ant-table-thead, .ant-table-tbody) > tr > :is(th, td):is(:last-child, :has(+ .ant-table-cell-scrollbar)),
+.database-grid .ant-table-wrapper .ant-table-bordered .ant-table-tbody-virtual .ant-table-row > .ant-table-cell:last-child {
+	border-inline-end: 0;
 }
 
-.database-grid-scrollbar {
+.database-grid .ant-table-header .ant-table-thead th {
+	text-align: center;
+	white-space: nowrap;
+}
+
+.database-grid .ant-table-header .ant-table-filter-column {
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+}
+
+.database-grid .ant-table-header :is(.ant-table-column-title, .ant-table-filter-trigger) {
 	flex: none;
-	overflow-x: scroll;
-	overflow-y: hidden;
-	scrollbar-width: auto;
+}
+
+.database-grid .ant-table-header .ant-table-filter-trigger {
+	margin-inline: 0;
+}
+
+.database-grid-wide .ant-table-tbody-virtual {
+	padding-block-end: var(--database-grid-scrollbar-height);
+}
+
+.database-grid-wide :is(.ant-table-tbody-virtual-holder, .ant-table-body) {
+	min-height: var(--database-grid-body-height);
+}
+
+.database-grid .ant-table-tbody-virtual-scrollbar-horizontal {
+	visibility: visible !important;
 	background: #1a1a1a;
 }
 
-.database-grid-scrollbar > div {
-	height: 1px;
-}
-
-.database-grid-scrollbar::-webkit-scrollbar {
-	height: 9px;
+.database-grid .ant-table-tbody-virtual-scrollbar-vertical {
+	visibility: visible !important;
 }
 
 .database-ddl-code {
@@ -349,11 +453,11 @@
 	flex-shrink: 0;
 }
 
-.database-query-page-numbers > :is(.ant-pagination-prev, .ant-pagination-next) {
+.database-page-numbers > :is(.ant-pagination-prev, .ant-pagination-next) {
 	display: none;
 }
 
-.database-query-page-jump {
+.database-page-jump {
 	width: 80px;
 }
 

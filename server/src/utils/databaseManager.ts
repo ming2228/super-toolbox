@@ -1,25 +1,22 @@
 import {createHash} from "node:crypto";
 import mysql, {type Connection, type Pool, type ResultSetHeader, type RowDataPacket} from "mysql2/promise";
 import type {
-	DatabaseCell, DatabaseColumn, DatabaseFieldValue, DatabasePage, DatabaseQuery,
+	DatabaseCellEdit, DatabaseCellEditResult, DatabaseColumn, DatabaseFieldValue, DatabasePage, DatabaseQuery, DatabaseRow,
 	DatabaseTable, DatabaseTableSchema, DatabaseTarget
 } from "../../../shared/databaseManager.js";
 import {getDatabaseCredentials} from "./mysqlConnStore.js";
 import {SYSTEM_DATABASES} from "./mysqlMigrateService.js";
 import {managerConnectionOptions, openManagerConnection, type MysqlCredentials} from "./mysqlManagerConnection.js";
-import {MysqlWorkbench} from "./mysqlWorkbench.js";
+import {autocommitFlag, driverConnection, inTransactionFlag, MysqlWorkbench, noBackslashEscapesFlag, readOnlyTransactionFlag} from "./mysqlWorkbench.js";
+import {editStrategy, isPersistentTable, planCellEdit, previewCellEdit, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
+import {binaryTypes, tableSchema, userDatabase} from "./mysqlTableSchema.js";
 import {buildManagerDdl} from "./mysqlManagerDdl.js";
 import type {DatabaseDdlChange} from "../../../shared/databaseManager.js";
 import {requireVaultUnlocked} from "./vaultService.js";
 
 type Executor = Pick<Connection, "execute" | "query">;
-const binaryTypes = new Set([
-	"binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob", "bit",
-	"geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection"
-]);
 const integerBits = new Map([["tinyint", 8], ["smallint", 16], ["mediumint", 24], ["int", 32], ["bigint", 64]]);
 const textTypes = new Set(["char", "varchar", "tinytext", "text", "mediumtext", "longtext", "json", "enum", "set"]);
-const cellLimit = 4096;
 
 function fail(statusCode: number, message: string): never {
 	throw Object.assign(new Error(message), {statusCode});
@@ -27,10 +24,6 @@ function fail(statusCode: number, message: string): never {
 
 const identifier = (value: string) => mysql.escapeId(value, true);
 const qualified = ({database, table}: DatabaseTarget) => `${identifier(database)}.${identifier(table)}`;
-
-function userDatabase(database: string): void {
-	if (SYSTEM_DATABASES.has(database.toLowerCase())) fail(403, "系统数据库不可在此管理");
-}
 
 async function getVersion(conn: Executor): Promise<string> {
 	const [rows] = await conn.query<RowDataPacket[]>("SELECT VERSION() AS version");
@@ -54,9 +47,10 @@ export async function testDatabaseLogin(cfg: MysqlCredentials) {
 
 export class DatabaseManager {
 	readonly workbench = new MysqlWorkbench();
+	private activeCellEdits = new Set<string>();
 	private pools = new Map<string, {pool: Pool; fingerprint: string}>();
 
-	private async use<T>(id: string, run: (conn: Executor) => Promise<T>): Promise<T> {
+	private async use<T>(id: string, run: (conn: Connection) => Promise<T>): Promise<T> {
 		const login = getDatabaseCredentials(id);
 		if (login.transport?.ssh) {
 			const conn = await openManagerConnection(login);
@@ -137,7 +131,7 @@ export class DatabaseManager {
 			const [tables] = await conn.execute<RowDataPacket[]>("SELECT TABLE_TYPE AS kind, TABLE_COMMENT AS comment FROM INFORMATION_SCHEMA.TABLES WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?", [target.database, target.table]);
 			if (!tables.length) fail(404, "表或视图不存在");
 			const [definition] = await conn.query<RowDataPacket[]>((tables[0]?.kind === "VIEW" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + qualified(target));
-			const [indexes] = await conn.execute<RowDataPacket[]>("SELECT DISTINCT INDEX_NAME AS name FROM INFORMATION_SCHEMA.STATISTICS WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ? ORDER BY INDEX_NAME", [target.database, target.table]);
+			const [indexes] = await conn.execute<RowDataPacket[]>("SELECT DISTINCT INDEX_NAME AS name FROM INFORMATION_SCHEMA.STATISTICS WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ? ORDER BY name", [target.database, target.table]);
 			const row = definition[0];
 			return {sql: String(row?.["Create Table"] ?? row?.["Create View"] ?? ""), comment: String(tables[0]?.comment ?? ""), indexes: indexes.map(({name}) => String(name))};
 		});
@@ -175,23 +169,132 @@ export class DatabaseManager {
 	}
 
 	schema(target: DatabaseTarget): Promise<DatabaseTableSchema> {
-		return this.use(target.connectionId, (conn) => tableSchema(conn, target));
+		return this.use(target.connectionId, async (conn) => {
+			const {type, columns, primaryKey} = await tableSchema(conn, target);
+			return {type, columns, primaryKey};
+		});
 	}
 
-	rows(target: DatabaseTarget, query: DatabaseQuery, session?: string): Promise<DatabasePage> {
-		const run = async (conn: Executor) => {
+	rows(target: DatabaseTarget, query: DatabaseQuery, session?: string, previewSession = session): Promise<DatabasePage> {
+		const readOnly = getDatabaseCredentials(target.connectionId).settings?.readOnly;
+		const run = async (conn: Connection): Promise<DatabasePage> => {
 			const schema = await tableSchema(conn, target);
-			const {sql, params} = buildRowsQuery(target, schema, query);
-			const [result] = await conn.execute<RowDataPacket[]>({sql, rowsAsArray: true, timeout: 15_000}, params);
-			const rows = (result as unknown[][]).slice(0, query.size).map((row) => {
-				const cells = row.map((value, index) => displayCell(value, schema.columns[index]!));
-				const keyCells = schema.primaryKey.map((name) => cells[schema.columns.findIndex((column) => column.name === name)]);
-				const key = keyCells.length && keyCells.every((cell) => typeof cell === "string") ? keyCells as string[] : undefined;
-				return {cells, key};
+			const scope = previewSession && (!session || previewSession === session) ? previewSession : undefined;
+			const source: MysqlRowSource | undefined = scope && !readOnly && schema.type === "table" && schema.columns.some(({writable}) => writable)
+				? {target, schema, columns: schema.columns.map(({name}) => name), session: session ? "table" : "pool", allowAll: true} : undefined;
+			if (scope) this.workbench.rowEdits.forget(target.connectionId, scope);
+			const rawBinary = new Set(source ? schema.primaryKey.length ? schema.primaryKey : schema.columns.map(({name}) => name) : []);
+			const {sql, params} = buildRowsQuery(target, schema, query, Boolean(source), rawBinary);
+			const primaryKey = schema.primaryKey.map((name) => schema.columns.findIndex((column) => column.name === name));
+			return new Promise((resolve, reject) => {
+				const rows: DatabaseRow[] = [];
+				let hasNext = false;
+				// Keep only previews in the page response while receiving long values one row at a time.
+				const cursor = driverConnection(conn).execute({sql, rowsAsArray: true, timeout: 15_000}, params);
+				const readRow = (row: unknown[]) => {
+					if (rows.length === query.size) {
+						hasNext = true;
+						return;
+					}
+					const cells = row.map((value, index) => {
+						if (value == null) return null;
+						if (binaryTypes.has(schema.columns[index]!.dataType)) {
+							return {kind: "binary" as const, bytes: String(Buffer.isBuffer(value) ? value.length : value)};
+						}
+						return this.workbench.cellTexts.preview(String(value), target.connectionId, previewSession);
+					});
+					const keyCells = primaryKey.map((index) => cells[index]);
+					const key = keyCells.length && keyCells.every((cell) => typeof cell === "string") ? keyCells : undefined;
+					rows.push({cells, key, editId: source && scope ? this.workbench.rowEdits.save(source, scope, row.map((value, index) =>
+						binaryTypes.has(schema.columns[index]!.dataType) && !Buffer.isBuffer(value) && value !== null ? undefined : value)) : undefined});
+				};
+				cursor.on("result", readRow);
+				cursor.once("error", (error) => {
+					cursor.removeListener("result", readRow);
+					reject(error);
+				});
+				cursor.once("end", () => resolve({rows, hasNext}));
 			});
-			return {rows, hasNext: result.length > query.size};
 		};
 		return session ? this.workbench.use(target.connectionId, session, run) : this.use(target.connectionId, run);
+	}
+
+	cellText(connectionId: string, textId: string, session?: string): {text: string} {
+		const text = this.workbench.cellTexts.read(connectionId, textId, session);
+		if (text === undefined) fail(404, "完整内容已过期或不在缓存中，请刷新表数据或重新执行查询");
+		return {text};
+	}
+
+	async editCell(connectionId: string, input: DatabaseCellEdit, apply: boolean): Promise<{sql: string} | DatabaseCellEditResult> {
+		const login = getDatabaseCredentials(connectionId);
+		if (login.settings?.readOnly) fail(403, "连接处于只读模式");
+		const {source, values} = this.workbench.rowEdits.read(connectionId, input.session, input.editId);
+		const run = async (conn: Connection): Promise<{sql: string} | DatabaseCellEditResult> => {
+			// Recheck the token inside the connection scope in case another request consumed it.
+			this.workbench.rowEdits.read(connectionId, input.session, input.editId);
+			const settings = await transactionSettings(conn);
+			const raw = driverConnection(conn);
+			if (settings.readOnly || (raw.serverStatus & readOnlyTransactionFlag)) fail(403, "当前会话处于只读模式");
+			const target = source.target;
+			const existing = source.session !== "pool";
+			const plan = async () => {
+				if (source.session === "query" && !await isPersistentTable(conn, target)) {
+					fail(409, "查询来源已变化，请重新执行查询");
+				}
+				return planCellEdit(source, values, input.column, input.value, await tableSchema(conn, target));
+			};
+			const lockRow = editStrategy(source, values)?.kind === "all";
+			if (lockRow && existing && !settings.repeatableRead) {
+				fail(409, "无主键或可用唯一索引时，仅支持可重复读或串行化事务");
+			}
+			if (!apply) return {sql: previewCellEdit(await plan(), Boolean(raw.serverStatus & noBackslashEscapesFlag))};
+
+			const begin = !existing || !(raw.serverStatus & inTransactionFlag);
+			const autoCommit = !existing || Boolean(raw.serverStatus & autocommitFlag);
+			if (begin) {
+				if (lockRow) await conn.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+				await conn.beginTransaction();
+			}
+			try {
+				// Hold the base table's metadata lock until the guarded update completes.
+				await conn.query({sql: `SELECT 1 FROM ${qualified(target)} LIMIT 0`, timeout: 15_000});
+				const update = await plan();
+				if (update.lockSql) {
+					const [matches] = await conn.execute<RowDataPacket[]>({sql: update.lockSql, timeout: 15_000}, update.identityParams);
+					if (matches.length !== 1) fail(409, matches.length ? "原始值匹配多条记录，无法确定要更新的行" : "原始记录已变化，请刷新数据");
+				}
+				const [result] = await conn.execute<ResultSetHeader>({sql: update.sql, timeout: 15_000}, update.params);
+				if (result.affectedRows !== 1) fail(409, "原始记录已变化，请刷新数据");
+				if (begin && autoCommit) await conn.commit();
+				this.workbench.rowEdits.consume(input.editId);
+				return {
+					cell: this.workbench.cellTexts.preview(input.value, connectionId, input.session),
+					pendingTransaction: existing && !(begin && autoCommit) && Boolean(result.serverStatus & inTransactionFlag),
+				};
+			} catch (error) {
+				if (begin) await conn.rollback().catch(() => conn.destroy());
+				throw error;
+			}
+		};
+		if (source.session !== "pool") return this.workbench.use(connectionId, input.session, async (conn, entry) => {
+			try {
+				const result = await run(conn);
+				if ("pendingTransaction" in result) entry.pending = result.pendingTransaction;
+				return result;
+			} catch (error) {
+				if (apply && source.session === "table" && !entry.pending) await conn.rollback().catch(() => conn.destroy());
+				throw error;
+			}
+		}, undefined, true);
+		if (login.settings?.transaction === "manual") fail(409, "手动事务需要在原会话中修改");
+		// Standalone table browsing shares a pool. Serialize a token's apply operation even across pooled connections.
+		if (this.activeCellEdits.has(input.editId)) fail(409, "正在提交此修改");
+		this.activeCellEdits.add(input.editId);
+		try {
+			return await this.use(connectionId, run);
+		} finally {
+			this.activeCellEdits.delete(input.editId);
+		}
 	}
 
 	mutate(target: DatabaseTarget, action: "insert" | "update" | "delete", values: DatabaseFieldValue[], key?: string[], session?: string): Promise<void> {
@@ -212,49 +315,14 @@ export class DatabaseManager {
 	}
 }
 
-async function tableSchema(conn: Executor, target: DatabaseTarget): Promise<DatabaseTableSchema> {
-	userDatabase(target.database);
-	const params = [target.database, target.table];
-	const [tables] = await conn.execute<RowDataPacket[]>(`
-		SELECT TABLE_TYPE AS kind FROM INFORMATION_SCHEMA.TABLES
-		WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?`, params);
-	const kind = tables[0]?.kind;
-	if (kind !== "BASE TABLE" && kind !== "VIEW") fail(404, "表或视图不存在");
-	const [fields] = await conn.execute<RowDataPacket[]>(`
-		SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, DATA_TYPE AS dataType, IS_NULLABLE AS nullable,
-		       COLUMN_DEFAULT AS defaultValue, EXTRA AS extra, COLUMN_COMMENT AS comment
-		FROM INFORMATION_SCHEMA.COLUMNS
-		WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?
-		ORDER BY ORDINAL_POSITION`, params);
-	const columns: DatabaseColumn[] = fields.map((field) => ({
-		name: String(field.name), type: String(field.type), dataType: String(field.dataType),
-		nullable: field.nullable === "YES", defaultValue: field.defaultValue == null ? null : String(field.defaultValue),
-		extra: String(field.extra), comment: String(field.comment),
-		writable: kind === "BASE TABLE" && !/(?:VIRTUAL|STORED) GENERATED/i.test(field.extra) && !binaryTypes.has(field.dataType)
-	}));
-	if (!columns.length) fail(404, "没有可查看的字段");
-	const [indexes] = await conn.execute<RowDataPacket[]>(`
-		SELECT COLUMN_NAME AS name FROM INFORMATION_SCHEMA.STATISTICS
-		WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ? AND INDEX_NAME = 'PRIMARY'
-		ORDER BY SEQ_IN_INDEX`, params);
-	return {type: kind === "VIEW" ? "view" : "table", columns, primaryKey: indexes.map(({name}) => String(name))};
-}
-
-function projection(column: DatabaseColumn): string {
+function projection(column: DatabaseColumn, capture: boolean, rawBinary: ReadonlySet<string>): string {
 	const name = identifier(column.name);
-	if (binaryTypes.has(column.dataType)) return `OCTET_LENGTH(${name})`;
-	if (textTypes.has(column.dataType)) return `LEFT(CAST(${name} AS CHAR CHARACTER SET utf8mb4), ${cellLimit + 1})`;
+	if (binaryTypes.has(column.dataType)) return rawBinary.has(column.name) ? `CAST(${name} AS BINARY)` : `OCTET_LENGTH(${name})`;
+	if (textTypes.has(column.dataType) || (capture && ["float", "double"].includes(column.dataType))) return `CAST(${name} AS CHAR CHARACTER SET utf8mb4)`;
 	return name;
 }
 
-function displayCell(value: unknown, column: DatabaseColumn): DatabaseCell {
-	if (value == null) return null;
-	if (binaryTypes.has(column.dataType)) return {kind: "binary", bytes: String(value)};
-	const text = String(value);
-	return text.length > cellLimit ? {kind: "truncated", text: text.slice(0, cellLimit)} : text;
-}
-
-export function buildRowsQuery(target: DatabaseTarget, schema: DatabaseTableSchema, query: DatabaseQuery) {
+export function buildRowsQuery(target: DatabaseTarget, schema: DatabaseTableSchema, query: DatabaseQuery, capture = false, rawBinary: ReadonlySet<string> = new Set()) {
 	const {page, size, filterColumn, filter} = query;
 	const params: string[] = [];
 	let where = "";
@@ -266,7 +334,7 @@ export function buildRowsQuery(target: DatabaseTarget, schema: DatabaseTableSche
 	}
 	const order = schema.primaryKey.length ? ` ORDER BY ${schema.primaryKey.map(identifier).join(", ")}` : "";
 	// Page bounds are validated by the API. Use integer literals for both MySQL versions.
-	const sql = `SELECT ${schema.columns.map(projection).join(", ")} FROM ${qualified(target)}${where}${order} LIMIT ${size + 1} OFFSET ${(page - 1) * size}`;
+	const sql = `SELECT ${schema.columns.map((column) => projection(column, capture, rawBinary)).join(", ")} FROM ${qualified(target)}${where}${order} LIMIT ${size + 1} OFFSET ${(page - 1) * size}`;
 	return {sql, params};
 }
 
