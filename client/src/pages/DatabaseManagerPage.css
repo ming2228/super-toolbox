@@ -19,10 +19,6 @@
 	background: #141414;
 }
 
-.database-operations {
-	border-radius: 0;
-}
-
 .database-explorer-header, .database-table-heading {
 	padding: 10px 12px;
 	border-bottom: 1px solid #303030;
@@ -175,6 +171,29 @@
 	box-shadow: inset 0 0 0 1px #1677ff;
 }
 
+.database-grid:focus {
+	outline: none;
+}
+
+.database-grid .database-cell-selected {
+	background: #162c49 !important;
+}
+
+.database-grid .database-cell-focused {
+	box-shadow: inset 0 0 0 1px #4096ff;
+}
+
+.database-grid .database-cell-edited {
+	border-bottom-color: #49aa19 !important;
+}
+
+.database-grid-menu-anchor {
+	position: fixed;
+	width: 1px;
+	height: 1px;
+	pointer-events: none;
+}
+
 .database-cell-preview-text {
 	box-sizing: border-box;
 	display: block;
@@ -195,6 +214,7 @@
 	white-space: pre-line;
 	word-break: break-all;
 	text-align: justify;
+	-webkit-user-select: text;
 	user-select: text;
 }
 
@@ -349,6 +369,8 @@
 	min-width: 0;
 	min-height: 0;
 	overflow: hidden;
+	-webkit-user-select: none;
+	user-select: none;
 	--rc-virtual-list-scrollbar-bg: #555;
 }
 
@@ -407,6 +429,21 @@
 	border: 1px solid #363636;
 	border-radius: 6px;
 	background: #141414;
+}
+
+.database-ddl-workspace {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	flex-direction: column;
+}
+
+.database-ddl-definition {
+	min-height: 0;
+	margin: 0;
+	padding: 12px;
+	overflow: auto;
+	tab-size: 4;
 }
 
 .database-console-toolbar {

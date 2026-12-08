@@ -1,8 +1,8 @@
 import request from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 import type {
-	DatabaseAutomaticQueryPage, DatabaseCellEdit, DatabaseCellEditResult, DatabaseCollation, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
-	DatabaseDdl, DatabaseDdlChange, DatabaseFieldValue, DatabasePage, DatabaseQuery,
+	DatabaseAutomaticQueryPage, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseCollation, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
+	DatabaseDdl, DatabaseDdlChange, DatabaseDdlDefinition, DatabaseDdlReference, DatabaseFieldValue, DatabasePage, DatabaseQuery,
 	DatabaseQueryPage, DatabaseQueryResult, DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
 	DatabaseWorkspaceEntry, MysqlProfile, MysqlSettings, MysqlTransport
 } from "../../../shared/databaseManager.ts";
@@ -16,6 +16,7 @@ export type ConnectionInput = LoginInput & {name: string};
 const root = apiUrl("/databaseManager/connections");
 const consoles = apiUrl("/databaseManager/query-consoles");
 const workspace = apiUrl("/databaseManager/workspace-tabs");
+const clipboard = apiUrl("/databaseManager/clipboard");
 const changes = {headers: {"X-Node-Tools-Database": "1"}};
 const connection = (id: string) => `${root}/${encodeURIComponent(id)}`;
 const tableParams = ({database, table}: DatabaseTarget) => ({database, table});
@@ -26,6 +27,8 @@ const rowUrl = (target: DatabaseTarget, suffix = "", session?: string) => {
 };
 
 export default {
+	saveClipboard: (cells: string[]) => request.put<null>(clipboard, {cells}, changes),
+	resolveClipboard: (text: string) => request.post<string[] | null>(`${clipboard}/resolve`, {text}, changes),
 	listWorkspaceTabs: () => request.get<DatabaseWorkspaceEntry[]>(workspace),
 	openTableTab: (target: DatabaseTarget) => request.post<DatabaseTableTab>(`${workspace}/tables`, target, changes),
 	closeWorkspaceTabs: (consoles: DatabaseConsoleVersion[], tableTabs: number[]) =>
@@ -50,12 +53,16 @@ export default {
 	schema: (target: DatabaseTarget) => request.get<DatabaseTableSchema>(`${connection(target.connectionId)}/schema`, tableParams(target)),
 	cellText: (id: string, textId: string, session: string | undefined, signal: AbortSignal) =>
 		request.get<{text: string}>(`${connection(id)}/cell-text/${encodeURIComponent(textId)}`, session ? {session} : undefined, {signal}),
-	previewCellEdit: (id: string, input: DatabaseCellEdit) =>
-		request.post<{sql: string}>(`${connection(id)}/cell-edit`, {...input, apply: false}, changes),
-	applyCellEdit: (id: string, input: DatabaseCellEdit) =>
-		request.post<DatabaseCellEditResult>(`${connection(id)}/cell-edit`, {...input, apply: true}, changes),
+	previewCellEdits: (id: string, input: DatabaseCellEdits) =>
+		request.post<{sql: string}>(`${connection(id)}/cell-edits`, {...input, apply: false}, changes),
+	applyCellEdits: (id: string, input: DatabaseCellEdits) =>
+		request.post<DatabaseCellEditsResult>(`${connection(id)}/cell-edits`, {...input, apply: true}, changes),
 
 	ddl: (target: DatabaseTarget) => request.get<DatabaseDdl>(`${connection(target.connectionId)}/ddl`, tableParams(target)),
+	ddlDefinition: (target: DatabaseTarget, session?: string) => request.get<DatabaseDdlDefinition>(
+		`${connection(target.connectionId)}/ddl/definition`, {...tableParams(target), ...(session ? {session} : {})}),
+	ddlReference: (id: string, input: DatabaseDdlReference) => request.post<DatabaseDdlDefinition | null>(
+		`${connection(id)}/ddl/reference`, input, changes),
 	collations: (id: string, database: string) =>
 		request.get<{current: string; entries: DatabaseCollation[]}>(`${connection(id)}/collations`, {database}),
 	changeDdl: (id: string, database: string, table: string | undefined, change: DatabaseDdlChange, apply: boolean) =>

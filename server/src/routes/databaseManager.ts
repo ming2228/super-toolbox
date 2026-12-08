@@ -3,6 +3,7 @@ import type {FastifyInstance} from "fastify";
 import {z} from "zod";
 import {databaseConsoleNameLimit, databaseQueryPageSize} from "../../../shared/databaseManager.js";
 import {Result} from "../entity/Result.js";
+import {databaseClipboardClientKey, matchDatabaseClipboard, storeDatabaseClipboard} from "../utils/databaseClipboardStore.js";
 import {DatabaseManager, testDatabaseLogin} from "../utils/databaseManager.js";
 import {
 	closeDatabaseConsoles, createDatabaseConsole, deleteClosedDatabaseConsole, listClosedDatabaseConsoles,
@@ -12,7 +13,7 @@ import {closeDatabaseWorkspaceTabs, listDatabaseWorkspaceTabs, openDatabaseTable
 import {
 	createMysqlConn, deleteMysqlConn, getDatabaseCredentials, listMysqlConns, onMysqlConnChange, updateMysqlConn
 } from "../utils/mysqlConnStore.js";
-import {requireVaultUnlocked} from "../utils/vaultService.js";
+import {requireVaultUnlocked, resolveActiveKeyMaterial} from "../utils/vaultService.js";
 
 const identifier = z.string().min(1).max(64).refine((name) => !name.includes("\0"), "名称不能包含空字符");
 const id = z.string().min(1).max(128);
@@ -103,6 +104,16 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 	});
 	app.setErrorHandler((error, _request, reply) => reply.send(handle(error)));
 
+	app.put("/clipboard", async (request) => {
+		const {cells} = z.object({cells: z.array(z.string()).min(1)}).parse(request.body);
+		storeDatabaseClipboard(databaseClipboardClientKey(request.ip), cells, resolveActiveKeyMaterial());
+		return Result.ok();
+	});
+	app.post("/clipboard/resolve", async (request) => {
+		const {text} = z.object({text: z.string()}).parse(request.body);
+		return Result.ok(matchDatabaseClipboard(databaseClipboardClientKey(request.ip), text, resolveActiveKeyMaterial()));
+	});
+
 	app.get("/workspace-tabs", async () => Result.ok(listDatabaseWorkspaceTabs()));
 	app.post("/workspace-tabs/tables", async (request) => Result.ok(openDatabaseTableTab(
 		targetQuery.pick({database: true, table: true}).extend({connectionId: id}).parse(request.body)
@@ -187,6 +198,15 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 	app.get("/connections/:id/ddl", async (request) => Result.ok(await manager.ddl({
 		connectionId: connectionParams.parse(request.params).id, ...targetQuery.parse(request.query)
 	})));
+	app.get("/connections/:id/ddl/definition", async (request) => {
+		const {session, ...target} = targetQuery.parse(request.query);
+		return Result.ok(await manager.ddlDefinition({connectionId: connectionParams.parse(request.params).id, ...target}, session));
+	});
+	app.post("/connections/:id/ddl/reference", async (request) => {
+		const input = z.object({sql: z.string().min(1).max(300_000), position: z.number().int().min(0),
+			database: identifier.optional(), session: session.optional()}).parse(request.body);
+		return Result.ok(await manager.ddlReference(connectionParams.parse(request.params).id, input));
+	});
 	app.get("/connections/:id/collations", async (request) => {
 		const {database} = z.object({database: identifier}).parse(request.query);
 		return Result.ok(await manager.collations(connectionParams.parse(request.params).id, database));
@@ -237,6 +257,18 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 			session, editId: session, column: z.number().int().min(0).max(1016), value: z.string().max(4_194_304), apply: z.boolean(),
 		}).parse(request.body);
 		return Result.ok(await manager.editCell(id, input, apply));
+	});
+	app.post("/connections/:id/cell-edits", {bodyLimit: 25 * 1024 * 1024}, async (request) => {
+		const {id} = connectionParams.parse(request.params);
+		const {apply, ...input} = z.object({
+			session, apply: z.boolean(),
+			rows: z.array(z.object({
+				editId: session, changes: z.array(z.object({
+					column: z.number().int().min(0).max(1016), value: z.string().max(4_194_304).nullable(),
+				})).min(1).max(1017),
+			})).min(1).max(databaseQueryPageSize),
+		}).parse(request.body);
+		return Result.ok(await manager.editCells(id, input, apply));
 	});
 
 	app.post("/connections/:id/rows", async (request) => {

@@ -11,7 +11,7 @@ import {hasVaultSession} from "./vaultSession.js";
 import {automaticQueryLimit, MysqlQueryBatch} from "./mysqlQueryBatch.js";
 import {MysqlQueryResults} from "./mysqlQueryResults.js";
 import {MysqlCellTexts} from "./mysqlCellTexts.js";
-import {editableColumns, isPersistentTable, MysqlRowEdits, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
+import {editableColumnTypes, isPersistentTable, MysqlRowEdits, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
 import {tableSchema} from "./mysqlTableSchema.js";
 
 export function databaseError(statusCode: number, message: string): never {
@@ -69,6 +69,7 @@ type Session = {
 	conn: Promise<Connection>;
 	defaultDatabase?: string;
 	readOnly: boolean;
+	sessionReadOnly?: boolean;
 	manual: boolean;
 	busy: boolean;
 	pending: boolean;
@@ -98,6 +99,8 @@ export const inTransactionFlag = 1;
 export const autocommitFlag = 2;
 export const readOnlyTransactionFlag = 0x2000;
 export const noBackslashEscapesFlag = 512;
+export const isReadOnlyTransaction = (status: number, sessionReadOnly = false) =>
+	status & inTransactionFlag ? Boolean(status & readOnlyTransactionFlag) : sessionReadOnly;
 const batchTimeoutMs = 25_000;
 const statementLimit = 100;
 const maxColumns = 256;
@@ -253,13 +256,18 @@ export class MysqlWorkbench {
 	query(id: string, key: string, text: string, database?: string, guard?: MysqlQueryGuard): Promise<DatabaseQueryResult> {
 		return this.use(id, key, async (conn, entry, describeError) => {
 			if (!entry.queryConfigured) {
+				const [variables] = await conn.query<RowDataPacket[]>(`SHOW SESSION VARIABLES WHERE Variable_name IN
+					('sql_mode', 'session_track_system_variables', 'transaction_read_only', 'tx_read_only')`);
+				const values = new Map(variables.map(({Variable_name, Value}) => [String(Variable_name).toLowerCase(), String(Value)]));
+				const readOnlyVariable = values.has("transaction_read_only") ? "transaction_read_only" : "tx_read_only";
+				const tracked = (values.get("session_track_system_variables") ?? "").split(",").filter(Boolean);
+				const track = new Set([...tracked, "sql_mode"]);
+				if (!this.guarded && values.has(readOnlyVariable)) track.add(readOnlyVariable);
 				// Covers SELECT syntax that cannot be rewritten without changing its meaning.
-				await conn.query(`SET SESSION sql_select_limit = ${this.guarded ? mcpQueryLimit : automaticQueryLimit}, session_track_system_variables =
-					IF(@@SESSION.session_track_system_variables = '*' OR FIND_IN_SET('sql_mode', @@SESSION.session_track_system_variables),
-					   @@SESSION.session_track_system_variables,
-					   CONCAT_WS(',', NULLIF(@@SESSION.session_track_system_variables, ''), 'sql_mode'))`);
-				const [settings] = await conn.query<RowDataPacket[]>("SELECT @@SESSION.sql_mode AS sqlMode");
-				entry.ansiQuotes = hasAnsiQuotes(String(settings[0]?.sqlMode ?? ""));
+				await conn.query(`SET SESSION sql_select_limit = ${this.guarded ? mcpQueryLimit : automaticQueryLimit}, session_track_system_variables = ?`,
+					[track.has("*") ? "*" : [...track].join(",")]);
+				entry.ansiQuotes = hasAnsiQuotes(values.get("sql_mode") ?? "");
+				entry.sessionReadOnly = values.get(readOnlyVariable) === "ON";
 				entry.queryConfigured = true;
 			}
 			const start = Date.now();
@@ -325,7 +333,7 @@ export class MysqlWorkbench {
 			// The script may have used USE. The next run starts with the console's chosen schema.
 			if (!entry.readOnly) entry.defaultDatabase = undefined;
 			const results = this.results.complete(batch, this.guarded ? mcpPreviewSize : undefined);
-			const readOnly = !this.guarded && (entry.readOnly || Boolean(raw.serverStatus & readOnlyTransactionFlag));
+			const readOnly = !this.guarded && (entry.readOnly || isReadOnlyTransaction(raw.serverStatus, entry.sessionReadOnly));
 			entry.pending = (entry.manual || this.guarded) && this.sessions.get(key) === entry && Boolean(raw.serverStatus & inTransactionFlag);
 			return {batchId: batch.id, results, elapsedMs: Date.now() - start, pendingTransaction: entry.pending,
 				...(readOnly ? {readOnly} : {})};
@@ -340,18 +348,18 @@ export class MysqlWorkbench {
 
 	automaticPage(id: string, key: string, batchId: string, index: number, page: number): Promise<DatabaseAutomaticQueryPage> {
 		return this.use(id, key, async (conn, entry) => {
-			const pageResult = await this.results.automaticPage(id, key, batchId, index, page, async (batch, sql, {statement, summary}) => {
+			const pageResult = await this.results.automaticPage(id, key, batchId, index, page, async (batch, sql, {statement, summary, readOnly, updateDeniedColumns}) => {
 				try {
-					await executeSql(conn, entry, this.results, batch, {statement, summary}, sql, batchTimeoutMs, this.cellTexts, this.guarded ? undefined : this.rowEdits);
+					await executeSql(conn, entry, this.results, batch, {statement, summary, readOnly, updateDeniedColumns},
+						sql, batchTimeoutMs, this.cellTexts, this.guarded ? undefined : this.rowEdits);
 				} catch (error) {
 					if ((error as {disconnected?: boolean} | null)?.disconnected) this.drop(key, entry);
 					throw error;
 				}
 			});
 			if (!pageResult) databaseError(404, "查询结果已过期或无法继续分页，请重新执行");
-			const readOnly = entry.readOnly || Boolean(driverConnection(conn).serverStatus & readOnlyTransactionFlag);
 			entry.pending = entry.manual && Boolean(driverConnection(conn).serverStatus & inTransactionFlag);
-			return {...pageResult, pendingTransaction: entry.pending, readOnly};
+			return {...pageResult, pendingTransaction: entry.pending};
 		}, undefined, true);
 	}
 
@@ -376,14 +384,15 @@ async function queryRowSource(conn: Connection, entry: Session, sql: string): Pr
 		if (!relation || !("table" in relation) || !relation.table || groupby || distinct || cte?.length || _next ||
 			!Array.isArray(columns) || columns.some(({expr}) => expr.type !== "column_ref") || !queryNodesAreReadOnly(statement)) return;
 		const settings = await transactionSettings(conn);
-		if (settings.readOnly) return;
+		entry.sessionReadOnly = settings.readOnly;
+		if (isReadOnlyTransaction(driverConnection(conn).serverStatus, settings.readOnly)) return;
 		const [context] = await conn.query<RowDataPacket[]>("SELECT DATABASE() AS name, @@lower_case_table_names AS caseMode");
 		const database = relation.db ?? context[0]?.name;
 		if (typeof database !== "string") return;
 		const fold = context[0]?.caseMode === 1 ? (name: string) => name.toLowerCase() : (name: string) => name;
 		const target = {connectionId: entry.id, database: fold(database), table: fold(relation.table)};
 		const schema = await tableSchema(conn, target);
-		if (schema.type !== "table" || !schema.columns.some(({writable}) => writable)) return;
+		if (schema.type !== "table") return;
 		// A temporary table can shadow a persistent table with the same name.
 		if (!await isPersistentTable(conn, target)) return;
 		return {target, schema, session: "query", allowAll: !entry.transactionMayBeOverridden && settings.repeatableRead};
@@ -395,7 +404,7 @@ async function queryRowSource(conn: Connection, entry: Session, sql: string): Pr
 
 async function executeSql(connection: Connection, entry: Session, cache: MysqlQueryResults, batch: ReturnType<MysqlQueryResults["start"]>,
 	info: Omit<DatabaseResultSet, "part">, sql: string, remaining: number, cellTexts: MysqlCellTexts, rowEdits?: MysqlRowEdits): Promise<void> {
-	const candidate = rowEdits && await queryRowSource(connection, entry, sql);
+	const candidate = rowEdits && !info.readOnly && await queryRowSource(connection, entry, sql);
 	const cell = (value: unknown): DatabaseCell => {
 		if (value == null) return null;
 		if (Buffer.isBuffer(value)) return {kind: "binary", bytes: String(value.length)};
@@ -407,6 +416,16 @@ async function executeSql(connection: Connection, entry: Session, cache: MysqlQu
 		let source: MysqlRowSource | undefined;
 		let part = 0;
 		let last: DatabaseResultSet | undefined;
+		const recordReadOnly = () => {
+			if (!rowEdits || !current?.info.columns) return;
+			const readOnly = Boolean(info.readOnly || entry.readOnly || isReadOnlyTransaction(raw.serverStatus, entry.sessionReadOnly));
+			current.info.readOnly = readOnly;
+			if (!readOnly) return;
+			delete current.info.editableColumns;
+			delete current.info.editColumnTypes;
+			for (const id of current.editIds) if (id) rowEdits.consume(id);
+			current.editIds.length = 0;
+		};
 		const query = raw.query({sql, rowsAsArray: true});
 		const timeout = setTimeout(() => {
 			cache.discardLast(batch, current);
@@ -414,6 +433,7 @@ async function executeSql(connection: Connection, entry: Session, cache: MysqlQu
 			connection.destroy();
 		}, remaining);
 		query.on("fields", (fields?: FieldPacket[]) => {
+			recordReadOnly();
 			current = undefined;
 			if (++part > maxResultsPerStatement) {
 				if (last) last.truncated = true;
@@ -428,17 +448,23 @@ async function executeSql(connection: Connection, entry: Session, cache: MysqlQu
 					db === candidate.target.database && orgTable === candidate.target.table &&
 						candidate.schema.columns.some(({name}) => name === orgName))) {
 					source = {...candidate, columns};
-					const editable = editableColumns(source);
-					if (editable.length) last.editableColumns = editable;
-					else source = undefined;
+					last.updateDeniedColumns = columns.flatMap((name, index) => candidate.schema.updateDeniedColumns?.includes(name) ? [index] : []);
+					const types = editableColumnTypes(source);
+					const editable = Object.keys(types).map(Number);
+					if (editable.length) {
+						last.editableColumns = editable;
+						last.editColumnTypes = types;
+					} else source = undefined;
 				}
 			}
 			current = cache.addResult(batch, last);
 		});
-		query.on("result", (row: unknown[] | (ResultSetHeader & {stateChanges?: {systemVariables?: {sql_mode?: string}}})) => {
+		query.on("result", (row: unknown[] | (ResultSetHeader & {stateChanges?: {systemVariables?: Record<string, string>}})) => {
 			if (!Array.isArray(row)) {
-				const mode = row.stateChanges?.systemVariables?.sql_mode;
-				if (mode !== undefined) entry.ansiQuotes = hasAnsiQuotes(mode);
+				const variables = row.stateChanges?.systemVariables;
+				if (variables?.sql_mode !== undefined) entry.ansiQuotes = hasAnsiQuotes(variables.sql_mode);
+				const readOnly = variables?.transaction_read_only ?? variables?.tx_read_only;
+				if (readOnly !== undefined) entry.sessionReadOnly = readOnly === "ON";
 				if (current) Object.assign(current.info, {affectedRows: row.affectedRows, message: row.info});
 				return;
 			}
@@ -452,6 +478,6 @@ async function executeSql(connection: Connection, entry: Session, cache: MysqlQu
 			cache.discardLast(batch, current);
 			reject(error);
 		});
-		query.once("end", () => {clearTimeout(timeout); resolve();});
+		query.once("end", () => {clearTimeout(timeout); recordReadOnly(); resolve();});
 	});
 }

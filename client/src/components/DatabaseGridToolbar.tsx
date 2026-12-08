@@ -1,7 +1,7 @@
 import {useState} from "react";
-import {CheckOutlined, CodeOutlined, DownloadOutlined} from "@ant-design/icons";
+import {CheckOutlined, CodeOutlined, DownloadOutlined, UndoOutlined} from "@ant-design/icons";
 import {App, Button, Flex, Modal, Tooltip} from "antd";
-import type {DatabaseCell, DatabaseCellEdit, DatabaseCellEditResult} from "../../../shared/databaseManager.ts";
+import type {DatabaseCell, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseEditColumn} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
 import {downloadJsonFile} from "../utils/jsonFile.ts";
 import type {LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
@@ -9,15 +9,16 @@ import type {LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 export type DatabaseGridEditing = {
 	connectionId: string;
 	session: string;
-	canEdit: (column: number) => boolean;
-	onApplied: (edit: DatabaseCellEdit, result: DatabaseCellEditResult) => void;
+	column: (index: number) => DatabaseEditColumn | undefined;
+	onApplied: (result: DatabaseCellEditsResult) => void;
 	onBusyChange?: (busy: boolean) => void;
 };
 
-export default function DatabaseGridToolbar({editing, draft, gridBusy, columns, rows, exportName, loadCellText}: {
+export default function DatabaseGridToolbar({editing, draft, gridBusy, onDiscard, columns, rows, exportName, loadCellText}: {
 	editing?: DatabaseGridEditing;
-	draft?: DatabaseCellEdit;
+	draft?: DatabaseCellEdits;
 	gridBusy?: boolean;
+	onDiscard: () => void;
 	columns: string[];
 	rows: DatabaseCell[][];
 	exportName: string;
@@ -25,35 +26,37 @@ export default function DatabaseGridToolbar({editing, draft, gridBusy, columns, 
 }) {
 	const {message} = App.useApp();
 	const [operation, setOperation] = useState<"preview" | "apply">();
-	const [preview, setPreview] = useState<{sql: string; input: DatabaseCellEdit}>();
+	const [preview, setPreview] = useState<{sql: string; input: DatabaseCellEdits}>();
 	const [exporting, setExporting] = useState(false);
 	const edit = !gridBusy && !operation && editing && draft ? draft : undefined;
 
 	const openPreview = async () => {
 		if (!editing || !edit) return;
 		setOperation("preview");
+		editing.onBusyChange?.(true);
 		setPreview(undefined);
 		try {
-			const response = await manager.previewCellEdit(editing.connectionId, edit);
+			const response = await manager.previewCellEdits(editing.connectionId, edit);
 			if (response.success) setPreview({sql: response.result.sql, input: edit});
 			else void message.error(response.message);
 		} finally {
+			editing.onBusyChange?.(false);
 			setOperation(undefined);
 		}
 	};
 
-	const apply = async (input: DatabaseCellEdit) => {
+	const apply = async (input: DatabaseCellEdits) => {
 		if (!editing || !edit) return;
 		setOperation("apply");
 		editing.onBusyChange?.(true);
 		try {
-			const response = await manager.applyCellEdit(editing.connectionId, input);
+			const response = await manager.applyCellEdits(editing.connectionId, input);
 			if (!response.success) {
 				void message.error(response.message);
 				return;
 			}
 			setPreview(undefined);
-			editing.onApplied(input, response.result);
+			editing.onApplied(response.result);
 			void message.success(response.result.pendingTransaction ? "已执行修改，等待事务提交" : "已执行修改");
 		} finally {
 			editing.onBusyChange?.(false);
@@ -98,6 +101,11 @@ export default function DatabaseGridToolbar({editing, draft, gridBusy, columns, 
 				type={edit ? "primary" : "default"} disabled={!edit} loading={operation === "preview"} onClick={() => void openPreview()} /></Tooltip>
 			<Tooltip title="执行修改"><Button size="small" icon={<CheckOutlined />} aria-label="执行修改"
 				type={edit ? "primary" : "default"} disabled={!edit} loading={operation === "apply"} onClick={() => edit && void apply(edit)} /></Tooltip>
+			<Tooltip title="放弃修改"><Button size="small" icon={<UndoOutlined />} aria-label="放弃修改" disabled={!edit}
+				onClick={() => {
+					setPreview(undefined);
+					onDiscard();
+				}} /></Tooltip>
 			<Tooltip title="导出数据（当前页）"><Button size="small" icon={<DownloadOutlined />} aria-label="导出数据"
 				disabled={gridBusy || !rows.length} loading={exporting} onClick={() => void exportRows()} /></Tooltip>
 		</Flex>

@@ -43,6 +43,7 @@ export type SqlEditorProps = {
 	completionSchema?: SQLNamespace;
 	defaultSchema?: string;
 	onExecute?: (sql: string) => void;
+	onTableReference?: (sql: string, position: number) => void;
 };
 
 /** 供外部（如校验结果列表）滚动/定位到编辑器内某一行的命令式接口。 */
@@ -52,7 +53,7 @@ export type SqlEditorHandle = {
 
 /** 挂载 CodeMirror；schema/dialect 变化时通过 Compartment 换语言扩展，不重建整个 editor。 */
 const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor(
-	{dialect, schema, value, onChange, readOnly, completionSchema, defaultSchema, onExecute},
+	{dialect, schema, value, onChange, readOnly, completionSchema, defaultSchema, onExecute, onTableReference},
 	ref
 ) {
 	const containerRef = useRef<HTMLDivElement | null>(null);
@@ -61,9 +62,11 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 	const editableCompartment = useRef(new Compartment()).current;
 	const onChangeRef = useRef(onChange);
 	const onExecuteRef = useRef(onExecute);
+	const onTableReferenceRef = useRef(onTableReference);
 	const lastEmittedRef = useRef(value);
 	onChangeRef.current = onChange;
 	onExecuteRef.current = onExecute;
+	onTableReferenceRef.current = onTableReference;
 
 	useEffect(() => {
 		if (!containerRef.current) return;
@@ -80,6 +83,18 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 					execute(empty ? view.state.doc.toString() : view.state.sliceDoc(from, to));
 					return true;
 				}}])),
+				EditorView.domEventHandlers({mousedown(event, view) {
+					const open = onTableReferenceRef.current;
+					if (!open || event.button !== 0 || (!event.metaKey && !event.ctrlKey) || event.altKey || event.shiftKey ||
+						!(event.target instanceof Node) || !view.contentDOM.contains(event.target)) return false;
+					const hit = view.posAndSideAtCoords({x: event.clientX, y: event.clientY});
+					if (!hit) return false;
+					const position = hit.assoc < 0 ? hit.pos - 1 : hit.pos;
+					if (position < 0 || position >= view.state.doc.length) return false;
+					event.preventDefault();
+					open(view.state.doc.toString(), position);
+					return true;
+				}}),
 				editableCompartment.of(EditorView.editable.of(!readOnly)),
 				EditorView.updateListener.of((update) => {
 					if (!update.docChanged) return;

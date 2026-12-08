@@ -1,8 +1,9 @@
 import {randomBytes} from "node:crypto";
 import {serialize, deserialize} from "node:v8";
 import mysql, {type Connection, type RowDataPacket} from "mysql2/promise";
-import type {DatabaseColumn, DatabaseTarget} from "../../../shared/databaseManager.js";
-import {binaryTypes, type MysqlTableSchema} from "./mysqlTableSchema.js";
+import {normalizeDatabaseCellValue} from "../../../shared/databaseCellValues.js";
+import {databaseUpdateDeniedMessage, type DatabaseCellChange, type DatabaseColumn, type DatabaseEditColumn, type DatabaseTarget} from "../../../shared/databaseManager.js";
+import {isGeneratedColumn, type MysqlTableSchema} from "./mysqlTableSchema.js";
 
 type Original = string | number | Buffer | null;
 type Strategy = {kind: "primary" | "unique" | "all"; names: string[]};
@@ -31,13 +32,24 @@ export function editStrategy(source: MysqlRowSource, values: readonly unknown[])
 	}
 	const key = schema.uniqueKeys.find((names) => names.every((name) => hasValue(name)));
 	if (key) return {kind: "unique", names: key};
-	if (source.allowAll && schema.engine.toLowerCase() === "innodb" && schema.columns.every(({name}) => hasValue(name, true))) {
-		return {kind: "all", names: schema.columns.map(({name}) => name)};
+	if (!source.allowAll || schema.engine.toLowerCase() !== "innodb") return;
+	const baseColumns = schema.columns.filter(({extra}) => !isGeneratedColumn(extra)).map(({name}) => name);
+	if (baseColumns.length && baseColumns.every((name) => hasValue(name, true))) {
+		return {kind: "all", names: baseColumns};
 	}
 }
 
-export const editableColumns = ({schema, columns}: MysqlRowSource) =>
-	columns.flatMap((name, index) => schema.columns.some((column) => column.name === name && column.writable) ? [index] : []);
+export function editableColumnTypes({schema, columns}: MysqlRowSource): Record<number, DatabaseEditColumn> {
+	const types: Record<number, DatabaseEditColumn> = {};
+	columns.forEach((name, index) => {
+		const column = schema.columns.find((item) => item.name === name);
+		if (column?.writable && !schema.updateDeniedColumns?.includes(name)) {
+			const {type, dataType, nullable} = column;
+			types[index] = {type, dataType, nullable};
+		}
+	});
+	return types;
+}
 
 type Entry = {source: MysqlRowSource; session: string; values: Buffer; expires: number};
 
@@ -112,7 +124,11 @@ function compare(column: DatabaseColumn, value: Original, exact: boolean, params
 	return `${name} = ?`;
 }
 
-export function planCellEdit(source: MysqlRowSource, values: Original[], index: number, value: string, current: MysqlTableSchema) {
+export function planCellEdit(source: MysqlRowSource, values: Original[], column: number, value: string, current: MysqlTableSchema) {
+	return planRowEdit(source, values, [{column, value}], current, false);
+}
+
+export function planRowEdit(source: MysqlRowSource, values: Original[], changes: DatabaseCellChange[], current: MysqlTableSchema, validate = true) {
 	const {columns, target, schema} = source;
 	const strategy = editStrategy(source, values);
 	const checked = editStrategy({...source, schema: current}, values);
@@ -120,11 +136,22 @@ export function planCellEdit(source: MysqlRowSource, values: Original[], index: 
 		JSON.stringify(current.columns) !== JSON.stringify(schema.columns) || current.type !== "table") {
 		return fail(409, "无法可靠定位原记录，请刷新表数据或重新执行查询");
 	}
-	const column = current.columns.find(({name}) => name === columns[index]);
-	const original = values[index];
-	if (!column?.writable || original === undefined || Buffer.isBuffer(original) || (original !== null && String(original) === value)) {
-		return fail(400, "没有可提交的字段修改");
-	}
+	const seen = new Set<number>();
+	const assignments = changes.flatMap(({column: index, value}) => {
+		const column = current.columns.find(({name}) => name === columns[index]);
+		const original = values[index];
+		if (column && (schema.updateDeniedColumns?.includes(column.name) || current.updateDeniedColumns?.includes(column.name))) {
+			return fail(403, databaseUpdateDeniedMessage);
+		}
+		if (seen.has(index) || !column?.writable || original === undefined || Buffer.isBuffer(original)) {
+			return fail(400, "没有可提交的字段修改");
+		}
+		seen.add(index);
+		const normalized = validate ? normalizeDatabaseCellValue(column, value) : value;
+		if (normalized === undefined) return fail(400, `字段 ${column.name} 的值不合法`);
+		return normalized === (original === null ? null : String(original)) ? [] : [{index, name: column.name, value: normalized}];
+	});
+	if (!assignments.length) return fail(400, "没有可提交的字段修改");
 	const table = `${id(target.database)}.${id(target.table)}`;
 	const match = (name: string, exact: boolean, params: Original[]) =>
 		compare(current.columns.find((field) => field.name === name)!, values[columns.indexOf(name)]!, exact, params);
@@ -132,10 +159,11 @@ export function planCellEdit(source: MysqlRowSource, values: Original[], index: 
 	const identity = strategy.names.map((name) => match(name, strategy.kind === "all", identityParams)).join(" AND ");
 	const updateParams = [...identityParams];
 	// For key-based edits, refuse to overwrite a concurrent change to the edited field.
-	const where = strategy.kind === "all" ? identity : `${identity} AND ${match(column.name, true, updateParams)}`;
+	const conditions = strategy.kind === "all" ? [identity] : [identity, ...assignments.map(({name}) => match(name, true, updateParams))];
 	return {
-		sql: `UPDATE ${table} SET ${id(column.name)} = ? WHERE ${where} LIMIT 1`,
-		params: [value, ...updateParams],
+		sql: `UPDATE ${table} SET ${assignments.map(({name}) => id(name) + " = ?").join(", ")} WHERE ${conditions.join(" AND ")} LIMIT 1`,
+		params: [...assignments.map(({value}) => value), ...updateParams],
+		changes: assignments.map(({index, value}) => ({column: index, value})),
 		lockSql: strategy.kind === "all" ? `SELECT 1 FROM ${table} WHERE ${identity} LIMIT 2 FOR UPDATE` : undefined,
 		identityParams,
 	};
@@ -156,7 +184,7 @@ export function previewCellEdit(plan: ReturnType<typeof planCellEdit>, noBacksla
 	return plan.sql.replace(/`(?:``|[^`])*`|\?/g, (token) => {
 		if (token !== "?") return token;
 		const value = plan.params[index++];
-		if (Buffer.isBuffer(value) || !noBackslashEscapes) return mysql.escape(value);
+		if (value === null || Buffer.isBuffer(value) || !noBackslashEscapes) return mysql.escape(value);
 		const text = String(value);
 		if (text.includes("\0")) return `CONVERT(X'${Buffer.from(text).toString("hex")}' USING utf8mb4)`;
 		return "'" + text.replaceAll("'", "''") + "'";

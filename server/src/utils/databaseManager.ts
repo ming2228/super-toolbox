@@ -1,18 +1,19 @@
-import {createHash} from "node:crypto";
+import {createHash, randomBytes} from "node:crypto";
 import mysql, {type Connection, type Pool, type ResultSetHeader, type RowDataPacket} from "mysql2/promise";
 import type {
-	DatabaseCellEdit, DatabaseCellEditResult, DatabaseColumn, DatabaseFieldValue, DatabasePage, DatabaseQuery, DatabaseRow,
-	DatabaseTable, DatabaseTableSchema, DatabaseTarget
+	DatabaseCellEdit, DatabaseCellEditResult, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseColumn, DatabaseFieldValue, DatabasePage, DatabaseQuery, DatabaseRow,
+	DatabaseDdlDefinition, DatabaseDdlReference, DatabaseTable, DatabaseTableSchema, DatabaseTarget
 } from "../../../shared/databaseManager.js";
 import {getDatabaseCredentials} from "./mysqlConnStore.js";
 import {SYSTEM_DATABASES} from "./mysqlMigrateService.js";
 import {managerConnectionOptions, openManagerConnection, type MysqlCredentials} from "./mysqlManagerConnection.js";
-import {autocommitFlag, driverConnection, inTransactionFlag, MysqlWorkbench, noBackslashEscapesFlag, readOnlyTransactionFlag} from "./mysqlWorkbench.js";
-import {editStrategy, isPersistentTable, planCellEdit, previewCellEdit, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
+import {autocommitFlag, driverConnection, inTransactionFlag, isReadOnlyTransaction, MysqlWorkbench, noBackslashEscapesFlag} from "./mysqlWorkbench.js";
+import {editStrategy, isPersistentTable, planRowEdit, previewCellEdit, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
 import {binaryTypes, tableSchema, userDatabase} from "./mysqlTableSchema.js";
 import {buildManagerDdl} from "./mysqlManagerDdl.js";
-import type {DatabaseDdlChange} from "../../../shared/databaseManager.js";
+import {databaseUpdateDeniedMessage, type DatabaseDdlChange} from "../../../shared/databaseManager.js";
 import {requireVaultUnlocked} from "./vaultService.js";
+import {mysqlTableReference} from "./mysqlTableReference.js";
 
 type Executor = Pick<Connection, "execute" | "query">;
 const integerBits = new Map([["tinyint", 8], ["smallint", 16], ["mediumint", 24], ["int", 32], ["bigint", 64]]);
@@ -24,6 +25,26 @@ function fail(statusCode: number, message: string): never {
 
 const identifier = (value: string) => mysql.escapeId(value, true);
 const qualified = ({database, table}: DatabaseTarget) => `${identifier(database)}.${identifier(table)}`;
+
+async function showDefinition(conn: Executor, target: DatabaseTarget, temporaryOnly = false, caseMode = 0): Promise<DatabaseDdlDefinition> {
+	userDatabase(target.database);
+	const [rows] = await conn.query<RowDataPacket[]>({sql: "SHOW CREATE TABLE " + qualified(target), timeout: 15_000}).catch((error) => {
+		if (temporaryOnly && error.code === "ER_NO_SUCH_TABLE") fail(404, "临时表已删除或会话已失效");
+		throw error;
+	});
+	const row = rows[0];
+	const sql = String(row?.["Create Table"] ?? row?.["Create View"] ?? "");
+	if (/^CREATE\s+TEMPORARY\s+TABLE\b/i.test(sql)) return {target, kind: "temporary", sql};
+	if (temporaryOnly) fail(404, "临时表已删除或会话已失效");
+	if (!sql) fail(404, "表或视图不存在");
+	if (caseMode !== 0) {
+		const [names] = await conn.execute<RowDataPacket[]>(`SELECT TABLE_SCHEMA AS db, TABLE_NAME AS name FROM INFORMATION_SCHEMA.TABLES
+			WHERE BINARY LOWER(TABLE_SCHEMA) = BINARY LOWER(?) AND BINARY LOWER(TABLE_NAME) = BINARY LOWER(?) LIMIT 1`,
+			[target.database, target.table]);
+		if (names[0]) target = {...target, database: String(names[0].db), table: String(names[0].name)};
+	}
+	return {target, kind: row?.["Create View"] === undefined ? "table" : "view", sql};
+}
 
 async function getVersion(conn: Executor): Promise<string> {
 	const [rows] = await conn.query<RowDataPacket[]>("SELECT VERSION() AS version");
@@ -137,6 +158,24 @@ export class DatabaseManager {
 		});
 	}
 
+	ddlDefinition(target: DatabaseTarget, session?: string): Promise<DatabaseDdlDefinition> {
+		return session ? this.workbench.use(target.connectionId, session, (conn) => showDefinition(conn, target, true), undefined, true)
+			: this.use(target.connectionId, (conn) => showDefinition(conn, target));
+	}
+
+	ddlReference(connectionId: string, input: DatabaseDdlReference): Promise<DatabaseDdlDefinition | null> {
+		const read = async (conn: Connection) => {
+			const [context] = await conn.query<RowDataPacket[]>("SELECT DATABASE() AS db, @@lower_case_table_names AS caseMode, @@SESSION.sql_mode AS sqlMode");
+			const {db, caseMode, sqlMode} = context[0]!;
+			const reference = mysqlTableReference(input.sql, input.position, String(sqlMode), Number(caseMode));
+			if (!reference) return null;
+			const database = reference.database ?? (input.session ? db : input.database);
+			if (typeof database !== "string" || !database) fail(400, "请先选择默认架构，或在表名前写明库名");
+			return showDefinition(conn, {connectionId, database, table: reference.table}, false, Number(caseMode));
+		};
+		return input.session ? this.workbench.use(connectionId, input.session, read, undefined, true) : this.use(connectionId, read);
+	}
+
 	async collations(id: string, database: string) {
 		userDatabase(database);
 		return this.use(id, async (conn) => {
@@ -170,17 +209,22 @@ export class DatabaseManager {
 
 	schema(target: DatabaseTarget): Promise<DatabaseTableSchema> {
 		return this.use(target.connectionId, async (conn) => {
-			const {type, columns, primaryKey} = await tableSchema(conn, target);
-			return {type, columns, primaryKey};
+			const {type, columns, primaryKey, updateDeniedColumns} = await tableSchema(conn, target);
+			return {type, columns, primaryKey, updateDeniedColumns};
 		});
 	}
 
 	rows(target: DatabaseTarget, query: DatabaseQuery, session?: string, previewSession = session): Promise<DatabasePage> {
-		const readOnly = getDatabaseCredentials(target.connectionId).settings?.readOnly;
+		const profileReadOnly = Boolean(getDatabaseCredentials(target.connectionId).settings?.readOnly);
 		const run = async (conn: Connection): Promise<DatabasePage> => {
 			const schema = await tableSchema(conn, target);
+			const sessionReadOnly = !profileReadOnly && (await transactionSettings(conn)).readOnly;
+			const raw = driverConnection(conn);
+			const readOnly = () => profileReadOnly || isReadOnlyTransaction(raw.serverStatus, sessionReadOnly);
 			const scope = previewSession && (!session || previewSession === session) ? previewSession : undefined;
-			const source: MysqlRowSource | undefined = scope && !readOnly && schema.type === "table" && schema.columns.some(({writable}) => writable)
+			const {updateDeniedColumns} = schema;
+			const source: MysqlRowSource | undefined = scope && !readOnly() && schema.type === "table" &&
+				schema.columns.some(({name, writable}) => writable && !updateDeniedColumns?.includes(name))
 				? {target, schema, columns: schema.columns.map(({name}) => name), session: session ? "table" : "pool", allowAll: true} : undefined;
 			if (scope) this.workbench.rowEdits.forget(target.connectionId, scope);
 			const rawBinary = new Set(source ? schema.primaryKey.length ? schema.primaryKey : schema.columns.map(({name}) => name) : []);
@@ -190,7 +234,7 @@ export class DatabaseManager {
 				const rows: DatabaseRow[] = [];
 				let hasNext = false;
 				// Keep only previews in the page response while receiving long values one row at a time.
-				const cursor = driverConnection(conn).execute({sql, rowsAsArray: true, timeout: 15_000}, params);
+				const cursor = raw.execute({sql, rowsAsArray: true, timeout: 15_000}, params);
 				const readRow = (row: unknown[]) => {
 					if (rows.length === query.size) {
 						hasNext = true;
@@ -213,7 +257,14 @@ export class DatabaseManager {
 					cursor.removeListener("result", readRow);
 					reject(error);
 				});
-				cursor.once("end", () => resolve({rows, hasNext}));
+				cursor.once("end", () => {
+					const readOnlyPage = readOnly();
+					if (readOnlyPage) for (const row of rows) {
+						if (row.editId) this.workbench.rowEdits.consume(row.editId);
+						delete row.editId;
+					}
+					resolve({rows, hasNext, readOnly: readOnlyPage, updateDeniedColumns});
+				});
 			});
 		};
 		return session ? this.workbench.use(target.connectionId, session, run) : this.use(target.connectionId, run);
@@ -226,57 +277,95 @@ export class DatabaseManager {
 	}
 
 	async editCell(connectionId: string, input: DatabaseCellEdit, apply: boolean): Promise<{sql: string} | DatabaseCellEditResult> {
+		const {session, editId, column, value} = input;
+		const result = await this.editCells(connectionId, {session, rows: [{editId, changes: [{column, value}]}]}, apply, false);
+		return "sql" in result ? result : {cell: result.rows[0]!.changes[0]!.cell, pendingTransaction: result.pendingTransaction};
+	}
+
+	async editCells(connectionId: string, input: DatabaseCellEdits, apply: boolean, validate = true): Promise<{sql: string} | DatabaseCellEditsResult> {
 		const login = getDatabaseCredentials(connectionId);
 		if (login.settings?.readOnly) fail(403, "连接处于只读模式");
-		const {source, values} = this.workbench.rowEdits.read(connectionId, input.session, input.editId);
-		const run = async (conn: Connection): Promise<{sql: string} | DatabaseCellEditResult> => {
-			// Recheck the token inside the connection scope in case another request consumed it.
-			this.workbench.rowEdits.read(connectionId, input.session, input.editId);
+		const ids = new Set(input.rows.map(({editId}) => editId));
+		if (!ids.size || ids.size !== input.rows.length) fail(400, "提交包含重复记录或没有修改");
+		const snapshots = () => input.rows.map(({editId, changes}) => ({
+			editId, changes, ...this.workbench.rowEdits.read(connectionId, input.session, editId),
+		}));
+		const initial = snapshots();
+		const {source} = initial[0]!;
+		const {target} = source;
+		const existing = source.session !== "pool";
+		if (initial.some(({source: row}) => row.session !== source.session || row.target.database !== target.database ||
+			row.target.table !== target.table)) fail(400, "批量修改需要来自同一张表");
+
+		const run = async (conn: Connection): Promise<{sql: string} | DatabaseCellEditsResult> => {
+			// The same editing token cannot be applied twice across concurrent requests.
+			const rows = snapshots();
 			const settings = await transactionSettings(conn);
 			const raw = driverConnection(conn);
-			if (settings.readOnly || (raw.serverStatus & readOnlyTransactionFlag)) fail(403, "当前会话处于只读模式");
-			const target = source.target;
-			const existing = source.session !== "pool";
-			const plan = async () => {
-				if (source.session === "query" && !await isPersistentTable(conn, target)) {
-					fail(409, "查询来源已变化，请重新执行查询");
-				}
-				return planCellEdit(source, values, input.column, input.value, await tableSchema(conn, target));
-			};
-			const lockRow = editStrategy(source, values)?.kind === "all";
-			if (lockRow && existing && !settings.repeatableRead) {
+			if (isReadOnlyTransaction(raw.serverStatus, settings.readOnly)) fail(403, "当前会话处于只读模式");
+			const lockRows = rows.some(({source, values}) => editStrategy(source, values)?.kind === "all");
+			if (lockRows && existing && !settings.repeatableRead) {
 				fail(409, "无主键或可用唯一索引时，仅支持可重复读或串行化事务");
 			}
-			if (!apply) return {sql: previewCellEdit(await plan(), Boolean(raw.serverStatus & noBackslashEscapesFlag))};
+			const plan = async () => {
+				if (source.session === "query" && !await isPersistentTable(conn, target)) fail(409, "查询来源已变化，请重新执行查询");
+				const schema = await tableSchema(conn, target);
+				if (rows.length > 1 && schema.engine.toLowerCase() !== "innodb") fail(409, "多行修改需要支持事务的 InnoDB 表");
+				return rows.map(({editId, source, values, changes}) => ({
+					editId, ...planRowEdit(source, values, changes, schema, validate),
+				}));
+			};
+			if (!apply) {
+				const updates = await plan();
+				const noBackslashEscapes = Boolean(raw.serverStatus & noBackslashEscapesFlag);
+				return {sql: updates.map((update) => previewCellEdit(update, noBackslashEscapes)).join(";\n")};
+			}
 
 			const begin = !existing || !(raw.serverStatus & inTransactionFlag);
 			const autoCommit = !existing || Boolean(raw.serverStatus & autocommitFlag);
+			const savepoint = begin ? undefined : "node_tools_" + randomBytes(8).toString("hex");
 			if (begin) {
-				if (lockRow) await conn.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+				if (lockRows) await conn.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
 				await conn.beginTransaction();
-			}
+			} else if (savepoint) await conn.query("SAVEPOINT " + savepoint);
+			let serverStatus = raw.serverStatus;
 			try {
-				// Hold the base table's metadata lock until the guarded update completes.
+				// Keep the table definition stable while planning and applying the batch.
 				await conn.query({sql: `SELECT 1 FROM ${qualified(target)} LIMIT 0`, timeout: 15_000});
-				const update = await plan();
-				if (update.lockSql) {
-					const [matches] = await conn.execute<RowDataPacket[]>({sql: update.lockSql, timeout: 15_000}, update.identityParams);
-					if (matches.length !== 1) fail(409, matches.length ? "原始值匹配多条记录，无法确定要更新的行" : "原始记录已变化，请刷新数据");
+				const updates = await plan();
+				for (const update of updates) {
+					if (update.lockSql) {
+						const [matches] = await conn.execute<RowDataPacket[]>({sql: update.lockSql, timeout: 15_000}, update.identityParams);
+						if (matches.length !== 1) fail(409, matches.length ? "原始值匹配多条记录，无法确定要更新的行" : "原始记录已变化，请刷新数据");
+					}
+					const [result] = await conn.execute<ResultSetHeader>({sql: update.sql, timeout: 15_000}, update.params);
+					if (result.affectedRows !== 1) fail(409, "原始记录已变化，请刷新数据");
+					serverStatus = result.serverStatus;
 				}
-				const [result] = await conn.execute<ResultSetHeader>({sql: update.sql, timeout: 15_000}, update.params);
-				if (result.affectedRows !== 1) fail(409, "原始记录已变化，请刷新数据");
 				if (begin && autoCommit) await conn.commit();
-				this.workbench.rowEdits.consume(input.editId);
+				else if (savepoint) await conn.query("RELEASE SAVEPOINT " + savepoint);
+				for (const editId of ids) this.workbench.rowEdits.consume(editId);
 				return {
-					cell: this.workbench.cellTexts.preview(input.value, connectionId, input.session),
-					pendingTransaction: existing && !(begin && autoCommit) && Boolean(result.serverStatus & inTransactionFlag),
+					rows: updates.map(({editId, changes}) => ({editId, changes: changes.map(({column, value}) => ({
+						column, cell: value === null ? null : this.workbench.cellTexts.preview(value, connectionId, input.session),
+					}))})),
+					pendingTransaction: existing && !(begin && autoCommit) && Boolean(serverStatus & inTransactionFlag),
 				};
 			} catch (error) {
 				if (begin) await conn.rollback().catch(() => conn.destroy());
+				else if (savepoint) {
+					try {
+						await conn.query("ROLLBACK TO SAVEPOINT " + savepoint);
+						await conn.query("RELEASE SAVEPOINT " + savepoint);
+					} catch {
+						// A deadlock or lost connection may have rolled back the whole transaction.
+						conn.destroy();
+					}
+				}
 				throw error;
 			}
 		};
-		if (source.session !== "pool") return this.workbench.use(connectionId, input.session, async (conn, entry) => {
+		if (existing) return this.workbench.use(connectionId, input.session, async (conn, entry) => {
 			try {
 				const result = await run(conn);
 				if ("pendingTransaction" in result) entry.pending = result.pendingTransaction;
@@ -287,13 +376,12 @@ export class DatabaseManager {
 			}
 		}, undefined, true);
 		if (login.settings?.transaction === "manual") fail(409, "手动事务需要在原会话中修改");
-		// Standalone table browsing shares a pool. Serialize a token's apply operation even across pooled connections.
-		if (this.activeCellEdits.has(input.editId)) fail(409, "正在提交此修改");
-		this.activeCellEdits.add(input.editId);
+		if ([...ids].some((editId) => this.activeCellEdits.has(editId))) fail(409, "正在提交此修改");
+		for (const editId of ids) this.activeCellEdits.add(editId);
 		try {
 			return await this.use(connectionId, run);
 		} finally {
-			this.activeCellEdits.delete(input.editId);
+			for (const editId of ids) this.activeCellEdits.delete(editId);
 		}
 	}
 
@@ -381,6 +469,7 @@ export function buildRowMutation(
 	const names = new Set<string>();
 	for (const field of fields) {
 		const column = schema.columns.find(({name}) => name === field.column);
+		if (action === "update" && schema.updateDeniedColumns?.includes(field.column)) fail(403, databaseUpdateDeniedMessage);
 		if (!column?.writable || (action === "update" && schema.primaryKey.includes(field.column)) || names.has(field.column)) {
 			fail(400, "提交包含重复或不可写字段");
 		}

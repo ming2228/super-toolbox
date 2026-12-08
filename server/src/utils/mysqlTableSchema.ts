@@ -10,6 +10,10 @@ export const binaryTypes = new Set([
 	"geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection"
 ]);
 
+export function isGeneratedColumn(extra: string): boolean {
+	return /\b(?:VIRTUAL|STORED) GENERATED\b/i.test(extra);
+}
+
 function fail(statusCode: number, message: string): never {
 	throw Object.assign(new Error(message), {statusCode});
 }
@@ -28,7 +32,7 @@ export async function tableSchema(conn: Executor, target: DatabaseTarget): Promi
 	if (kind !== "BASE TABLE" && kind !== "VIEW") fail(404, "表或视图不存在");
 	const [fields] = await conn.execute<RowDataPacket[]>(`
 		SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, DATA_TYPE AS dataType, IS_NULLABLE AS nullable,
-		       COLUMN_DEFAULT AS defaultValue, EXTRA AS extra, COLUMN_COMMENT AS comment
+		       COLUMN_DEFAULT AS defaultValue, EXTRA AS extra, COLUMN_COMMENT AS comment, PRIVILEGES AS privileges
 		FROM INFORMATION_SCHEMA.COLUMNS
 		WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?
 		ORDER BY ORDINAL_POSITION`, params);
@@ -36,7 +40,7 @@ export async function tableSchema(conn: Executor, target: DatabaseTarget): Promi
 		name: String(field.name), type: String(field.type), dataType: String(field.dataType),
 		nullable: field.nullable === "YES", defaultValue: field.defaultValue == null ? null : String(field.defaultValue),
 		extra: String(field.extra), comment: String(field.comment),
-		writable: kind === "BASE TABLE" && !/(?:VIRTUAL|STORED) GENERATED/i.test(field.extra) && !binaryTypes.has(field.dataType)
+		writable: kind === "BASE TABLE" && !isGeneratedColumn(field.extra) && !binaryTypes.has(field.dataType)
 	}));
 	if (!columns.length) fail(404, "没有可查看的字段");
 	const [indexes] = await conn.execute<RowDataPacket[]>(`
@@ -55,5 +59,7 @@ export async function tableSchema(conn: Executor, target: DatabaseTarget): Promi
 		uniqueKeys: [...unique].filter(([name]) => name !== "PRIMARY").map(([, parts]) => parts)
 			.filter((parts): parts is string[] => parts.every((name) => name !== null)),
 		engine: String(tables[0]?.engine ?? ""),
+		updateDeniedColumns: fields.filter(({privileges}) => !String(privileges ?? "").toLowerCase().split(",").includes("update"))
+			.map(({name}) => String(name)),
 	};
 }

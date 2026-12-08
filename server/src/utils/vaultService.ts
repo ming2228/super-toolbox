@@ -1,4 +1,5 @@
 import {getDeviceKeyMaterial} from "./deviceKey.js";
+import {clearDatabaseClipboards, reencryptDatabaseClipboards} from "./databaseClipboardStore.js";
 import {deleteAllCosAccounts, reencryptAllCosAccounts} from "./cosAccountStore.js";
 import {deleteAllMysqlConns, reencryptAllMysqlConns} from "./mysqlConnStore.js";
 import {deleteAllRedisAccounts, reencryptAllRedisAccounts} from "./redisAccountStore.js";
@@ -153,6 +154,7 @@ function reencryptVaultData(fromKey: string, toKey: string): void {
 	reencryptAllCosAccounts(fromKey, toKey);
 	reencryptAllSqlProjectSecrets(fromKey, toKey);
 	reencryptAllMysqlConns(fromKey, toKey);
+	reencryptDatabaseClipboards(fromKey, toKey);
 	reencryptHttpClientSecrets(fromKey, toKey);
 	reencryptLoopConfig(fromKey, toKey);
 	reencryptMcpKeyTokens(fromKey, toKey);
@@ -250,6 +252,7 @@ export function resetToDefaultKey(input: {oldKey: string}): void {
 	deleteAllRedisAccounts();
 	deleteAllCosAccounts();
 	deleteAllMysqlConns();
+	clearDatabaseClipboards();
 	clearSqlProjectSecrets();
 	clearHttpClientSecrets();
 	clearLoopConfig();
@@ -268,6 +271,7 @@ export function wipeResetAfterFailures(): void {
 	deleteAllRedisAccounts();
 	deleteAllCosAccounts();
 	deleteAllMysqlConns();
+	clearDatabaseClipboards();
 	clearSqlProjectSecrets();
 	clearHttpClientSecrets();
 	clearLoopConfig();

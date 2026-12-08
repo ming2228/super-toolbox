@@ -74,6 +74,7 @@ export class MysqlQueryResults {
 	clearEdits(batch: Batch): void {
 		for (const result of batch.results) {
 			delete result.info.editableColumns;
+			delete result.info.editColumnTypes;
 			result.editIds.length = 0;
 		}
 	}
@@ -97,6 +98,8 @@ export class MysqlQueryResults {
 		batch.accessed = Date.now();
 		const start = (page - 1) * size;
 		return {rows: readRows(result.rows, start, size), total: result.rows.length,
+			...(result.info.readOnly !== undefined ? {readOnly: result.info.readOnly} : {}),
+			...(result.info.updateDeniedColumns ? {updateDeniedColumns: result.info.updateDeniedColumns} : {}),
 			...(result.editIds.length ? {editIds: result.editIds.slice(start, start + size)} : {}),
 			...(includeColumns ? {columns: result.info.columns} : {})};
 	}
@@ -114,6 +117,9 @@ export class MysqlQueryResults {
 			const result = batch.results[savedResults];
 			if (this.batches.get(sessionId) !== batch || !result?.info.columns || batch.results.length !== savedResults + 1) return undefined;
 			return {rows: readRows(result.rows, 0, databaseQueryPageSize), truncated: Boolean(result.info.truncated),
+				...(result.info.readOnly !== undefined ? {readOnly: result.info.readOnly} : {}),
+				...(result.info.updateDeniedColumns ? {updateDeniedColumns: result.info.updateDeniedColumns} : {}),
+				editColumnTypes: result.info.editColumnTypes,
 				...(result.editIds.length ? {editIds: result.editIds.slice(0, databaseQueryPageSize)} : {}),
 				hasNext: !result.full && result.rows.length >= databaseQueryPageSize};
 		} finally {

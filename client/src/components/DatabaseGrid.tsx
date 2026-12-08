@@ -1,8 +1,9 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Key} from "react";
-import {ConfigProvider, Table, theme, type TableColumnType, type TableProps, type TableRef} from "antd";
-import type {DatabaseCell, DatabaseCellEdit} from "../../../shared/databaseManager.ts";
+import {ConfigProvider, Dropdown, Table, Typography, theme, type TableColumnType, type TableProps, type TableRef} from "antd";
+import type {DatabaseCell} from "../../../shared/databaseManager.ts";
 import DatabaseGridToolbar, {type DatabaseGridEditing} from "./DatabaseGridToolbar.tsx";
 import DatabaseCellPreview, {type LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
+import {useDatabaseGridEdits, type GridDraftHistoryControl} from "./useDatabaseGridEdits.ts";
 import {databaseCellFilterKey, databaseCellSingleLine, databaseCellText, databaseColumnFilter} from "./databaseColumnFilter.tsx";
 
 const horizontalScrollbarHeight = 8;
@@ -11,11 +12,13 @@ const databaseTableTheme = {components: {Table: {headerBorderRadius: 0}}};
 
 export type DatabaseGridColumn<Row> = TableColumnType<Row> & {filterName?: string; primaryKey?: boolean};
 
-export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?: string}>({columns, dataSource, page, loadCellText, editing, exportName, ...props}: Omit<TableProps<Row>, "columns"> & {
+export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?: string}>({columns, dataSource, page, loadCellText, editing, draftHistory, updateDeniedColumns, exportName, ...props}: Omit<TableProps<Row>, "columns"> & {
 	columns: DatabaseGridColumn<Row>[];
 	page: number;
 	loadCellText: LoadDatabaseCellText;
 	editing?: DatabaseGridEditing;
+	draftHistory?: GridDraftHistoryControl;
+	updateDeniedColumns?: readonly number[];
 	exportName: string;
 }) {
 	const gridRef = useRef<HTMLDivElement>(null);
@@ -23,14 +26,7 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 	const [viewport, setViewport] = useState({width: 0, height: 160, header: 38});
 	const [filters, setFilters] = useState<ReadonlyMap<Key, ReadonlySet<string>>>(() => new Map());
 	const [expanded, setExpanded] = useState<{row: Row; column: number}>();
-	const [value, setValue] = useState<string>();
 	const [editBusy, setEditBusy] = useState(false);
-	const expandedEditId = expanded?.row.editId;
-	const editSession = editing?.session;
-	const canEditExpanded = expanded !== undefined && editing?.canEdit(expanded.column);
-	const draft = useMemo<DatabaseCellEdit | undefined>(() => editSession && expanded && expandedEditId && value !== undefined && canEditExpanded
-		? {session: editSession, editId: expandedEditId, column: expanded.column, value} : undefined,
-		[expanded, expandedEditId, value, editSession, canEditExpanded]);
 	const isBusy = editBusy || (typeof props.loading === "boolean" ? props.loading : props.loading?.spinning === true);
 	const {token: {fontSize, fontFamily, fontWeightStrong}} = theme.useToken();
 
@@ -42,6 +38,8 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 		return active.length ? dataSource?.filter(({cells}) =>
 			active.every(({index, values}) => values.has(databaseCellFilterKey(cells[index])))) : dataSource;
 	}, [columns, dataSource, filters]);
+
+	const editGrid = useDatabaseGridEdits({gridRef, rows: filteredRows, dataSource, page, editing, busy: isBusy, loadCellText, draftHistory, updateDeniedColumns});
 
 	const sizedColumns = useMemo(() => {
 		const context = document.createElement("canvas").getContext("2d");
@@ -85,24 +83,54 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 				return next;
 			}),
 		}),
+
 			onCell: (row, rowIndex) => {
 				const original = getCellProps(row, rowIndex);
-				const isExpanded = expanded && expanded.row === row && expanded.column === index;
+				const address = {row, column: index};
+				const isExpanded = expanded?.row === row && expanded.column === index;
+				const isSelected = editGrid.includes(address);
+				const isFocused = editGrid.hasFocusCell(address);
 				return {
 					...original,
-					className: isExpanded ? [original.className, "database-cell-inline-active"].filter(Boolean).join(" ") : original.className,
+					"aria-selected": isSelected,
+					className: [original.className, "database-value-cell", isExpanded && "database-cell-inline-active",
+						isSelected && "database-cell-selected", isFocused && "database-cell-focused",
+						editGrid.valueAt(address) !== undefined && "database-cell-edited"].filter(Boolean).join(" "),
+					onClick: (event) => {
+						original.onClick?.(event);
+						const target = event.target instanceof Element ? event.target : null;
+						if (event.defaultPrevented || isBusy || target?.closest(".database-cell-preview")) return;
+						setExpanded(undefined);
+						editGrid.select(address, event.shiftKey);
+					},
+					onContextMenu: (event) => {
+						original.onContextMenu?.(event);
+						if (event.defaultPrevented) return;
+						event.preventDefault();
+						setExpanded(undefined);
+						editGrid.openMenu(address, {x: event.clientX, y: event.clientY});
+					},
 					onDoubleClick: (event) => {
 						original.onDoubleClick?.(event);
-						if (!event.defaultPrevented && !isBusy && !isExpanded) setExpanded({row, column: index});
+						if (!event.defaultPrevented && !isBusy && !isExpanded) setExpanded(address);
 					},
 				};
 			},
-			render: (cell, row, rowIndex) => expanded && expanded.row === row && expanded.column === index
-				? <DatabaseCellPreview value={row.cells[index] ?? null} loadText={loadCellText} draft={value} busy={isBusy}
-					onDraft={row.editId && editing?.canEdit(index) ? setValue : undefined} />
-				: definition.render ? definition.render(cell, row, rowIndex) : cell,
+			render: (cell, row, rowIndex) => {
+				const address = {row, column: index};
+				const draft = editGrid.valueAt(address);
+				const columnType = editGrid.columnAt(address);
+				if (expanded?.row === row && expanded.column === index) {
+					return <DatabaseCellPreview value={row.cells[index] ?? null} loadText={loadCellText} draft={draft} busy={isBusy}
+						updateDenied={updateDeniedColumns?.includes(index)}
+						columnType={columnType} onDraft={columnType ? (value) => editGrid.stage([{...address, value}]) : undefined} />;
+				}
+				if (draft === null) return <Typography.Text type="secondary">NULL</Typography.Text>;
+				if (draft !== undefined) return <span className="database-cell">{databaseCellSingleLine(draft)}</span>;
+				return definition.render ? definition.render(cell, row, rowIndex) : cell;
+			},
 		};
-	}), [sizedColumns, dataSource, filters, expanded, loadCellText, editing, value, isBusy]);
+	}), [sizedColumns, dataSource, filters, expanded, loadCellText, editGrid, isBusy, updateDeniedColumns]);
 	const tableWidth = Math.max(viewport.width, sizedColumns.reduce((width, column) => width + column.width, 0), 1);
 	const hasHorizontalScroll = tableWidth > viewport.width;
 	const bodyHeight = Math.max(1, viewport.height - viewport.header - (hasHorizontalScroll ? horizontalScrollbarHeight : 0));
@@ -132,20 +160,21 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 		setExpanded(undefined);
 	}, [page, dataSource, filters]);
 
-	useLayoutEffect(() => {
-		setValue(undefined);
-	}, [expanded]);
-
+	const {menu, setMenu} = editGrid;
 	useEffect(() => {
-		if (!expanded || editBusy) return;
+		if ((!expanded && !menu) || editBusy) return;
 		const closeOnOutside = (event: PointerEvent) => {
 			const target = event.target instanceof Element ? event.target : null;
-			if (target?.closest(".database-cell-edit-controls")) return;
-			const cell = target?.closest(".database-cell-inline-active");
-			if (!cell || !gridRef.current?.contains(cell)) setExpanded(undefined);
+			if (target?.closest(".database-grid-context")) return;
+			if (menu) setMenu(undefined);
+			if (target?.closest(".database-cell-edit-controls, .database-value-cell")) return;
+			setExpanded(undefined);
 		};
 		const closeOnEscape = (event: KeyboardEvent) => {
-			if (event.key === "Escape" && !document.querySelector(".database-cell-edit-controls .ant-modal[role='dialog']")) setExpanded(undefined);
+			if (event.key !== "Escape" || document.querySelector(".database-cell-edit-controls .ant-modal[role='dialog']")) return;
+			setMenu(undefined);
+			setExpanded(undefined);
+			if (event.target instanceof Node && gridRef.current?.contains(event.target)) gridRef.current.focus({preventScroll: true});
 		};
 		document.addEventListener("pointerdown", closeOnOutside, true);
 		document.addEventListener("keydown", closeOnEscape, true);
@@ -153,24 +182,35 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 			document.removeEventListener("pointerdown", closeOnOutside, true);
 			document.removeEventListener("keydown", closeOnEscape, true);
 		};
-	}, [expanded, editBusy]);
+	}, [expanded, editBusy, menu, setMenu]);
+
+	const clearEdits = () => {
+		setExpanded(undefined);
+		editGrid.clearDrafts();
+	};
 
 	return <>
-		<DatabaseGridToolbar editing={editing && {...editing, onApplied: (input, result) => {
-			setExpanded(undefined);
-			editing.onApplied(input, result);
+		<DatabaseGridToolbar editing={editing && {...editing, onApplied: (result) => {
+			clearEdits();
+			editing.onApplied(result);
 		}, onBusyChange: (busy) => {
 			setEditBusy(busy);
 			editing.onBusyChange?.(busy);
-		}}} draft={draft} gridBusy={isBusy} exportName={`${exportName}-第${page}页.json`} loadCellText={loadCellText}
+		}}} draft={editGrid.draft} gridBusy={isBusy} onDiscard={clearEdits} exportName={`${exportName}-第${page}页.json`} loadCellText={loadCellText}
 			columns={columns.flatMap(({filterName}) => filterName === undefined ? [] : [filterName])}
 			rows={filteredRows?.map(({cells}) => cells) ?? []} />
-		<div ref={gridRef} className={hasHorizontalScroll ? "database-grid database-grid-wide" : "database-grid"}
+		<div ref={gridRef} role="region" aria-label="数据表格" tabIndex={0}
+			onCopy={editGrid.onCopy} onPaste={editGrid.onPaste} onKeyDown={editGrid.onKeyDown}
+			className={hasHorizontalScroll ? "database-grid database-grid-wide" : "database-grid"}
 		style={{"--database-grid-body-height": `${bodyHeight}px`, "--database-grid-scrollbar-height": `${horizontalScrollbarHeight}px`} as CSSProperties}>
 		<ConfigProvider theme={databaseTableTheme}>
 			<Table<Row> {...props} ref={tableRef} columns={filterColumns} dataSource={filteredRows} virtual bordered size="small" pagination={false}
 				onRow={(row, index) => ({role: "row", ...props.onRow?.(row, index)})} scroll={{x: tableWidth, y: bodyHeight}} />
 		</ConfigProvider>
+			{menu && <Dropdown open trigger={[]} rootClassName="database-grid-context" placement="bottomLeft"
+				menu={{items: editGrid.menuItems, onClick: ({key}) => editGrid.onMenuClick(key)}}>
+				<span className="database-grid-menu-anchor" style={{left: menu.x, top: menu.y}} />
+			</Dropdown>}
 		</div>
 	</>;
 }

@@ -4,13 +4,15 @@ import {mkdtemp, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import Fastify from "fastify";
+import {normalizeDatabaseCellValue} from "../../shared/databaseCellValues.js";
 import {databaseQueryPageSize, type DatabaseColumn, type DatabaseTableSchema} from "../../shared/databaseManager.js";
 import {databaseManagerRoutes} from "../src/routes/databaseManager.js";
 import {buildRowMutation, buildRowsQuery} from "../src/utils/databaseManager.js";
-import {assertReadOnlySql, mcpMysqlErrorMessage} from "../src/utils/mysqlWorkbench.js";
+import {assertReadOnlySql, inTransactionFlag, isReadOnlyTransaction, mcpMysqlErrorMessage, readOnlyTransactionFlag} from "../src/utils/mysqlWorkbench.js";
 import {MysqlQueryBatch} from "../src/utils/mysqlQueryBatch.js";
+import {mysqlTableReference} from "../src/utils/mysqlTableReference.js";
 import {MysqlQueryResults} from "../src/utils/mysqlQueryResults.js";
-import {editStrategy, MysqlRowEdits, planCellEdit, previewCellEdit, type MysqlRowSource} from "../src/utils/mysqlRowEdits.js";
+import {editableColumnTypes, editStrategy, MysqlRowEdits, planCellEdit, planRowEdit, previewCellEdit, type MysqlRowSource} from "../src/utils/mysqlRowEdits.js";
 import {MysqlCellTexts} from "../src/utils/mysqlCellTexts.js";
 import {rejectMcpDatabaseHttp} from "../src/utils/mcpDatabaseHttp.js";
 import {closeVaultDb} from "../src/utils/vaultDb.js";
@@ -29,6 +31,65 @@ const schema: DatabaseTableSchema = {
 	]
 };
 const target = {connectionId: "fixture", database: "sample-db", table: "odd`table"};
+
+test("finds a table at the editor position without confusing column references, aliases or comments", () => {
+	const sql = "SELECT '🍵';\n SELECT a.id FROM `sample-db`./* comment */`odd``table` AS a JOIN other b ON a.id = b.id; SELECT";
+	assert.deepEqual(mysqlTableReference(sql, sql.indexOf("odd")), {database: "sample-db", table: "odd`table"});
+	assert.deepEqual(mysqlTableReference(sql, sql.indexOf("sample-db")), {database: "sample-db", table: "odd`table"});
+	assert.deepEqual(mysqlTableReference(sql, sql.indexOf("other") + "other".length - 1), {table: "other"});
+	for (const text of ["a.id", "comment", "AS a", "b.id"]) {
+		const position = sql.indexOf(text) + (text === "AS a" ? 3 : 0);
+		assert.equal(mysqlTableReference(sql, position), undefined);
+	}
+});
+
+test("skips CTE references while resolving physical tables within their queries", () => {
+	const sql = "WITH a AS (SELECT * FROM a), b AS (SELECT * FROM a) SELECT * FROM b JOIN `sample-db`.b ON 1";
+	assert.deepEqual(mysqlTableReference(sql, sql.indexOf("FROM a") + 5), {table: "a"});
+	assert.equal(mysqlTableReference(sql, sql.lastIndexOf("FROM a") + 5), undefined);
+	assert.equal(mysqlTableReference(sql, sql.indexOf("FROM b") + 5), undefined);
+	assert.deepEqual(mysqlTableReference(sql, sql.indexOf(".b") + 1), {database: "sample-db", table: "b"});
+});
+
+test("validates and normalizes pasted values without converting large integers to numbers", () => {
+	const normalize = (dataType: string, type: string, input: string | null, nullable = true) =>
+		normalizeDatabaseCellValue({dataType, type, nullable}, input);
+	assert.equal(normalize("int", "int", "-12.9"), "-12");
+	assert.equal(normalize("int", "int", "+7"), "7");
+	assert.equal(normalize("int", "int unsigned", "-0.9"), undefined);
+	assert.equal(normalize("bigint", "bigint", "-9223372036854775808.9"), "-9223372036854775808");
+	assert.equal(normalize("bigint", "bigint", "9223372036854775808"), undefined);
+	assert.equal(normalize("bigint", "bigint unsigned", "+18446744073709551615.9"), "18446744073709551615");
+	assert.equal(normalize("bigint", "bigint unsigned", "18446744073709551616"), undefined);
+	assert.equal(normalize("int", "int", "12.5kg"), undefined);
+	assert.equal(normalize("decimal", "decimal(5,2)", "+010.20"), "010.20");
+	assert.equal(normalize("decimal", "decimal(5,2)", "10.123"), undefined);
+	assert.equal(normalize("datetime", "datetime(3)", "2024-02-29T12:03:45.123"), "2024-02-29 12:03:45.123");
+	assert.equal(normalize("datetime", "datetime", "2026-02-29 12:03:45"), undefined);
+	assert.equal(normalize("datetime", "datetime(3)", "2024-02-29 12:03:45.1234"), undefined);
+	assert.equal(normalize("time", "time", "-838:59:59"), "-838:59:59");
+	assert.equal(normalize("time", "time", "839:00:00"), undefined);
+	assert.equal(normalize("json", "json", '{"valid":true}'), '{"valid":true}');
+	assert.equal(normalize("json", "json", "[]"), "[]");
+	for (const value of ["null", "1", '"null"', "false", "{}{}"]) assert.equal(normalize("json", "json", value), undefined);
+	assert.equal(normalize("varchar", "varchar(20)", "null"), "null");
+	assert.equal(normalize("json", "json", null), null);
+	assert.equal(normalize("json", "json", null, false), undefined);
+});
+
+test("combines staged fields in one update with original-value checks and explicit SQL NULL", () => {
+	const columns = schema.columns.map(({name}) => name);
+	const source: MysqlRowSource = {
+		target, columns, session: "pool", allowAll: true, schema: {...schema, uniqueKeys: [], engine: "InnoDB"},
+	};
+	const original = ["42", "east", "old", null];
+	const changes = [{column: 2, value: null}, {column: 1, value: "west"}];
+	const plan = planRowEdit(source, original, changes, source.schema);
+	assert.match(plan.sql, /SET `remark` = \?, `tenant` = \? WHERE .*`id`.*AND.*`remark`.*AND.*`tenant`.*LIMIT 1$/);
+	assert.deepEqual(plan.params, [null, "west", "42", "east", "old", "east"]);
+	assert.match(previewCellEdit(plan, true), /SET `remark` = NULL, `tenant` = 'west'/);
+	assert.throws(() => planRowEdit(source, original, [{column: 1, value: null}], source.schema), /值不合法/);
+});
 
 test("inline edits prioritize complete keys and compare nullable original values when no key is usable", () => {
 	const columns = schema.columns.map(({name}) => name);
@@ -55,6 +116,20 @@ test("inline edits prioritize complete keys and compare nullable original values
 	assert.throws(() => planCellEdit(noPrimary, unkeyed, 2, "new", {...noPrimary.schema, uniqueKeys: [["id"]]}), /无法可靠定位/);
 });
 
+test("uses UPDATE privileges for edits without treating them as INSERT privileges", () => {
+	const restricted = {...schema, uniqueKeys: [], engine: "InnoDB", updateDeniedColumns: ["remark"]};
+	const source: MysqlRowSource = {target, columns: ["id", "tenant", "remark"], session: "query", allowAll: false, schema: restricted};
+	const original = ["42", "east", "old"];
+	assert.deepEqual(Object.keys(editableColumnTypes(source)), ["0", "1"]);
+	assert.throws(() => planCellEdit(source, original, 2, "new", restricted), {statusCode: 403, message: "只读，不可更新"});
+	assert.throws(() => planCellEdit({...source, schema: {...restricted, updateDeniedColumns: []}}, original, 2, "new", restricted),
+		{statusCode: 403, message: "只读，不可更新"});
+	assert.match(planCellEdit(source, original, 1, "west", restricted).sql, /SET `tenant` = \?/);
+	assert.throws(() => buildRowMutation(target, restricted, "update", [{column: "remark", value: "new"}], ["42", "east"]),
+		{statusCode: 403, message: "只读，不可更新"});
+	assert.match(buildRowMutation(target, restricted, "insert", [{column: "remark", value: "new"}]).sql, /^INSERT /);
+});
+
 test("inline edit references are scoped to one connection and session and can be consumed once", () => {
 	const source: MysqlRowSource = {target, columns: ["id", "tenant", "remark"], session: "query", allowAll: true,
 		schema: {...schema, uniqueKeys: [], engine: "InnoDB"}};
@@ -66,6 +141,36 @@ test("inline edit references are scoped to one connection and session and can be
 	assert.throws(() => snapshots.read("different", "console", id), /已过期/);
 	snapshots.consume(id);
 	assert.throws(() => snapshots.read(target.connectionId, "console", id), /已过期/);
+});
+
+test("unkeyed edits omit generated columns from both update and locking predicates", () => {
+	const virtual = {...baseCol, name: "derived_virtual", extra: "VIRTUAL GENERATED", writable: false};
+	const stored = {...virtual, name: "derived_stored", extra: "STORED GENERATED"};
+	const remark = {...schema.columns[2]!, extra: "DEFAULT_GENERATED"};
+	const columns = [schema.columns[1]!, remark, schema.columns[3]!, virtual, stored];
+	const source: MysqlRowSource = {
+		target, columns: ["tenant", "remark", "payload"], session: "query", allowAll: true,
+		schema: {type: "table", columns, primaryKey: [], uniqueKeys: [["tenant", "derived_stored"]], engine: "InnoDB"},
+	};
+	const payload = Buffer.from([0, 255]);
+	const plan = planCellEdit(source, [null, "old", payload], 1, "new", source.schema);
+	assert.ok(plan.lockSql);
+	for (const sql of [plan.sql, plan.lockSql]) {
+		assert.doesNotMatch(sql, /derived_(virtual|stored)/);
+		assert.match(sql, /`tenant` IS NULL.*`remark`.*CAST\(`payload` AS BINARY\)/);
+	}
+	assert.match(plan.lockSql, /LIMIT 2 FOR UPDATE$/);
+	assert.match(plan.sql, /LIMIT 1$/);
+	assert.deepEqual(plan.identityParams, ["old", payload]);
+	assert.deepEqual(plan.params, ["new", "old", payload]);
+	assert.equal(editStrategy({...source, columns: ["tenant", "remark"]}, [null, "old"]), undefined);
+
+	const keyed = {...source, columns: [...source.columns, stored.name]};
+	const original = ["east", "old", payload, "123"];
+	const unique = planCellEdit(keyed, original, 1, "new", keyed.schema);
+	assert.match(unique.sql, /`tenant` = \?.*`derived_stored` = CAST\(\? AS DECIMAL\(20,0\)\)/);
+	assert.equal(unique.lockSql, undefined);
+	assert.throws(() => planCellEdit(keyed, original, 3, "456", keyed.schema), /没有可提交的字段修改/);
 });
 
 test("keeps long cell text apart from its preview and scopes it to the connection and session", () => {
@@ -200,17 +305,26 @@ test("inserts an outer LIMIT without changing nested limits, user offsets, write
 	assert.match(reader.next()!.sqlAtOffset!(500), /LIMIT 500 OFFSET 500\s+# trailing comment LIMIT 16$/);
 });
 
+test("uses the active transaction mode ahead of the session default", () => {
+	assert.equal(isReadOnlyTransaction(0, true), true);
+	assert.equal(isReadOnlyTransaction(inTransactionFlag, true), false);
+	assert.equal(isReadOnlyTransaction(inTransactionFlag | readOnlyTransactionFlag, false), true);
+	assert.equal(isReadOnlyTransaction(0, false), false);
+});
+
 test("caches and pages the results separately, and rejects stale or foreign batch lookups", () => {
 	const store = new MysqlQueryResults();
 	const batch = store.start("connection", "console");
-	const first = store.addResult(batch, {statement: 1, part: 1, columns: ["id"], summary: "orders"});
-	const second = store.addResult(batch, {statement: 2, part: 1, columns: ["id"], summary: "payments"});
+	const first = store.addResult(batch, {statement: 1, part: 1, columns: ["id"], summary: "orders", readOnly: true});
+	const second = store.addResult(batch, {statement: 2, part: 1, columns: ["id"], summary: "payments", readOnly: false});
 	for (let index = 0; index < 1060; index++) store.addRow(batch, first, [String(index)]);
 	store.addRow(batch, second, ["different result"]);
 	assert.equal(store.page("connection", "console", batch.id, 0, 1, 25), undefined);
 	const metadata = store.complete(batch);
 	assert.equal(metadata[0]?.rows?.length, 500);
 	assert.equal(metadata[0]?.rowCount, 1060);
+	assert.equal(store.page("connection", "console", batch.id, 0, 2, databaseQueryPageSize)?.readOnly, true);
+	assert.equal(store.page("connection", "console", batch.id, 1, 1, databaseQueryPageSize)?.readOnly, false);
 	assert.deepEqual(store.page("connection", "console", batch.id, 0, 2, databaseQueryPageSize)?.rows.at(-1), ["999"]);
 	assert.equal(store.page("connection", "console", batch.id, 0, 3, databaseQueryPageSize)?.rows.length, 60);
 	assert.deepEqual(store.page("connection", "console", batch.id, 0, 3, 25)?.rows[0], ["50"]);
@@ -223,7 +337,7 @@ test("caches and pages the results separately, and rejects stale or foreign batc
 test("fetches a full automatic next page and stops on a short or empty page without replacing cached results", async () => {
 	const store = new MysqlQueryResults();
 	const batch = store.start("connection", "console");
-	const info = {statement: 1, part: 1, columns: ["id"], summary: "orders", autoLimit: 500};
+	const info = {statement: 1, part: 1, columns: ["id"], summary: "orders", autoLimit: 500, readOnly: true};
 	const initial = store.addResult(batch, info);
 	for (let index = 0; index < 500; index++) store.addRow(batch, initial, [String(index)]);
 	store.setAutomaticQuery(batch, 0, (offset) => `SELECT id FROM orders ORDER BY id LIMIT 500 OFFSET ${offset}`);
@@ -239,6 +353,7 @@ test("fetches a full automatic next page and stops on a short or empty page with
 		});
 		assert.equal(result?.rows.length, count);
 		assert.equal(result?.hasNext, count === 500);
+		assert.equal(result?.readOnly, true);
 		assert.deepEqual(result?.rows[0], count ? [String(offset)] : undefined);
 	}
 	assert.deepEqual(store.page("connection", "console", batch.id, 0, 1, 500)?.rows[0], ["0"]);

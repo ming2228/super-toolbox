@@ -3,10 +3,10 @@ import {
 	AimOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, EyeOutlined, LoadingOutlined, MoreOutlined,
 	PlusOutlined, ReloadOutlined, SearchOutlined, ShrinkOutlined, TableOutlined
 } from "@ant-design/icons";
-import {Alert, App, Button, Dropdown, Empty, Flex, Input, Modal, Popconfirm, Tag, Tree} from "antd";
+import {Alert, App, Button, Dropdown, Empty, Flex, Input, Modal, Popconfirm, Tag, Tooltip, Tree} from "antd";
 import type {InputRef, MenuProps, TreeDataNode} from "antd";
 import {
-	databaseConsoleNameLimit, type DatabaseConsole, type DatabaseTable, type DatabaseTableTab, type DatabaseTarget, type MysqlProfile,
+	databaseConsoleNameLimit, type DatabaseConsole, type DatabaseDdlDefinition, type DatabaseTable, type DatabaseTableTab, type DatabaseTarget, type MysqlProfile,
 } from "../../../shared/databaseManager.ts";
 import DatabaseConnectionModal from "../components/DatabaseConnectionModal.tsx";
 import DatabaseTableWorkspace from "../components/DatabaseTableWorkspace.tsx";
@@ -14,6 +14,7 @@ import DatabaseQueryConsole from "../components/DatabaseQueryConsole.tsx";
 import DatabaseConsoleHistory from "../components/DatabaseConsoleHistory.tsx";
 import {useDatabaseConsoleDrafts} from "../components/useDatabaseConsoleDrafts.ts";
 import DatabaseDdlModal, {type DatabaseDdlTarget} from "../components/DatabaseDdlModal.tsx";
+import DatabaseDdlWorkspace from "../components/DatabaseDdlWorkspace.tsx";
 import {RequestTabBar} from "../components/httpClient/RequestTabBar.tsx";
 import {getRequestTabCloseKeys, nextRequestTabAfterClose, requestTabId, type RequestTabCloseScope} from "../components/httpClient/requestTabs.ts";
 import manager from "../http/databaseManager.ts";
@@ -24,15 +25,18 @@ type Path = [connectionId: string, database?: string, table?: string];
 type Loaded = {databases: string[]; version: string} | DatabaseTable[];
 type ExplorerState = {loading?: boolean; error?: string; value?: Loaded};
 type SearchResult = {databases: string[]; matches: (DatabaseTable & {database: string})[]};
-type WorkspaceTab = {id: string; session: string; connectionId: string; database?: string; table?: string;
-	tableTabId?: number; console?: DatabaseConsole; revision: number};
+type SourceTab = {id: string; session: string; connectionId: string; database?: string; table?: string;
+	tableTabId?: number; console?: DatabaseConsole; revision: number; definition?: never};
+type DdlTab = DatabaseTarget & {id: string; definition: DatabaseDdlDefinition; sourceId: string; sourceSession?: string;
+	session?: never; tableTabId?: never; console?: never};
+type WorkspaceTab = SourceTab | DdlTab;
 const pathKey = (path: Path) => JSON.stringify(path.filter((part) => part !== undefined));
 const workspaceId = "database-tab-workspace";
 const sessionId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, "0")).join("");
 const quote = (identifier: string) => "`" + identifier.replace(/`/g, "``") + "`";
-const consoleTab = (console: DatabaseConsole): WorkspaceTab => ({id: `query:${console.id}`, session: sessionId(),
+const consoleTab = (console: DatabaseConsole): SourceTab => ({id: `query:${console.id}`, session: sessionId(),
 	connectionId: console.connectionId, database: console.database ?? undefined, console, revision: 0});
-const tableTab = ({id, ...target}: DatabaseTableTab): WorkspaceTab => ({
+const tableTab = ({id, ...target}: DatabaseTableTab): SourceTab => ({
 	...target, id: `table:${id}`, tableTabId: id, session: sessionId(), revision: 0,
 });
 
@@ -65,9 +69,10 @@ export default function DatabaseManagerPage() {
 	const pending = useRef(new Map<string, symbol>());
 	const dirtyTabs = useRef(new Set<string>());
 	const treeScrollRef = useRef<HTMLDivElement>(null);
-	const pendingLocate = useRef(false);
+	const pendingLocate = useRef<{tabId: string; parents: string[]}>(undefined);
 	const activeTab = tabs.find(({id}) => id === activeKey);
-	const selected = activeTab?.table && activeTab.database ? activeTab : undefined;
+	const temporarySelected = activeTab?.definition?.kind === "temporary";
+	const selected = activeTab?.table && activeTab.database && !temporarySelected ? activeTab : undefined;
 	const query = filter.trim().toLowerCase();
 
 	useEffect(() => {
@@ -104,12 +109,18 @@ export default function DatabaseManagerPage() {
 	}, [active, revision]);
 
 	useLayoutEffect(() => {
-		if (!pendingLocate.current) return;
-		pendingLocate.current = false;
+		const locate = pendingLocate.current;
+		if (!locate) return;
+		if (locate.tabId !== activeKey) {
+			pendingLocate.current = undefined;
+			return;
+		}
+		if (locate.parents.some((key) => nodes.get(key)?.loading)) return;
+		pendingLocate.current = undefined;
 		const row = treeScrollRef.current?.querySelector(".ant-tree-node-selected");
 		if (row) row.scrollIntoView({block: "nearest", inline: "nearest"});
 		else void message.warning("当前表未在连接树中找到");
-	}, [opened, message]);
+	}, [opened, nodes, activeKey, message]);
 
 	useEffect(() => {
 		if (!active || !query) {
@@ -137,16 +148,14 @@ export default function DatabaseManagerPage() {
 		return () => {valid = false; clearTimeout(timer);};
 	}, [active, query, profiles, revision]);
 
-	const locateSelected = async () => {
+	const locateSelected = () => {
 		if (!selected?.database) return;
 		const {connectionId, database} = selected;
 		const connectionKey = pathKey([connectionId]);
 		const databaseKey = pathKey([connectionId, database]);
-		const loads = [];
-		if (!nodes.get(connectionKey)?.value) loads.push(loadNode([connectionId]));
-		if (!nodes.get(databaseKey)?.value) loads.push(loadNode([connectionId, database]));
-		if (loads.length) await Promise.all(loads);
-		pendingLocate.current = true;
+		pendingLocate.current = {tabId: selected.id, parents: [connectionKey, databaseKey]};
+		if (!nodes.get(connectionKey)?.value) void loadNode([connectionId]);
+		if (!nodes.get(databaseKey)?.value) void loadNode([connectionId, database]);
 		setFilter("");
 		setOpened((keys) => [...new Set([...keys, connectionKey, databaseKey])]);
 	};
@@ -177,7 +186,7 @@ export default function DatabaseManagerPage() {
 		const key = pathKey(parent);
 		setOpened((keys) => keys.includes(key) ? keys : [...keys, key]);
 		if (path[2]) {
-			setTabs((items) => items.map((item) => item.connectionId === path[0] && item.database === path[1] && item.table === path[2]
+			setTabs((items) => items.map((item) => !item.definition && item.connectionId === path[0] && item.database === path[1] && item.table === path[2]
 				? {...item, revision: item.revision + 1} : item));
 		}
 		void loadNode(parent);
@@ -193,7 +202,7 @@ export default function DatabaseManagerPage() {
 	};
 
 	const addTableTab = async (target: DatabaseTarget) => {
-		const existing = tabs.find((item) => item.connectionId === target.connectionId &&
+		const existing = tabs.find((item) => !item.definition && item.connectionId === target.connectionId &&
 			item.database === target.database && item.table === target.table);
 		if (existing) {
 			setActiveKey(existing.id);
@@ -213,6 +222,27 @@ export default function DatabaseManagerPage() {
 		} finally {
 			consoleOperation.current = false;
 		}
+	};
+
+	const showDdl = (source: SourceTab, definition: DatabaseDdlDefinition) => {
+		const {target, kind} = definition;
+		const sourceSession = kind === "temporary" ? source.session : undefined;
+		const id = `ddl:${JSON.stringify([source.id, target.database, target.table, sourceSession])}`;
+		const tab: DdlTab = {...target, id, definition, sourceId: source.id, sourceSession};
+		setTabs((current) => {
+			const items = current.filter((item) => item.id !== id);
+			const index = items.findIndex((item) => item.id === source.id && item.session === source.session);
+			if (index < 0) return current;
+			items.splice(index + 1, 0, tab);
+			return items;
+		});
+		setActiveKey((key) => key === source.id ? id : key);
+	};
+
+	const openTableDdl = async (source: SourceTab, target: DatabaseTarget) => {
+		const response = await manager.ddlDefinition(target);
+		if (response.success) showDdl(source, response.result);
+		else void message.error(response.message);
 	};
 
 	const openConsole = async (request: () => Promise<AppClient.Result<DatabaseConsole>>): Promise<boolean> => {
@@ -249,7 +279,7 @@ export default function DatabaseManagerPage() {
 				void message.error(response.message);
 				return;
 			}
-			setTabs((current) => current.map((tab) => tab.console?.id === target.id && tab.console.generation === target.generation
+			setTabs((current) => current.map((tab) => !tab.definition && tab.console?.id === target.id && tab.console.generation === target.generation
 				? {...tab, console: {...tab.console, name}} : tab));
 			setNameEntry(undefined);
 		} finally {
@@ -311,17 +341,19 @@ export default function DatabaseManagerPage() {
 				void message.error("SQL 草稿保存失败，标签未关闭");
 				return false;
 			}
-			const response = await manager.closeWorkspaceTabs(consoles.map(({id, generation}) => ({id, generation})), tableTabs);
-			if (!response.success) {
-				void message.error(response.message);
-				return false;
+			if (consoles.length || tableTabs.length) {
+				const response = await manager.closeWorkspaceTabs(consoles.map(({id, generation}) => ({id, generation})), tableTabs);
+				if (!response.success) {
+					void message.error(response.message);
+					return false;
+				}
 			}
 			setTabs((items) => items.filter((item) => !removed.has(item.id)));
 			setActiveKey((current) => nextRequestTabAfterClose(keys, removed, current));
 			if (!workspaceLoaded.current) setRevision((current) => current + 1);
 			for (const tab of removedTabs) {
 				dirtyTabs.current.delete(tab.id);
-				void manager.session(tab.connectionId, tab.session, "close");
+				if (tab.session) void manager.session(tab.connectionId, tab.session, "close");
 			}
 			return true;
 		} finally {
@@ -422,7 +454,7 @@ export default function DatabaseManagerPage() {
 		const console = tab.console;
 		const name = tab.table ?? console?.name ?? "查询";
 		return {
-			key: tab.id, name, method: tab.table ? "表" : "SQL",
+			key: tab.id, name, method: tab.definition ? "DDL" : tab.table ? "表" : "SQL",
 			title: [profiles.find(({id}) => id === tab.connectionId)?.name, tab.database,
 				console ? `${name}（双击重命名）` : name].filter(Boolean).join(" / "),
 			onDoubleClick: console ? () => setNameEntry({console, name}) : undefined
@@ -439,8 +471,10 @@ export default function DatabaseManagerPage() {
 							onClick={() => setRevision((value) => value + 1)} />
 						<Button size="small" icon={<ShrinkOutlined />} title="全部收起" aria-label="全部收起"
 							disabled={visibleOpened.length === 0} onClick={() => {setOpened([]); setSearchOpened([]);}} />
-						<Button size="small" icon={<AimOutlined />} title="定位当前表" aria-label="定位当前表"
-							disabled={!selected} onClick={() => void locateSelected()} />
+						<Tooltip title={temporarySelected ? "临时表仅在来源查询会话中可见" : undefined}>
+							<span><Button size="small" icon={<AimOutlined />} title="定位当前表" aria-label="定位当前表"
+								disabled={!selected} onClick={locateSelected} /></span>
+						</Tooltip>
 						<Button type="primary" size="small" icon={<PlusOutlined />} title="新建连接" aria-label="新建连接"
 							onClick={() => setEditor({profile: null})} />
 					</Flex>
@@ -489,12 +523,15 @@ export default function DatabaseManagerPage() {
 						const onPending = (value: boolean) => value ? dirtyTabs.current.add(tab.id) : dirtyTabs.current.delete(tab.id);
 						const console = tab.console;
 						return <div className="database-workspace-pane" hidden={tab.id !== activeKey} inert={closingTabs?.has(tab.id)} key={tab.id}>
-							{tab.table && tab.database ? <DatabaseTableWorkspace profile={profile}
+							{tab.definition ? <DatabaseDdlWorkspace connectionName={profile.name} definition={tab.definition} sourceSession={tab.sourceSession}
+								sourceClosed={Boolean(tab.sourceSession && !tabs.some(({id, session}) => id === tab.sourceId && session === tab.sourceSession))} />
+								: tab.table && tab.database ? <DatabaseTableWorkspace profile={profile}
 								target={{connectionId: tab.connectionId, database: tab.database, table: tab.table}}
-								session={tab.session} revisionKey={tab.revision} onPending={onPending} onDdl={setDdl} />
+								session={tab.session} revisionKey={tab.revision} onPending={onPending} onDdl={(target) => void openTableDdl(tab, target)} />
 								: console && <DatabaseQueryConsole profile={profile} session={tab.session} initialSql={console.sql}
 									initialDatabase={tab.database} onPending={onPending} draftError={drafts.errorFor(console)}
-									onDraftChange={(draft) => drafts.update(console, draft)} onRetryDraft={() => void drafts.flush(console)} />}
+									onDraftChange={(draft) => drafts.update(console, draft)} onRetryDraft={() => void drafts.flush(console)}
+									onDdl={(definition) => showDdl(tab, definition)} />}
 						</div>;
 					})}
 				</div>

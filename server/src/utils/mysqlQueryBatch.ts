@@ -3,7 +3,7 @@ import {databaseQueryPageSize} from "../../../shared/databaseManager.js";
 export const automaticQueryLimit = databaseQueryPageSize;
 
 type Token = {text: string; keyword: string; start: number; end: number; depth: number};
-type Statement = {sql: string; summary: string; autoLimit?: number; sqlAtOffset?: (offset: number) => string};
+type Statement = {sql: string; start: number; summary: string; autoLimit?: number; sqlAtOffset?: (offset: number) => string};
 type BatchOptions = {limitResults?: boolean; rejectExecutableComments?: boolean};
 const word = /[a-zA-Z0-9_$\u0080-\uffff]/;
 const queryKeywords = new Set(["SELECT", "TABLE", "VALUES"]);
@@ -95,9 +95,11 @@ export class MysqlQueryBatch {
 }
 
 function prepare(script: string, start: number, end: number, tokens: Token[], limitResults: boolean): Statement {
-	const sql = script.slice(start, end).trim();
+	const source = script.slice(start, end);
+	const sql = source.trim();
+	const statementStart = start + source.length - source.trimStart().length;
 	const prefix = sql.replace(/\s+/g, " ").slice(0, 85);
-	if (!limitResults) return {sql, summary: prefix};
+	if (!limitResults) return {sql, start: statementStart, summary: prefix};
 	const allTokens = tokens.filter(({keyword}) => keyword !== "EXECUTABLE_COMMENT");
 	const depthCounts = new Map<number, number>();
 	for (const {depth} of allTokens) depthCounts.set(depth, (depthCounts.get(depth) ?? 0) + 1);
@@ -112,7 +114,7 @@ function prepare(script: string, start: number, end: number, tokens: Token[], li
 	const first = content.find((token) => token.keyword !== "(");
 	let command = first?.keyword;
 	if (command === "WITH") command = outer.slice(1).find((token) => cteKeywords.has(token.keyword))?.keyword;
-	if (!command || !queryKeywords.has(command)) return {sql, summary: prefix};
+	if (!command || !queryKeywords.has(command)) return {sql, start: statementStart, summary: prefix};
 
 	const from = outer.findIndex(({keyword}) => keyword === "FROM");
 	const table = from === -1 ? undefined : outer[from + 1];
@@ -120,18 +122,18 @@ function prepare(script: string, start: number, end: number, tokens: Token[], li
 		? (outer[from + 2]?.keyword === "." ? outer[from + 3]?.text ?? table.text : table.text).replace(/^\x60|\x60$/g, "")
 		: prefix;
 	if (outer.some(({keyword}) => keyword === "LIMIT" || keyword === "INTO") ||
-		tokens.some(({keyword}) => keyword === "EXECUTABLE_COMMENT")) return {sql, summary};
+		tokens.some(({keyword}) => keyword === "EXECUTABLE_COMMENT")) return {sql, start: statementStart, summary};
 
 	const tail = outer.find(({keyword}, index) => keyword === "PROCEDURE" ||
 		(keyword === "FOR" && ["UPDATE", "SHARE"].includes(outer[index + 1]?.keyword ?? "")) ||
 		(keyword === "LOCK" && outer[index + 1]?.keyword === "IN"));
 	const insertAt = tail?.start ?? content.at(-1)?.end;
-	if (insertAt === undefined) return {sql, summary};
+	if (insertAt === undefined) return {sql, start: statementStart, summary};
 	const head = script.slice(start, insertAt);
 	const suffix = script.slice(insertAt, end);
 	const sqlAtOffset = (offset: number) =>
 		`${head} LIMIT ${automaticQueryLimit}${offset ? ` OFFSET ${offset}` : ""} ${suffix}`.trim();
 	return {
-		sql: sqlAtOffset(0), summary, autoLimit: automaticQueryLimit, sqlAtOffset: tail ? undefined : sqlAtOffset
+		sql: sqlAtOffset(0), start: statementStart, summary, autoLimit: automaticQueryLimit, sqlAtOffset: tail ? undefined : sqlAtOffset
 	};
 }

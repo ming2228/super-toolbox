@@ -217,6 +217,10 @@ function initSchema(database: Database.Database): void {
 			opened_at INTEGER NOT NULL,
 			closed_at INTEGER
 		);
+		CREATE TABLE IF NOT EXISTS database_grid_clipboard (
+			client_key TEXT PRIMARY KEY NOT NULL,
+			cells_enc TEXT NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS http_collection (
 			id TEXT PRIMARY KEY NOT NULL,
 			update_at INTEGER NOT NULL,

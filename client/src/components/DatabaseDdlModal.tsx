@@ -9,7 +9,7 @@ const tableActions = [
 	{value: "addIndex", label: "新增索引"}, {value: "dropIndex", label: "删除索引"}
 ] as const;
 
-export type DatabaseDdlTarget = Pick<DatabaseTarget, "connectionId" | "database"> & {table?: string; viewOnly?: boolean};
+export type DatabaseDdlTarget = Pick<DatabaseTarget, "connectionId" | "database"> & {table?: string};
 type FormValues = {
 	kind: DatabaseDdlChange["kind"]; name: string; from: string; dataType: string; nullable: boolean;
 	comment: string; defaultMode: "none" | "null" | "value"; defaultValue: string; autoIncrement: boolean;
@@ -32,7 +32,7 @@ function changeFrom(values: FormValues): DatabaseDdlChange {
 export default function DatabaseDdlModal({target, onClose, onChanged}: {
 	target: DatabaseDdlTarget; onClose: () => void; onChanged?: () => void;
 }) {
-	const {connectionId, database, table, viewOnly} = target;
+	const {connectionId, database, table} = target;
 	const [form] = Form.useForm<FormValues>();
 	const [definition, setDefinition] = useState<DatabaseDdl>();
 	const [collations, setCollations] = useState<DatabaseCollation[]>([]);
@@ -57,12 +57,10 @@ export default function DatabaseDdlModal({target, onClose, onChanged}: {
 					setDefinition(ddl.result);
 					form.setFieldValue("comment", ddl.result.comment);
 				}
-				if (!viewOnly) {
-					const schema = await manager.schema(id);
-					if (!valid) return;
-					if (schema.success) setColumns(schema.result.columns);
-					else setError(schema.message);
-				}
+				const schema = await manager.schema(id);
+				if (!valid) return;
+				if (schema.success) setColumns(schema.result.columns);
+				else setError(schema.message);
 			} else {
 				const response = await manager.collations(connectionId, database);
 				if (!valid) return;
@@ -75,7 +73,7 @@ export default function DatabaseDdlModal({target, onClose, onChanged}: {
 		};
 		void load();
 		return () => {valid = false;};
-	}, [connectionId, database, table, viewOnly, form]);
+	}, [connectionId, database, table, form]);
 
 	const submit = async () => {
 		const values = preview ? undefined : await form.validateFields().catch(() => undefined);
@@ -96,15 +94,13 @@ export default function DatabaseDdlModal({target, onClose, onChanged}: {
 	};
 
 	const columnsOptions = columns.map(({name}) => ({value: name, label: name}));
-	return <Modal open width={740} title={(viewOnly ? "DDL · " : table ? "修改表 · " : "修改架构 · ") + (table ? database + "." + table : database)}
-		onCancel={onClose} cancelText={viewOnly ? "关闭" : "取消"} closable={!busy} maskClosable={!busy} keyboard={!busy}
+	return <Modal open width={740} title={(table ? "修改表 · " : "修改架构 · ") + (table ? database + "." + table : database)}
+		onCancel={onClose} cancelText="取消" closable={!busy} maskClosable={!busy} keyboard={!busy}
 		okText={preview ? "执行 DDL" : "预览 DDL"} confirmLoading={busy} onOk={() => void submit()}
-		okButtonProps={{disabled: loading || (!table ? !collations.length : !definition)}}
-		footer={viewOnly ? <Button onClick={onClose}>关闭</Button> : undefined}>
+		okButtonProps={{disabled: loading || (!table ? !collations.length : !definition)}}>
 		{loading && <Spin />}
 		{error && <Alert showIcon type="error" title={error} />}
-		{viewOnly && definition && <pre className="database-ddl-code">{definition.sql}</pre>}
-		{!viewOnly && <Form form={form} layout="vertical" disabled={loading || busy}
+		<Form form={form} layout="vertical" disabled={loading || busy}
 			initialValues={{kind: table ? "comment" : "database", nullable: true, defaultMode: "none"}}>
 			{preview ? <>
 				<pre className="database-ddl-code">{preview.sql}</pre>
@@ -155,6 +151,6 @@ export default function DatabaseDdlModal({target, onClose, onChanged}: {
 					<Form.Item name="unique" valuePropName="checked"><Checkbox>唯一索引</Checkbox></Form.Item>
 				</>}
 			</>}
-		</Form>}
+		</Form>
 	</Modal>;
 }

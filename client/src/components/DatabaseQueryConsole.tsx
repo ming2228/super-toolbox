@@ -1,16 +1,18 @@
 import {useEffect, useMemo, useRef, useState} from "react";
 import {CaretRightOutlined, ReloadOutlined} from "@ant-design/icons";
-import {Alert, Button, Empty, Flex, Select, Splitter, Tag} from "antd";
+import {Alert, App, Button, Empty, Flex, Select, Splitter, Tag} from "antd";
 import type {SQLNamespace} from "@codemirror/lang-sql";
-import type {DatabaseConsoleDraft, DatabaseQueryResult, MysqlProfile} from "../../../shared/databaseManager.ts";
+import type {DatabaseConsoleDraft, DatabaseDdlDefinition, DatabaseQueryResult, MysqlProfile} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
 import SqlEditor from "./quickSql/SqlEditor.tsx";
 import DatabaseConsoleResults from "./DatabaseConsoleResults.tsx";
 
-export default function DatabaseQueryConsole({profile, session, initialDatabase, initialSql, onPending, onDraftChange, draftError, onRetryDraft}: {
+export default function DatabaseQueryConsole({profile, session, initialDatabase, initialSql, onPending, onDraftChange, draftError, onRetryDraft, onDdl}: {
 	profile: MysqlProfile; session: string; initialDatabase?: string; initialSql?: string; onPending: (pending: boolean) => void;
 	onDraftChange: (draft: DatabaseConsoleDraft) => void; draftError?: string; onRetryDraft: () => void;
+	onDdl: (definition: DatabaseDdlDefinition) => void;
 }) {
+	const {message} = App.useApp();
 	const [database, setDatabase] = useState(initialDatabase);
 	const [databases, setDatabases] = useState<string[]>([]);
 	const [columns, setColumns] = useState<[string, string, string][]>([]);
@@ -21,6 +23,8 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 	const [pending, setPending] = useState(false);
 	const [metadataVersion, setMetadataVersion] = useState(0);
 	const activeRequest = useRef(false);
+	const queryStarted = useRef(false);
+	const ddlRequest = useRef(0);
 	const mode = profile.settings?.switchSchema ?? "auto";
 	const visibleDatabases = profile.settings?.databases;
 	const databaseOptions = visibleDatabases ? databases.filter((name) => visibleDatabases.includes(name)) : databases;
@@ -67,6 +71,7 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 
 	const run = async (text = sql) => {
 		if (!text.trim() || activeRequest.current) return;
+		queryStarted.current = true;
 		updateBusy(true);
 		setError("");
 		setResult(undefined);
@@ -84,6 +89,19 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 		} finally {
 			updateBusy(false);
 		}
+	};
+
+	const openTableReference = async (text: string, position: number) => {
+		if (activeRequest.current) return;
+		const version = ++ddlRequest.current;
+		const response = await manager.ddlReference(profile.id, {
+			sql: text, position, database: mode === "disabled" ? undefined : database,
+			session: queryStarted.current ? session : undefined,
+		});
+		if (version !== ddlRequest.current) return;
+		if (response.success) {
+			if (response.result) onDdl(response.result);
+		} else void message.error(response.message);
 	};
 
 	const finish = async (action: "commit" | "rollback") => {
@@ -132,7 +150,8 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 					setSql(value);
 					onDraftChange({sql: value, database: database ?? null});
 				}}
-					completionSchema={namespace} defaultSchema={database} onExecute={run} />
+					completionSchema={namespace} defaultSchema={database} onExecute={run}
+					onTableReference={(text, position) => void openTableReference(text, position)} />
 			</Splitter.Panel>
 			<Splitter.Panel min={100}>
 				<div className="database-console-result">

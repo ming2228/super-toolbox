@@ -15,13 +15,23 @@ export type DatabaseTableSchema = {
 	type: DatabaseTable["type"];
 	columns: DatabaseColumn[];
 	primaryKey: string[];
+	updateDeniedColumns?: string[];
 };
 
 export type DatabaseCell = string | null | {kind: "binary"; bytes: string} | {kind: "truncated"; text: string; textId?: string};
 export type DatabaseRow = {cells: DatabaseCell[]; key?: string[]; editId?: string};
-export type DatabasePage = {rows: DatabaseRow[]; hasNext: boolean};
+export type DatabasePage = {rows: DatabaseRow[]; hasNext: boolean; readOnly?: boolean; updateDeniedColumns?: string[]};
+export const databaseUpdateDeniedMessage = "只读，不可更新";
 export type DatabaseCellEdit = {session: string; editId: string; column: number; value: string};
 export type DatabaseCellEditResult = {cell: DatabaseCell; pendingTransaction: boolean};
+export type DatabaseEditColumn = Pick<DatabaseColumn, "type" | "dataType" | "nullable">;
+export type DatabaseCellChange = {column: number; value: string | null};
+export type DatabaseRowEdit = {editId: string; changes: DatabaseCellChange[]};
+export type DatabaseCellEdits = {session: string; rows: DatabaseRowEdit[]};
+export type DatabaseCellEditsResult = {
+	rows: {editId: string; changes: {column: number; cell: DatabaseCell}[]}[];
+	pendingTransaction: boolean;
+};
 export type DatabaseQuery = {page: number; size: number; filterColumn?: string; filter?: string};
 export type DatabaseFieldValue = {column: string; value: string | null};
 export type DatabaseTarget = {connectionId: string; database: string; table: string};
@@ -70,9 +80,12 @@ export type DatabaseResultSet = {
 	summary: string;
 	autoLimit?: number;
 	hasNext?: boolean;
+	readOnly?: boolean;
 	columns?: string[];
 	rows?: DatabaseCell[][];
 	editableColumns?: number[];
+	editColumnTypes?: Record<number, DatabaseEditColumn>;
+	updateDeniedColumns?: number[];
 	editIds?: (string | null)[];
 	rowCount?: number;
 	affectedRows?: number;
@@ -83,8 +96,8 @@ export type DatabaseResultSet = {
 
 export const databaseQueryPageSize = 500;
 export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean; readOnly?: boolean};
-export type DatabaseQueryPage = {rows: DatabaseCell[][]; total: number; editIds?: (string | null)[]};
-export type DatabaseAutomaticQueryPage = {rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean; readOnly?: boolean; editIds?: (string | null)[]};
+export type DatabaseQueryPage = {rows: DatabaseCell[][]; total: number; readOnly?: boolean; editIds?: (string | null)[]; updateDeniedColumns?: number[]};
+export type DatabaseAutomaticQueryPage = {rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean; readOnly?: boolean; editIds?: (string | null)[]; editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};
 export type DatabaseCollation = {charset: string; collation: string};
 export type DatabaseDdlChange =
 	| {kind: "database"; collation: string}
@@ -95,4 +108,6 @@ export type DatabaseDdlChange =
 	| {kind: "dropIndex"; name: string};
 
 export type DatabaseDdl = {sql: string; comment: string; indexes: string[]};
+export type DatabaseDdlDefinition = {target: DatabaseTarget; kind: "table" | "view" | "temporary"; sql: string};
+export type DatabaseDdlReference = {sql: string; position: number; database?: string; session?: string};
 
