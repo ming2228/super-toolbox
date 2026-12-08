@@ -28,6 +28,22 @@ async function setup() {
 	return {app, cfg};
 }
 describe("HTTP loop routes", () => {
+	it("keeps the original client's network access for background iterations", async () => {
+		const {app, cfg} = await setup();
+		try {
+			cfg.execution.mode = "count";
+			const started = (await app.inject({
+				method: "POST", url: "/httpClient/loop/start", remoteAddress: "198.51.100.7",
+				payload: {config: cfg}
+			})).json();
+			assert.equal(started.code, 200);
+			const id = started.result.id;
+			await new Promise<void>(resolve => setImmediate(resolve));
+			const result = (await app.inject({url: `/httpClient/loop/runs/${id}/results/1`})).json();
+			assert.match(result.result.error, /无法通过服务端访问回环地址/);
+		} finally { await app.close(); }
+	});
+
 	it("serves result pages separately from lightweight run status and validates pagination", async () => {
 		const {app, cfg} = await setup();
 		try {

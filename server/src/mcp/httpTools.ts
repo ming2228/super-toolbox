@@ -3,6 +3,7 @@ import {inputFromSaved, sendHttp, type HttpSendResult} from "../utils/httpClient
 import {getLatestSendResponse, listCollections, listEnvironments, listRequestSummaries} from "../utils/httpClientStore.js";
 import {requireVaultUnlocked} from "../utils/vaultService.js";
 import {identifier, type RegisterMcpTool} from "./tools.js";
+import type {HttpNetworkAccess} from "../utils/httpClientNetworkAccess.js";
 
 const requestRef = {requestId: identifier, caseId: identifier.optional()};
 
@@ -17,7 +18,7 @@ function responsePreview(response: HttpSendResult) {
 	};
 }
 
-export function registerHttpTools(tool: RegisterMcpTool, scopes: readonly string[]) {
+export function registerHttpTools(tool: RegisterMcpTool, scopes: readonly string[], networkAccess: HttpNetworkAccess) {
 	const discoveryPermission = scopes.includes("http.read") ? "http.read" : "http.execute";
 	tool(discoveryPermission, "http_list_collections", "列出 HTTP 客户端中保存的请求集合。",
 		z.object({}), () => ({collections: listCollections().map(({id, name}) => ({id, name}))}));
@@ -50,6 +51,6 @@ export function registerHttpTools(tool: RegisterMcpTool, scopes: readonly string
 			if (input.bodyMode === "multipart" && input.formItems?.some((item) =>
 				item.kind === "file" && item.enabled !== false && item.key.trim()
 			)) throw new Error("该请求需要在 HTTP 客户端界面选择上传文件");
-			return {response: responsePreview(await sendHttp({...input, signal, mcp: true}))};
+			return {response: responsePreview(await sendHttp({...input, signal, mcp: true, networkAccess}))};
 		}, "external");
 }

@@ -8,6 +8,7 @@ import type {TableColumnsType} from "antd";
 import type {DataNode, TreeProps} from "antd/es/tree";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import mcp, {type McpSettings} from "../http/mcpSettings.ts";
+import {isDesktopApp} from "../http/apiBase.ts";
 import vault from "../http/vault.ts";
 import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
 import {copyToClipboard} from "../utils/utils.ts";
@@ -299,11 +300,11 @@ export default function McpSettingsPage() {
 				</Card>
 			) : (
 				<Flex vertical gap={16}>
-					<Card title="局域网地址">
+					<Card title={isDesktopApp() ? "本机地址" : "局域网地址"}>
 						{settings.addresses.length ? (
 							<>
 								<Space.Compact className="mcp-settings-address">
-									<Select aria-label="MCP 局域网地址" value={address} onChange={setAddress}
+									<Select aria-label="MCP 地址" value={address} onChange={setAddress}
 										options={settings.addresses.map((url) => ({label: url, value: url}))} />
 									<Button icon={<CopyOutlined />} onClick={() => void copy(address, "MCP 地址")}>复制地址</Button>
 								</Space.Compact>

@@ -8,6 +8,7 @@ import {registerRedisTools} from "../mcp/redisTools.js";
 import {registerStringTools} from "../mcp/stringTools.js";
 import {toolRegistrar} from "../mcp/tools.js";
 import {listLanIpv4Addresses} from "../utils/lanAddresses.js";
+import {httpClientAccessFromRequest} from "../utils/httpClientNetworkAccess.js";
 import {mcpKeyFromAuthorization} from "../utils/mcpSettingsStore.js";
 import {onMysqlConnChange} from "../utils/mysqlConnStore.js";
 import {MysqlWorkbench} from "../utils/mysqlWorkbench.js";
@@ -23,7 +24,8 @@ export async function mcpRoutes(fastify: FastifyInstance) {
 		registerStringTools(tool);
 		registerRedisTools(tool, scopes);
 		registerLogTools(tool);
-		registerHttpTools(tool, scopes);
+		const networkAccess = authInfo?.extra?.httpNetworkAccess === "allow-loopback" ? "allow-loopback" : "deny-loopback";
+		registerHttpTools(tool, scopes, networkAccess);
 		if (authInfo?.clientId) registerDatabaseTools(tool, scopes, authInfo.clientId, databaseWorkbench);
 		return server;
 	});
@@ -54,7 +56,12 @@ export async function mcpRoutes(fastify: FastifyInstance) {
 					jsonrpc: "2.0", id: null, error: {code: -32000, message: "MCP 密钥无效、已禁用或已删除"}
 				});
 			}
-			credentials.set(request, {token: authorization!.slice(7), clientId: key.id, scopes: key.permissions});
+			credentials.set(request, {
+				token: authorization!.slice(7),
+				clientId: key.id,
+				scopes: key.permissions,
+				extra: {httpNetworkAccess: httpClientAccessFromRequest(request)}
+			});
 		},
 		handler: async (request, reply) => {
 			const controller = new AbortController();

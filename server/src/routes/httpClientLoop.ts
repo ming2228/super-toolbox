@@ -4,6 +4,7 @@ import {getLoopConfig, saveLoopConfig} from "../utils/httpClientLoopStore.js";
 import {currentLoop, getLoopResult, getLoopResults, getLoopRun, startLoop, stopAllLoops, stopLoop} from "../utils/httpClientLoopEngine.js";
 import type {LoopConfig} from "../../../shared/httpClientLoop.js";
 import type {HttpSendInput} from "../utils/httpClientSend.js";
+import {httpClientAccessFromRequest} from "../utils/httpClientNetworkAccess.js";
 
 function handleError(err: unknown) {
 	const e = err as Error & {statusCode?: number; vaultLocked?: boolean};
@@ -41,7 +42,10 @@ export async function registerHttpClientLoopRoutes(app: FastifyInstance) {
 		try { return Result.ok(saveLoopConfig(request.body as LoopConfig)); } catch (err) { return handleError(err); }
 	});
 	app.post("/loop/start", async (request) => {
-		try { const {config, files} = await startPayload(request); return Result.ok(startLoop(config, files)); }
+		try {
+			const {config, files} = await startPayload(request);
+			return Result.ok(startLoop(config, files, httpClientAccessFromRequest(request)));
+		}
 		catch (err) { return handleError(err); }
 	});
 	app.get<{Querystring: {requestId?: string; caseId?: string}}>("/loop/current", async (request) => {

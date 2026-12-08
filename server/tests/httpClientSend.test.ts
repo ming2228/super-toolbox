@@ -60,6 +60,22 @@ async function listen(
 }
 
 describe("httpClientSend", () => {
+	it("reevaluates location after variable substitution and redirects", async (t) => {
+		const {sendHttp} = await import("../src/utils/httpClientSend.js");
+		const {putCollectionVar} = await import("../src/utils/httpClientStore.js");
+		putCollectionVar({collectionId: colId, key: "host", value: "localhost", isSecret: false});
+		const requests: string[] = [];
+		t.mock.method(globalThis, "fetch", async (url: URL) => {
+			requests.push(url.hostname);
+			return new Response(null, {status: 302, headers: {location: "http://localhost/private"}});
+		});
+		for (const url of ["http://{{host}}/", "http://192.168.1.20/redirect"]) {
+			await assert.rejects(() => sendHttp(base({url, networkAccess: "deny-loopback"})),
+				{statusCode: 403, message: "当前客户端无法通过服务端访问回环地址"});
+		}
+		assert.deepEqual(requests, ["192.168.1.20"]);
+	});
+
 	it("identifies the header and Unicode position without exposing its value", async () => {
 		const {sendHttp} = await import("../src/utils/httpClientSend.js");
 		await assert.rejects(

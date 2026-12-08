@@ -26,6 +26,27 @@ npm start
 
 端口占用时可设 `PORT=3001`。
 
+### 桌面 App
+
+`app-client` 是 macOS 和 Windows 共用的 Electron 项目。React 源码仍在 `client`。在根目录执行 `pnpm build`，会同时生成 `server/src/assets/html/dist` 和 `app-client/dist`。
+
+```bash
+pnpm install
+pnpm build
+pnpm --filter app-client start
+
+# 在对应的操作系统上生成安装包，输出到 app-client/release
+pnpm --filter app-client package
+```
+
+App 启动后会在本机运行 HTTP 发送、循环、压测等功能，SQLite 和本地配置存放在 App 用户数据目录。外部 MCP 客户端可连接 `http://127.0.0.1:31987/mcp`，使用 App 内生成的 MCP 密钥。部署版继续使用各自的服务地址。桌面端口重复时可设置 `NODE_TOOLS_DESKTOP_PORT`。
+
+### HTTP 客户端的回环地址
+
+HTTP 请求由 Node Tools 服务端发出。`localhost`、`127.0.0.0/8` 和 `::1` 指向服务端所在设备。服务端允许本机和内网客户端请求这些地址，公网客户端或来源无法确认时会收到拒绝提示。普通公网和内网目标按服务端的实际网络可达性执行。
+
+如果通过反向代理部署，在服务端设置 `NODE_TOOLS_HTTP_TRUSTED_PROXIES` 为逗号分隔的代理 IP，例如 `127.0.0.1,10.0.0.5`。入口代理应覆盖外部传入的 `X-Forwarded-For`，后续可信代理附加上一跳地址。服务端从连接对端向客户端逐跳检查，配置的代理缺少可用的客户端地址时拒绝回环请求。直接部署无需设置此变量。开发环境未显式设置时仍兼容本机 Vite 代理。
+
 ## 技术栈
 
 | 层级 | 技术 |

@@ -1,15 +1,40 @@
 import path from "node:path";
+import {cp, mkdtemp, rename, rm} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
-import {defineConfig} from "vite";
+import {defineConfig, type Plugin} from "vite";
 import react from "@vitejs/plugin-react";
 import {apiProxy} from "./vite.proxy.ts";
 
 const clientDir = path.dirname(fileURLToPath(import.meta.url));
 const clientDistDir = path.resolve(clientDir, "../server/src/assets/html/dist");
+const appClientDir = path.resolve(clientDir, "../app-client");
+
+function copyDesktopBuild(): Plugin {
+	return {
+		name: "copy-desktop-build",
+		apply: "build",
+		writeBundle: {
+			order: "post",
+			sequential: true,
+			async handler({dir}) {
+				if (!dir) throw new Error("前端打包目录缺失");
+				const appDist = path.join(appClientDir, "dist");
+				const staging = await mkdtemp(path.join(appClientDir, ".dist-"));
+				try {
+					await cp(dir, staging, {recursive: true});
+					await rm(appDist, {recursive: true, force: true});
+					await rename(staging, appDist);
+				} finally {
+					await rm(staging, {recursive: true, force: true});
+				}
+			}
+		}
+	};
+}
 
 // https://vite.dev/config/
 export default defineConfig({
-	plugins: [react()],
+	plugins: [react(), copyDesktopBuild()],
 	build: {
 		outDir: clientDistDir,
 		emptyOutDir: true,

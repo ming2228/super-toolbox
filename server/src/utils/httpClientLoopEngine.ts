@@ -7,6 +7,7 @@ import {resolveMergedVars, interpolateTemplates} from "./httpClientVars.js";
 import {inputFromSaved, sendHttp, type HttpSendInput, type HttpSendResult} from "./httpClientSend.js";
 import {resolveRequestInherit} from "./httpClientInherit.js";
 import {getVaultStatus, requireVaultUnlocked} from "./vaultService.js";
+import type {HttpNetworkAccess} from "./httpClientNetworkAccess.js";
 
 const TEXT_CAP = 256 * 1024;
 const FINISHED_RUN_CAP = 5;
@@ -187,7 +188,7 @@ async function execute(run: Run): Promise<void> {
 	}
 }
 
-export function startLoop(input: LoopConfig, files?: HttpSendInput["files"]): LoopRunSnapshot {
+export function startLoop(input: LoopConfig, files?: HttpSendInput["files"], networkAccess?: HttpNetworkAccess): LoopRunSnapshot {
 	requireVaultUnlocked();
 	const config = validateLoopConfig(input);
 	for (const run of runs.values()) {
@@ -208,6 +209,7 @@ export function startLoop(input: LoopConfig, files?: HttpSendInput["files"]): Lo
 	for (const rule of config.indexRules) tempKeys.add(rule.name);
 	const source = {...savedInput, ...params,
 		headers: resolveRequestInherit(config.requestId, config.caseId, params.headers).headers,
+		networkAccess,
 		files: files?.map((file) => ({...file, bytes: Buffer.from(file.bytes)}))};
 	saveLoopConfig(config);
 	const run: Run = {

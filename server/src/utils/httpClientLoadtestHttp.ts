@@ -2,6 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import {Readable} from "node:stream";
 import type {MemoryCookieJar} from "./httpClientLoadtestContext.js";
+import {checkHttpDestination, lookupWithoutLoopback, type HttpNetworkAccess} from "./httpClientNetworkAccess.js";
 import {
 	isRedirectStatus,
 	MAX_REDIRECTS,
@@ -19,7 +20,7 @@ export type LiteHttpResult = {
 	url: string;
 };
 
-export function createKeepAliveDispatcher(maxSockets: number): {
+export function createKeepAliveDispatcher(maxSockets: number, networkAccess?: HttpNetworkAccess): {
 	dispatch: (
 		url: string,
 		method: string,
@@ -29,8 +30,10 @@ export function createKeepAliveDispatcher(maxSockets: number): {
 	) => Promise<Response>;
 	close: () => void;
 } {
-	const httpAgent = new http.Agent({keepAlive: true, maxSockets});
-	const httpsAgent = new https.Agent({keepAlive: true, maxSockets});
+	const agentOptions = {keepAlive: true, maxSockets,
+		lookup: networkAccess === "deny-loopback" ? lookupWithoutLoopback : undefined};
+	const httpAgent = new http.Agent(agentOptions);
+	const httpsAgent = new https.Agent(agentOptions);
 
 	const dispatch = async (
 		url: string,
@@ -39,8 +42,10 @@ export function createKeepAliveDispatcher(maxSockets: number): {
 		body: BodyInit | undefined,
 		signal?: AbortSignal
 	): Promise<Response> => {
+		const destination = parseHttpUrl(url);
+		checkHttpDestination(destination, networkAccess);
 		const buf = await serializeBody(body, headers);
-		return nodeDispatch(url, method, headers, buf, signal, httpAgent, httpsAgent);
+		return nodeDispatch(destination, method, headers, buf, signal, httpAgent, httpsAgent);
 	};
 
 	return {
@@ -197,7 +202,7 @@ async function serializeBody(body: BodyInit | undefined, headers: Headers): Prom
 }
 
 function nodeDispatch(
-	urlStr: string,
+	url: URL,
 	method: string,
 	headers: Headers,
 	body: Buffer | undefined,
@@ -206,7 +211,6 @@ function nodeDispatch(
 	httpsAgent: https.Agent
 ): Promise<Response> {
 	return new Promise((resolve, reject) => {
-		const url = new URL(urlStr);
 		const isHttps = url.protocol === "https:";
 		const lib = isHttps ? https : http;
 		const agent = isHttps ? httpsAgent : httpAgent;

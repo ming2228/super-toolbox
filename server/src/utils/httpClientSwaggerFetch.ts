@@ -12,6 +12,7 @@ import {stopHttpMock} from "./httpClientMock.js";
 import {getCollection, listCollections} from "./httpClientStore.js";
 import {httpIoError} from "./httpClientZip.js";
 import {requireVaultUnlocked} from "./vaultService.js";
+import {fetchHttpDestination, HttpLoopbackDenied, type HttpNetworkAccess} from "./httpClientNetworkAccess.js";
 import {
 	listUnmatchedLocalRequests,
 	mergeSwaggerCollection,
@@ -62,14 +63,13 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
 
 type DocsFetch = {kind: "ok"; body: unknown} | {kind: "unauthorized"} | {kind: "miss"};
 
-async function tryFetchApiDocs(docsUrl: string, auth?: SwaggerFetchAuth | null): Promise<DocsFetch> {
+async function tryFetchApiDocs(docsUrl: string, auth?: SwaggerFetchAuth | null, networkAccess?: HttpNetworkAccess): Promise<DocsFetch> {
 	try {
-		const res = await fetch(docsUrl, {
+		const res = await fetchHttpDestination(new URL(docsUrl), {
 			method: "GET",
 			headers: {Accept: "application/json", ...swaggerAuthHeaders(auth)},
-			redirect: "manual",
 			signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
-		});
+		}, networkAccess);
 		if (res.status === 401) return {kind: "unauthorized"};
 		if (res.status < 200 || res.status >= 300) return {kind: "miss"};
 		let body: unknown;
@@ -82,20 +82,21 @@ async function tryFetchApiDocs(docsUrl: string, auth?: SwaggerFetchAuth | null):
 		return {kind: "ok", body};
 	} catch (err) {
 		const name = (err as {name?: string})?.name;
-		if (name === "AbortError" || name === "TimeoutError") throw err;
+		if (err instanceof HttpLoopbackDenied || name === "AbortError" || name === "TimeoutError") throw err;
 		return {kind: "miss"};
 	}
 }
 
 export async function fetchSpringBootSwagger(
 	originUrl: string,
-	auth?: SwaggerFetchAuth | null
+	auth?: SwaggerFetchAuth | null,
+	networkAccess?: HttpNetworkAccess
 ): Promise<unknown> {
 	const origin = normalizeOrigin(originUrl);
 	let unauthorized = false;
 	try {
 		for (const path of ["/v3/api-docs", "/v2/api-docs"] as const) {
-			const result = await tryFetchApiDocs(`${origin}${path}`, auth);
+			const result = await tryFetchApiDocs(`${origin}${path}`, auth, networkAccess);
 			if (result.kind === "ok") return result.body;
 			if (result.kind === "unauthorized") unauthorized = true;
 		}
@@ -162,13 +163,14 @@ export function bundleFromSwagger(doc: unknown, origin: string, auth?: SwaggerFe
 
 export async function previewFromUrl(
 	url: string,
-	auth?: SwaggerFetchAuth | null
+	auth?: SwaggerFetchAuth | null,
+	networkAccess?: HttpNetworkAccess
 ): Promise<{
 	collections: {name: string; conflict: boolean}[];
 	environments: [];
 }> {
 	const origin = normalizeOrigin(url);
-	const doc = await fetchSpringBootSwagger(url, auth);
+	const doc = await fetchSpringBootSwagger(url, auth, networkAccess);
 	const bundle = bundleFromSwagger(doc, origin, auth);
 	const collectionNames = new Set(listCollections().map((c) => c.name));
 	return {
@@ -183,11 +185,12 @@ export async function previewFromUrl(
 export async function importFromUrl(
 	url: string,
 	decisions: HttpZipDecision[],
-	auth?: SwaggerFetchAuth | null
+	auth?: SwaggerFetchAuth | null,
+	networkAccess?: HttpNetworkAccess
 ): Promise<void> {
 	requireVaultUnlocked();
 	const origin = normalizeOrigin(url);
-	const doc = await fetchSpringBootSwagger(url, auth);
+	const doc = await fetchSpringBootSwagger(url, auth, networkAccess);
 	const bundle = bundleFromSwagger(doc, origin, auth);
 	const overwriteNames = new Set(
 		decisions
@@ -200,18 +203,18 @@ export async function importFromUrl(
 	writePortableBundle(bundle, decisions);
 }
 
-export async function refreshFromUrl(collectionId: string): Promise<void> {
-	const {existing, incoming} = await loadSwaggerTrees(collectionId);
+export async function refreshFromUrl(collectionId: string, networkAccess?: HttpNetworkAccess): Promise<void> {
+	const {existing, incoming} = await loadSwaggerTrees(collectionId, networkAccess);
 	replaceCollectionTree(collectionId, mergeSwaggerCollection(existing, incoming));
 }
 
-export async function previewSwaggerPrune(collectionId: string): Promise<SwaggerOrphanRequest[]> {
-	const {existing, incoming} = await loadSwaggerTrees(collectionId);
+export async function previewSwaggerPrune(collectionId: string, networkAccess?: HttpNetworkAccess): Promise<SwaggerOrphanRequest[]> {
+	const {existing, incoming} = await loadSwaggerTrees(collectionId, networkAccess);
 	return listUnmatchedLocalRequests(existing, incoming);
 }
 
-export async function pruneSwaggerOrphans(collectionId: string): Promise<{deleted: number}> {
-	const {existing, incoming} = await loadSwaggerTrees(collectionId);
+export async function pruneSwaggerOrphans(collectionId: string, networkAccess?: HttpNetworkAccess): Promise<{deleted: number}> {
+	const {existing, incoming} = await loadSwaggerTrees(collectionId, networkAccess);
 	const unmatched = listUnmatchedLocalRequests(existing, incoming);
 	replaceCollectionTree(
 		collectionId,
@@ -220,7 +223,7 @@ export async function pruneSwaggerOrphans(collectionId: string): Promise<{delete
 	return {deleted: unmatched.length};
 }
 
-async function loadSwaggerTrees(collectionId: string): Promise<{
+async function loadSwaggerTrees(collectionId: string, networkAccess?: HttpNetworkAccess): Promise<{
 	existing: ReturnType<typeof collectionToPortable>;
 	incoming: NonNullable<ReturnType<typeof bundleFromSwagger>["collections"][0]>;
 }> {
@@ -233,7 +236,7 @@ async function loadSwaggerTrees(collectionId: string): Promise<{
 		username: col.swaggerBasicUsername ?? "",
 		password: col.swaggerBasicPassword ?? ""
 	});
-	const doc = await fetchSpringBootSwagger(url, auth);
+	const doc = await fetchSpringBootSwagger(url, auth, networkAccess);
 	const bundle = bundleFromSwagger(doc, origin, auth);
 	const portable = bundle.collections[0];
 	if (!portable) throw httpIoError(400, "文档中没有可用的接口");

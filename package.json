@@ -47,8 +47,10 @@
     "ssh2": "^1.17.0",
     "svg2ttf": "^6.0.3",
     "svgicons2svgfont": "^15.0.0",
+    "tsx": "^4.21.0",
     "ttf2woff": "^3.0.0",
     "ttf2woff2": "^8.0.0",
+    "undici": "^7.30.5",
     "word-extractor": "^1.0.4",
     "yaml": "^2.9.0",
     "zod": "4.4.3"
@@ -62,7 +64,6 @@
     "@types/ssh2": "^1.15.6",
     "concurrently": "^9.2.1",
     "nodemon": "^3.1.14",
-    "tsx": "^4.21.0",
     "typescript": "^5.9.3",
     "wait-on": "^9.1.0"
   },

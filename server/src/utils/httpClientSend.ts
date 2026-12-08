@@ -33,6 +33,7 @@ import https from "node:https";
 import {Readable} from "node:stream";
 import {hasJsonVariables, interpolateJsonTemplate} from "../../../shared/httpClientLoopValues.js";
 import {isMcpProtectedHttpPath, mcpDatabaseHttpDenied} from "./mcpDatabaseHttp.js";
+import {checkHttpDestination, fetchHttpDestination, lookupWithoutLoopback, type HttpNetworkAccess} from "./httpClientNetworkAccess.js";
 
 export type HttpSendInput = {
 	collectionId: string;
@@ -50,6 +51,7 @@ export type HttpSendInput = {
 	timeoutMs?: number;
 	signal?: AbortSignal;
 	mcp?: boolean;
+	networkAccess?: HttpNetworkAccess;
 	files?: {formItemId: string; filename: string; bytes: Buffer; contentType: string}[];
 	preScript?: string;
 	postScript?: string;
@@ -99,6 +101,8 @@ export type HttpSendResult = {
 const MAX_BODY_BYTES = 1024 * 1024 * 1024;
 export const MAX_REDIRECTS = 5;
 const MAX_CHAIN_DEPTH = 5;
+const restrictedHttpAgent = new http.Agent({keepAlive: true, lookup: lookupWithoutLoopback});
+const restrictedHttpsAgent = new https.Agent({keepAlive: true, lookup: lookupWithoutLoopback});
 
 type ChainState = {
 	depth: number;
@@ -114,6 +118,7 @@ type ChainState = {
 	postRequests: HttpNestedSend[];
 	nestedPhase: "pre" | "post";
 	access: {mcp: boolean; readable: boolean};
+	networkAccess?: HttpNetworkAccess;
 };
 
 function httpError(statusCode: number, message: string): Error {
@@ -333,19 +338,22 @@ function incomingToResponse(res: http.IncomingMessage): Response {
 }
 
 function requestGetWithBody(
-	urlStr: string,
+	url: URL,
 	method: string,
 	headers: Headers,
 	body: string,
-	signal: AbortSignal
+	signal: AbortSignal,
+	access?: HttpNetworkAccess
 ): Promise<Response> {
 	return new Promise((resolve, reject) => {
-		const url = new URL(urlStr);
 		const lib = url.protocol === "https:" ? https : http;
 		const nodeHeaders = headersToNode(headers);
 		const buf = Buffer.from(body, "utf8");
 		nodeHeaders["content-length"] = buf.length;
-		const req = lib.request(url, {method, headers: nodeHeaders}, (res) => {
+		const req = lib.request(url, {
+			method, headers: nodeHeaders,
+			agent: access === "deny-loopback" ? (lib === https ? restrictedHttpsAgent : restrictedHttpAgent) : undefined
+		}, (res) => {
 			resolve(incomingToResponse(res));
 		});
 		const onAbort = () => {
@@ -363,22 +371,23 @@ function requestGetWithBody(
 }
 
 async function dispatchRequest(
-	urlStr: string,
+	url: URL,
 	method: string,
 	headers: Headers,
 	body: BodyInit | undefined,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	access?: HttpNetworkAccess
 ): Promise<Response> {
 	if (method === "GET" && typeof body === "string" && body.length > 0) {
-		return requestGetWithBody(urlStr, method, headers, body, signal ?? new AbortController().signal);
+		checkHttpDestination(url, access);
+		return requestGetWithBody(url, method, headers, body, signal ?? new AbortController().signal, access);
 	}
-	return fetch(urlStr, {
+	return fetchHttpDestination(url, {
 		method,
 		headers,
 		body: method === "GET" || method === "HEAD" ? undefined : body,
-		redirect: "manual",
 		signal
-	});
+	}, access);
 }
 
 function persistScriptEnvVars(
@@ -552,7 +561,8 @@ export async function sendHttp(input: HttpSendInput, chain?: ChainState): Promis
 		preRequests: [],
 		postRequests: [],
 		nestedPhase: "pre",
-		access: {mcp: input.mcp === true, readable: true}
+		access: {mcp: input.mcp === true, readable: true},
+		networkAccess: input.networkAccess
 	};
 	if (state.depth >= MAX_CHAIN_DEPTH) {
 		throw httpError(400, "链路深度超过 5");
@@ -712,7 +722,7 @@ async function executeSend(input: HttpSendInput, state: ChainState): Promise<Htt
 				state.access.readable = false;
 				if (state.access.mcp) throw httpError(403, mcpDatabaseHttpDenied);
 			}
-			const res = await dispatchRequest(urlStr, method, headers, body, input.signal);
+			const res = await dispatchRequest(destination, method, headers, body, input.signal, state.networkAccess);
 			const loc = res.headers.get("location");
 			if (loc && isRedirectStatus(res.status) && redirects < MAX_REDIRECTS) {
 				if (input.environmentId) {
@@ -838,7 +848,8 @@ function formItemsFromUrlEncodedBody(text: string): HttpFormItem[] {
 export async function sendSnapshot(
 	snap: HttpSendSnapshot,
 	environmentId: string | null,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	networkAccess?: HttpNetworkAccess
 ): Promise<HttpSendResult> {
 	if (snap.authMode !== "custom" && Object.entries(snap.headers).some(([key, value]) => key.toLowerCase() === "authorization" && value.includes("[REDACTED]"))) {
 		throw httpError(400, "此记录的认证密钥已脱敏，请打开原请求并使用密钥变量重新发送");
@@ -866,6 +877,7 @@ export async function sendSnapshot(
 		authMode: snap.authMode ?? "none",
 		auth: snap.auth ?? {},
 		timeoutMs: 30000,
-		signal
+		signal,
+		networkAccess
 	});
 }

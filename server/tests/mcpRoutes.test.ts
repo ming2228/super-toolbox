@@ -71,9 +71,10 @@ function readRpc(response: Awaited<ReturnType<FastifyInstance["inject"]>>) {
 	return response.json();
 }
 
-async function rpc(token: string, method: string, params: object = {}, moreHeaders: Record<string, string> = {}) {
+async function rpc(token: string, method: string, params: object = {}, moreHeaders: Record<string, string> = {}, remoteAddress?: string) {
 	const response = await app.inject({
 		method: "POST", url: "/mcp",
+		remoteAddress,
 		headers: {authorization: `Bearer ${token}`, accept: "application/json, text/event-stream", ...moreHeaders},
 		payload: {jsonrpc: "2.0", id: 1, method, params}
 	});
@@ -515,6 +516,11 @@ test("executes a stored HTTP case and records its result without changing the re
 		assert.equal(listSendLogs().length, 2);
 		const latest = await call(token, "http_latest_response", {requestId: request.id, caseId: testCase.id});
 		assert.equal(latest.structuredContent.response.status, 201);
+		const publicSend = await rpc(token, "tools/call", {
+			name: "http_send_saved", arguments: {requestId: request.id}
+		}, {}, "198.51.100.7");
+		assert.equal(publicSend.body.result.isError, true);
+		assert.match(publicSend.body.result.content[0].text, /无法通过服务端访问回环地址/);
 
 		const management = createRequest({collectionId: collection.id, folderId: null,
 			name: "protected HTTP fixture", method: "GET", url: `${address}/mysqlConn/list`});

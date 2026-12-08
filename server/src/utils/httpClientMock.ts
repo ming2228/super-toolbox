@@ -1,4 +1,3 @@
-import {spawnSync} from "node:child_process";
 import http from "node:http";
 import {interpolateTemplates, resolveMergedVars} from "./httpClientVars.js";
 import {getVaultDb} from "./vaultDb.js";
@@ -95,18 +94,6 @@ function handleMockRequest(collectionId: string, req: http.IncomingMessage, res:
 	res.end("Not Found");
 }
 
-function assertPortFree(port: number): void {
-	const script = `const n=require("net");const s=n.createServer();s.once("error",e=>process.exit(e.code==="EADDRINUSE"?2:1));s.listen(${port},"127.0.0.1",()=>s.close(()=>process.exit(0)));`;
-	const result = spawnSync(process.execPath, ["-e", script], {
-		encoding: "utf8",
-		windowsHide: true,
-		timeout: 8000
-	});
-	if (result.status === 2) {
-		throw httpError(400, "端口被占用");
-	}
-}
-
 export async function stopHttpMock(collectionId: string): Promise<void> {
 	const server = servers.get(collectionId);
 	if (!server) return;
@@ -125,7 +112,6 @@ export async function stopAllHttpMocks(): Promise<void> {
 
 export async function startHttpMock(collectionId: string, port: number): Promise<void> {
 	await stopHttpMock(collectionId);
-	assertPortFree(port);
 	const server = http.createServer((req, res) => {
 		handleMockRequest(collectionId, req, res);
 	});

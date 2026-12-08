@@ -1,5 +1,6 @@
 import type {FastifyInstance, FastifyReply, FastifyRequest} from "fastify";
 import {Result} from "../entity/Result.js";
+import {httpClientAccessFromRequest} from "../utils/httpClientNetworkAccess.js";
 import {
 	exportHttpClientZip,
 	importFromUrl,
@@ -224,7 +225,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 
 	fastify.post<{Params: {id: string}}>("/collections/:id/refreshSwagger", async (request) => {
 		try {
-			await refreshFromUrl(request.params.id);
+			await refreshFromUrl(request.params.id, httpClientAccessFromRequest(request));
 			return Result.ok(null);
 		} catch (e) {
 			return handleError(e);
@@ -233,7 +234,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 
 	fastify.get<{Params: {id: string}}>("/collections/:id/swaggerOrphans", async (request) => {
 		try {
-			return Result.ok(await previewSwaggerPrune(request.params.id));
+			return Result.ok(await previewSwaggerPrune(request.params.id, httpClientAccessFromRequest(request)));
 		} catch (e) {
 			return handleError(e);
 		}
@@ -241,7 +242,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 
 	fastify.post<{Params: {id: string}}>("/collections/:id/pruneSwagger", async (request) => {
 		try {
-			return Result.ok(await pruneSwaggerOrphans(request.params.id));
+			return Result.ok(await pruneSwaggerOrphans(request.params.id, httpClientAccessFromRequest(request)));
 		} catch (e) {
 			return handleError(e);
 		}
@@ -613,6 +614,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 			const {payload, files} = await readSendInput(request);
 			const {id, caseId, environmentId, collectionId: _collectionId, ...patch} = payload;
 			const signal = abortSignalFromClient(request, reply);
+			const networkAccess = httpClientAccessFromRequest(request);
 			if (caseId) {
 				const savedCase = updateRequestCase(caseId, patch);
 				const req = getRequest(savedCase.requestId);
@@ -620,7 +622,8 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				const result = await sendHttp({
 					...inputFromSaved(req.id, savedCase.id, environmentId ?? null),
 					files,
-					signal
+					signal,
+					networkAccess
 				});
 				return Result.ok(result);
 			}
@@ -629,7 +632,8 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 			const result = await sendHttp({
 				...inputFromSaved(saved.id, null, environmentId ?? null),
 				files,
-				signal
+				signal,
+				networkAccess
 			});
 			return Result.ok(result);
 		} catch (e) {
@@ -644,7 +648,8 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				environmentId?: string | null;
 			};
 			const snap = snapshotFromLogOrThrow(body.snapshot ?? null);
-			const result = await sendSnapshot(snap, body.environmentId ?? null, abortSignalFromClient(request, reply));
+			const result = await sendSnapshot(snap, body.environmentId ?? null,
+				abortSignalFromClient(request, reply), httpClientAccessFromRequest(request));
 			return Result.ok(result);
 		} catch (e) {
 			return handleError(e);
@@ -718,7 +723,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				username?: string;
 				password?: string;
 			};
-			return Result.ok(await previewFromUrl(String(url ?? ""), {username, password}));
+			return Result.ok(await previewFromUrl(String(url ?? ""), {username, password}, httpClientAccessFromRequest(request)));
 		} catch (e) {
 			return handleError(e);
 		}
@@ -732,7 +737,7 @@ export async function httpClientRoutes(fastify: FastifyInstance) {
 				password?: string;
 				decisions?: HttpZipDecision[];
 			};
-			await importFromUrl(String(url ?? ""), decisions ?? [], {username, password});
+			await importFromUrl(String(url ?? ""), decisions ?? [], {username, password}, httpClientAccessFromRequest(request));
 			return Result.ok(null);
 		} catch (e) {
 			return handleError(e);

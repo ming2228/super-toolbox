@@ -274,6 +274,24 @@ describe("httpClient loadtest routes", () => {
 			});
 			assert.equal(current.code, 200);
 			assert.equal(current.result, null);
+
+			const restricted = (await app.inject({
+				method: "POST", url: `/httpClient/loadtests/${created.id}/start`,
+				remoteAddress: "198.51.100.7", payload: {environmentId: null}
+			})).json();
+			assert.equal(restricted.code, 200);
+			await waitUntilIdle(app);
+			const deniedReports = await json(app, {
+				method: "GET", url: `/httpClient/loadtests/${created.id}/reports`
+			});
+			assert.equal(deniedReports.result.length, 2);
+			const deniedReport = deniedReports.result.find((report: {id: string}) => report.id !== reports.result[0].id);
+			assert.ok(deniedReport);
+			const details = await json(app, {
+				method: "GET", url: `/httpClient/loadtests/${created.id}/reports/${deniedReport.id}`
+			});
+			assert.equal(details.code, 200);
+			assert.match(JSON.stringify(details.result), /无法通过服务端访问回环地址/);
 		} finally {
 			await close();
 			await app.close();

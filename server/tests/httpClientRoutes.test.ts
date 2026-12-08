@@ -131,6 +131,14 @@ describe("httpClient routes", () => {
 			assert.equal(body.result.actualRequest.method, "GET");
 			assert.match(body.result.actualRequest.url, /\/hi$/);
 
+			const rejected = await app.inject({
+				method: "POST", url: "/httpClient/send", remoteAddress: "198.51.100.7",
+				headers: {"x-forwarded-for": "192.168.1.20"},
+				payload: {id: req.id, url: `http://127.0.0.1:${port}/hi`}
+			});
+			assert.equal(rejected.json().code, 403);
+			assert.match(rejected.json().message, /无法通过服务端访问回环地址/);
+
 			const saved = JSON.parse(
 				(await app.inject({method: "GET", url: `/httpClient/requests/${req.id}`})).body
 			).result;

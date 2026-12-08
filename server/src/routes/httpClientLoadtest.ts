@@ -1,5 +1,6 @@
 import type {FastifyInstance} from "fastify";
 import {Result} from "../entity/Result.js";
+import {httpClientAccessFromRequest} from "../utils/httpClientNetworkAccess.js";
 import {listPostOpChain, listPreOpChain} from "../utils/httpClientInherit.js";
 import {
 	getCurrentRun,
@@ -140,7 +141,8 @@ export async function registerHttpClientLoadtestRoutes(fastify: FastifyInstance)
 			return Result.ok(
 				await startLoadtest({
 					loadtestId: request.params.id,
-					environmentId: environmentId ?? null
+					environmentId: environmentId ?? null,
+					networkAccess: httpClientAccessFromRequest(request)
 				})
 			);
 		} catch (e) {

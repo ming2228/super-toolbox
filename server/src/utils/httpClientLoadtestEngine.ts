@@ -6,6 +6,7 @@ import {
 	type OpsRuntime
 } from "./httpClientOps.js";
 import {MemoryCookieJar} from "./httpClientLoadtestContext.js";
+import type {HttpNetworkAccess} from "./httpClientNetworkAccess.js";
 import {
 	createKeepAliveDispatcher,
 	executeLiteHttp
@@ -893,6 +894,7 @@ async function runBackground(state: EngineState): Promise<void> {
 export async function startLoadtest(opts: {
 	loadtestId: string;
 	environmentId: string | null;
+	networkAccess?: HttpNetworkAccess;
 }): Promise<LoadtestSnapshot> {
 	discardCurrentIfLoadtestGone();
 	const loadtest = getLoadtest(opts.loadtestId);
@@ -912,7 +914,7 @@ export async function startLoadtest(opts: {
 	if (!check.ok) throw httpError(check.statusCode, check.message);
 
 	const configSnapshot = getLoadtest(opts.loadtestId);
-	const dispatcher = createKeepAliveDispatcher(loadtest.vuTarget);
+	const dispatcher = createKeepAliveDispatcher(loadtest.vuTarget, opts.networkAccess);
 	const metrics = new RunMetrics(loadtest.steps.map((s) => s.id));
 	const prepared = prepareSteps(loadtest);
 	const collectionIds = [

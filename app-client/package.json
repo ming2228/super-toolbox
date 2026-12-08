@@ -1,0 +1,16 @@
+{
+  "name": "app-client",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "main.cjs",
+  "scripts": {
+    "build:runtime": "node scripts/build-runtime.mjs",
+    "start": "pnpm build:runtime && electron .",
+    "package": "pnpm -w build && pnpm build:runtime && node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0"
+  }
+}

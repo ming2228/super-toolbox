@@ -35,7 +35,7 @@ async function canonicalDirectory(path: string): Promise<string> {
 	return resolved;
 }
 
-export async function mcpSettingsRoutes(fastify: FastifyInstance) {
+export async function mcpSettingsRoutes(fastify: FastifyInstance, options: {desktop?: boolean}) {
 	fastify.addHook("onRequest", async (request, reply) => {
 		reply.header("Cache-Control", "no-store");
 		const site = request.headers["sec-fetch-site"];
@@ -53,7 +53,7 @@ export async function mcpSettingsRoutes(fastify: FastifyInstance) {
 		const vaultExpiresAt = getVaultBrowserSessionExpiry(request.headers.cookie);
 		if (!vaultExpiresAt) return Result.error(403, "请先解锁 Vault");
 		return Result.ok({
-			addresses: mcpAddresses(request),
+			addresses: options.desktop ? [`http://${request.headers.host}/mcp`] : mcpAddresses(request),
 			keys: listMcpKeys(),
 			logDirectories: listMcpLogDirectories(),
 			vaultRemainingMs: Math.max(0, vaultExpiresAt - Date.now())
