@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useMemo, useState} from "react";
-import {DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined} from "@ant-design/icons";
+import {DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined} from "@ant-design/icons";
 import {Alert, App, Button, Empty, Flex, Input, Modal, Popconfirm, Select, Space, Spin, Tag, Typography} from "antd";
 import {databaseQueryPageSize, type DatabaseCell, type DatabaseFieldValue, type DatabasePage,
 	type DatabaseQuery, type DatabaseRow, type DatabaseTableSchema, type DatabaseTarget, type MysqlProfile} from "../../../shared/databaseManager.ts";
@@ -256,8 +256,6 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 							<Button disabled={!pending || busy} onClick={() => void finish("commit")}>提交</Button>
 							<Button disabled={!pending || busy} onClick={() => void finish("rollback")}>回滚</Button>
 						</>}
-						{readOnly && <Tag>只读</Tag>}
-						<Button icon={<ReloadOutlined />} disabled={busy} onClick={refresh} aria-label="刷新表数据" />
 						<Space.Compact className="database-filter">
 							<Select aria-label="筛选字段" value={column ?? schema.columns.find(({writable}) => writable)?.name ?? schema.columns[0]?.name}
 								options={schema.columns.map(({name}) => ({value: name, label: name}))} onChange={setColumn} />
@@ -269,6 +267,7 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 					</Flex>
 					{rowsError && <Alert type="error" showIcon title={rowsError} />}
 					<DatabaseGrid page={currentPage} loadCellText={loadCellText}
+						refresh={{enabled: true, loading, onRefresh: refresh}}
 						rowKey={(row) => row.key ? JSON.stringify(row.key) : `page-${currentPage}-${row.index}`}
 						columns={tableColumns} loading={busy} dataSource={rows} exportName={target.table} updateDeniedColumns={deniedIndexes}
 						editing={readOnly || !canUpdate || schema.type !== "table" ? undefined : {

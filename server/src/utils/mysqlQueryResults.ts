@@ -8,7 +8,9 @@ const cacheBudget = 96 * 1024 * 1024;
 const batchBudget = 32 * 1024 * 1024;
 const resultBudget = 16 * 1024 * 1024;
 
-type StoredResult = {info: DatabaseResultSet; rows: Buffer[]; editIds: (string | null)[]; bytes: number; full: boolean; sqlAtOffset?: (offset: number) => string};
+export type MysqlResultQueryContext = {session: symbol; fingerprint: string; database?: string; sqlMode: string; canReconnect: boolean};
+type StoredQuery = {sql: string; sqlAtOffset?: (offset: number) => string; context?: MysqlResultQueryContext};
+type StoredResult = {info: DatabaseResultSet; rows: Buffer[]; editIds: (string | null)[]; bytes: number; full: boolean; query?: StoredQuery};
 type Batch = {
 	id: string; connectionId: string; sessionId: string; results: StoredResult[]; bytes: number; running: boolean; accessed: number;
 };
@@ -62,13 +64,14 @@ export class MysqlQueryResults {
 		result.full = true;
 	}
 
-	setAutomaticQuery(batch: Batch, index: number, sqlAtOffset: (offset: number) => string): void {
+	setResultQuery(batch: Batch, index: number, sql: string, sqlAtOffset?: (offset: number) => string, context?: MysqlResultQueryContext): void {
 		const result = batch.results[index];
-		if (result?.info.columns && batch.results.length === index + 1) result.sqlAtOffset = sqlAtOffset;
+		if (!result?.info.columns || batch.results.length !== index + 1) return;
+		result.query = {sql, sqlAtOffset, context};
 	}
 
-	clearAutomaticQueries(batch: Batch): void {
-		for (const result of batch.results) result.sqlAtOffset = undefined;
+	clearResultQueries(batch: Batch): void {
+		for (const result of batch.results) result.query = undefined;
 	}
 
 	clearEdits(batch: Batch): void {
@@ -82,11 +85,70 @@ export class MysqlQueryResults {
 	complete(batch: Batch, size = databaseQueryPageSize): DatabaseResultSet[] {
 		batch.running = false;
 		batch.accessed = Date.now();
-		return batch.results.map(({info, rows, editIds, full, sqlAtOffset}) => info.columns
-			? {...info, rows: readRows(rows, 0, size), rowCount: rows.length,
-				...(editIds.length ? {editIds: editIds.slice(0, size)} : {}),
-				...(sqlAtOffset ? {hasNext: !full && rows.length >= databaseQueryPageSize} : {})}
-			: info);
+		return batch.results.map((result) => this.describe(result, size));
+	}
+
+	private describe({info, rows, editIds, full, query}: StoredResult, size: number, start = 0): DatabaseResultSet {
+		return info.columns ? {...info, rows: readRows(rows, start, size), rowCount: rows.length,
+			...(editIds.length ? {editIds: editIds.slice(start, start + size)} : {}),
+			...(query ? {refreshable: true} : {}),
+			...(query?.sqlAtOffset ? {hasNext: !full && rows.length >= databaseQueryPageSize} : {})} : info;
+	}
+
+	queryContext(connectionId: string, sessionId: string, batchId: string, index: number): MysqlResultQueryContext | undefined {
+		return this.findBatch(connectionId, sessionId, batchId)?.results[index]?.query?.context;
+	}
+
+	async refresh(connectionId: string, sessionId: string, batchId: string, index: number, page: number,
+		read: (batch: Batch, sql: string, info: DatabaseResultSet) => Promise<void>): Promise<{result: DatabaseResultSet; page: number} | undefined> {
+		const batch = this.findBatch(connectionId, sessionId, batchId);
+		const original = batch?.results[index];
+		const query = original?.query;
+		if (!batch || !original || !query) return undefined;
+		const savedResults = batch.results.length;
+		const readPage = async (page: number) => {
+			const sql = page === 1 ? query.sql : query.sqlAtOffset?.((page - 1) * databaseQueryPageSize) ?? query.sql;
+			await read(batch, sql, original.info);
+			const result = batch.results[savedResults];
+			if (this.batches.get(sessionId) !== batch || !result?.info.columns || batch.results.length !== savedResults + 1 ||
+				(result.full && !result.rows.length)) return undefined;
+			return result;
+		};
+		batch.running = true;
+		try {
+			let refreshed = await readPage(page);
+			if (!refreshed) return undefined;
+			if (query.sqlAtOffset && page > 1 && !refreshed.rows.length) {
+				this.discardLast(batch, refreshed);
+				// Find the last remaining page without walking every offset after a large deletion.
+				let first = 1;
+				let last = page - 1;
+				while (first < last) {
+					const candidate = Math.ceil((first + last) / 2);
+					const probe = await readPage(candidate);
+					if (!probe) return undefined;
+					if (probe.rows.length) first = candidate;
+					else last = candidate - 1;
+					this.discardLast(batch, probe);
+				}
+				page = first;
+				refreshed = await readPage(page);
+				if (!refreshed) return undefined;
+			}
+			if (!query.sqlAtOffset) page = Math.min(page, Math.max(1, Math.ceil(refreshed.rows.length / databaseQueryPageSize)));
+			refreshed.query = query;
+			const result = this.describe(refreshed, databaseQueryPageSize, query.sqlAtOffset ? 0 : (page - 1) * databaseQueryPageSize);
+			// An offset page is returned to the caller, while the first-page cache stays at offset zero.
+			if (page === 1 || !query.sqlAtOffset) {
+				batch.results[index] = refreshed;
+				batch.results[savedResults] = original;
+			}
+			return {result, page};
+		} finally {
+			while (batch.results.length > savedResults) this.discardLast(batch, batch.results.at(-1));
+			batch.running = false;
+			batch.accessed = Date.now();
+		}
 	}
 
 	page(connectionId: string, sessionId: string, batchId: string, index: number, page: number, size: number, includeColumns = false):
@@ -108,12 +170,12 @@ export class MysqlQueryResults {
 		read: (batch: Batch, sql: string, info: DatabaseResultSet) => Promise<void>): Promise<Omit<DatabaseAutomaticQueryPage, "pendingTransaction"> | undefined> {
 		const batch = this.findBatch(connectionId, sessionId, batchId);
 		const original = batch?.results[index];
-		if (!batch || !original?.sqlAtOffset) return undefined;
+		if (!batch || !original?.query?.sqlAtOffset) return undefined;
 		const savedResults = batch.results.length;
 		batch.running = true;
 		try {
 			// Stream the requested page under the existing budgets without replacing any original result.
-			await read(batch, original.sqlAtOffset((page - 1) * databaseQueryPageSize), original.info);
+			await read(batch, page === 1 ? original.query.sql : original.query.sqlAtOffset((page - 1) * databaseQueryPageSize), original.info);
 			const result = batch.results[savedResults];
 			if (this.batches.get(sessionId) !== batch || !result?.info.columns || batch.results.length !== savedResults + 1) return undefined;
 			return {rows: readRows(result.rows, 0, databaseQueryPageSize), truncated: Boolean(result.info.truncated),

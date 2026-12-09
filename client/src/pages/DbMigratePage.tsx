@@ -41,7 +41,7 @@ import MysqlConnSelectModal from "../components/dbMigrate/MysqlConnSelectModal.t
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import {useVaultUnlockSync} from "../utils/useVaultUnlockSync.ts";
 
-const {Title, Text} = Typography;
+const {Text} = Typography;
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
 
@@ -1197,12 +1197,6 @@ export default function DbMigratePage() {
 	return (
 		<div className="page-container">
 			<Flex vertical gap="large" style={{flex: 1, minHeight: 0}}>
-				<Flex align="center" gap="middle">
-					<Title level={4} style={{margin: 0}}>
-						数据库迁移
-					</Title>
-				</Flex>
-
 				<Steps
 					current={current}
 					items={[

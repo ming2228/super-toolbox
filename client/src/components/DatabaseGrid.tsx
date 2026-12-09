@@ -1,7 +1,7 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Key} from "react";
 import {ConfigProvider, Dropdown, Table, Typography, theme, type TableColumnType, type TableProps, type TableRef} from "antd";
 import type {DatabaseCell} from "../../../shared/databaseManager.ts";
-import DatabaseGridToolbar, {type DatabaseGridEditing} from "./DatabaseGridToolbar.tsx";
+import DatabaseGridToolbar, {type DatabaseGridEditing, type DatabaseGridRefresh} from "./DatabaseGridToolbar.tsx";
 import DatabaseCellPreview, {type LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 import {useDatabaseGridEdits, type GridDraftHistoryControl} from "./useDatabaseGridEdits.ts";
 import {databaseCellFilterKey, databaseCellSingleLine, databaseCellText, databaseColumnFilter} from "./databaseColumnFilter.tsx";
@@ -12,7 +12,7 @@ const databaseTableTheme = {components: {Table: {headerBorderRadius: 0}}};
 
 export type DatabaseGridColumn<Row> = TableColumnType<Row> & {filterName?: string; primaryKey?: boolean};
 
-export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?: string}>({columns, dataSource, page, loadCellText, editing, draftHistory, updateDeniedColumns, exportName, ...props}: Omit<TableProps<Row>, "columns"> & {
+export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?: string}>({columns, dataSource, page, loadCellText, editing, draftHistory, updateDeniedColumns, exportName, refresh, ...props}: Omit<TableProps<Row>, "columns"> & {
 	columns: DatabaseGridColumn<Row>[];
 	page: number;
 	loadCellText: LoadDatabaseCellText;
@@ -20,6 +20,7 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 	draftHistory?: GridDraftHistoryControl;
 	updateDeniedColumns?: readonly number[];
 	exportName: string;
+	refresh: DatabaseGridRefresh;
 }) {
 	const gridRef = useRef<HTMLDivElement>(null);
 	const tableRef = useRef<TableRef>(null);
@@ -196,7 +197,7 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 		}, onBusyChange: (busy) => {
 			setEditBusy(busy);
 			editing.onBusyChange?.(busy);
-		}}} draft={editGrid.draft} gridBusy={isBusy} onDiscard={clearEdits} exportName={`${exportName}-第${page}页.json`} loadCellText={loadCellText}
+		}}} draft={editGrid.draft} gridBusy={isBusy} onDiscard={clearEdits} exportName={`${exportName}-第${page}页.json`} loadCellText={loadCellText} refresh={refresh}
 			columns={columns.flatMap(({filterName}) => filterName === undefined ? [] : [filterName])}
 			rows={filteredRows?.map(({cells}) => cells) ?? []} />
 		<div ref={gridRef} role="region" aria-label="数据表格" tabIndex={0}

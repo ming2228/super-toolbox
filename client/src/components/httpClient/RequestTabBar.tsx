@@ -120,6 +120,7 @@ export function RequestTabBar({tabs, activeKey, onSelect, onClose, workspaceId =
 				{tabs.map(({key, name, method, title, onDoubleClick}, index) => (
 					<Dropdown key={key} trigger={["contextMenu"]} destroyOnHidden menu={{
 						items: [
+							{key: "others", label: "关闭其他", disabled: tabs.length === 1},
 							{key: "right", label: "关闭右侧标签", disabled: index === tabs.length - 1},
 							{key: "left", label: "关闭左侧标签", disabled: index === 0},
 							{key: "all", label: "关闭全部"}

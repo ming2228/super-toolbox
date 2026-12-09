@@ -65,7 +65,7 @@ import RedisBatchDrawer from "../components/redis/RedisBatchDrawer.tsx";
 import {buildDbSelectOptions} from "../utils/redisOverview.ts";
 import {chunkKeys, formatMemoryBytes, formatRedisTtl} from "../utils/redisMetaFormat.ts";
 
-const {Title, Text} = Typography;
+const {Text} = Typography;
 
 function buildFolderRawPrefix(prefixPath: string[], delimiter: string): string {
 	if (prefixPath.length === 0) return "";
@@ -1132,12 +1132,6 @@ export default function RedisPage() {
 
 	return (
 		<div className="redis-page">
-			<Flex justify="space-between" align="center" className="redis-page-header">
-				<Space>
-					<Title level={4} style={{margin: 0}}>Redis 管理</Title>
-				</Space>
-			</Flex>
-
 			<Flex gap={12} className="redis-page-body">
 				{/* 左栏：连接 */}
 				<Card

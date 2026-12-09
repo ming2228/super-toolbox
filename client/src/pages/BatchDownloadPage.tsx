@@ -75,7 +75,6 @@ export default function BatchDownloadPage() {
 
  return <Flex vertical gap={18} className="batch-download-page">
   <div>
-   <Typography.Title level={4} style={{margin: '0 0 6px'}}>批量下载</Typography.Title>
    <Typography.Text type="secondary">粘贴链接或 JSON，自动提取所有 HTTP / HTTPS 地址并发下载，单个失败不影响其他文件。</Typography.Text>
   </div>
   <Flex vertical gap={8}>

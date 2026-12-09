@@ -27,7 +27,7 @@ import {
 import axios from "axios";
 import {iconfont} from "../http";
 
-const {Text, Title, Paragraph} = Typography;
+const {Text, Paragraph} = Typography;
 const {Dragger} = Upload;
 
 function triggerDownload(blob: Blob, filename: string) {
@@ -550,7 +550,6 @@ export default function IconfontPage() {
 	return (
 		<div className="page-container">
 			<Flex vertical gap="large">
-				<Title level={3}>SVG / Iconfont 工具</Title>
 				<Paragraph type="secondary">
 					批量 SVG 转 iconfont，或将中文文字转为 path 版 SVG 后再参与打包。
 				</Paragraph>

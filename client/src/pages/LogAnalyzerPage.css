@@ -27,13 +27,6 @@
 	gap: 12px;
 }
 
-.log-analyzer-header h1 {
-	margin: 0 4px 0 0;
-	font-size: 19px;
-	font-weight: 600;
-	letter-spacing: .025em;
-}
-
 .log-analyzer-source,
 .log-analyzer-summary > span,
 .log-analyzer-preview-toolbar > strong,

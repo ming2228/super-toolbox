@@ -80,6 +80,7 @@ export type DatabaseResultSet = {
 	summary: string;
 	autoLimit?: number;
 	hasNext?: boolean;
+	refreshable?: boolean;
 	readOnly?: boolean;
 	columns?: string[];
 	rows?: DatabaseCell[][];
@@ -96,6 +97,7 @@ export type DatabaseResultSet = {
 
 export const databaseQueryPageSize = 500;
 export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean; readOnly?: boolean};
+export type DatabaseQueryRefresh = {result: DatabaseResultSet; page: number; elapsedMs: number; pendingTransaction: boolean};
 export type DatabaseQueryPage = {rows: DatabaseCell[][]; total: number; readOnly?: boolean; editIds?: (string | null)[]; updateDeniedColumns?: number[]};
 export type DatabaseAutomaticQueryPage = {rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean; readOnly?: boolean; editIds?: (string | null)[]; editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};
 export type DatabaseCollation = {charset: string; collation: string};
@@ -110,4 +112,17 @@ export type DatabaseDdlChange =
 export type DatabaseDdl = {sql: string; comment: string; indexes: string[]};
 export type DatabaseDdlDefinition = {target: DatabaseTarget; kind: "table" | "view" | "temporary"; sql: string};
 export type DatabaseDdlReference = {sql: string; position: number; database?: string; session?: string};
+export type DatabaseDdlReferenceResult = {
+	definition: DatabaseDdlDefinition | null;
+	sessionDisconnected?: true;
+	unavailable?: string;
+};
+export type DatabaseSqlAliasKind = "table" | "column" | "cte" | "derivedColumn";
+export type DatabaseSqlHover = {from: number; to: number} & (
+	| {kind: "table"; definition: DatabaseDdlDefinition}
+	| {kind: "column"; target: DatabaseTarget; tableKind: DatabaseDdlDefinition["kind"]; sql?: string;
+		column: Pick<DatabaseColumn, "name" | "type" | "nullable" | "defaultValue" | "comment" | "extra">}
+	| {kind: "alias"; aliasKind: DatabaseSqlAliasKind; name: string; sql: string}
+	| {kind: "unavailable"; message: string}
+);
 

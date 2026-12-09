@@ -16,7 +16,7 @@ import {notifyVaultStatusChanged, subscribeVaultStatusChanged} from "../utils/va
 import {MCP_PERMISSIONS, type McpKeyInfo, type McpPermission} from "../../../shared/mcpPermissions.ts";
 import "./McpSettingsPage.css";
 
-const {Text, Title} = Typography;
+const {Text} = Typography;
 const defaultPermissions: McpPermission[] = ["strings", "redis.read", "logs.read", "http.read"];
 const allPermissionsKey = "all-permissions";
 const permissionCategories = new Map([
@@ -279,11 +279,9 @@ export default function McpSettingsPage() {
 
 	return (
 		<div className="mcp-settings-page">
-			<Flex justify="space-between" align="center" className="mcp-settings-heading">
-				<Title level={4}>MCP 设置</Title>
-				{settings && <Button icon={<LockOutlined />} loading={busy === "lock"} disabled={Boolean(busy)}
-					onClick={lock}>锁定 Vault</Button>}
-			</Flex>
+			{settings && <Flex justify="end" className="mcp-settings-heading">
+				<Button icon={<LockOutlined />} loading={busy === "lock"} disabled={Boolean(busy)} onClick={lock}>锁定 Vault</Button>
+			</Flex>}
 
 			{!settings ? (
 				<Card className="mcp-settings-unlock" title="解锁 MCP 设置">

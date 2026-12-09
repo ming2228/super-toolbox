@@ -3,7 +3,7 @@ const STORAGE_KEY = "http-client-open-request-tabs";
 export const REQUEST_WORKSPACE_ID = "http-client-request-workspace";
 
 type RequestTabState = {keys: string[]; activeKey: string | null};
-export type RequestTabCloseScope = "one" | "right" | "left" | "all";
+export type RequestTabCloseScope = "one" | "others" | "right" | "left" | "all";
 
 export function parseRequestTabs(raw: string | null): RequestTabState {
 	try {
@@ -44,6 +44,7 @@ export function getRequestTabCloseKeys(keys: string[], key: string, scope: Reque
 	if (index === -1) return [];
 	switch (scope) {
 		case "one": return [key];
+		case "others": return keys.filter((item) => item !== key);
 		case "right": return keys.slice(index + 1);
 		case "left": return keys.slice(0, index);
 		case "all": return keys;

@@ -1,10 +1,10 @@
 import {useCallback, useMemo, useState} from "react";
-import {Alert, Flex, Tabs, Tag, Tooltip, Typography} from "antd";
-import {databaseQueryPageSize, type DatabaseCell, type DatabaseCellEditsResult, type DatabaseQueryResult, type DatabaseResultSet} from "../../../shared/databaseManager.ts";
+import {Alert, App, Flex, Tabs, Tag, Tooltip, Typography} from "antd";
+import {databaseQueryPageSize, type DatabaseCell, type DatabaseCellEditsResult, type DatabaseQueryRefresh, type DatabaseQueryResult, type DatabaseResultSet} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
 import {createGridDraftHistory, type GridDraftHistory} from "../utils/databaseGridDraftHistory.ts";
 import DatabaseGrid from "./DatabaseGrid.tsx";
-import type {DatabaseGridEditing} from "./DatabaseGridToolbar.tsx";
+import type {DatabaseGridEditing, DatabaseGridRefresh} from "./DatabaseGridToolbar.tsx";
 import type {LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 import DatabasePagination from "./DatabasePagination.tsx";
 import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
@@ -18,10 +18,11 @@ type AppliedEdits = ReadonlyMap<string, ReadonlyMap<number, DatabaseCell> | null
 type ChangePage = (page: number, fetchNext?: boolean) => void;
 const emptyDraftHistory = createGridDraftHistory();
 
-function QueryRows({item, current, confirmedPages, canFetchNext, busy, error, onPage, loadCellText, editing, applied, draftHistory}: {
+function QueryRows({item, current, confirmedPages, canFetchNext, busy, error, onPage, loadCellText, editing, applied, draftHistory, refresh}: {
 	item: DatabaseResultSet; current?: Page; confirmedPages: number; canFetchNext: boolean;
 	busy: boolean; error?: string; onPage: ChangePage;
 	loadCellText: LoadDatabaseCellText; editing?: DatabaseGridEditing; applied: AppliedEdits; draftHistory: GridDraftHistoryControl;
+	refresh: DatabaseGridRefresh;
 }) {
 	const columns = useMemo(() => (item.columns ?? []).map((name, column) => ({
 		filterName: name,
@@ -52,7 +53,7 @@ function QueryRows({item, current, confirmedPages, canFetchNext, busy, error, on
 		{error && <Alert showIcon type="error" title={error} />}
 		<DatabaseGrid<QueryRow> page={page} rowKey="index" loading={busy} dataSource={rows} columns={columns} loadCellText={loadCellText}
 			editing={editing} draftHistory={draftHistory} updateDeniedColumns={current ? current.updateDeniedColumns : item.updateDeniedColumns}
-			exportName={`查询结果-${item.statement}`} />
+			exportName={`查询结果-${item.statement}`} refresh={refresh} />
 		<Flex className="database-table-footer database-query-pagination" align="center" justify="space-between" gap={8} wrap>
 			<Typography.Text type="secondary">{automatic ? `本页 ${rows.length.toLocaleString()} 行`
 				: `${item.autoLimit === undefined ? "共" : "已返回"} ${total.toLocaleString()} 行`}</Typography.Text>
@@ -62,11 +63,15 @@ function QueryRows({item, current, confirmedPages, canFetchNext, busy, error, on
 	</>;
 }
 
-export default function DatabaseConsoleResults({result, connectionId, session, busy, onBusyChange, onPendingChange}: {
+export default function DatabaseConsoleResults({result, connectionId, session, busy, onBusyChange, onPendingChange, onRefreshed}: {
 	result: DatabaseQueryResult; connectionId: string; session: string; busy: boolean;
+	onRefreshed: () => void;
 	onBusyChange: (busy: boolean) => void; onPendingChange: (pending: boolean) => void;
 }) {
+	const {modal} = App.useApp();
 	const [activeIndex, setActiveIndex] = useState(0);
+	const [refreshed, setRefreshed] = useState<Partial<Record<number, DatabaseQueryRefresh>>>({});
+	const [refreshingIndex, setRefreshingIndex] = useState<number>();
 	const [applied, setApplied] = useState<AppliedEdits>(() => new Map());
 	const [pages, setPages] = useState<Partial<Record<number, Page>>>({});
 	const [histories, setHistories] = useState<Partial<Record<number, GridDraftHistory>>>({});
@@ -74,7 +79,8 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 	const [pageError, setPageError] = useState<{index: number; message: string}>();
 	const loadCellText = useCallback((id: string, signal: AbortSignal) =>
 		manager.cellText(connectionId, id, session, signal), [connectionId, session]);
-	const item = result.results[activeIndex];
+	const activeRefresh = refreshed[activeIndex];
+	const item = activeRefresh?.result ?? result.results[activeIndex];
 	if (!item) return <Typography.Text className="database-console-timing" type="secondary">没有可执行的 SQL</Typography.Text>;
 	const current = pages[activeIndex];
 	const currentPage = current?.page ?? 1;
@@ -113,11 +119,48 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 			});
 		},
 	};
+	const refreshResult = async () => {
+		if (busy || !item.refreshable) return;
+		onBusyChange(true);
+		setRefreshingIndex(activeIndex);
+		setPageError(undefined);
+		try {
+			const response = await manager.refreshQueryResult(connectionId, session, result.batchId, activeIndex, currentPage);
+			if (!response.success) {
+				setPageError({index: activeIndex, message: response.message});
+				return;
+			}
+			const {result: data, page} = response.result;
+			setRefreshed((previous) => ({...previous, [activeIndex]: response.result}));
+			setResultPage({page, rows: data.rows ?? [], editIds: data.editIds, readOnly: data.readOnly,
+				truncated: data.truncated, editColumnTypes: data.editColumnTypes, updateDeniedColumns: data.updateDeniedColumns});
+			if (data.hasNext !== undefined) {
+				const hasNext = data.hasNext;
+				setDiscoveries((previous) => ({...previous, [activeIndex]: {count: page, hasNext}}));
+			}
+			onPendingChange(response.result.pendingTransaction);
+			onRefreshed();
+		} finally {
+			setRefreshingIndex(undefined);
+			onBusyChange(false);
+		}
+	};
+	const requestRefresh = () => {
+		if (!draftHistory.value.drafts.size) {
+			void refreshResult();
+			return;
+		}
+		modal.confirm({
+			title: "放弃暂存修改并刷新结果？",
+			okText: "刷新结果", cancelText: "取消",
+			onOk: refreshResult
+		});
+	};
 	const loadPage = async (page: number, fetchNext = false) => {
 		if (busy || !Number.isInteger(page) || page < 1 || page === currentPage) return;
 		if (page > confirmedPages && !(fetchNext && canFetchNext && page === confirmedPages + 1)) return;
 		setPageError(undefined);
-		if (page === 1) {
+		if (page === 1 && !activeRefresh) {
 			setResultPage();
 			return;
 		}
@@ -155,12 +198,12 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 
 	return <>
 		<Flex className="database-console-timing" align="center" gap={8}>
-			<Typography.Text type="secondary">{result.elapsedMs} ms</Typography.Text>
+			<Typography.Text type="secondary">{activeRefresh?.elapsedMs ?? result.elapsedMs} ms</Typography.Text>
 			{item.autoLimit !== undefined && <Tag>自动 LIMIT {item.autoLimit}</Tag>}
-			{item.columns && readOnly && <Tag>只读</Tag>}
 		</Flex>
 		<Tabs className="database-console-results" activeKey={String(activeIndex)} onChange={(key) => setActiveIndex(Number(key))}
-			items={result.results.map((entry, index) => {
+			items={result.results.map((initial, index) => {
+				const entry = refreshed[index]?.result ?? initial;
 				const number = entry.part > 1 ? `${entry.statement}.${entry.part}` : String(entry.statement);
 				const text = entry.error ? `语句 ${number} · 失败`
 					: `${entry.columns ? "结果" : "语句"} ${number} · ${entry.summary}`;
@@ -172,6 +215,7 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 			{item.error ? <Alert type="error" showIcon title={`第 ${item.statement} 条语句执行失败`} description={item.error} />
 				: item.columns ? <QueryRows key={activeIndex} item={item} current={current} busy={busy} loadCellText={loadCellText}
 					confirmedPages={confirmedPages} canFetchNext={canFetchNext} editing={editing} applied={applied} draftHistory={draftHistory}
+					refresh={{enabled: Boolean(item.refreshable), loading: refreshingIndex === activeIndex, onRefresh: requestRefresh}}
 					error={pageError?.index === activeIndex ? pageError.message : undefined} onPage={(page, fetchNext) => void loadPage(page, fetchNext)} />
 					: <Typography.Text className="database-console-timing">{item.affectedRows ?? 0} 行受影响 {item.message}</Typography.Text>}
 		</section>

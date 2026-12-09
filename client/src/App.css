@@ -34,11 +34,6 @@ body {
   overflow: hidden;
 }
 
-.redis-page-header {
-  flex-shrink: 0;
-  margin-bottom: 12px;
-}
-
 .redis-page-body {
   flex: 1;
   min-height: 0;
@@ -499,10 +494,6 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.json-editor-page-header {
-  margin-bottom: 12px;
 }
 
 .json-editor-page-body {
@@ -1181,11 +1172,6 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.quick-sql-page-header {
-  flex-shrink: 0;
-  margin-bottom: 12px;
 }
 
 .quick-sql-page-body {

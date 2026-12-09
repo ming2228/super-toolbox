@@ -1,6 +1,6 @@
 import {forwardRef, useEffect, useImperativeHandle, useRef} from "react";
 import {Compartment, EditorState, Prec} from "@codemirror/state";
-import {keymap} from "@codemirror/view";
+import {closeHoverTooltips, hoverTooltip, keymap} from "@codemirror/view";
 import {EditorView, basicSetup} from "codemirror";
 import {MySQL, PostgreSQL, SQLite, sql, type SQLNamespace} from "@codemirror/lang-sql";
 import {oneDark} from "@codemirror/theme-one-dark";
@@ -9,6 +9,7 @@ import {columnCompletionSource, placeholderCompletionSource, placeholderCompleti
 
 const DIALECT = {mysql: MySQL, pgsql: PostgreSQL, sqlite: SQLite};
 const IDENT_QUOTE: Record<SqlDialect, string> = {mysql: "`", pgsql: '"', sqlite: "`"};
+const metadataToken = new Set(["Identifier", "QuotedIdentifier", "String", "Keyword", "Builtin", "Type"]);
 
 function schemaMap(schema: ColumnCompletionSchema): Record<string, string[]> {
 	const out: Record<string, string[]> = {};
@@ -44,6 +45,7 @@ export type SqlEditorProps = {
 	defaultSchema?: string;
 	onExecute?: (sql: string) => void;
 	onTableReference?: (sql: string, position: number) => void;
+	onHoverReference?: (sql: string, position: number, signal: AbortSignal) => Promise<{from: number; to: number; render: () => HTMLElement} | null>;
 };
 
 /** 供外部（如校验结果列表）滚动/定位到编辑器内某一行的命令式接口。 */
@@ -53,7 +55,7 @@ export type SqlEditorHandle = {
 
 /** 挂载 CodeMirror；schema/dialect 变化时通过 Compartment 换语言扩展，不重建整个 editor。 */
 const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor(
-	{dialect, schema, value, onChange, readOnly, completionSchema, defaultSchema, onExecute, onTableReference},
+	{dialect, schema, value, onChange, readOnly, completionSchema, defaultSchema, onExecute, onTableReference, onHoverReference},
 	ref
 ) {
 	const containerRef = useRef<HTMLDivElement | null>(null);
@@ -63,13 +65,17 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 	const onChangeRef = useRef(onChange);
 	const onExecuteRef = useRef(onExecute);
 	const onTableReferenceRef = useRef(onTableReference);
+	const onHoverReferenceRef = useRef(onHoverReference);
+	const hoverRequest = useRef<AbortController | null>(null);
 	const lastEmittedRef = useRef(value);
 	onChangeRef.current = onChange;
 	onExecuteRef.current = onExecute;
 	onTableReferenceRef.current = onTableReference;
+	onHoverReferenceRef.current = onHoverReference;
 
 	useEffect(() => {
 		if (!containerRef.current) return;
+		let hoverSyntax: {doc: EditorState["doc"]; tree: ReturnType<typeof MySQL.language.parser.parse>} | undefined;
 		const state = EditorState.create({
 			doc: value,
 			extensions: [
@@ -83,6 +89,27 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 					execute(empty ? view.state.doc.toString() : view.state.sliceDoc(from, to));
 					return true;
 				}}])),
+				hoverTooltip(async (view, pos, side) => {
+					const load = onHoverReferenceRef.current;
+					if (!load) return null;
+					const doc = view.state.doc;
+					if (hoverSyntax?.doc !== doc) hoverSyntax = {doc, tree: MySQL.language.parser.parse(doc.toString())};
+					const token = hoverSyntax.tree.resolveInner(pos, side);
+					if (!metadataToken.has(token.name)) return null;
+					const position = side < 0 ? pos - 1 : pos;
+					if (position < token.from || position >= token.to || position >= doc.length) return null;
+					hoverRequest.current?.abort();
+					const controller = new AbortController();
+					hoverRequest.current = controller;
+					try {
+						const info = await load(doc.toString(), position, controller.signal);
+						if (!info || controller.signal.aborted || view.state.doc !== doc || onHoverReferenceRef.current !== load ||
+							position < info.from || position >= info.to) return null;
+						return {pos: info.from, end: info.to, create: () => ({dom: info.render()})};
+					} finally {
+						if (hoverRequest.current === controller) hoverRequest.current = null;
+					}
+				}, {hoverTime: 400, hideOnChange: true}),
 				EditorView.domEventHandlers({mousedown(event, view) {
 					const open = onTableReferenceRef.current;
 					if (!open || event.button !== 0 || (!event.metaKey && !event.ctrlKey) || event.altKey || event.shiftKey ||
@@ -91,6 +118,13 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 					if (!hit) return false;
 					const position = hit.assoc < 0 ? hit.pos - 1 : hit.pos;
 					if (position < 0 || position >= view.state.doc.length) return false;
+					const character = view.state.sliceDoc(position, position + 1);
+					if (/\s/.test(character)) return false;
+					const box = view.coordsForChar(position);
+					if (!box || event.clientX < box.left || event.clientX > box.right ||
+						event.clientY < box.top || event.clientY > box.bottom) return false;
+					hoverRequest.current?.abort();
+					view.dispatch({effects: closeHoverTooltips});
 					event.preventDefault();
 					open(view.state.doc.toString(), position);
 					return true;
@@ -98,6 +132,7 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 				editableCompartment.of(EditorView.editable.of(!readOnly)),
 				EditorView.updateListener.of((update) => {
 					if (!update.docChanged) return;
+					hoverRequest.current?.abort();
 					const next = update.state.doc.toString();
 					lastEmittedRef.current = next;
 					onChangeRef.current(next);
@@ -107,12 +142,19 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 		const view = new EditorView({state, parent: containerRef.current});
 		viewRef.current = view;
 		return () => {
+			hoverRequest.current?.abort();
+			hoverRequest.current = null;
 			view.destroy();
 			viewRef.current = null;
 		};
 		// only mount once per component instance; callers remount via `key` to load a new document
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
+
+	useEffect(() => {
+		hoverRequest.current?.abort();
+		viewRef.current?.dispatch({effects: closeHoverTooltips});
+	}, [onHoverReference]);
 
 	useEffect(() => {
 		const view = viewRef.current;

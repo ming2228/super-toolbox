@@ -23,6 +23,8 @@ const consoleGeneration = z.number().int().positive();
 const consoleDraft = z.object({sql: z.string().max(300_000), database: identifier.nullable()});
 const session = z.string().regex(/^[a-f0-9]{32}$/);
 const targetQuery = z.object({database: identifier, table: identifier, session: session.optional()});
+const sqlReference = z.object({sql: z.string().min(1).max(300_000), position: z.number().int().min(0),
+	database: identifier.optional(), session: session.optional()});
 const ssh = z.object({
 	host: z.string().trim().min(1).max(255), port: z.number().int().min(1).max(65535),
 	user: z.string().trim().min(1).max(128), fingerprint: z.string().trim().regex(/^SHA256:[a-zA-Z0-9+/]{43}$/),
@@ -203,9 +205,12 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 		return Result.ok(await manager.ddlDefinition({connectionId: connectionParams.parse(request.params).id, ...target}, session));
 	});
 	app.post("/connections/:id/ddl/reference", async (request) => {
-		const input = z.object({sql: z.string().min(1).max(300_000), position: z.number().int().min(0),
-			database: identifier.optional(), session: session.optional()}).parse(request.body);
+		const input = sqlReference.parse(request.body);
 		return Result.ok(await manager.ddlReference(connectionParams.parse(request.params).id, input));
+	});
+	app.post("/connections/:id/query/hover", async (request) => {
+		const input = sqlReference.parse(request.body);
+		return Result.ok(await manager.sqlHover(connectionParams.parse(request.params).id, input));
 	});
 	app.get("/connections/:id/collations", async (request) => {
 		const {database} = z.object({database: identifier}).parse(request.query);
@@ -229,8 +234,14 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 	app.post("/connections/:id/query/results/:batchId", async (request) => {
 		const {id, batchId} = connectionParams.extend({batchId: session}).parse(request.params);
 		const input = z.object({session, index: z.number().int().min(0).max(2000),
-			page: z.number().int().min(2).max(1_000_000)}).parse(request.body);
+			page: z.number().int().min(1).max(1_000_000)}).parse(request.body);
 		return Result.ok(await manager.workbench.automaticPage(id, input.session, batchId, input.index, input.page));
+	});
+	app.post("/connections/:id/query/results/:batchId/refresh", async (request) => {
+		const {id, batchId} = connectionParams.extend({batchId: session}).parse(request.params);
+		const input = z.object({session, index: z.number().int().min(0).max(2000),
+			page: z.number().int().min(1).max(1_000_000).default(1)}).parse(request.body);
+		return Result.ok(await manager.workbench.refreshResult(id, input.session, batchId, input.index, input.page));
 	});
 	app.post("/connections/:id/session", async (request) => {
 		const input = z.object({session, action: z.enum(["commit", "rollback", "close"])}).parse(request.body);

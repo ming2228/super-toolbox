@@ -1,6 +1,6 @@
 import {useState} from "react";
-import {CheckOutlined, CodeOutlined, DownloadOutlined, UndoOutlined} from "@ant-design/icons";
-import {App, Button, Flex, Modal, Tooltip} from "antd";
+import {CheckOutlined, CodeOutlined, DownloadOutlined, LockOutlined, ReloadOutlined, UndoOutlined} from "@ant-design/icons";
+import {App, Button, Flex, Modal, Tooltip, theme} from "antd";
 import type {DatabaseCell, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseEditColumn} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
 import {downloadJsonFile} from "../utils/jsonFile.ts";
@@ -13,8 +13,9 @@ export type DatabaseGridEditing = {
 	onApplied: (result: DatabaseCellEditsResult) => void;
 	onBusyChange?: (busy: boolean) => void;
 };
+export type DatabaseGridRefresh = {enabled: boolean; loading: boolean; onRefresh: () => void};
 
-export default function DatabaseGridToolbar({editing, draft, gridBusy, onDiscard, columns, rows, exportName, loadCellText}: {
+export default function DatabaseGridToolbar({editing, draft, gridBusy, onDiscard, columns, rows, exportName, loadCellText, refresh}: {
 	editing?: DatabaseGridEditing;
 	draft?: DatabaseCellEdits;
 	gridBusy?: boolean;
@@ -23,8 +24,10 @@ export default function DatabaseGridToolbar({editing, draft, gridBusy, onDiscard
 	rows: DatabaseCell[][];
 	exportName: string;
 	loadCellText: LoadDatabaseCellText;
+	refresh: DatabaseGridRefresh;
 }) {
 	const {message} = App.useApp();
+	const {token} = theme.useToken();
 	const [operation, setOperation] = useState<"preview" | "apply">();
 	const [preview, setPreview] = useState<{sql: string; input: DatabaseCellEdits}>();
 	const [exporting, setExporting] = useState(false);
@@ -96,16 +99,32 @@ export default function DatabaseGridToolbar({editing, draft, gridBusy, onDiscard
 	};
 
 	return <>
-		<Flex className="database-grid-toolbar database-cell-edit-controls" justify="end" gap={6}>
-			<Tooltip title="修改预览"><Button size="small" icon={<CodeOutlined />} aria-label="修改预览"
-				type={edit ? "primary" : "default"} disabled={!edit} loading={operation === "preview"} onClick={() => void openPreview()} /></Tooltip>
-			<Tooltip title="执行修改"><Button size="small" icon={<CheckOutlined />} aria-label="执行修改"
-				type={edit ? "primary" : "default"} disabled={!edit} loading={operation === "apply"} onClick={() => edit && void apply(edit)} /></Tooltip>
-			<Tooltip title="放弃修改"><Button size="small" icon={<UndoOutlined />} aria-label="放弃修改" disabled={!edit}
-				onClick={() => {
-					setPreview(undefined);
-					onDiscard();
-				}} /></Tooltip>
+		<Flex className="database-grid-toolbar database-cell-edit-controls" justify="space-between" gap={6}>
+			<Flex gap={6} align="center">
+				<Tooltip title={refresh.enabled ? "刷新结果" : "当前结果不支持单独刷新"}><Button size="small"
+					icon={<ReloadOutlined />} aria-label="刷新结果" loading={refresh.loading}
+					disabled={!refresh.enabled || gridBusy || Boolean(operation) || exporting} onClick={refresh.onRefresh} /></Tooltip>
+				{editing ? <>
+					<Tooltip title="修改预览"><Button size="small" icon={<CodeOutlined />} aria-label="修改预览"
+						type={edit ? "primary" : "default"} disabled={!edit} loading={operation === "preview"} onClick={() => void openPreview()} /></Tooltip>
+					<Tooltip title="执行修改"><Button size="small" icon={<CheckOutlined />} aria-label="执行修改"
+						type={edit ? "primary" : "default"} disabled={!edit} loading={operation === "apply"} onClick={() => edit && void apply(edit)} /></Tooltip>
+					<Tooltip title="放弃修改"><Button size="small" icon={<UndoOutlined />} aria-label="放弃修改" disabled={!edit}
+						onClick={() => {
+							setPreview(undefined);
+							onDiscard();
+						}} /></Tooltip>
+				</> : <Tooltip title="只读模式" trigger={["hover", "focus"]}>
+					<Flex component="span" align="center" justify="center" role="img" aria-label="只读模式" tabIndex={0}
+						style={{
+							boxSizing: "border-box", width: token.controlHeightSM, height: token.controlHeightSM,
+							border: `${token.lineWidth}px ${token.lineType} ${token.colorBorder}`, borderRadius: token.borderRadiusSM,
+							background: token.colorBgContainer, color: token.colorTextSecondary,
+						}}>
+						<LockOutlined aria-hidden="true" />
+					</Flex>
+				</Tooltip>}
+			</Flex>
 			<Tooltip title="导出数据（当前页）"><Button size="small" icon={<DownloadOutlined />} aria-label="导出数据"
 				disabled={gridBusy || !rows.length} loading={exporting} onClick={() => void exportRows()} /></Tooltip>
 		</Flex>

@@ -35,7 +35,7 @@ const PROGRESS_SAVE_DEBOUNCE_MS = 600;
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
 
-const {Text, Title} = Typography;
+const {Text} = Typography;
 const {Dragger} = Upload;
 
 type DocType = "pdf" | "docx" | "doc";
@@ -754,9 +754,6 @@ export default function DocumentViewerPage() {
 	return (
 		<div className="document-viewer-page">
 			<Flex align="center" gap="middle" className="document-viewer-page-header shrink-0">
-				<Title level={4} style={{margin: 0}}>
-					文档阅读
-				</Title>
 				<Text type="secondary">PDF 本地预览 · DOCX 前端转 HTML · DOC 服务端转换</Text>
 			</Flex>
 

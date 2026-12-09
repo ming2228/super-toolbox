@@ -38,6 +38,11 @@ describe("shouldSkipVaultLockedRetry", () => {
 		assert.equal(shouldSkipVaultLockedRetry("http://127.0.0.1:3000/localFiles/inbox/list"), true);
 		assert.equal(shouldSkipVaultLockedRetry("/localFiles/projects"), false);
 	});
+
+	it("keeps passive SQL hover from opening the vault unlock dialog", () => {
+		assert.equal(shouldSkipVaultLockedRetry("http://127.0.0.1:3000/databaseManager/connections/123/query/hover"), true);
+		assert.equal(shouldSkipVaultLockedRetry("/databaseManager/connections/123/query"), false);
+	});
 });
 
 describe("retryAfterVaultUnlock", () => {

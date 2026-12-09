@@ -2,8 +2,8 @@ import request from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 import type {
 	DatabaseAutomaticQueryPage, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseCollation, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
-	DatabaseDdl, DatabaseDdlChange, DatabaseDdlDefinition, DatabaseDdlReference, DatabaseFieldValue, DatabasePage, DatabaseQuery,
-	DatabaseQueryPage, DatabaseQueryResult, DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
+	DatabaseDdl, DatabaseDdlChange, DatabaseDdlDefinition, DatabaseDdlReference, DatabaseDdlReferenceResult, DatabaseFieldValue, DatabasePage, DatabaseQuery,
+	DatabaseQueryPage, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseSqlHover, DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
 	DatabaseWorkspaceEntry, MysqlProfile, MysqlSettings, MysqlTransport
 } from "../../../shared/databaseManager.ts";
 
@@ -18,6 +18,7 @@ const consoles = apiUrl("/databaseManager/query-consoles");
 const workspace = apiUrl("/databaseManager/workspace-tabs");
 const clipboard = apiUrl("/databaseManager/clipboard");
 const changes = {headers: {"X-Node-Tools-Database": "1"}};
+const queryChanges = {...changes, timeout: 0};
 const connection = (id: string) => `${root}/${encodeURIComponent(id)}`;
 const tableParams = ({database, table}: DatabaseTarget) => ({database, table});
 const rowUrl = (target: DatabaseTarget, suffix = "", session?: string) => {
@@ -61,7 +62,7 @@ export default {
 	ddl: (target: DatabaseTarget) => request.get<DatabaseDdl>(`${connection(target.connectionId)}/ddl`, tableParams(target)),
 	ddlDefinition: (target: DatabaseTarget, session?: string) => request.get<DatabaseDdlDefinition>(
 		`${connection(target.connectionId)}/ddl/definition`, {...tableParams(target), ...(session ? {session} : {})}),
-	ddlReference: (id: string, input: DatabaseDdlReference) => request.post<DatabaseDdlDefinition | null>(
+	ddlReference: (id: string, input: DatabaseDdlReference) => request.post<DatabaseDdlReferenceResult>(
 		`${connection(id)}/ddl/reference`, input, changes),
 	collations: (id: string, database: string) =>
 		request.get<{current: string; entries: DatabaseCollation[]}>(`${connection(id)}/collations`, {database}),
@@ -70,11 +71,15 @@ export default {
 	completion: (id: string, database?: string) =>
 		request.get<[string, string, string][]>(`${connection(id)}/completion`, database ? {database} : undefined),
 	query: (id: string, session: string, sql: string, database?: string) =>
-		request.post<DatabaseQueryResult>(`${connection(id)}/query`, {session, sql, database}, changes),
+		request.post<DatabaseQueryResult>(`${connection(id)}/query`, {session, sql, database}, queryChanges),
+	sqlHover: (id: string, input: DatabaseDdlReference, signal: AbortSignal) =>
+		request.post<DatabaseSqlHover | null>(`${connection(id)}/query/hover`, input, {...changes, signal}),
 	queryPage: (id: string, session: string, batchId: string, index: number, page: number, size: number) =>
 		request.get<DatabaseQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, {session, index, page, size}),
 	automaticQueryPage: (id: string, session: string, batchId: string, index: number, page: number) =>
-		request.post<DatabaseAutomaticQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, {session, index, page}, changes),
+		request.post<DatabaseAutomaticQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, {session, index, page}, queryChanges),
+	refreshQueryResult: (id: string, session: string, batchId: string, index: number, page: number) =>
+		request.post<DatabaseQueryRefresh>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}/refresh`, {session, index, page}, queryChanges),
 	session: (id: string, session: string, action: "commit" | "rollback" | "close") =>
 		request.post<null>(`${connection(id)}/session`, {session, action}, changes),
 	rows: (target: DatabaseTarget, query: DatabaseQuery, session?: string, previewSession?: string) => request.get<DatabasePage>(`${connection(target.connectionId)}/rows`, {

@@ -43,7 +43,6 @@ function LogHeader({openButtons, loading, error, supported, sourceLabel, onClear
 }) {
 	return <>
 		<header className="log-analyzer-header">
-			<h1>日志分析</h1>
 			<div>
 				{openButtons}
 				<Button icon={<DeleteOutlined />} disabled={loading || !onClearCache} loading={clearing}

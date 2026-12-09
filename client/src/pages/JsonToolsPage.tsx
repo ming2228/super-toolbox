@@ -197,8 +197,6 @@ export default function JsonToolsPage() {
 
   return (
     <div className="page-container">
-      <Typography.Title level={4} style={{marginBottom: 16}}>字符串工具</Typography.Title>
-
       <Tabs
         items={tabItems}
         activeKey={activeTab}

@@ -446,6 +446,53 @@
 	tab-size: 4;
 }
 
+.database-ddl-syntax .hljs-keyword { color: #c792ea; }
+.database-ddl-syntax .hljs-type,
+.database-ddl-syntax .hljs-built_in { color: #ffcb6b; }
+.database-ddl-syntax .hljs-symbol { color: #82aaff; }
+.database-ddl-syntax .hljs-number,
+.database-ddl-syntax .hljs-literal { color: #f78c6c; }
+.database-ddl-syntax .hljs-string { color: #c3e88d; }
+.database-ddl-syntax .hljs-comment { color: #a8b2c8; }
+
+.database-console-splitter .cm-tooltip-hover:has(.database-sql-hover) {
+	border: 1px solid #434950;
+	border-radius: 8px;
+	background: #272c34;
+	color: #e4e8ef;
+	box-shadow: 0 6px 20px #0008;
+}
+
+.database-sql-hover {
+	box-sizing: border-box;
+	max-width: min(660px, calc(100vw - 32px));
+	max-height: min(340px, 42vh);
+	overflow: auto;
+	padding: 12px;
+	font: 13px/1.5 var(--ant-font-family, system-ui, sans-serif);
+	user-select: text;
+}
+
+.database-sql-hover dl {
+	display: grid;
+	grid-template-columns: max-content minmax(0, auto);
+	gap: 2px 10px;
+	margin: 0;
+}
+
+.database-sql-hover dt { color: #b2bbcb; }
+.database-sql-hover dd { margin: 0; overflow-wrap: anywhere; }
+
+.database-sql-hover pre {
+	margin: 8px 0 0;
+	padding: 10px;
+	border-radius: 5px;
+	background: #1d2128;
+	font: 12px/1.55 ui-monospace, monospace;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
 .database-console-toolbar {
 	flex: none;
 	padding: 8px 12px;

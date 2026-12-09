@@ -1301,12 +1301,6 @@ export default function TencentCosPage() {
 	return (
 		<div className="redis-page">
 			{uploadConfirmContext}
-			<Flex justify="space-between" align="center" className="redis-page-header">
-				<Space>
-					<Typography.Title level={4} style={{margin: 0}}>腾讯 COS</Typography.Title>
-				</Space>
-			</Flex>
-
 			<Flex gap={12} className="redis-page-body">
 				<Card
 					title="连接"

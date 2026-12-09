@@ -7,10 +7,10 @@ import Fastify from "fastify";
 import {normalizeDatabaseCellValue} from "../../shared/databaseCellValues.js";
 import {databaseQueryPageSize, type DatabaseColumn, type DatabaseTableSchema} from "../../shared/databaseManager.js";
 import {databaseManagerRoutes} from "../src/routes/databaseManager.js";
-import {buildRowMutation, buildRowsQuery} from "../src/utils/databaseManager.js";
+import {buildRowMutation, buildRowsQuery, DatabaseManager} from "../src/utils/databaseManager.js";
 import {assertReadOnlySql, inTransactionFlag, isReadOnlyTransaction, mcpMysqlErrorMessage, readOnlyTransactionFlag} from "../src/utils/mysqlWorkbench.js";
 import {MysqlQueryBatch} from "../src/utils/mysqlQueryBatch.js";
-import {mysqlTableReference} from "../src/utils/mysqlTableReference.js";
+import {mysqlColumnDefinition, mysqlHoverReference, mysqlTableReference} from "../src/utils/mysqlTableReference.js";
 import {MysqlQueryResults} from "../src/utils/mysqlQueryResults.js";
 import {editableColumnTypes, editStrategy, MysqlRowEdits, planCellEdit, planRowEdit, previewCellEdit, type MysqlRowSource} from "../src/utils/mysqlRowEdits.js";
 import {MysqlCellTexts} from "../src/utils/mysqlCellTexts.js";
@@ -49,6 +49,71 @@ test("skips CTE references while resolving physical tables within their queries"
 	assert.equal(mysqlTableReference(sql, sql.lastIndexOf("FROM a") + 5), undefined);
 	assert.equal(mysqlTableReference(sql, sql.indexOf("FROM b") + 5), undefined);
 	assert.deepEqual(mysqlTableReference(sql, sql.indexOf(".b") + 1), {database: "sample-db", table: "b"});
+});
+
+test("resolves hovered tables, fields and aliases within the statement and restores editor offsets", () => {
+	const sql = "SELECT '🚀'; SELECT o.id AS user_id, COUNT(*) AS total, label FROM `sample-db`.orders o JOIN other p ON o.id=p.id ORDER BY total";
+	const column = sql.indexOf("o.id") + 2;
+	assert.deepEqual(mysqlHoverReference(sql, column), {
+		from: column, to: column + 2, kind: "column", name: "id", tables: [{database: "sample-db", table: "orders"}]
+	});
+	const alias = mysqlHoverReference(sql, sql.indexOf("o.id"));
+	assert.deepEqual(alias && alias.kind === "alias" && [alias.aliasKind, alias.name, alias.sql], ["table", "o", "`sample-db`.orders"]);
+	const table = mysqlHoverReference(sql, sql.indexOf("orders"));
+	assert.deepEqual(table && table.kind === "table" && table.table, {database: "sample-db", table: "orders"});
+	const unqualified = mysqlHoverReference(sql, sql.indexOf("label"));
+	assert.deepEqual(unqualified && unqualified.kind === "column" && unqualified.tables, [{database: "sample-db", table: "orders"}, {table: "other"}]);
+	for (const offset of [sql.indexOf("total"), sql.lastIndexOf("total")]) {
+		const fieldAlias = mysqlHoverReference(sql, offset);
+		assert.deepEqual(fieldAlias && fieldAlias.kind === "alias" && [fieldAlias.aliasKind, fieldAlias.name, fieldAlias.sql], ["column", "total", "COUNT(*)"]);
+	}
+	assert.equal(mysqlHoverReference(sql, sql.indexOf("🚀")), undefined);
+});
+
+test("honors nested alias scopes, quoted names and local CTEs", () => {
+	const sql = "WITH c AS (SELECT inner_o.id FROM other inner_o) SELECT O.id, c.id, (SELECT o.id FROM nested o) AS `sub alias` FROM orders O JOIN c ON O.id=c.id";
+	const outer = mysqlHoverReference(sql, sql.indexOf("O.id") + 2);
+	assert.deepEqual(outer && outer.kind === "column" && outer.tables, [{table: "orders"}]);
+	const inner = mysqlHoverReference(sql, sql.indexOf("SELECT o.id") + 9);
+	assert.deepEqual(inner && inner.kind === "column" && inner.tables, [{table: "nested"}]);
+	const derived = mysqlHoverReference(sql, sql.indexOf("c.id") + 2);
+	assert.ok(derived?.kind === "alias" && derived.aliasKind === "derivedColumn" && derived.sql === "SELECT inner_o.id FROM other inner_o");
+	const quoted = mysqlHoverReference(sql, sql.indexOf("sub alias"));
+	assert.ok(quoted?.kind === "alias" && quoted.name === "sub alias");
+	const folded = "SELECT a.id FROM db.tbl A";
+	assert.equal(mysqlHoverReference(folded, 9), undefined);
+	assert.equal(mysqlHoverReference(folded, 9, "", 1)?.kind, "column");
+});
+
+test("extracts exact column definitions without interpreting commas or generated expressions as separators", () => {
+	const ddl = "CREATE TEMPORARY TABLE `orders` (`named` enum('🚀','a,b') DEFAULT 'a,b' COMMENT 'value, with punctuation', " +
+		"`derived` bigint GENERATED ALWAYS AS ((42)) STORED, PRIMARY KEY (`derived`)) ENGINE=InnoDB";
+	assert.equal(mysqlColumnDefinition(ddl, "named"), "`named` enum('🚀','a,b') DEFAULT 'a,b' COMMENT 'value, with punctuation'");
+	assert.equal(mysqlColumnDefinition(ddl, "DERIVED"), "`derived` bigint GENERATED ALWAYS AS ((42)) STORED");
+	assert.equal(mysqlColumnDefinition(ddl, "missing"), undefined);
+});
+
+test("ignores modifier clicks outside table references before looking up a database session", async (t) => {
+	const manager = new DatabaseManager();
+	t.after(() => manager.close());
+	const sql = "SELECT id /* from missing */ FROM orders AS alias";
+	for (const text of ["id", "missing", "alias", " AS "]) {
+		assert.deepEqual(await manager.ddlReference("missing", {
+			sql, position: sql.indexOf(text), session: "expired"
+		}), {definition: null});
+	}
+});
+
+test("identifies executed temporary table declarations and drops without changing their SQL", () => {
+	const batch = new MysqlQueryBatch('CREATE /* marker */ TEMPORARY TABLE IF NOT EXISTS "schema".`odd``table` (id int); ' +
+		"DROP TEMPORARY TABLE IF EXISTS `odd``table`, other.second; CREATE TABLE permanent (id int)");
+	assert.deepEqual(batch.next(false, true)?.tableChange, {
+		kind: "create", tables: [{database: "schema", table: "odd`table"}]
+	});
+	assert.deepEqual(batch.next()?.tableChange, {
+		kind: "drop", tables: [{table: "odd`table"}, {database: "other", table: "second"}]
+	});
+	assert.equal(batch.next()?.tableChange, undefined);
 });
 
 test("validates and normalizes pasted values without converting large integers to numbers", () => {
@@ -340,7 +405,8 @@ test("fetches a full automatic next page and stops on a short or empty page with
 	const info = {statement: 1, part: 1, columns: ["id"], summary: "orders", autoLimit: 500, readOnly: true};
 	const initial = store.addResult(batch, info);
 	for (let index = 0; index < 500; index++) store.addRow(batch, initial, [String(index)]);
-	store.setAutomaticQuery(batch, 0, (offset) => `SELECT id FROM orders ORDER BY id LIMIT 500 OFFSET ${offset}`);
+	store.setResultQuery(batch, 0, "SELECT id FROM orders ORDER BY id LIMIT 500",
+		(offset) => `SELECT id FROM orders ORDER BY id LIMIT 500 OFFSET ${offset}`);
 	const other = store.addResult(batch, {...info, statement: 2});
 	store.addRow(batch, other, ["other"]);
 	assert.equal(store.complete(batch)[0]?.hasNext, true);
@@ -358,8 +424,75 @@ test("fetches a full automatic next page and stops on a short or empty page with
 	}
 	assert.deepEqual(store.page("connection", "console", batch.id, 0, 1, 500)?.rows[0], ["0"]);
 	assert.deepEqual(store.page("connection", "console", batch.id, 1, 1, 500)?.rows, [["other"]]);
-	store.clearAutomaticQueries(batch);
+	store.clearResultQueries(batch);
 	assert.equal(await store.automaticPage("connection", "console", batch.id, 0, 2, async () => assert.fail("Query must not run")), undefined);
+});
+
+test("refreshes only the selected result with its original SQL and leaves cached data intact on failure", async () => {
+	const store = new MysqlQueryResults();
+	const batch = store.start("connection", "console");
+	const first = {statement: 1, part: 1, summary: "orders", columns: ["id"]};
+	store.addRow(batch, store.addResult(batch, first), ["old"]);
+	store.setResultQuery(batch, 0, "SELECT id FROM orders LIMIT 600");
+	store.addRow(batch, store.addResult(batch, {...first, statement: 2}), ["other"]);
+	assert.equal(store.complete(batch)[0]?.refreshable, true);
+
+	const secondPage = await store.refresh("connection", "console", batch.id, 0, 3, async (current, sql) => {
+		assert.equal(sql, "SELECT id FROM orders LIMIT 600");
+		const replacement = store.addResult(current, first);
+		for (let i = 0; i < 600; i++) store.addRow(current, replacement, [`new-${i}`]);
+	});
+	assert.equal(secondPage?.page, 2);
+	assert.equal(secondPage?.result.refreshable, true);
+	assert.equal(secondPage?.result.rows?.length, 100);
+	assert.equal(secondPage?.result.rowCount, 600);
+	assert.deepEqual(secondPage?.result.rows?.[0], ["new-500"]);
+	assert.deepEqual(store.page("connection", "console", batch.id, 0, 2, 500)?.rows[0], ["new-500"]);
+	assert.deepEqual(store.page("connection", "console", batch.id, 1, 1, 500)?.rows, [["other"]]);
+
+	await assert.rejects(() => store.refresh("connection", "console", batch.id, 0, 1, async (current) => {
+		store.addRow(current, store.addResult(current, first), ["partial"]);
+		throw new Error("refresh failed");
+	}), /refresh failed/);
+	assert.deepEqual(store.page("connection", "console", batch.id, 0, 1, 500)?.rows[0], ["new-0"]);
+	assert.equal(await store.refresh("connection", "console", batch.id, 1, 1, async () => assert.fail("Query must not run")), undefined);
+});
+
+test("refreshes the requested automatic offset and falls back to the last page when rows disappear", async () => {
+	const store = new MysqlQueryResults();
+	const batch = store.start("connection", "console");
+	const info = {statement: 1, part: 1, columns: ["id"], summary: "orders", autoLimit: 500};
+	const sqlAtOffset = (offset: number) => `SELECT id FROM orders ORDER BY id LIMIT 500 OFFSET ${offset}`;
+	store.addRow(batch, store.addResult(batch, info), ["cached"]);
+	store.setResultQuery(batch, 0, sqlAtOffset(0), sqlAtOffset);
+	store.complete(batch);
+	const offsets: number[] = [];
+	let total = 2600;
+	const read = async (current: typeof batch, sql: string) => {
+		const offset = Number(sql.split(" OFFSET ").at(-1));
+		offsets.push(offset);
+		const result = store.addResult(current, info);
+		for (let index = offset; index < Math.min(total, offset + 500); index++) store.addRow(current, result, [String(index)]);
+	};
+	const refreshed = await store.refresh("connection", "console", batch.id, 0, 5, read);
+	assert.deepEqual(offsets, [2000]);
+	assert.equal(refreshed?.page, 5);
+	assert.deepEqual(refreshed?.result.rows?.[0], ["2000"]);
+	assert.equal(refreshed?.result.hasNext, true);
+	assert.deepEqual(store.page("connection", "console", batch.id, 0, 1, 500)?.rows[0], ["cached"]);
+
+	total = 510;
+	const clamped = await store.refresh("connection", "console", batch.id, 0, 5, read);
+	assert.equal(clamped?.page, 2);
+	assert.equal(clamped?.result.rows?.length, 10);
+	assert.deepEqual(clamped?.result.rows?.[0], ["500"]);
+	assert.equal(clamped?.result.hasNext, false);
+	assert.deepEqual((await store.automaticPage("connection", "console", batch.id, 0, 1, read))?.rows[0], ["0"]);
+
+	total = 0;
+	const empty = await store.refresh("connection", "console", batch.id, 0, 5, read);
+	assert.equal(empty?.page, 1);
+	assert.deepEqual(empty?.result.rows, []);
 });
 
 test("persists workspace tabs and keeps query console history when closing mixed tabs", async (t) => {

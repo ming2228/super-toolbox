@@ -3,11 +3,18 @@ import {databaseQueryPageSize} from "../../../shared/databaseManager.js";
 export const automaticQueryLimit = databaseQueryPageSize;
 
 type Token = {text: string; keyword: string; start: number; end: number; depth: number};
-type Statement = {sql: string; start: number; summary: string; autoLimit?: number; sqlAtOffset?: (offset: number) => string};
+export type MysqlTableChange = {kind: "create" | "drop"; tables: {database?: string; table: string}[]};
+type Statement = {sql: string; start: number; summary: string; autoLimit?: number; sqlAtOffset?: (offset: number) => string; tableChange?: MysqlTableChange};
 type BatchOptions = {limitResults?: boolean; rejectExecutableComments?: boolean};
 const word = /[a-zA-Z0-9_$\u0080-\uffff]/;
 const queryKeywords = new Set(["SELECT", "TABLE", "VALUES"]);
 const cteKeywords = new Set([...queryKeywords, "UPDATE", "INSERT", "DELETE", "REPLACE"]);
+
+export function mysqlIdentifier(text: string, ansiQuotes: boolean): string | undefined {
+	if (/^`(?:``|[^`])+`$/.test(text)) return text.slice(1, -1).replaceAll("``", "`");
+	if (ansiQuotes && /^"(?:""|[^"])+"$/.test(text)) return text.slice(1, -1).replaceAll('""', '"');
+	if (/^[\w$\u0080-\uffff]+$/.test(text)) return text;
+}
 
 export class MysqlQueryBatch {
 	private offset = 0;
@@ -37,7 +44,7 @@ export class MysqlQueryBatch {
 			}
 			if (this.script.startsWith(this.delimiter, position)) {
 				this.offset += this.delimiter.length;
-				if (tokens.length) return prepare(this.script, start, position, tokens, this.options.limitResults !== false);
+				if (tokens.length) return prepare(this.script, start, position, tokens, this.options.limitResults !== false, ansiQuotes);
 				start = this.offset;
 				continue;
 			}
@@ -77,7 +84,7 @@ export class MysqlQueryBatch {
 			tokens.push({text: this.script.slice(position, this.offset), keyword, start: position, end: this.offset, depth});
 			if (character === "(") depth++;
 		}
-		return tokens.length ? prepare(this.script, start, this.offset, tokens, this.options.limitResults !== false) : undefined;
+		return tokens.length ? prepare(this.script, start, this.offset, tokens, this.options.limitResults !== false, ansiQuotes) : undefined;
 	}
 
 	private endOfQuote(start: number, quote: string, allowBackslashEscapes: boolean): number {
@@ -94,7 +101,30 @@ export class MysqlQueryBatch {
 	}
 }
 
-function prepare(script: string, start: number, end: number, tokens: Token[], limitResults: boolean): Statement {
+function tableChange(tokens: Token[], ansiQuotes: boolean): MysqlTableChange | undefined {
+	const command = tokens[0]?.keyword;
+	const temporary = tokens[1]?.keyword === "TEMPORARY";
+	if (!(command === "DROP" || (command === "CREATE" && temporary))) return;
+	let index = temporary ? 2 : 1;
+	if (tokens[index++]?.keyword !== "TABLE") return;
+	if (tokens[index]?.keyword === "IF") index += command === "CREATE" ? 3 : 2;
+
+	const tables: MysqlTableChange["tables"] = [];
+	do {
+		const first = mysqlIdentifier(tokens[index++]?.text ?? "", ansiQuotes);
+		if (!first) return;
+		if (tokens[index]?.text === ".") {
+			index++;
+			const table = mysqlIdentifier(tokens[index++]?.text ?? "", ansiQuotes);
+			if (!table) return;
+			tables.push({database: first, table});
+		} else tables.push({table: first});
+		if (command === "CREATE") break;
+	} while (tokens[index++]?.text === ",");
+	return {kind: command === "CREATE" ? "create" : "drop", tables};
+}
+
+function prepare(script: string, start: number, end: number, tokens: Token[], limitResults: boolean, ansiQuotes: boolean): Statement {
 	const source = script.slice(start, end);
 	const sql = source.trim();
 	const statementStart = start + source.length - source.trimStart().length;
@@ -114,7 +144,10 @@ function prepare(script: string, start: number, end: number, tokens: Token[], li
 	const first = content.find((token) => token.keyword !== "(");
 	let command = first?.keyword;
 	if (command === "WITH") command = outer.slice(1).find((token) => cteKeywords.has(token.keyword))?.keyword;
-	if (!command || !queryKeywords.has(command)) return {sql, start: statementStart, summary: prefix};
+	if (!command || !queryKeywords.has(command)) {
+		const change = tableChange(tokens, ansiQuotes);
+		return {sql, start: statementStart, summary: prefix, ...(change ? {tableChange: change} : {})};
+	}
 
 	const from = outer.findIndex(({keyword}) => keyword === "FROM");
 	const table = from === -1 ? undefined : outer[from + 1];

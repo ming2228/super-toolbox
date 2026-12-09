@@ -2,20 +2,28 @@ import {createHash} from "node:crypto";
 import type {Connection as RawConnection, FieldPacket, ResultSetHeader, RowDataPacket} from "mysql2";
 import mysql, {type Connection} from "mysql2/promise";
 import nodeSqlParser from "node-sql-parser";
-import type {DatabaseAutomaticQueryPage, DatabaseCell, DatabaseQueryResult, DatabaseResultSet} from "../../../shared/databaseManager.js";
+import type {DatabaseAutomaticQueryPage, DatabaseCell, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseResultSet} from "../../../shared/databaseManager.js";
 import {getDatabaseCredentials} from "./mysqlConnStore.js";
 import {openManagerConnection, type MysqlCredentials} from "./mysqlManagerConnection.js";
 import {requireVaultUnlocked} from "./vaultService.js";
 import {isUserKeyEnabled} from "./vaultDb.js";
 import {hasVaultSession} from "./vaultSession.js";
-import {automaticQueryLimit, MysqlQueryBatch} from "./mysqlQueryBatch.js";
-import {MysqlQueryResults} from "./mysqlQueryResults.js";
+import {automaticQueryLimit, MysqlQueryBatch, type MysqlTableChange} from "./mysqlQueryBatch.js";
+import {MysqlQueryResults, type MysqlResultQueryContext} from "./mysqlQueryResults.js";
 import {MysqlCellTexts} from "./mysqlCellTexts.js";
 import {editableColumnTypes, isPersistentTable, MysqlRowEdits, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
 import {tableSchema} from "./mysqlTableSchema.js";
 
 export function databaseError(statusCode: number, message: string): never {
 	throw Object.assign(new Error(message), {statusCode});
+}
+
+export class MysqlQuerySessionClosed extends Error {
+	readonly statusCode = 409;
+
+	constructor() {
+		super("会话已断开，未提交的事务已回滚");
+	}
 }
 
 const parser = new nodeSqlParser.Parser();
@@ -42,29 +50,36 @@ function queryNodesAreReadOnly(value: unknown): boolean {
 
 const executableComment = /\/\*[!]|\/\*M!/i;
 
-function isReadOnlySql(sql: string): boolean {
-	if (executableComment.test(sql)) return false;
+function readOnlyStatement(sql: string) {
+	if (executableComment.test(sql)) return undefined;
 	try {
 		const ast = parser.astify(sql, {database: "MySQL"});
 		const statement = Array.isArray(ast) ? ast.length === 1 ? ast[0] : undefined : ast;
 		if (statement && ["select", "show", "desc", "describe", "explain"].includes(statement.type) &&
 			queryNodesAreReadOnly(statement)) {
 			const explain = statement as unknown as {type: string; expr?: {type: string}; analyze?: unknown};
-			return explain.type !== "explain" || (!explain.analyze && explain.expr?.type === "select");
+			if (explain.type !== "explain" || (!explain.analyze && explain.expr?.type === "select")) return statement;
 		}
 	} catch {
 		// Fail closed for grammar the parser cannot verify.
 	}
-	return false;
+	return undefined;
 }
 
 export function assertReadOnlySql(sql: string): void {
 	if (executableComment.test(sql)) databaseError(403, "只读连接不允许使用可执行 SQL 注释");
-	if (!isReadOnlySql(sql)) databaseError(403, "只读连接仅允许可验证的查询和元数据查看");
+	if (!readOnlyStatement(sql)) databaseError(403, "只读连接仅允许可验证的查询和元数据查看");
+}
+
+function usesSessionVariables(value: unknown): boolean {
+	if (!value || typeof value !== "object") return false;
+	const node = value as Record<string, unknown>;
+	return node.type === "var" || Object.values(node).some(usesSessionVariables);
 }
 
 type Session = {
 	id: string;
+	generation: symbol;
 	fingerprint: string;
 	conn: Promise<Connection>;
 	defaultDatabase?: string;
@@ -72,10 +87,13 @@ type Session = {
 	sessionReadOnly?: boolean;
 	manual: boolean;
 	busy: boolean;
+	metadataRead?: Promise<void>;
 	pending: boolean;
 	queryConfigured?: boolean;
 	ansiQuotes?: boolean;
 	transactionMayBeOverridden?: boolean;
+	reconnectUnsafe?: boolean;
+	temporaryTables?: Set<string>;
 	touched: number;
 };
 
@@ -101,13 +119,39 @@ export const readOnlyTransactionFlag = 0x2000;
 export const noBackslashEscapesFlag = 512;
 export const isReadOnlyTransaction = (status: number, sessionReadOnly = false) =>
 	status & inTransactionFlag ? Boolean(status & readOnlyTransactionFlag) : sessionReadOnly;
-const batchTimeoutMs = 25_000;
+const mcpBatchTimeoutMs = 25_000;
+const sessionIdleMs = 300_000;
 const statementLimit = 100;
 const maxColumns = 256;
 const maxResultsPerStatement = 16;
 const mcpQueryLimit = 1000;
 const mcpPreviewSize = 25;
 const hasAnsiQuotes = (mode: string) => mode.split(",").includes("ANSI_QUOTES");
+const temporaryTableKey = (database: string, table: string, caseMode: number) =>
+	JSON.stringify(caseMode ? [database.toLowerCase(), table.toLowerCase()] : [database, table]);
+const connectionFingerprint = (cfg: MysqlCredentials) => createHash("sha256").update(JSON.stringify(cfg)).digest("hex");
+
+async function queryEnvironment(conn: Connection): Promise<{database?: string; sqlMode: string}> {
+	const [rows] = await conn.query<RowDataPacket[]>("SELECT DATABASE() AS db, @@SESSION.sql_mode AS sqlMode");
+	return {database: rows[0]?.db ?? undefined, sqlMode: rows[0]?.sqlMode ?? ""};
+}
+
+async function updateTemporaryTables(conn: Connection, entry: Session, change: MysqlTableChange) {
+	if (change.kind === "drop" && !entry.temporaryTables?.size) return;
+	try {
+		const [rows] = await conn.query<RowDataPacket[]>("SELECT DATABASE() AS db, @@lower_case_table_names AS caseMode");
+		const {db, caseMode} = rows[0]!;
+		for (const table of change.tables) {
+			const database = table.database ?? db;
+			if (typeof database !== "string") continue;
+			const key = temporaryTableKey(database, table.table, Number(caseMode));
+			if (change.kind === "create") (entry.temporaryTables ??= new Set()).add(key);
+			else entry.temporaryTables?.delete(key);
+		}
+	} catch {
+		// Metadata tracking must not change the result of a statement already executed by MySQL.
+	}
+}
 
 function errorMessage(error: unknown): string {
 	const mysql = error as {message?: string; sqlMessage?: string} | null;
@@ -143,6 +187,7 @@ export class MysqlWorkbench {
 	constructor(private readonly guarded = false) {}
 
 	private sessions = new Map<string, Session>();
+	private closedTemporaryTables = new Map<string, {id: string; tables: Set<string>}>();
 	private results = new MysqlQueryResults();
 	readonly cellTexts = new MysqlCellTexts();
 	readonly rowEdits = new MysqlRowEdits();
@@ -152,13 +197,20 @@ export class MysqlWorkbench {
 		this.results.sweep(locked);
 		this.cellTexts.sweep(locked);
 		this.rowEdits.sweep(locked);
+		const now = Date.now();
 		for (const [key, entry] of this.sessions) {
-			if (locked || (!entry.busy && Date.now() - entry.touched > 300_000)) this.drop(key, entry);
+			if (locked || (!entry.busy && now - entry.touched > sessionIdleMs)) this.drop(key, entry);
 		}
 	}, 5_000).unref();
 
 	private drop(key: string, entry: Session): void {
-		if (this.sessions.get(key) === entry) this.sessions.delete(key);
+		if (this.sessions.get(key) === entry) {
+			this.sessions.delete(key);
+			if (entry.temporaryTables?.size) this.closedTemporaryTables.set(key, {
+				id: entry.id, tables: entry.temporaryTables
+			});
+			if (this.closedTemporaryTables.size > 32) this.closedTemporaryTables.delete(this.closedTemporaryTables.keys().next().value!);
+		}
 		this.rowEdits.forget(entry.id, key);
 		void entry.conn.then((conn) => conn.destroy(), () => {});
 	}
@@ -167,11 +219,22 @@ export class MysqlWorkbench {
 		if (this.sessions.get(key) !== entry) databaseError(409, "查询会话已关闭");
 	}
 
+	rememberTemporaryTable(id: string, key: string, database: string, table: string, caseMode: number): void {
+		const entry = this.sessions.get(key);
+		if (entry?.id === id) (entry.temporaryTables ??= new Set()).add(temporaryTableKey(database, table, caseMode));
+	}
+
+	wasTemporaryTable(id: string, key: string, database: string, table: string, caseMode: number): boolean {
+		const entry = this.closedTemporaryTables.get(key);
+		return entry?.id === id && entry.tables.has(temporaryTableKey(database, table, caseMode));
+	}
+
 	forget(id: string): void {
 		this.results.forget(id);
 		this.cellTexts.forget(id);
 		this.rowEdits.forget(id);
 		for (const [key, entry] of this.sessions) if (entry.id === id) this.drop(key, entry);
+		for (const [key, entry] of this.closedTemporaryTables) if (entry.id === id) this.closedTemporaryTables.delete(key);
 	}
 
 	close(): void {
@@ -180,6 +243,7 @@ export class MysqlWorkbench {
 		this.cellTexts.sweep(true);
 		this.rowEdits.sweep(true);
 		for (const [key, entry] of this.sessions) this.drop(key, entry);
+		this.closedTemporaryTables.clear();
 	}
 
 	release(id: string, key: string): void {
@@ -188,22 +252,27 @@ export class MysqlWorkbench {
 		this.rowEdits.forget(id, key);
 		const entry = this.sessions.get(key);
 		if (entry?.id === id) this.drop(key, entry);
+		if (this.closedTemporaryTables.get(key)?.id === id) this.closedTemporaryTables.delete(key);
 	}
 
 	async use<T>(id: string, key: string, run: (conn: Connection, entry: Session, describeError: (error: unknown) => string) => Promise<T>,
-		database?: string, existingOnly = false): Promise<T> {
+		database?: string, existingOnly = false, passiveMetadata = false): Promise<T> {
 		const cfg = getDatabaseCredentials(id);
 		const describeError = this.guarded ? (error: unknown) => mcpMysqlErrorMessage(error, cfg) : errorMessage;
-		const fingerprint = createHash("sha256").update(JSON.stringify(cfg)).digest("hex");
+		const fingerprint = connectionFingerprint(cfg);
 		let entry = this.sessions.get(key);
 		if (entry?.id && entry.id !== id) databaseError(404, "查询会话不存在");
 		if (entry && fingerprint !== entry.fingerprint) {
 			this.drop(key, entry);
 			entry = undefined;
 		}
+		if (entry?.metadataRead && !passiveMetadata) {
+			await entry.metadataRead;
+			return this.use(id, key, run, database, existingOnly);
+		}
 		if (entry?.busy) databaseError(409, "此标签有正在执行的操作");
 		if (!entry) {
-			if (existingOnly) databaseError(409, "会话已断开，未提交的事务已回滚");
+			if (existingOnly) throw new MysqlQuerySessionClosed();
 			if (this.sessions.size >= 32) databaseError(429, "打开的数据库会话过多，请关闭闲置标签");
 			const readOnly = Boolean(cfg.settings?.readOnly);
 			const manual = cfg.settings?.transaction === "manual";
@@ -225,7 +294,8 @@ export class MysqlWorkbench {
 					throw error;
 				}
 			});
-			entry = {id, fingerprint, conn, readOnly, manual, busy: false, pending: false, touched: Date.now(), defaultDatabase: database};
+			entry = {id, generation: Symbol(), fingerprint, conn, readOnly, manual, busy: false, pending: false, touched: Date.now(), defaultDatabase: database};
+			this.closedTemporaryTables.delete(key);
 			this.sessions.set(key, entry);
 			const created = entry;
 			void conn.then((connection) => {
@@ -234,6 +304,8 @@ export class MysqlWorkbench {
 			}, () => this.drop(key, created));
 		}
 		entry.busy = true;
+		let finishMetadata: (() => void) | undefined;
+		if (passiveMetadata) entry.metadataRead = new Promise<void>((resolve) => {finishMetadata = resolve;});
 		try {
 			const conn = await entry.conn;
 			this.assertCurrentSession(key, entry);
@@ -246,30 +318,38 @@ export class MysqlWorkbench {
 			return await run(conn, entry, describeError);
 		} catch (error) {
 			if (this.guarded) throw new Error(describeError(error));
+			if (existingOnly && this.sessions.get(key) !== entry) throw new MysqlQuerySessionClosed();
 			throw error;
 		} finally {
 			entry.busy = false;
 			entry.touched = Date.now();
+			if (finishMetadata) {
+				entry.metadataRead = undefined;
+				finishMetadata();
+			}
 		}
+	}
+
+	private async configureQuerySession(conn: Connection, entry: Session): Promise<void> {
+		if (entry.queryConfigured) return;
+		const [variables] = await conn.query<RowDataPacket[]>(`SHOW SESSION VARIABLES WHERE Variable_name IN
+					('sql_mode', 'session_track_system_variables', 'transaction_read_only', 'tx_read_only')`);
+		const values = new Map(variables.map(({Variable_name, Value}) => [String(Variable_name).toLowerCase(), String(Value)]));
+		const readOnlyVariable = values.has("transaction_read_only") ? "transaction_read_only" : "tx_read_only";
+		const tracked = (values.get("session_track_system_variables") ?? "").split(",").filter(Boolean);
+		const track = new Set([...tracked, "sql_mode"]);
+		if (!this.guarded && values.has(readOnlyVariable)) track.add(readOnlyVariable);
+		// Covers SELECT syntax that cannot be rewritten without changing its meaning.
+		await conn.query(`SET SESSION sql_select_limit = ${this.guarded ? mcpQueryLimit : automaticQueryLimit}, session_track_system_variables = ?`,
+			[track.has("*") ? "*" : [...track].join(",")]);
+		entry.ansiQuotes = hasAnsiQuotes(values.get("sql_mode") ?? "");
+		entry.sessionReadOnly = values.get(readOnlyVariable) === "ON";
+		entry.queryConfigured = true;
 	}
 
 	query(id: string, key: string, text: string, database?: string, guard?: MysqlQueryGuard): Promise<DatabaseQueryResult> {
 		return this.use(id, key, async (conn, entry, describeError) => {
-			if (!entry.queryConfigured) {
-				const [variables] = await conn.query<RowDataPacket[]>(`SHOW SESSION VARIABLES WHERE Variable_name IN
-					('sql_mode', 'session_track_system_variables', 'transaction_read_only', 'tx_read_only')`);
-				const values = new Map(variables.map(({Variable_name, Value}) => [String(Variable_name).toLowerCase(), String(Value)]));
-				const readOnlyVariable = values.has("transaction_read_only") ? "transaction_read_only" : "tx_read_only";
-				const tracked = (values.get("session_track_system_variables") ?? "").split(",").filter(Boolean);
-				const track = new Set([...tracked, "sql_mode"]);
-				if (!this.guarded && values.has(readOnlyVariable)) track.add(readOnlyVariable);
-				// Covers SELECT syntax that cannot be rewritten without changing its meaning.
-				await conn.query(`SET SESSION sql_select_limit = ${this.guarded ? mcpQueryLimit : automaticQueryLimit}, session_track_system_variables = ?`,
-					[track.has("*") ? "*" : [...track].join(",")]);
-				entry.ansiQuotes = hasAnsiQuotes(values.get("sql_mode") ?? "");
-				entry.sessionReadOnly = values.get(readOnlyVariable) === "ON";
-				entry.queryConfigured = true;
-			}
+			await this.configureQuerySession(conn, entry);
 			const start = Date.now();
 			const planned = guard ? await guard.prepare(conn) : undefined;
 			this.assertCurrentSession(key, entry);
@@ -279,8 +359,9 @@ export class MysqlWorkbench {
 			const reader = new MysqlQueryBatch(text);
 			const batch = this.results.start(id, key);
 			this.cellTexts.forget(id, key);
-		this.rowEdits.forget(id, key);
+			this.rowEdits.forget(id, key);
 			const raw = driverConnection(conn);
+			let environment: Awaited<ReturnType<typeof queryEnvironment>> | undefined;
 			for (let statement = 1; ; statement++) {
 				let summary = "SQL 解析";
 				const firstResult = batch.results.length;
@@ -292,30 +373,38 @@ export class MysqlWorkbench {
 					if (!next) break;
 					summary = next.summary;
 					if (statement > statementLimit) databaseError(400, `单次最多执行 ${statementLimit} 条语句`);
-					const repeatable = scanned && isReadOnlySql(scanned.sql);
+					const repeatable = scanned && readOnlyStatement(scanned.sql);
 					if (entry.readOnly && !planned && !repeatable) assertReadOnlySql(next.sql);
 					if (scanned && !repeatable) {
-						this.results.clearAutomaticQueries(batch);
+						environment = undefined;
+						this.results.clearResultQueries(batch);
 						this.results.clearEdits(batch);
 						this.rowEdits.forget(id, key);
 						// Session settings and stored routines can change the isolation of the next transaction.
 						if (!/^\s*(?:START\s+TRANSACTION|BEGIN|COMMIT|ROLLBACK|INSERT|UPDATE|DELETE|REPLACE)\b/i.test(next.sql)) {
 							entry.transactionMayBeOverridden = true;
+							if (!/^\s*USE\b/i.test(next.sql)) entry.reconnectUnsafe = true;
 						}
 					}
 					if (guard) {
 						await checked?.check?.();
 						guard.verify();
 					}
-				this.assertCurrentSession(key, entry);
-					const remaining = batchTimeoutMs - (Date.now() - start);
-					if (remaining <= 0) databaseError(408, "达到批次执行时限，当前语句尚未执行");
+					this.assertCurrentSession(key, entry);
+					const remaining = this.guarded ? mcpBatchTimeoutMs - (Date.now() - start) : undefined;
+					if (remaining !== undefined && remaining <= 0) databaseError(408, "达到批次执行时限，当前语句尚未执行");
 					requireVaultUnlocked();
+					const cacheQuery = repeatable && scanned && !noBackslashEscapes && !entry.ansiQuotes;
+					if (cacheQuery) environment ??= await queryEnvironment(conn);
 					await executeSql(conn, entry, this.results, batch, {
 						statement, summary, autoLimit: next.autoLimit
-					}, next.sql, remaining, this.cellTexts, this.guarded ? undefined : this.rowEdits);
-					if (repeatable && scanned?.sqlAtOffset && !noBackslashEscapes && !entry.ansiQuotes) {
-						this.results.setAutomaticQuery(batch, firstResult, scanned.sqlAtOffset);
+					}, next.sql, this.cellTexts, this.guarded ? undefined : this.rowEdits, remaining);
+					if (scanned?.tableChange) await updateTemporaryTables(conn, entry, scanned.tableChange);
+					if (cacheQuery && environment) {
+						this.results.setResultQuery(batch, firstResult, scanned.sql, scanned.sqlAtOffset, {
+							...environment, session: entry.generation, fingerprint: entry.fingerprint,
+							canReconnect: !entry.reconnectUnsafe && !entry.temporaryTables?.size && !usesSessionVariables(repeatable),
+						});
 					}
 					if (checked?.completed) await checked.completed();
 				} catch (error) {
@@ -346,12 +435,54 @@ export class MysqlWorkbench {
 		return result;
 	}
 
+	private async useResultQuery<T>(id: string, key: string, batchId: string, index: number, reconnect: boolean,
+		run: (conn: Connection, entry: Session) => Promise<T>): Promise<T> {
+		const context = this.results.queryContext(id, key, batchId, index);
+		if (!context) databaseError(409, "当前结果已过期或不支持重新查询，请重新执行查询");
+		const runInSession = (existingOnly: boolean) => this.use(id, key, async (conn, entry) => {
+			if (entry.generation !== context.session) {
+				if (!context.canReconnect) databaseError(409, "原查询依赖已断开的会话，请重新执行查询");
+				if (entry.fingerprint !== context.fingerprint) databaseError(409, "数据库连接配置已变更，请重新执行查询");
+				await this.configureQuerySession(conn, entry);
+				const current = await queryEnvironment(conn);
+				if (current.database !== context.database || current.sqlMode !== context.sqlMode) {
+					databaseError(409, "新会话的默认数据库或 SQL 模式与原查询不同，请重新执行查询");
+				}
+			}
+			return run(conn, entry);
+		}, existingOnly ? undefined : context.database, existingOnly);
+		try {
+			return await runInSession(true);
+		} catch (error) {
+			if (!reconnect || !(error instanceof MysqlQuerySessionClosed)) throw error;
+		}
+		if (this.results.queryContext(id, key, batchId, index) !== context) {
+			databaseError(409, "当前结果已过期或已清除，请重新执行查询");
+		}
+		if (!context.canReconnect) databaseError(409, "原查询依赖已断开的会话，请重新执行查询");
+		if (connectionFingerprint(getDatabaseCredentials(id)) !== context.fingerprint) {
+			databaseError(409, "数据库连接配置已变更，请重新执行查询");
+		}
+		return runInSession(false);
+	}
+
+	refreshResult(id: string, key: string, batchId: string, index: number, page = 1): Promise<DatabaseQueryRefresh> {
+		return this.useResultQuery(id, key, batchId, index, true, async (conn, entry) => {
+			const start = Date.now();
+			const refreshed = await this.results.refresh(id, key, batchId, index, page, (batch, sql, {statement, summary, autoLimit, readOnly}) =>
+				executeSql(conn, entry, this.results, batch, {statement, summary, autoLimit, readOnly}, sql, this.cellTexts, this.rowEdits));
+			if (!refreshed) databaseError(409, "当前结果已过期、超出缓存上限或不支持刷新，请重新执行查询");
+			entry.pending = entry.manual && Boolean(driverConnection(conn).serverStatus & inTransactionFlag);
+			return {...refreshed, elapsedMs: Date.now() - start, pendingTransaction: entry.pending};
+		});
+	}
+
 	automaticPage(id: string, key: string, batchId: string, index: number, page: number): Promise<DatabaseAutomaticQueryPage> {
-		return this.use(id, key, async (conn, entry) => {
+		return this.useResultQuery(id, key, batchId, index, false, async (conn, entry) => {
 			const pageResult = await this.results.automaticPage(id, key, batchId, index, page, async (batch, sql, {statement, summary, readOnly, updateDeniedColumns}) => {
 				try {
 					await executeSql(conn, entry, this.results, batch, {statement, summary, readOnly, updateDeniedColumns},
-						sql, batchTimeoutMs, this.cellTexts, this.guarded ? undefined : this.rowEdits);
+						sql, this.cellTexts, this.guarded ? undefined : this.rowEdits, this.guarded ? mcpBatchTimeoutMs : undefined);
 				} catch (error) {
 					if ((error as {disconnected?: boolean} | null)?.disconnected) this.drop(key, entry);
 					throw error;
@@ -360,7 +491,7 @@ export class MysqlWorkbench {
 			if (!pageResult) databaseError(404, "查询结果已过期或无法继续分页，请重新执行");
 			entry.pending = entry.manual && Boolean(driverConnection(conn).serverStatus & inTransactionFlag);
 			return {...pageResult, pendingTransaction: entry.pending};
-		}, undefined, true);
+		});
 	}
 
 	async finish(id: string, key: string, action: "commit" | "rollback"): Promise<void> {
@@ -403,7 +534,7 @@ async function queryRowSource(conn: Connection, entry: Session, sql: string): Pr
 }
 
 async function executeSql(connection: Connection, entry: Session, cache: MysqlQueryResults, batch: ReturnType<MysqlQueryResults["start"]>,
-	info: Omit<DatabaseResultSet, "part">, sql: string, remaining: number, cellTexts: MysqlCellTexts, rowEdits?: MysqlRowEdits): Promise<void> {
+	info: Omit<DatabaseResultSet, "part">, sql: string, cellTexts: MysqlCellTexts, rowEdits?: MysqlRowEdits, timeoutMs?: number): Promise<void> {
 	const candidate = rowEdits && !info.readOnly && await queryRowSource(connection, entry, sql);
 	const cell = (value: unknown): DatabaseCell => {
 		if (value == null) return null;
@@ -427,11 +558,11 @@ async function executeSql(connection: Connection, entry: Session, cache: MysqlQu
 			current.editIds.length = 0;
 		};
 		const query = raw.query({sql, rowsAsArray: true});
-		const timeout = setTimeout(() => {
+		const timeout = timeoutMs === undefined ? undefined : setTimeout(() => {
 			cache.discardLast(batch, current);
 			reject(Object.assign(new Error("SQL 执行超时，会话已断开"), {statusCode: 408, disconnected: true}));
 			connection.destroy();
-		}, remaining);
+		}, timeoutMs);
 		query.on("fields", (fields?: FieldPacket[]) => {
 			recordReadOnly();
 			current = undefined;

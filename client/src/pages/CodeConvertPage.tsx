@@ -126,12 +126,6 @@ export default function CodeConvertPage() {
 
 	return (
 		<div className="code-convert-page">
-			<Flex align="center" gap="middle" className="code-convert-page-header shrink-0">
-				<Typography.Title level={4} style={{margin: 0}}>
-					代码转换
-				</Typography.Title>
-			</Flex>
-
 			<Flex className="code-convert-page-body flex-1" gap="middle">
 				<Menu
 					className="code-convert-menu shrink-0"

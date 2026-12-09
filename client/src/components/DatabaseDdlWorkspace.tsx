@@ -3,6 +3,7 @@ import {ReloadOutlined} from "@ant-design/icons";
 import {Alert, Button, Flex, Tag, Typography} from "antd";
 import type {DatabaseDdlDefinition} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
+import DatabaseDdlCode from "./DatabaseDdlCode.tsx";
 
 export default function DatabaseDdlWorkspace({connectionName, definition, sourceSession, sourceClosed}: {
 	connectionName: string; definition: DatabaseDdlDefinition; sourceSession?: string; sourceClosed: boolean;
@@ -31,6 +32,7 @@ export default function DatabaseDdlWorkspace({connectionName, definition, source
 					loading={loading} onClick={() => void reload()} />
 			</Flex>
 		</div>
-		{error ? <Alert showIcon type="error" title={error} /> : <pre className="database-ddl-definition">{current?.sql ?? definition.sql}</pre>}
+		{error ? <Alert showIcon type="error" title={error} />
+			: <DatabaseDdlCode className="database-ddl-definition" value={current?.sql ?? definition.sql} />}
 	</section>;
 }

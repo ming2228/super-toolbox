@@ -32,6 +32,7 @@ type DdlTab = DatabaseTarget & {id: string; definition: DatabaseDdlDefinition; s
 type WorkspaceTab = SourceTab | DdlTab;
 const pathKey = (path: Path) => JSON.stringify(path.filter((part) => part !== undefined));
 const workspaceId = "database-tab-workspace";
+const activeTabStorageKey = "database-manager-active-tab";
 const sessionId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, "0")).join("");
 const quote = (identifier: string) => "`" + identifier.replace(/`/g, "``") + "`";
 const consoleTab = (console: DatabaseConsole): SourceTab => ({id: `query:${console.id}`, session: sessionId(),
@@ -39,6 +40,14 @@ const consoleTab = (console: DatabaseConsole): SourceTab => ({id: `query:${conso
 const tableTab = ({id, ...target}: DatabaseTableTab): SourceTab => ({
 	...target, id: `table:${id}`, tableTabId: id, session: sessionId(), revision: 0,
 });
+
+function readActiveTabKey(): string | null {
+	try {
+		return localStorage.getItem(activeTabStorageKey);
+	} catch {
+		return null;
+	}
+}
 
 export default function DatabaseManagerPage() {
 	const active = useKeepAliveActive();
@@ -53,6 +62,7 @@ export default function DatabaseManagerPage() {
 	const [search, setSearch] = useState<{query: string; values: Map<string, SearchResult>}>();
 	const [searching, setSearching] = useState(false);
 	const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
+	const tabsRef = useRef(tabs);
 	const [activeKey, setActiveKey] = useState<string | null>(null);
 	const [historyOpen, setHistoryOpen] = useState(false);
 	const [nameEntry, setNameEntry] = useState<{console: DatabaseConsole; name: string}>();
@@ -74,6 +84,8 @@ export default function DatabaseManagerPage() {
 	const temporarySelected = activeTab?.definition?.kind === "temporary";
 	const selected = activeTab?.table && activeTab.database && !temporarySelected ? activeTab : undefined;
 	const query = filter.trim().toLowerCase();
+
+	useLayoutEffect(() => {tabsRef.current = tabs;}, [tabs]);
 
 	useEffect(() => {
 		if (!active) return;
@@ -102,11 +114,24 @@ export default function DatabaseManagerPage() {
 			}
 			workspaceLoaded.current = true;
 			const restored = response.result.map((entry) => entry.kind === "table" ? tableTab(entry.tab) : consoleTab(entry.console));
+			const saved = readActiveTabKey();
 			setTabs((current) => [...restored.filter((tab) => !current.some(({id}) => id === tab.id)), ...current]);
-			setActiveKey((key) => key ?? restored.at(-1)?.id ?? null);
+			setActiveKey((key) => key ?? restored.find(({id}) => id === saved)?.id ?? restored.at(-1)?.id ?? null);
 		});
 		return () => {valid = false;};
 	}, [active, revision]);
+
+	useEffect(() => {
+		if (!workspaceLoaded.current) return;
+		const selected = activeTab?.definition ? tabs.find(({id}) => id === activeTab.sourceId) : activeTab;
+		const restorable = selected ?? tabs.findLast((tab) => !tab.definition);
+		try {
+			if (restorable) localStorage.setItem(activeTabStorageKey, restorable.id);
+			else localStorage.removeItem(activeTabStorageKey);
+		} catch {
+			// Tab selection stays usable when browser storage is unavailable.
+		}
+	}, [activeTab, tabs]);
 
 	useLayoutEffect(() => {
 		const locate = pendingLocate.current;
@@ -240,8 +265,17 @@ export default function DatabaseManagerPage() {
 	};
 
 	const openTableDdl = async (source: SourceTab, target: DatabaseTarget) => {
+		const findOpenDdl = () => tabsRef.current.find((item) => item.definition && item.definition.kind !== "temporary" &&
+			item.connectionId === target.connectionId && item.database === target.database && item.table === target.table);
+		const existing = findOpenDdl();
+		if (existing) {
+			setActiveKey(existing.id);
+			return;
+		}
 		const response = await manager.ddlDefinition(target);
-		if (response.success) showDdl(source, response.result);
+		const opened = findOpenDdl();
+		if (opened) setActiveKey((key) => key === source.id ? opened.id : key);
+		else if (response.success) showDdl(source, response.result);
 		else void message.error(response.message);
 	};
 
@@ -496,9 +530,8 @@ export default function DatabaseManagerPage() {
 								const key = String(event.node.key);
 								if (event.expanded && !nodes.get(key)?.value) void loadNode(JSON.parse(key) as Path);
 							}}
-							onSelect={(keys) => {
-								if (!keys.length) return;
-								const [connectionId, database, table] = JSON.parse(String(keys[0])) as Path;
+							onSelect={(_, {node}) => {
+								const [connectionId, database, table] = JSON.parse(String(node.key)) as Path;
 								if (database && table) void addTableTab({connectionId, database, table});
 							}} />
 					</div>

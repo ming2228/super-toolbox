@@ -264,11 +264,6 @@ export default function JsonEditorPage() {
 
 	return (
 		<div className="json-editor-page">
-			<Flex align="center" gap="middle" className="json-editor-page-header shrink-0">
-				<Typography.Title level={4} style={{margin: 0}}>
-					JSON 编辑器
-				</Typography.Title>
-			</Flex>
 			<Flex className="json-editor-page-body flex-1" gap="middle">
 				<FileListPanel
 					files={files}

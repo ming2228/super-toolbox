@@ -2,6 +2,7 @@ import {useEffect, useState} from "react";
 import {Alert, Button, Checkbox, Flex, Form, Input, Modal, Select, Spin, Typography} from "antd";
 import type {DatabaseCollation, DatabaseColumn, DatabaseDdl, DatabaseDdlChange, DatabaseTarget} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
+import DatabaseDdlCode from "./DatabaseDdlCode.tsx";
 
 const tableActions = [
 	{value: "comment", label: "表注释"}, {value: "addColumn", label: "新增字段"},
@@ -103,7 +104,7 @@ export default function DatabaseDdlModal({target, onClose, onChanged}: {
 		<Form form={form} layout="vertical" disabled={loading || busy}
 			initialValues={{kind: table ? "comment" : "database", nullable: true, defaultMode: "none"}}>
 			{preview ? <>
-				<pre className="database-ddl-code">{preview.sql}</pre>
+				<DatabaseDdlCode className="database-ddl-code" value={preview.sql} />
 				<Flex gap={8} align="center">
 					<Button disabled={busy} onClick={() => setPreview(undefined)}>返回编辑</Button>
 					<Typography.Text type="secondary">执行后将更新数据库结构</Typography.Text>
