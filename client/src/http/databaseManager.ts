@@ -3,7 +3,8 @@ import {apiUrl} from "./apiBase.ts";
 import type {
 	DatabaseAutomaticQueryPage, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseCollation, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
 	DatabaseDdl, DatabaseDdlChange, DatabaseDdlDefinition, DatabaseDdlReference, DatabaseDdlReferenceResult, DatabaseFieldValue, DatabasePage, DatabaseQuery,
-	DatabaseQueryPage, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseSqlHover, DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
+	DatabaseQueryPage, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseSqlDiagnostic, DatabaseSqlHover, DatabaseStatementProgress,
+	DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
 	DatabaseWorkspaceEntry, MysqlProfile, MysqlSettings, MysqlTransport
 } from "../../../shared/databaseManager.ts";
 
@@ -70,8 +71,12 @@ export default {
 		request.post<{sql: string}>(`${connection(id)}/ddl`, {database, table, change, apply}, changes),
 	completion: (id: string, database?: string) =>
 		request.get<[string, string, string][]>(`${connection(id)}/completion`, database ? {database} : undefined),
-	query: (id: string, session: string, sql: string, database?: string) =>
-		request.post<DatabaseQueryResult>(`${connection(id)}/query`, {session, sql, database}, queryChanges),
+	query: (id: string, session: string, sql: string, database?: string, runId?: string) =>
+		request.post<DatabaseQueryResult>(`${connection(id)}/query`, {session, sql, database, runId}, queryChanges),
+	queryProgress: (id: string, session: string, runId: string, signal: AbortSignal) =>
+		request.get<DatabaseStatementProgress | null>(`${connection(id)}/query/progress/${encodeURIComponent(runId)}`, {session}, {signal}),
+	queryDiagnostics: (sql: string, signal: AbortSignal) =>
+		request.post<DatabaseSqlDiagnostic[]>(apiUrl("/databaseManager/query/diagnostics"), {sql}, {...changes, signal}),
 	sqlHover: (id: string, input: DatabaseDdlReference, signal: AbortSignal) =>
 		request.post<DatabaseSqlHover | null>(`${connection(id)}/query/hover`, input, {...changes, signal}),
 	queryPage: (id: string, session: string, batchId: string, index: number, page: number, size: number) =>

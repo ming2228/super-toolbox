@@ -41,6 +41,8 @@ describe("shouldSkipVaultLockedRetry", () => {
 
 	it("keeps passive SQL hover from opening the vault unlock dialog", () => {
 		assert.equal(shouldSkipVaultLockedRetry("http://127.0.0.1:3000/databaseManager/connections/123/query/hover"), true);
+		assert.equal(shouldSkipVaultLockedRetry("/databaseManager/connections/123/query/progress/abc?session=xyz"), true);
+		assert.equal(shouldSkipVaultLockedRetry("/databaseManager/query/diagnostics"), true);
 		assert.equal(shouldSkipVaultLockedRetry("/databaseManager/connections/123/query"), false);
 	});
 });

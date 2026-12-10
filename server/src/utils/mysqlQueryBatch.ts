@@ -1,14 +1,26 @@
-import {databaseQueryPageSize} from "../../../shared/databaseManager.js";
+import {databaseQueryPageSize, type DatabaseSqlRange} from "../../../shared/databaseManager.js";
 
 export const automaticQueryLimit = databaseQueryPageSize;
 
 type Token = {text: string; keyword: string; start: number; end: number; depth: number};
 export type MysqlTableChange = {kind: "create" | "drop"; tables: {database?: string; table: string}[]};
-type Statement = {sql: string; start: number; summary: string; autoLimit?: number; sqlAtOffset?: (offset: number) => string; tableChange?: MysqlTableChange};
+type Statement = DatabaseSqlRange & {sql: string; start: number; summary: string; autoLimit?: number;
+	sqlAtOffset?: (offset: number) => string; tableChange?: MysqlTableChange};
 type BatchOptions = {limitResults?: boolean; rejectExecutableComments?: boolean};
 const word = /[a-zA-Z0-9_$\u0080-\uffff]/;
 const queryKeywords = new Set(["SELECT", "TABLE", "VALUES"]);
 const cteKeywords = new Set([...queryKeywords, "UPDATE", "INSERT", "DELETE", "REPLACE"]);
+
+export class MysqlQuerySyntaxError extends Error {
+	readonly from: number;
+	readonly to: number;
+
+	constructor(message: string, from: number, to: number) {
+		super(message);
+		this.from = from;
+		this.to = to;
+	}
+}
 
 export function mysqlIdentifier(text: string, ansiQuotes: boolean): string | undefined {
 	if (/^`(?:``|[^`])+`$/.test(text)) return text.slice(1, -1).replaceAll("``", "`");
@@ -35,7 +47,9 @@ export class MysqlQueryBatch {
 				if (directive) {
 					const delimiter = directive[1]!;
 					if (delimiter.length > 16 || /[\\'"`]/.test(delimiter) || delimiter.startsWith("/*") ||
-						delimiter.startsWith("--") || delimiter.startsWith("#")) throw new Error("DELIMITER 分隔符无效");
+						delimiter.startsWith("--") || delimiter.startsWith("#")) {
+						throw new MysqlQuerySyntaxError("DELIMITER 分隔符无效", position, position + "DELIMITER".length);
+					}
 					this.delimiter = delimiter;
 					this.offset += directive[0].length;
 					start = this.offset;
@@ -59,7 +73,7 @@ export class MysqlQueryBatch {
 			}
 			if (this.script.startsWith("/*", position)) {
 				const end = this.script.indexOf("*/", position + 2);
-				if (end < 0) throw new Error("SQL 块注释未闭合");
+				if (end < 0) throw new MysqlQuerySyntaxError("SQL 块注释未闭合", position, position + 2);
 				this.offset = end + 2;
 				const text = this.script.slice(position, this.offset);
 				if (/^\/\*(?:!|M!)/i.test(text)) {
@@ -97,7 +111,7 @@ export class MysqlQueryBatch {
 				index += 2;
 			} else index++;
 		}
-		throw new Error("SQL 字符串或标识符未闭合");
+		throw new MysqlQuerySyntaxError("SQL 字符串或标识符未闭合", start, start + 1);
 	}
 }
 
@@ -128,8 +142,9 @@ function prepare(script: string, start: number, end: number, tokens: Token[], li
 	const source = script.slice(start, end);
 	const sql = source.trim();
 	const statementStart = start + source.length - source.trimStart().length;
+	const location = {start: statementStart, from: tokens[0]!.start, to: tokens.at(-1)!.end};
 	const prefix = sql.replace(/\s+/g, " ").slice(0, 85);
-	if (!limitResults) return {sql, start: statementStart, summary: prefix};
+	if (!limitResults) return {sql, ...location, summary: prefix};
 	const allTokens = tokens.filter(({keyword}) => keyword !== "EXECUTABLE_COMMENT");
 	const depthCounts = new Map<number, number>();
 	for (const {depth} of allTokens) depthCounts.set(depth, (depthCounts.get(depth) ?? 0) + 1);
@@ -146,7 +161,7 @@ function prepare(script: string, start: number, end: number, tokens: Token[], li
 	if (command === "WITH") command = outer.slice(1).find((token) => cteKeywords.has(token.keyword))?.keyword;
 	if (!command || !queryKeywords.has(command)) {
 		const change = tableChange(tokens, ansiQuotes);
-		return {sql, start: statementStart, summary: prefix, ...(change ? {tableChange: change} : {})};
+		return {sql, ...location, summary: prefix, ...(change ? {tableChange: change} : {})};
 	}
 
 	const from = outer.findIndex(({keyword}) => keyword === "FROM");
@@ -155,18 +170,18 @@ function prepare(script: string, start: number, end: number, tokens: Token[], li
 		? (outer[from + 2]?.keyword === "." ? outer[from + 3]?.text ?? table.text : table.text).replace(/^\x60|\x60$/g, "")
 		: prefix;
 	if (outer.some(({keyword}) => keyword === "LIMIT" || keyword === "INTO") ||
-		tokens.some(({keyword}) => keyword === "EXECUTABLE_COMMENT")) return {sql, start: statementStart, summary};
+		tokens.some(({keyword}) => keyword === "EXECUTABLE_COMMENT")) return {sql, ...location, summary};
 
 	const tail = outer.find(({keyword}, index) => keyword === "PROCEDURE" ||
 		(keyword === "FOR" && ["UPDATE", "SHARE"].includes(outer[index + 1]?.keyword ?? "")) ||
 		(keyword === "LOCK" && outer[index + 1]?.keyword === "IN"));
 	const insertAt = tail?.start ?? content.at(-1)?.end;
-	if (insertAt === undefined) return {sql, start: statementStart, summary};
+	if (insertAt === undefined) return {sql, ...location, summary};
 	const head = script.slice(start, insertAt);
 	const suffix = script.slice(insertAt, end);
 	const sqlAtOffset = (offset: number) =>
 		`${head} LIMIT ${automaticQueryLimit}${offset ? ` OFFSET ${offset}` : ""} ${suffix}`.trim();
 	return {
-		sql: sqlAtOffset(0), start: statementStart, summary, autoLimit: automaticQueryLimit, sqlAtOffset: tail ? undefined : sqlAtOffset
+		sql: sqlAtOffset(0), ...location, summary, autoLimit: automaticQueryLimit, sqlAtOffset: tail ? undefined : sqlAtOffset
 	};
 }

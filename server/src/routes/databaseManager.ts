@@ -1,10 +1,11 @@
 import {createPublicKey} from "node:crypto";
 import type {FastifyInstance} from "fastify";
 import {z} from "zod";
-import {databaseConsoleNameLimit, databaseQueryPageSize} from "../../../shared/databaseManager.js";
+import {databaseConsoleNameLimit, databaseQueryPageSize, type DatabaseStatementProgress} from "../../../shared/databaseManager.js";
 import {Result} from "../entity/Result.js";
 import {databaseClipboardClientKey, matchDatabaseClipboard, storeDatabaseClipboard} from "../utils/databaseClipboardStore.js";
 import {DatabaseManager, testDatabaseLogin} from "../utils/databaseManager.js";
+import {validateMysqlQueryEditor} from "../utils/mysqlQueryDiagnostics.js";
 import {
 	closeDatabaseConsoles, createDatabaseConsole, deleteClosedDatabaseConsole, listClosedDatabaseConsoles,
 	listOpenDatabaseConsoles, renameDatabaseConsole, reopenDatabaseConsole, saveDatabaseConsole
@@ -86,6 +87,7 @@ function handle(error: unknown) {
 
 export async function databaseManagerRoutes(app: FastifyInstance) {
 	const manager = new DatabaseManager();
+	const queryRuns = new Map<string, {current?: DatabaseStatementProgress; reportedAt: number; lastElapsedMs?: number}>();
 	const stopWatchingConnections = onMysqlConnChange((id) => manager.forget(id));
 	app.addHook("onClose", async () => {
 		stopWatchingConnections();
@@ -222,8 +224,39 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 		return Result.ok(await manager.changeDdl(connectionParams.parse(request.params).id, database, table, change, apply));
 	});
 	app.post("/connections/:id/query", async (request) => {
-		const input = z.object({session, sql: z.string().trim().min(1).max(300_000), database: identifier.optional()}).parse(request.body);
-		return Result.ok(await manager.workbench.query(connectionParams.parse(request.params).id, input.session, input.sql, input.database));
+		const {id} = connectionParams.parse(request.params);
+		const input = z.object({session, runId: session.optional(), sql: z.string().min(1).max(300_000).refine((sql) => sql.trim()),
+			database: identifier.optional()}).parse(request.body);
+		if (!input.runId) return Result.ok(await manager.workbench.query(id, input.session, input.sql.trim(), input.database));
+		const key = JSON.stringify([id, input.session, input.runId]);
+		if (queryRuns.has(key)) return Result.error(409, "该次查询正在执行");
+		const progress: {current?: DatabaseStatementProgress; reportedAt: number; lastElapsedMs?: number} = {reportedAt: 0};
+		queryRuns.set(key, progress);
+		try {
+			const result = await manager.workbench.query(id, input.session, input.sql, input.database, undefined, (statement) => {
+				if (statement.status !== "running" && statement.elapsedMs !== undefined) progress.lastElapsedMs = statement.elapsedMs;
+				progress.current = {...statement, elapsedMs: statement.elapsedMs ?? progress.lastElapsedMs};
+				progress.reportedAt = performance.now();
+			});
+			return Result.ok({...result, statementProgress: progress.current});
+		} catch (error) {
+			const failure = handle(error);
+			return progress.current ? failure.setResult({statementProgress: progress.current}) : failure;
+		} finally {
+			queryRuns.delete(key);
+		}
+	});
+	app.get("/connections/:id/query/progress/:runId", async (request) => {
+		const {id, runId} = connectionParams.extend({runId: session}).parse(request.params);
+		const input = z.object({session}).parse(request.query);
+		const progress = queryRuns.get(JSON.stringify([id, input.session, runId]));
+		if (!progress?.current) return Result.ok(null);
+		const {current} = progress;
+		return Result.ok(current.status === "running" ? {...current, elapsedMs: (current.elapsedMs ?? 0) + performance.now() - progress.reportedAt} : current);
+	});
+	app.post("/query/diagnostics", async (request) => {
+		const {sql} = z.object({sql: z.string().max(300_000)}).parse(request.body);
+		return Result.ok(validateMysqlQueryEditor(sql));
 	});
 	app.get("/connections/:id/query/results/:batchId", async (request) => {
 		const {id, batchId} = connectionParams.extend({batchId: session}).parse(request.params);

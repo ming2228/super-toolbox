@@ -29,7 +29,7 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 	const [expanded, setExpanded] = useState<{row: Row; column: number}>();
 	const [editBusy, setEditBusy] = useState(false);
 	const isBusy = editBusy || (typeof props.loading === "boolean" ? props.loading : props.loading?.spinning === true);
-	const {token: {fontSize, fontFamily, fontWeightStrong}} = theme.useToken();
+	const {token: {fontSize, fontFamily, fontWeightStrong, colorBgContainer, colorFillAlter}} = theme.useToken();
 
 	const filteredRows = useMemo(() => {
 		const active = columns.flatMap((column, index) => {
@@ -203,9 +203,14 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 		<div ref={gridRef} role="region" aria-label="数据表格" tabIndex={0}
 			onCopy={editGrid.onCopy} onPaste={editGrid.onPaste} onKeyDown={editGrid.onKeyDown}
 			className={hasHorizontalScroll ? "database-grid database-grid-wide" : "database-grid"}
-		style={{"--database-grid-body-height": `${bodyHeight}px`, "--database-grid-scrollbar-height": `${horizontalScrollbarHeight}px`} as CSSProperties}>
+			style={{"--database-grid-body-height": `${bodyHeight}px`, "--database-grid-scrollbar-height": `${horizontalScrollbarHeight}px`,
+				"--database-grid-row-base": colorBgContainer, "--database-grid-row-tint": colorFillAlter} as CSSProperties}>
 		<ConfigProvider theme={databaseTableTheme}>
 			<Table<Row> {...props} ref={tableRef} columns={filterColumns} dataSource={filteredRows} virtual bordered size="small" pagination={false}
+				rowClassName={(row, index, indent) => [
+					typeof props.rowClassName === "function" ? props.rowClassName(row, index, indent) : props.rowClassName,
+					editGrid.includesRow(row) && "database-grid-row-highlighted"
+				].filter(Boolean).join(" ")}
 				onRow={(row, index) => ({role: "row", ...props.onRow?.(row, index)})} scroll={{x: tableWidth, y: bodyHeight}} />
 		</ConfigProvider>
 			{menu && <Dropdown open trigger={[]} rootClassName="database-grid-context" placement="bottomLeft"

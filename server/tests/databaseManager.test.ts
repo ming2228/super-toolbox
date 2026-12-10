@@ -10,6 +10,7 @@ import {databaseManagerRoutes} from "../src/routes/databaseManager.js";
 import {buildRowMutation, buildRowsQuery, DatabaseManager} from "../src/utils/databaseManager.js";
 import {assertReadOnlySql, inTransactionFlag, isReadOnlyTransaction, mcpMysqlErrorMessage, readOnlyTransactionFlag} from "../src/utils/mysqlWorkbench.js";
 import {MysqlQueryBatch} from "../src/utils/mysqlQueryBatch.js";
+import {validateMysqlQueryEditor} from "../src/utils/mysqlQueryDiagnostics.js";
 import {mysqlColumnDefinition, mysqlHoverReference, mysqlTableReference} from "../src/utils/mysqlTableReference.js";
 import {MysqlQueryResults} from "../src/utils/mysqlQueryResults.js";
 import {editableColumnTypes, editStrategy, MysqlRowEdits, planCellEdit, planRowEdit, previewCellEdit, type MysqlRowSource} from "../src/utils/mysqlRowEdits.js";
@@ -337,6 +338,28 @@ test("splits MySQL statements around quoted delimiters, comments and DELIMITER d
 	const doubleQuoted = new MysqlQueryBatch(String.raw`SELECT "a\";b"; SELECT 4;`);
 	assert.match(doubleQuoted.next()!.sql, /;b" LIMIT 500$/);
 	assert.equal(doubleQuoted.next()!.sql, "SELECT 4 LIMIT 500");
+});
+
+test("reports the original SQL token ranges for progress and keeps editor diagnostics in UTF-16 coordinates", () => {
+	const sql = "-- first\nSELECT '🔥;' AS value;\n\n-- next\nSELECT '😀', FROM orders;";
+	const reader = new MysqlQueryBatch(sql);
+	const first = reader.next()!;
+	const second = reader.next()!;
+	assert.equal(first.from, sql.indexOf("SELECT"));
+	assert.equal(sql.slice(first.from, first.to), "SELECT '🔥;' AS value");
+	assert.equal(second.from, sql.lastIndexOf("SELECT"));
+	assert.equal(sql.slice(second.from, second.to), "SELECT '😀', FROM orders");
+	const diagnostics = validateMysqlQueryEditor(sql);
+	assert.equal(diagnostics.length, 1);
+	assert.equal(sql.slice(diagnostics[0]!.from, diagnostics[0]!.to), "FROM");
+});
+
+test("validates routine bodies with custom delimiters and locates unclosed SQL quotes", () => {
+	const routine = "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT ';'; END$$\nDELIMITER ;\nSELECT 1;";
+	assert.deepEqual(validateMysqlQueryEditor(routine), []);
+	const incomplete = "SELECT 1;\nSELECT 'unclosed";
+	assert.deepEqual(validateMysqlQueryEditor(incomplete), [{from: incomplete.indexOf("'"), to: incomplete.indexOf("'") + 1,
+		message: "SQL 字符串或标识符未闭合"}]);
 });
 
 test("inserts an outer LIMIT without changing nested limits, user offsets, writes or locking clauses", () => {

@@ -96,7 +96,13 @@ export type DatabaseResultSet = {
 };
 
 export const databaseQueryPageSize = 500;
-export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean; readOnly?: boolean};
+export type DatabaseSqlRange = {from: number; to: number};
+export type DatabaseSqlDiagnostic = DatabaseSqlRange & {message: string};
+export type DatabaseStatementProgress = DatabaseSqlRange & {
+	statement: number; status: "running" | "done" | "error"; elapsedMs?: number; message?: string;
+};
+export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean;
+	readOnly?: boolean; statementProgress?: DatabaseStatementProgress};
 export type DatabaseQueryRefresh = {result: DatabaseResultSet; page: number; elapsedMs: number; pendingTransaction: boolean};
 export type DatabaseQueryPage = {rows: DatabaseCell[][]; total: number; readOnly?: boolean; editIds?: (string | null)[]; updateDeniedColumns?: number[]};
 export type DatabaseAutomaticQueryPage = {rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean; readOnly?: boolean; editIds?: (string | null)[]; editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};

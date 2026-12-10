@@ -2,13 +2,14 @@ import {createHash} from "node:crypto";
 import type {Connection as RawConnection, FieldPacket, ResultSetHeader, RowDataPacket} from "mysql2";
 import mysql, {type Connection} from "mysql2/promise";
 import nodeSqlParser from "node-sql-parser";
-import type {DatabaseAutomaticQueryPage, DatabaseCell, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseResultSet} from "../../../shared/databaseManager.js";
+import type {DatabaseAutomaticQueryPage, DatabaseCell, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseResultSet,
+	DatabaseSqlRange, DatabaseStatementProgress} from "../../../shared/databaseManager.js";
 import {getDatabaseCredentials} from "./mysqlConnStore.js";
 import {openManagerConnection, type MysqlCredentials} from "./mysqlManagerConnection.js";
 import {requireVaultUnlocked} from "./vaultService.js";
 import {isUserKeyEnabled} from "./vaultDb.js";
 import {hasVaultSession} from "./vaultSession.js";
-import {automaticQueryLimit, MysqlQueryBatch, type MysqlTableChange} from "./mysqlQueryBatch.js";
+import {automaticQueryLimit, MysqlQueryBatch, MysqlQuerySyntaxError, type MysqlTableChange} from "./mysqlQueryBatch.js";
 import {MysqlQueryResults, type MysqlResultQueryContext} from "./mysqlQueryResults.js";
 import {MysqlCellTexts} from "./mysqlCellTexts.js";
 import {editableColumnTypes, isPersistentTable, MysqlRowEdits, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
@@ -347,7 +348,8 @@ export class MysqlWorkbench {
 		entry.queryConfigured = true;
 	}
 
-	query(id: string, key: string, text: string, database?: string, guard?: MysqlQueryGuard): Promise<DatabaseQueryResult> {
+	query(id: string, key: string, text: string, database?: string, guard?: MysqlQueryGuard,
+		onStatement?: (progress: DatabaseStatementProgress) => void): Promise<DatabaseQueryResult> {
 		return this.use(id, key, async (conn, entry, describeError) => {
 			await this.configureQuerySession(conn, entry);
 			const start = Date.now();
@@ -364,6 +366,13 @@ export class MysqlWorkbench {
 			let environment: Awaited<ReturnType<typeof queryEnvironment>> | undefined;
 			for (let statement = 1; ; statement++) {
 				let summary = "SQL 解析";
+				let location: DatabaseSqlRange | undefined;
+				let statementStart: number | undefined;
+				const report = (status: DatabaseStatementProgress["status"], message?: string) => {
+					if (!onStatement || !location) return;
+					onStatement({statement, from: location.from, to: location.to, status, message,
+						elapsedMs: statementStart === undefined ? undefined : performance.now() - statementStart});
+				};
 				const firstResult = batch.results.length;
 				try {
 					const checked = planned?.[statement - 1];
@@ -371,6 +380,7 @@ export class MysqlWorkbench {
 					const scanned = planned ? undefined : reader.next(noBackslashEscapes, entry.ansiQuotes);
 					const next = planned ? checked : scanned;
 					if (!next) break;
+					location = scanned;
 					summary = next.summary;
 					if (statement > statementLimit) databaseError(400, `单次最多执行 ${statementLimit} 条语句`);
 					const repeatable = scanned && readOnlyStatement(scanned.sql);
@@ -396,9 +406,14 @@ export class MysqlWorkbench {
 					requireVaultUnlocked();
 					const cacheQuery = repeatable && scanned && !noBackslashEscapes && !entry.ansiQuotes;
 					if (cacheQuery) environment ??= await queryEnvironment(conn);
+					if (onStatement) {
+						statementStart = performance.now();
+						report("running");
+					}
 					await executeSql(conn, entry, this.results, batch, {
 						statement, summary, autoLimit: next.autoLimit
 					}, next.sql, this.cellTexts, this.guarded ? undefined : this.rowEdits, remaining);
+					report("done");
 					if (scanned?.tableChange) await updateTemporaryTables(conn, entry, scanned.tableChange);
 					if (cacheQuery && environment) {
 						this.results.setResultQuery(batch, firstResult, scanned.sql, scanned.sqlAtOffset, {
@@ -409,13 +424,16 @@ export class MysqlWorkbench {
 					if (checked?.completed) await checked.completed();
 				} catch (error) {
 					const failure = error as {statusCode?: number; disconnected?: boolean} | null;
+					if (error instanceof MysqlQuerySyntaxError) location = error;
+					const message = describeError(error);
+					report("error", message);
 					if (failure?.disconnected) this.drop(key, entry);
 					if (statement === 1 && failure?.statusCode === 403) {
 						this.results.release(id, key);
 						throw error;
 					}
 					this.results.addResult(batch, {statement, part: batch.results.length - firstResult + 1,
-						summary, error: describeError(error)});
+						summary, error: message});
 					break;
 				}
 			}

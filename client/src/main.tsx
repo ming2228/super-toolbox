@@ -9,9 +9,9 @@ import AppLayout from './layout/AppLayout'
 import LanShareBrowsePage from './pages/LanShareBrowsePage'
 import LanReceivePage from './pages/LanReceivePage'
 import GlobalVaultHandler from './components/GlobalVaultHandler'
-import {preventBrowserSaveShortcut} from './utils/preventBrowserSave'
+import {preventBrowserPageShortcuts} from './utils/preventBrowserPageShortcuts'
 
-preventBrowserSaveShortcut()
+preventBrowserPageShortcuts()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

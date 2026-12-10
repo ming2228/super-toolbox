@@ -22,7 +22,7 @@ export function shouldSkipVaultLockedRetry(uri: string): boolean {
 		path = uri;
 	}
 	return /(?:^|\/)vault(?:\/|$)/.test(path) || /(?:^|\/)localFiles\/inbox(?:\/|$)/.test(path) ||
-		/(?:^|\/)databaseManager\/connections\/[^/]+\/query\/hover$/.test(path);
+		/(?:^|\/)databaseManager\/(?:query\/diagnostics|connections\/[^/]+\/query\/(?:hover|progress\/[^/?]+))(?:\?|$)/.test(path);
 }
 
 export function resolveVaultUnlockWaiters(unlocked: boolean): void {

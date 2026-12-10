@@ -197,10 +197,10 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 	};
 
 	return <>
-		<Flex className="database-console-timing" align="center" gap={8}>
-			<Typography.Text type="secondary">{activeRefresh?.elapsedMs ?? result.elapsedMs} ms</Typography.Text>
+		{(activeRefresh || item.autoLimit !== undefined) && <Flex className="database-console-timing" align="center" gap={8}>
+			{activeRefresh && <Typography.Text type="secondary">{activeRefresh.elapsedMs} ms</Typography.Text>}
 			{item.autoLimit !== undefined && <Tag>自动 LIMIT {item.autoLimit}</Tag>}
-		</Flex>
+		</Flex>}
 		<Tabs className="database-console-results" activeKey={String(activeIndex)} onChange={(key) => setActiveIndex(Number(key))}
 			items={result.results.map((initial, index) => {
 				const entry = refreshed[index]?.result ?? initial;
