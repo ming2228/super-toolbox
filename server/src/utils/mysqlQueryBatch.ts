@@ -4,7 +4,7 @@ export const automaticQueryLimit = databaseQueryPageSize;
 
 type Token = {text: string; keyword: string; start: number; end: number; depth: number};
 export type MysqlTableChange = {kind: "create" | "drop"; tables: {database?: string; table: string}[]};
-type Statement = DatabaseSqlRange & {sql: string; start: number; summary: string; autoLimit?: number;
+type Statement = DatabaseSqlRange & {sql: string; originalSql: string; command: string; start: number; summary: string; autoLimit?: number;
 	sqlAtOffset?: (offset: number) => string; tableChange?: MysqlTableChange};
 type BatchOptions = {limitResults?: boolean; rejectExecutableComments?: boolean};
 const word = /[a-zA-Z0-9_$\u0080-\uffff]/;
@@ -142,7 +142,8 @@ function prepare(script: string, start: number, end: number, tokens: Token[], li
 	const source = script.slice(start, end);
 	const sql = source.trim();
 	const statementStart = start + source.length - source.trimStart().length;
-	const location = {start: statementStart, from: tokens[0]!.start, to: tokens.at(-1)!.end};
+	const location = {start: statementStart, from: tokens[0]!.start, to: tokens.at(-1)!.end,
+		originalSql: sql, command: tokens[0]!.keyword};
 	const prefix = sql.replace(/\s+/g, " ").slice(0, 85);
 	if (!limitResults) return {sql, ...location, summary: prefix};
 	const allTokens = tokens.filter(({keyword}) => keyword !== "EXECUTABLE_COMMENT");

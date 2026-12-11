@@ -1,8 +1,10 @@
 import {useEffect, useState} from "react";
-import {Alert, Button, Checkbox, Flex, Form, Input, Modal, Select, Spin, Typography} from "antd";
+import {ReloadOutlined} from "@ant-design/icons";
+import {Alert, App, Button, Checkbox, Flex, Form, Input, Modal, Select, Spin, Tooltip, Typography} from "antd";
 import type {DatabaseCollation, DatabaseColumn, DatabaseDdl, DatabaseDdlChange, DatabaseTarget} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
 import DatabaseDdlCode from "./DatabaseDdlCode.tsx";
+import {ddlMessage} from "./databaseSqlHover.ts";
 
 const tableActions = [
 	{value: "comment", label: "表注释"}, {value: "addColumn", label: "新增字段"},
@@ -34,11 +36,13 @@ export default function DatabaseDdlModal({target, onClose, onChanged}: {
 	target: DatabaseDdlTarget; onClose: () => void; onChanged?: () => void;
 }) {
 	const {connectionId, database, table} = target;
+	const {notification} = App.useApp();
 	const [form] = Form.useForm<FormValues>();
 	const [definition, setDefinition] = useState<DatabaseDdl>();
 	const [collations, setCollations] = useState<DatabaseCollation[]>([]);
 	const [columns, setColumns] = useState<DatabaseColumn[]>([]);
 	const [loading, setLoading] = useState(true);
+	const [revision, setRevision] = useState(0);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [preview, setPreview] = useState<{sql: string; change: DatabaseDdlChange}>();
@@ -51,9 +55,9 @@ export default function DatabaseDdlModal({target, onClose, onChanged}: {
 		const load = async () => {
 			if (table) {
 				const id = {connectionId, database, table};
-				const ddl = await manager.ddl(id);
+				const ddl = await manager.ddl(id, revision > 0);
 				if (!valid) return;
-				if (!ddl.success) setError(ddl.message);
+				if (!ddl.success) notification.error({key: `ddl-modal-${connectionId}`, title: ddlMessage(ddl.message)});
 				else {
 					setDefinition(ddl.result);
 					form.setFieldValue("comment", ddl.result.comment);
@@ -74,7 +78,7 @@ export default function DatabaseDdlModal({target, onClose, onChanged}: {
 		};
 		void load();
 		return () => {valid = false;};
-	}, [connectionId, database, table, form]);
+	}, [connectionId, database, table, form, notification, revision]);
 
 	const submit = async () => {
 		const values = preview ? undefined : await form.validateFields().catch(() => undefined);
@@ -95,7 +99,13 @@ export default function DatabaseDdlModal({target, onClose, onChanged}: {
 	};
 
 	const columnsOptions = columns.map(({name}) => ({value: name, label: name}));
-	return <Modal open width={740} title={(table ? "修改表 · " : "修改架构 · ") + (table ? database + "." + table : database)}
+	return <Modal open width={740} title={<Flex align="center" gap={8}>
+		<span>{table ? `修改表 · ${database}.${table}` : `修改架构 · ${database}`}</span>
+		{table && <Tooltip title="刷新 DDL">
+			<Button size="small" icon={<ReloadOutlined />} aria-label="刷新 DDL" loading={loading} disabled={busy || Boolean(preview)}
+				onClick={() => {setError(""); setLoading(true); setRevision((value) => value + 1);}} />
+		</Tooltip>}
+	</Flex>}
 		onCancel={onClose} cancelText="取消" closable={!busy} maskClosable={!busy} keyboard={!busy}
 		okText={preview ? "执行 DDL" : "预览 DDL"} confirmLoading={busy} onOk={() => void submit()}
 		okButtonProps={{disabled: loading || (!table ? !collations.length : !definition)}}>

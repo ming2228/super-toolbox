@@ -9,14 +9,14 @@ import {formatSql} from "../utils/sqlFormat.ts";
 import SqlEditor, {type SqlEditorHandle} from "./quickSql/SqlEditor.tsx";
 import type {SqlEditorAnnotations} from "./quickSql/SqlEditorAnnotations.ts";
 import DatabaseConsoleResults from "./DatabaseConsoleResults.tsx";
-import {renderDatabaseSqlHover} from "./databaseSqlHover.ts";
+import {ddlMessage, renderDatabaseSqlHover} from "./databaseSqlHover.ts";
 
 export default function DatabaseQueryConsole({profile, session, initialDatabase, initialSql, onPending, onDraftChange, draftError, onRetryDraft, onDdl}: {
 	profile: MysqlProfile; session: string; initialDatabase?: string; initialSql?: string; onPending: (pending: boolean) => void;
 	onDraftChange: (draft: DatabaseConsoleDraft) => void; draftError?: string; onRetryDraft: () => void;
 	onDdl: (definition: DatabaseDdlDefinition) => void;
 }) {
-	const {message} = App.useApp();
+	const {message, notification} = App.useApp();
 	const [database, setDatabase] = useState(initialDatabase);
 	const [databases, setDatabases] = useState<string[]>([]);
 	const [columns, setColumns] = useState<[string, string, string][]>([]);
@@ -46,10 +46,15 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 		};
 	}, [diagnostics, execution, sql]);
 	const loadSqlHover = useCallback(async (sql: string, position: number, signal: AbortSignal) => {
-		if (activeRequest.current) return null;
 		const response = await manager.sqlHover(profile.id, {sql, position,
-			database: mode === "disabled" ? undefined : database, session: queryStarted.current ? session : undefined}, signal);
-		if (!response.success || !response.result || activeRequest.current || signal.aborted) return null;
+			database: mode === "disabled" ? undefined : database, session: queryStarted.current || activeRequest.current ? session : undefined}, signal);
+		if (signal.aborted) return null;
+		if (!response.success) {
+			return {from: position, to: position + 1, render: () => renderDatabaseSqlHover({
+				from: position, to: position + 1, kind: "unavailable", message: ddlMessage(response.message)
+			}, profile.name)};
+		}
+		if (!response.result) return null;
 		const hover = response.result;
 		return {from: hover.from, to: hover.to, render: () => renderDatabaseSqlHover(hover, profile.name)};
 	}, [profile.id, profile.name, mode, database, session]);
@@ -148,23 +153,22 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 	};
 
 	const openTableReference = async (text: string, position: number) => {
-		if (activeRequest.current) return;
 		const version = ++ddlRequest.current;
 		const response = await manager.ddlReference(profile.id, {
 			sql: text, position, database: mode === "disabled" ? undefined : database,
-			session: queryStarted.current ? session : undefined,
+			session: queryStarted.current || activeRequest.current ? session : undefined,
 		});
 		if (version !== ddlRequest.current) return;
 		if (response.success) {
 			const {definition, sessionDisconnected, unavailable} = response.result;
-			if (sessionDisconnected && !reportedDisconnection.current) {
+			if (sessionDisconnected && queryStarted.current && !reportedDisconnection.current) {
 				reportedDisconnection.current = true;
 				updatePending(false);
 				void message.warning(pending ? "查询会话已断开，未提交的事务已回滚" : "查询会话已断开");
 			}
 			if (definition) onDdl(definition);
-			if (unavailable) void message.error({key: `ddl-reference-${session}`, content: unavailable});
-		} else void message.error(response.message);
+			if (unavailable) notification.warning({key: `ddl-reference-${session}`, title: unavailable});
+		} else notification.error({key: `ddl-reference-${session}`, title: ddlMessage(response.message)});
 	};
 
 	const finish = async (action: "commit" | "rollback") => {
@@ -225,12 +229,12 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 							return undefined;
 						}
 					}}
-					onTableReference={(text, position) => void openTableReference(text, position)} onHoverReference={busy ? undefined : loadSqlHover} />
+					onTableReference={(text, position) => void openTableReference(text, position)} onHoverReference={loadSqlHover} />
 			</Splitter.Panel>
 			<Splitter.Panel min={100}>
 				<div className="database-console-result">
 					{error && <Alert type="error" showIcon title={error} />}
-					{result ? <DatabaseConsoleResults key={result.batchId} result={result} connectionId={profile.id} session={session}
+					{result ? <DatabaseConsoleResults key={result.batchId} result={result} connectionId={profile.id} connectionName={profile.name} session={session}
 						busy={busy} onBusyChange={updateBusy} onPendingChange={updatePending}
 						onRefreshed={() => {reportedDisconnection.current = false;}} />
 						: !error && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={busy ? "正在执行查询…" : "查询结果"} />}

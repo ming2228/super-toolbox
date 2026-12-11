@@ -1,11 +1,16 @@
-import type {DatabaseSqlAliasKind, DatabaseSqlHover} from "../../../shared/databaseManager.ts";
+import {databaseDdlBusyMessage, databaseDdlFailureMessage, type DatabaseColumnDdl, type DatabaseSqlAliasKind,
+	type DatabaseSqlHover} from "../../../shared/databaseManager.ts";
 import {highlightDatabaseDdl} from "./DatabaseDdlCode.tsx";
 
 const aliasLabels: Record<DatabaseSqlAliasKind, string> = {
 	table: "表别名", column: "字段别名", cte: "公用表表达式", derivedColumn: "派生字段"
 };
 
-export function renderDatabaseSqlHover(hover: DatabaseSqlHover, connectionName: string): HTMLElement {
+export function ddlMessage(message: string): string {
+	return message === databaseDdlBusyMessage ? databaseDdlBusyMessage : databaseDdlFailureMessage;
+}
+
+export function renderDatabaseSqlHover(hover: DatabaseSqlHover | DatabaseColumnDdl, connectionName: string): HTMLElement {
 	const card = document.createElement("div");
 	card.className = "database-sql-hover";
 	if (hover.kind === "unavailable") {

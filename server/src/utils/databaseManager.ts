@@ -7,16 +7,16 @@ import type {
 import {getDatabaseCredentials} from "./mysqlConnStore.js";
 import {SYSTEM_DATABASES} from "./mysqlMigrateService.js";
 import {managerConnectionOptions, openManagerConnection, type MysqlCredentials} from "./mysqlManagerConnection.js";
-import {autocommitFlag, driverConnection, inTransactionFlag, isReadOnlyTransaction, MysqlQuerySessionClosed, MysqlWorkbench, noBackslashEscapesFlag} from "./mysqlWorkbench.js";
+import {autocommitFlag, driverConnection, inTransactionFlag, isReadOnlyTransaction, MysqlWorkbench, noBackslashEscapesFlag} from "./mysqlWorkbench.js";
 import {editStrategy, isPersistentTable, planRowEdit, previewCellEdit, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
 import {binaryTypes, tableSchema, userDatabase} from "./mysqlTableSchema.js";
 import {buildManagerDdl} from "./mysqlManagerDdl.js";
 import {databaseUpdateDeniedMessage, type DatabaseDdlChange} from "../../../shared/databaseManager.js";
 import {requireVaultUnlocked} from "./vaultService.js";
-import {mysqlColumnDefinition, mysqlHoverReference, mysqlTableReference} from "./mysqlTableReference.js";
+import {mysqlHoverReference, mysqlTableReference} from "./mysqlTableReference.js";
+import {ddlColumn, ddlError, ddlLookupMessage, MysqlDdlReader, type MysqlDdlContext} from "./mysqlDdlReader.js";
 
 type Executor = Pick<Connection, "execute" | "query">;
-type MetadataSource = "live" | "disconnected" | "pool";
 const integerBits = new Map([["tinyint", 8], ["smallint", 16], ["mediumint", 24], ["int", 32], ["bigint", 64]]);
 const textTypes = new Set(["char", "varchar", "tinytext", "text", "mediumtext", "longtext", "json", "enum", "set"]);
 const alternateSqlModes = ["ANSI_QUOTES", "NO_BACKSLASH_ESCAPES", "ANSI_QUOTES,NO_BACKSLASH_ESCAPES"];
@@ -27,26 +27,6 @@ function fail(statusCode: number, message: string): never {
 
 const identifier = (value: string) => mysql.escapeId(value, true);
 const qualified = ({database, table}: DatabaseTarget) => `${identifier(database)}.${identifier(table)}`;
-
-async function showDefinition(conn: Executor, target: DatabaseTarget, temporaryOnly = false, caseMode = 0): Promise<DatabaseDdlDefinition> {
-	userDatabase(target.database);
-	const [rows] = await conn.query<RowDataPacket[]>({sql: "SHOW CREATE TABLE " + qualified(target), timeout: 15_000}).catch((error) => {
-		if (temporaryOnly && error.code === "ER_NO_SUCH_TABLE") fail(404, "临时表已删除或会话已失效");
-		throw error;
-	});
-	const row = rows[0];
-	const sql = String(row?.["Create Table"] ?? row?.["Create View"] ?? "");
-	if (/^CREATE\s+TEMPORARY\s+TABLE\b/i.test(sql)) return {target, kind: "temporary", sql};
-	if (temporaryOnly) fail(404, "临时表已删除或会话已失效");
-	if (!sql) fail(404, "表或视图不存在");
-	if (caseMode !== 0) {
-		const [names] = await conn.execute<RowDataPacket[]>(`SELECT TABLE_SCHEMA AS db, TABLE_NAME AS name FROM INFORMATION_SCHEMA.TABLES
-			WHERE BINARY LOWER(TABLE_SCHEMA) = BINARY LOWER(?) AND BINARY LOWER(TABLE_NAME) = BINARY LOWER(?) LIMIT 1`,
-			[target.database, target.table]);
-		if (names[0]) target = {...target, database: String(names[0].db), table: String(names[0].name)};
-	}
-	return {target, kind: row?.["Create View"] === undefined ? "table" : "view", sql};
-}
 
 async function getVersion(conn: Executor): Promise<string> {
 	const [rows] = await conn.query<RowDataPacket[]>("SELECT VERSION() AS version");
@@ -69,7 +49,8 @@ export async function testDatabaseLogin(cfg: MysqlCredentials) {
 }
 
 export class DatabaseManager {
-	readonly workbench = new MysqlWorkbench();
+	private ddlReader = new MysqlDdlReader();
+	readonly workbench = new MysqlWorkbench(false, (id) => this.ddlReader.invalidate(id));
 	private activeCellEdits = new Set<string>();
 	private pools = new Map<string, {pool: Pool; fingerprint: string}>();
 
@@ -106,6 +87,7 @@ export class DatabaseManager {
 
 	forget(id: string): void {
 		this.closePool(id);
+		this.ddlReader.forget(id);
 		this.workbench.forget(id);
 	}
 
@@ -117,6 +99,7 @@ export class DatabaseManager {
 
 	async close(): Promise<void> {
 		this.workbench.close();
+		this.ddlReader.close();
 		const entries = [...this.pools.values()];
 		this.pools.clear();
 		await Promise.allSettled(entries.map(({pool}) => pool.end()));
@@ -148,121 +131,101 @@ export class DatabaseManager {
 		});
 	}
 
-	ddl(target: DatabaseTarget) {
-		userDatabase(target.database);
-		return this.use(target.connectionId, async (conn) => {
-			const [tables] = await conn.execute<RowDataPacket[]>("SELECT TABLE_TYPE AS kind, TABLE_COMMENT AS comment FROM INFORMATION_SCHEMA.TABLES WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?", [target.database, target.table]);
-			if (!tables.length) fail(404, "表或视图不存在");
-			const [definition] = await conn.query<RowDataPacket[]>((tables[0]?.kind === "VIEW" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + qualified(target));
-			const [indexes] = await conn.execute<RowDataPacket[]>("SELECT DISTINCT INDEX_NAME AS name FROM INFORMATION_SCHEMA.STATISTICS WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ? ORDER BY name", [target.database, target.table]);
-			const row = definition[0];
-			return {sql: String(row?.["Create Table"] ?? row?.["Create View"] ?? ""), comment: String(tables[0]?.comment ?? ""), indexes: indexes.map(({name}) => String(name))};
-		});
+	async ddl(target: DatabaseTarget, refresh = false) {
+		const {definition, comment, indexes} = await this.ddlReader.read(target, getDatabaseCredentials(target.connectionId), refresh);
+		return {sql: definition.sql, comment, indexes};
 	}
 
-	ddlDefinition(target: DatabaseTarget, session?: string): Promise<DatabaseDdlDefinition> {
-		return session ? this.workbench.use(target.connectionId, session, (conn) => showDefinition(conn, target, true), undefined, true)
-			: this.use(target.connectionId, (conn) => showDefinition(conn, target));
+	async ddlDefinition(target: DatabaseTarget, session?: string, refresh = false, sourceSession?: string): Promise<DatabaseDdlDefinition> {
+		if (sourceSession && !session) throw ddlError();
+		const login = getDatabaseCredentials(target.connectionId);
+		if (!session) return (await this.ddlReader.read(target, login, refresh)).definition;
+		const {live, context} = this.workbench.ddlContext(target.connectionId, session);
+		if (!live) throw ddlError();
+		const {caseMode} = context ?? await this.ddlReader.context(target.connectionId, login);
+		const data = await this.workbench.sessionDdl(target, session, caseMode, sourceSession, true);
+		if (!data) throw ddlError();
+		return data.definition;
 	}
 
-	private async useSqlMetadata<T>(connectionId: string, session: string | undefined,
-		read: (conn: Connection, source: MetadataSource) => Promise<T>, passive = false): Promise<T> {
-		if (!session) return this.use(connectionId, (conn) => read(conn, "pool"));
-		try {
-			return await this.workbench.use(connectionId, session, (conn) => read(conn, "live"), undefined, true, passive);
-		} catch (error) {
-			if (!(error instanceof MysqlQuerySessionClosed)) throw error;
-			return this.use(connectionId, (conn) => read(conn, "disconnected"));
+	private async referenceContext(id: string, session?: string) {
+		const login = getDatabaseCredentials(id);
+		const {live, context} = this.workbench.ddlContext(id, session);
+		return {login, context: context ?? await this.ddlReader.context(id, login), liveContext: context, disconnected: Boolean(session && !live)};
+	}
+
+	private async loadDdl(target: DatabaseTarget, login: MysqlCredentials, context: MysqlDdlContext, session?: string, sourceSession?: string, temporaryOnly = false) {
+		if (session) {
+			if (this.workbench.wasTemporaryTable(target.connectionId, session, target.database, target.table, context.caseMode)) {
+				throw ddlError();
+			}
+			const local = await this.workbench.sessionDdl(target, session, context.caseMode, sourceSession, temporaryOnly);
+			if (local) return local;
 		}
+		return this.ddlReader.read(target, login, false, context);
+	}
+
+	async columnDdl(target: DatabaseTarget, column: string, session?: string, sourceSession?: string, temporaryOnly = false) {
+		if (Boolean(session) !== Boolean(sourceSession) || (temporaryOnly && !session)) throw ddlError();
+		const {login, context} = await this.referenceContext(target.connectionId, session);
+		const definition = ddlColumn(await this.loadDdl(target, login, context, session, sourceSession, temporaryOnly), column);
+		if (!definition) throw ddlError();
+		return definition;
 	}
 
 	async ddlReference(connectionId: string, input: DatabaseDdlReference): Promise<DatabaseDdlReferenceResult> {
 		const {sql, position, session} = input;
-		const defaultReference = mysqlTableReference(sql, position);
-		if (!defaultReference && !alternateSqlModes
-			.some((mode) => mysqlTableReference(sql, position, mode))) return {definition: null};
+		const plain = mysqlTableReference(sql, position);
+		if (!plain && !["", ...alternateSqlModes].some((mode) => mysqlTableReference(sql, position, mode, 1))) return {definition: null};
 
-		return this.useSqlMetadata(connectionId, session, async (conn, source) => {
-			const [context] = await conn.query<RowDataPacket[]>("SELECT DATABASE() AS db, @@lower_case_table_names AS caseMode, @@SESSION.sql_mode AS sqlMode");
-			const {db, caseMode, sqlMode} = context[0]!;
-			const reference = !Number(caseMode) && !/ANSI_QUOTES|NO_BACKSLASH_ESCAPES/.test(String(sqlMode))
-				? defaultReference : mysqlTableReference(sql, position, String(sqlMode), Number(caseMode));
-			if (!reference) return {definition: null};
-			const database = reference.database ?? (source === "live" ? db : input.database);
-			const unavailable = (message: string): DatabaseDdlReferenceResult => ({
-				definition: null, unavailable: message, ...(source === "disconnected" ? {sessionDisconnected: true} : {})
-			});
-			if (typeof database !== "string" || !database) return unavailable("请先选择默认架构，或在表名前写明库名");
-			if (source === "disconnected" && session && this.workbench.wasTemporaryTable(
-				connectionId, session, database, reference.table, Number(caseMode)
-			)) return unavailable("临时表随查询会话断开而消失，请在新会话中重新创建");
-			try {
-				const definition = await showDefinition(conn, {connectionId, database, table: reference.table}, false, Number(caseMode));
-				if (source === "live" && session && definition.kind === "temporary") {
-					this.workbench.rememberTemporaryTable(connectionId, session, database, reference.table, Number(caseMode));
-				}
-				return {definition, ...(source === "disconnected" ? {sessionDisconnected: true} : {})};
-			} catch (error) {
-				if (source === "disconnected" && (error as {code?: string})?.code === "ER_NO_SUCH_TABLE") {
-					return unavailable("表或视图不存在。如果是临时表，请在新会话中重新创建");
-				}
-				throw error;
-			}
-		});
+		const {login, context, liveContext, disconnected} = await this.referenceContext(connectionId, session);
+		const reference = !context.caseMode && !/ANSI_QUOTES|NO_BACKSLASH_ESCAPES/.test(context.sqlMode)
+			? plain : mysqlTableReference(sql, position, context.sqlMode, context.caseMode);
+		if (!reference) return {definition: null};
+		const status = disconnected ? {sessionDisconnected: true as const} : {};
+		const database = reference.database ?? (liveContext ? liveContext.database : input.database);
+		if (!database) return {definition: null, unavailable: "请先选择默认架构，或在表名前写明库名", ...status};
+		try {
+			const {definition} = await this.loadDdl({connectionId, database, table: reference.table}, login, context, session);
+			return {definition, ...status};
+		} catch (error) {
+			return {definition: null, unavailable: ddlLookupMessage(error), ...status};
+		}
 	}
 
 	async sqlHover(connectionId: string, {sql, position, session, database: defaultDatabase}: DatabaseDdlReference): Promise<DatabaseSqlHover | null> {
 		const plain = mysqlHoverReference(sql, position);
-		if (!plain && !["", ...alternateSqlModes].some((mode) => mysqlHoverReference(sql, position, mode, 1))) return null;
-		return this.useSqlMetadata(connectionId, session, async (conn, source) => {
-			const [context] = await conn.query<RowDataPacket[]>("SELECT DATABASE() AS db, @@lower_case_table_names AS caseMode, @@SESSION.sql_mode AS sqlMode");
-			const {db, sqlMode} = context[0]!;
-			const caseMode = Number(context[0]!.caseMode);
-			const reference = !caseMode && !/ANSI_QUOTES|NO_BACKSLASH_ESCAPES/.test(String(sqlMode))
-				? plain : mysqlHoverReference(sql, position, String(sqlMode), caseMode);
+		const candidate = plain ?? ["", ...alternateSqlModes].map((mode) => mysqlHoverReference(sql, position, mode, 1)).find(Boolean);
+		if (!candidate) return null;
+		const {from, to} = candidate;
+		const unavailable = (message: string): DatabaseSqlHover => ({from, to, kind: "unavailable", message});
+		try {
+			const {login, context, liveContext} = await this.referenceContext(connectionId, session);
+			const reference = !context.caseMode && !/ANSI_QUOTES|NO_BACKSLASH_ESCAPES/.test(context.sqlMode)
+				? plain : mysqlHoverReference(sql, position, context.sqlMode, context.caseMode);
 			if (!reference) return null;
 			if (reference.kind === "alias") return reference;
-			const {from, to} = reference;
-			const unavailable = (message: string): DatabaseSqlHover => ({from, to, kind: "unavailable", message});
-			const isLostTemporary = (target: DatabaseTarget) => source === "disconnected" && session &&
-				this.workbench.wasTemporaryTable(connectionId, session, target.database, target.table, caseMode);
-			const loadDefinition = async (target: DatabaseTarget) => {
-				const definition = await showDefinition(conn, target, false, caseMode);
-				if (source === "live" && session && definition.kind === "temporary") {
-					this.workbench.rememberTemporaryTable(connectionId, session, target.database, target.table, caseMode);
-				}
-				return definition;
-			};
-			const fallbackDatabase = source === "live" ? db : defaultDatabase;
-			const tables = reference.kind === "table" ? [reference.table] : reference.tables;
-			const targets: DatabaseTarget[] = [];
-			for (const {database = fallbackDatabase, table} of tables) {
-				if (typeof database !== "string") return unavailable("请先选择数据库，或在表名前写明库名");
-				const target = {connectionId, database, table};
-				if (isLostTemporary(target)) return unavailable("临时表随原查询会话断开而消失");
-				userDatabase(database);
-				targets.push(target);
-			}
+			const fallbackDatabase = liveContext ? liveContext.database : defaultDatabase;
 			if (reference.kind === "table") {
-				return {from, to, kind: "table", definition: await loadDefinition(targets[0]!)};
+				const {database = fallbackDatabase, table} = reference.table;
+				if (!database) return unavailable("请先选择数据库，或在表名前写明库名");
+				const {definition} = await this.loadDdl({connectionId, database, table}, login, context, session);
+				return {from: reference.from, to: reference.to, kind: "table", definition};
 			}
-			let match: {target: DatabaseTarget; field: RowDataPacket} | undefined;
-			for (const target of targets) {
-				const [fields] = await conn.query<RowDataPacket[]>({
-					sql: "SHOW FULL COLUMNS FROM " + qualified(target) + " WHERE BINARY LOWER(Field) = BINARY LOWER(?)", timeout: 5000
-				}, [reference.name]);
-				if (!fields[0]) continue;
+			let match: ReturnType<typeof ddlColumn>;
+			for (const {database = fallbackDatabase, table} of reference.tables) {
+				if (!database) return unavailable("请先选择数据库，或在表名前写明库名");
+				const result = await this.loadDdl({connectionId, database, table}, login, context, session);
+				const column = ddlColumn(result, reference.name);
+				if (!column) continue;
 				if (match) return unavailable(`多个表中存在字段「${reference.name}」，请使用表名或别名限定`);
-				match = {target, field: fields[0]};
+				match = column;
 			}
-			if (!match) return reference.fallbackAlias ? {from, to, ...reference.fallbackAlias} : null;
-			const {field} = match;
-			const definition = await loadDefinition(match.target);
-			const column = {name: String(field.Field), type: String(field.Type), nullable: field.Null === "YES",
-				defaultValue: field.Default == null ? null : String(field.Default), comment: String(field.Comment ?? ""), extra: String(field.Extra ?? "")};
-			return {from, to, kind: "column", target: definition.target, tableKind: definition.kind, column,
-				sql: definition.kind === "view" ? undefined : mysqlColumnDefinition(definition.sql, column.name)};
-		}, true);
+			if (match) return {from: reference.from, to: reference.to, ...match};
+			return reference.fallbackAlias ? {from: reference.from, to: reference.to, ...reference.fallbackAlias} : null;
+		} catch (error) {
+			return unavailable(ddlLookupMessage(error));
+		}
 	}
 
 	async collations(id: string, database: string) {
@@ -279,7 +242,10 @@ export class DatabaseManager {
 		if (getDatabaseCredentials(id).settings?.readOnly) fail(403, "连接处于只读模式");
 		return this.use(id, async (conn) => {
 			const sql = await buildManagerDdl(conn, database, table, change);
-			if (apply) await conn.query({sql, timeout: 20_000});
+			if (apply) {
+				await conn.query({sql, timeout: 20_000});
+				this.ddlReader.invalidate(id);
+			}
 			return {sql};
 		});
 	}

@@ -74,15 +74,19 @@ export type DatabaseConsoleHistoryItem = {
 	preview: string;
 };
 
+export type DatabaseColumnSource = {database: string; table: string; column: string; sourceSession?: string; temporary?: true};
+
 export type DatabaseResultSet = {
 	statement: number;
 	part: number;
 	summary: string;
+	sql?: string;
 	autoLimit?: number;
 	hasNext?: boolean;
 	refreshable?: boolean;
 	readOnly?: boolean;
 	columns?: string[];
+	columnSources?: (DatabaseColumnSource | null)[];
 	rows?: DatabaseCell[][];
 	editableColumns?: number[];
 	editColumnTypes?: Record<number, DatabaseEditColumn>;
@@ -116,7 +120,9 @@ export type DatabaseDdlChange =
 	| {kind: "dropIndex"; name: string};
 
 export type DatabaseDdl = {sql: string; comment: string; indexes: string[]};
-export type DatabaseDdlDefinition = {target: DatabaseTarget; kind: "table" | "view" | "temporary"; sql: string};
+export type DatabaseDdlDefinition = {target: DatabaseTarget; kind: "table" | "view" | "temporary"; sql: string; sourceSession?: string};
+export const databaseDdlFailureMessage = "查询DDL失败";
+export const databaseDdlBusyMessage = "会话忙碌中";
 export type DatabaseDdlReference = {sql: string; position: number; database?: string; session?: string};
 export type DatabaseDdlReferenceResult = {
 	definition: DatabaseDdlDefinition | null;
@@ -124,10 +130,11 @@ export type DatabaseDdlReferenceResult = {
 	unavailable?: string;
 };
 export type DatabaseSqlAliasKind = "table" | "column" | "cte" | "derivedColumn";
+export type DatabaseColumnDdl = {kind: "column"; target: DatabaseTarget; tableKind: DatabaseDdlDefinition["kind"]; sql?: string;
+	column: Pick<DatabaseColumn, "name" | "type" | "nullable" | "defaultValue" | "comment" | "extra">};
 export type DatabaseSqlHover = {from: number; to: number} & (
 	| {kind: "table"; definition: DatabaseDdlDefinition}
-	| {kind: "column"; target: DatabaseTarget; tableKind: DatabaseDdlDefinition["kind"]; sql?: string;
-		column: Pick<DatabaseColumn, "name" | "type" | "nullable" | "defaultValue" | "comment" | "extra">}
+	| DatabaseColumnDdl
 	| {kind: "alias"; aliasKind: DatabaseSqlAliasKind; name: string; sql: string}
 	| {kind: "unavailable"; message: string}
 );

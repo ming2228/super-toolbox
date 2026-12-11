@@ -4,6 +4,8 @@ import {databaseQueryPageSize, type DatabaseCell, type DatabaseCellEditsResult, 
 import manager from "../http/databaseManager.ts";
 import {createGridDraftHistory, type GridDraftHistory} from "../utils/databaseGridDraftHistory.ts";
 import DatabaseGrid from "./DatabaseGrid.tsx";
+import DatabaseDdlCode from "./DatabaseDdlCode.tsx";
+import DatabaseFieldDdl from "./DatabaseFieldDdl.tsx";
 import type {DatabaseGridEditing, DatabaseGridRefresh} from "./DatabaseGridToolbar.tsx";
 import type {LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 import DatabasePagination from "./DatabasePagination.tsx";
@@ -18,21 +20,26 @@ type AppliedEdits = ReadonlyMap<string, ReadonlyMap<number, DatabaseCell> | null
 type ChangePage = (page: number, fetchNext?: boolean) => void;
 const emptyDraftHistory = createGridDraftHistory();
 
-function QueryRows({item, current, confirmedPages, canFetchNext, busy, error, onPage, loadCellText, editing, applied, draftHistory, refresh}: {
+function QueryRows({item, connectionId, connectionName, session, current, confirmedPages, canFetchNext, busy, error, onPage, loadCellText, editing, applied, draftHistory, refresh}: {
 	item: DatabaseResultSet; current?: Page; confirmedPages: number; canFetchNext: boolean;
+	connectionId: string; connectionName: string; session: string;
 	busy: boolean; error?: string; onPage: ChangePage;
 	loadCellText: LoadDatabaseCellText; editing?: DatabaseGridEditing; applied: AppliedEdits; draftHistory: GridDraftHistoryControl;
 	refresh: DatabaseGridRefresh;
 }) {
-	const columns = useMemo(() => (item.columns ?? []).map((name, column) => ({
-		filterName: name,
-		title: name, key: column, render: (_: unknown, {cells}: QueryRow) => {
-			const value = cells[column];
-			const text = databaseCellText(value);
-			return value == null ? <Typography.Text type="secondary">NULL</Typography.Text>
-				: <span className="database-cell">{databaseCellSingleLine(text)}</span>;
-		}
-	})), [item.columns]);
+	const columns = useMemo(() => (item.columns ?? []).map((name, column) => {
+		const source = item.columnSources?.[column];
+		const title = source ? <DatabaseFieldDdl name={name} connectionId={connectionId} connectionName={connectionName} source={source} session={session} />
+			: source === null ? <Tooltip title="无对应字段定义"><span>{name}</span></Tooltip> : name;
+		return {
+			filterName: name, title, key: column, render: (_: unknown, {cells}: QueryRow) => {
+				const value = cells[column];
+				const text = databaseCellText(value);
+				return value == null ? <Typography.Text type="secondary">NULL</Typography.Text>
+					: <span className="database-cell">{databaseCellSingleLine(text)}</span>;
+			}
+		};
+	}), [item.columns, item.columnSources, connectionId, connectionName, session]);
 	const page = current?.page ?? 1;
 	const visible = current?.rows ?? item.rows;
 	const editIds = current ? current.editIds : item.editIds;
@@ -63,8 +70,8 @@ function QueryRows({item, current, confirmedPages, canFetchNext, busy, error, on
 	</>;
 }
 
-export default function DatabaseConsoleResults({result, connectionId, session, busy, onBusyChange, onPendingChange, onRefreshed}: {
-	result: DatabaseQueryResult; connectionId: string; session: string; busy: boolean;
+export default function DatabaseConsoleResults({result, connectionId, connectionName, session, busy, onBusyChange, onPendingChange, onRefreshed}: {
+	result: DatabaseQueryResult; connectionId: string; connectionName: string; session: string; busy: boolean;
 	onRefreshed: () => void;
 	onBusyChange: (busy: boolean) => void; onPendingChange: (pending: boolean) => void;
 }) {
@@ -207,13 +214,15 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 				const number = entry.part > 1 ? `${entry.statement}.${entry.part}` : String(entry.statement);
 				const text = entry.error ? `语句 ${number} · 失败`
 					: `${entry.columns ? "结果" : "语句"} ${number} · ${entry.summary}`;
-				return {key: String(index), label: <Tooltip title={entry.summary}>
+					const preview = entry.sql ? <DatabaseDdlCode className="database-query-sql-preview" value={entry.sql} /> : entry.summary;
+					return {key: String(index), label: <Tooltip title={preview} styles={{root: {maxWidth: "min(680px, 90vw)"}}}>
 					<span className="database-query-result-label">{text}</span>
 				</Tooltip>};
 			})} />
 		<section className="database-result-set" aria-label={`语句 ${item.statement} 的结果`}>
 			{item.error ? <Alert type="error" showIcon title={`第 ${item.statement} 条语句执行失败`} description={item.error} />
-				: item.columns ? <QueryRows key={activeIndex} item={item} current={current} busy={busy} loadCellText={loadCellText}
+				: item.columns ? <QueryRows key={activeIndex} item={item} connectionId={connectionId} connectionName={connectionName}
+					session={session} current={current} busy={busy} loadCellText={loadCellText}
 					confirmedPages={confirmedPages} canFetchNext={canFetchNext} editing={editing} applied={applied} draftHistory={draftHistory}
 					refresh={{enabled: Boolean(item.refreshable), loading: refreshingIndex === activeIndex, onRefresh: requestRefresh}}
 					error={pageError?.index === activeIndex ? pageError.message : undefined} onPage={(page, fetchNext) => void loadPage(page, fetchNext)} />

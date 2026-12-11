@@ -1,9 +1,10 @@
-import {createHash} from "node:crypto";
+import {createHash, randomBytes} from "node:crypto";
 import type {Connection as RawConnection, FieldPacket, ResultSetHeader, RowDataPacket} from "mysql2";
 import mysql, {type Connection} from "mysql2/promise";
 import nodeSqlParser from "node-sql-parser";
 import type {DatabaseAutomaticQueryPage, DatabaseCell, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseResultSet,
-	DatabaseSqlRange, DatabaseStatementProgress} from "../../../shared/databaseManager.js";
+	DatabaseSqlRange, DatabaseStatementProgress, DatabaseTarget} from "../../../shared/databaseManager.js";
+import {databaseDdlBusyMessage} from "../../../shared/databaseManager.js";
 import {getDatabaseCredentials} from "./mysqlConnStore.js";
 import {openManagerConnection, type MysqlCredentials} from "./mysqlManagerConnection.js";
 import {requireVaultUnlocked} from "./vaultService.js";
@@ -14,6 +15,8 @@ import {MysqlQueryResults, type MysqlResultQueryContext} from "./mysqlQueryResul
 import {MysqlCellTexts} from "./mysqlCellTexts.js";
 import {editableColumnTypes, isPersistentTable, MysqlRowEdits, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
 import {tableSchema} from "./mysqlTableSchema.js";
+import {ddlCacheSeconds, ddlError, readMysqlDdl, readMysqlDdlContext, type MysqlDdlContext,
+	type MysqlDdlMetadata} from "./mysqlDdlReader.js";
 
 export function databaseError(statusCode: number, message: string): never {
 	throw Object.assign(new Error(message), {statusCode});
@@ -84,6 +87,8 @@ type Session = {
 	fingerprint: string;
 	conn: Promise<Connection>;
 	defaultDatabase?: string;
+	ddlContext?: MysqlDdlContext;
+	ddlSessionId: string;
 	readOnly: boolean;
 	sessionReadOnly?: boolean;
 	manual: boolean;
@@ -95,6 +100,9 @@ type Session = {
 	transactionMayBeOverridden?: boolean;
 	reconnectUnsafe?: boolean;
 	temporaryTables?: Set<string>;
+	temporaryTablesUncertain?: boolean;
+	creatingTemporary?: MysqlTableChange["tables"][number];
+	temporaryDdl?: Map<string, {data: MysqlDdlMetadata; expiresAt: number}>;
 	touched: number;
 };
 
@@ -127,6 +135,7 @@ const maxColumns = 256;
 const maxResultsPerStatement = 16;
 const mcpQueryLimit = 1000;
 const mcpPreviewSize = 25;
+const structureCommands = new Set(["ALTER", "CREATE", "DROP", "RENAME", "TRUNCATE"]);
 const hasAnsiQuotes = (mode: string) => mode.split(",").includes("ANSI_QUOTES");
 const temporaryTableKey = (database: string, table: string, caseMode: number) =>
 	JSON.stringify(caseMode ? [database.toLowerCase(), table.toLowerCase()] : [database, table]);
@@ -146,6 +155,7 @@ async function updateTemporaryTables(conn: Connection, entry: Session, change: M
 			const database = table.database ?? db;
 			if (typeof database !== "string") continue;
 			const key = temporaryTableKey(database, table.table, Number(caseMode));
+			entry.temporaryDdl?.delete(key);
 			if (change.kind === "create") (entry.temporaryTables ??= new Set()).add(key);
 			else entry.temporaryTables?.delete(key);
 		}
@@ -185,7 +195,7 @@ export function mcpMysqlErrorMessage(error: unknown, cfg: MysqlCredentials): str
 }
 
 export class MysqlWorkbench {
-	constructor(private readonly guarded = false) {}
+	constructor(private readonly guarded = false, private readonly structureChanged?: (connectionId: string) => void) {}
 
 	private sessions = new Map<string, Session>();
 	private closedTemporaryTables = new Map<string, {id: string; tables: Set<string>}>();
@@ -201,6 +211,9 @@ export class MysqlWorkbench {
 		const now = Date.now();
 		for (const [key, entry] of this.sessions) {
 			if (locked || (!entry.busy && now - entry.touched > sessionIdleMs)) this.drop(key, entry);
+			else if (entry.temporaryDdl) {
+				for (const [table, cached] of entry.temporaryDdl) if (cached.expiresAt <= now) entry.temporaryDdl.delete(table);
+			}
 		}
 	}, 5_000).unref();
 
@@ -220,9 +233,43 @@ export class MysqlWorkbench {
 		if (this.sessions.get(key) !== entry) databaseError(409, "查询会话已关闭");
 	}
 
-	rememberTemporaryTable(id: string, key: string, database: string, table: string, caseMode: number): void {
+	ddlContext(id: string, key: string | undefined): {live: boolean; context?: MysqlDdlContext} {
+		const entry = key ? this.sessions.get(key) : undefined;
+		if (entry && entry.id !== id) databaseError(404, "查询会话不存在");
+		return {live: Boolean(entry), context: entry?.ddlContext};
+	}
+
+	async sessionDdl(target: DatabaseTarget, key: string, caseMode: number, sourceSession?: string, temporaryOnly = false): Promise<MysqlDdlMetadata | undefined> {
 		const entry = this.sessions.get(key);
-		if (entry?.id === id) (entry.temporaryTables ??= new Set()).add(temporaryTableKey(database, table, caseMode));
+		if (entry && entry.id !== target.connectionId) databaseError(404, "查询会话不存在");
+		if (sourceSession && entry?.ddlSessionId !== sourceSession) throw ddlError();
+		if (!entry) return undefined;
+		const tableKey = temporaryTableKey(target.database, target.table, caseMode);
+		const knownTemporary = entry.temporaryTables?.has(tableKey) ?? false;
+		const creating = entry.creatingTemporary;
+		const pendingTemporary = creating && temporaryTableKey(creating.database ?? entry.ddlContext?.database ?? target.database,
+			creating.table, caseMode) === tableKey;
+		if (!sourceSession && !knownTemporary && !entry.temporaryTablesUncertain && !pendingTemporary && !temporaryOnly) return undefined;
+		if (entry.busy) {
+			const cached = entry.temporaryDdl?.get(tableKey);
+			if (cached && cached.expiresAt > Date.now()) return cached.data;
+			entry.temporaryDdl?.delete(tableKey);
+			throw ddlError(databaseDdlBusyMessage, 409);
+		}
+		return this.use(target.connectionId, key, async (conn, current) => {
+			if (current !== entry) throw ddlError();
+			const data = await readMysqlDdl(conn, target, caseMode, temporaryOnly || (knownTemporary && !entry.temporaryTablesUncertain));
+			this.assertCurrentSession(key, current);
+			if (data.definition.kind !== "temporary") {
+				current.temporaryTables?.delete(tableKey);
+				current.temporaryDdl?.delete(tableKey);
+				return undefined;
+			}
+			data.definition.sourceSession = current.ddlSessionId;
+			(current.temporaryTables ??= new Set()).add(tableKey);
+			(current.temporaryDdl ??= new Map()).set(tableKey, {data, expiresAt: Date.now() + ddlCacheSeconds * 1000});
+			return data;
+		}, undefined, true, true);
 	}
 
 	wasTemporaryTable(id: string, key: string, database: string, table: string, caseMode: number): boolean {
@@ -295,7 +342,8 @@ export class MysqlWorkbench {
 					throw error;
 				}
 			});
-			entry = {id, generation: Symbol(), fingerprint, conn, readOnly, manual, busy: false, pending: false, touched: Date.now(), defaultDatabase: database};
+			entry = {id, generation: Symbol(), ddlSessionId: randomBytes(16).toString("hex"), fingerprint, conn,
+				readOnly, manual, busy: false, pending: false, touched: Date.now(), defaultDatabase: database};
 			this.closedTemporaryTables.delete(key);
 			this.sessions.set(key, entry);
 			const created = entry;
@@ -314,6 +362,7 @@ export class MysqlWorkbench {
 			if (database && entry.defaultDatabase !== database) {
 				await conn.query("USE " + mysql.escapeId(database, true));
 				entry.defaultDatabase = database;
+				if (entry.ddlContext) entry.ddlContext.database = database;
 				this.assertCurrentSession(key, entry);
 			}
 			return await run(conn, entry, describeError);
@@ -345,6 +394,7 @@ export class MysqlWorkbench {
 			[track.has("*") ? "*" : [...track].join(",")]);
 		entry.ansiQuotes = hasAnsiQuotes(values.get("sql_mode") ?? "");
 		entry.sessionReadOnly = values.get(readOnlyVariable) === "ON";
+		if (!this.guarded) entry.ddlContext = await readMysqlDdlContext(conn).catch(() => undefined);
 		entry.queryConfigured = true;
 	}
 
@@ -366,6 +416,7 @@ export class MysqlWorkbench {
 			let environment: Awaited<ReturnType<typeof queryEnvironment>> | undefined;
 			for (let statement = 1; ; statement++) {
 				let summary = "SQL 解析";
+				let sqlPreview: string | undefined;
 				let location: DatabaseSqlRange | undefined;
 				let statementStart: number | undefined;
 				const report = (status: DatabaseStatementProgress["status"], message?: string) => {
@@ -382,6 +433,7 @@ export class MysqlWorkbench {
 					if (!next) break;
 					location = scanned;
 					summary = next.summary;
+					sqlPreview = !this.guarded ? scanned?.originalSql : undefined;
 					if (statement > statementLimit) databaseError(400, `单次最多执行 ${statementLimit} 条语句`);
 					const repeatable = scanned && readOnlyStatement(scanned.sql);
 					if (entry.readOnly && !planned && !repeatable) assertReadOnlySql(next.sql);
@@ -410,11 +462,22 @@ export class MysqlWorkbench {
 						statementStart = performance.now();
 						report("running");
 					}
+					const opaque = !this.guarded && scanned && (scanned.command === "CALL" || scanned.command === "EXECUTE" || executableComment.test(scanned.sql));
+					if (opaque) entry.temporaryTablesUncertain = true;
+					if (scanned?.tableChange?.kind === "create") entry.creatingTemporary = scanned.tableChange.tables[0];
 					await executeSql(conn, entry, this.results, batch, {
-						statement, summary, autoLimit: next.autoLimit
+						statement, summary, sql: sqlPreview, autoLimit: next.autoLimit
 					}, next.sql, this.cellTexts, this.guarded ? undefined : this.rowEdits, remaining);
+					if (scanned && !this.guarded && (opaque || structureCommands.has(scanned.command))) {
+						entry.temporaryDdl?.clear();
+						this.structureChanged?.(id);
+					}
 					report("done");
 					if (scanned?.tableChange) await updateTemporaryTables(conn, entry, scanned.tableChange);
+					if (scanned && !this.guarded && (opaque || scanned.command === "USE" || scanned.command === "SET")) {
+						entry.ddlContext = await readMysqlDdlContext(conn).catch(() => undefined);
+					}
+					if (scanned?.command === "ALTER" && entry.temporaryTables?.size) entry.temporaryTablesUncertain = true;
 					if (cacheQuery && environment) {
 						this.results.setResultQuery(batch, firstResult, scanned.sql, scanned.sqlAtOffset, {
 							...environment, session: entry.generation, fingerprint: entry.fingerprint,
@@ -433,8 +496,10 @@ export class MysqlWorkbench {
 						throw error;
 					}
 					this.results.addResult(batch, {statement, part: batch.results.length - firstResult + 1,
-						summary, error: message});
+						summary, sql: sqlPreview, error: message});
 					break;
+				} finally {
+					entry.creatingTemporary = undefined;
 				}
 			}
 			// The script may have used USE. The next run starts with the console's chosen schema.
@@ -487,8 +552,8 @@ export class MysqlWorkbench {
 	refreshResult(id: string, key: string, batchId: string, index: number, page = 1): Promise<DatabaseQueryRefresh> {
 		return this.useResultQuery(id, key, batchId, index, true, async (conn, entry) => {
 			const start = Date.now();
-			const refreshed = await this.results.refresh(id, key, batchId, index, page, (batch, sql, {statement, summary, autoLimit, readOnly}) =>
-				executeSql(conn, entry, this.results, batch, {statement, summary, autoLimit, readOnly}, sql, this.cellTexts, this.rowEdits));
+				const refreshed = await this.results.refresh(id, key, batchId, index, page, (batch, sql, {statement, summary, sql: originalSql, autoLimit, readOnly}) =>
+					executeSql(conn, entry, this.results, batch, {statement, summary, sql: originalSql, autoLimit, readOnly}, sql, this.cellTexts, this.rowEdits));
 			if (!refreshed) databaseError(409, "当前结果已过期、超出缓存上限或不支持刷新，请重新执行查询");
 			entry.pending = entry.manual && Boolean(driverConnection(conn).serverStatus & inTransactionFlag);
 			return {...refreshed, elapsedMs: Date.now() - start, pendingTransaction: entry.pending};
@@ -590,6 +655,14 @@ async function executeSql(connection: Connection, entry: Session, cache: MysqlQu
 			}
 			last = {...info, part, ...(fields ? {columns: fields.slice(0, maxColumns).map(({name}) => name),
 				truncated: fields.length > maxColumns} : {})};
+			if (rowEdits && fields) last.columnSources = fields.slice(0, maxColumns).map(({db, orgTable, orgName}) => {
+				const database = db || entry.ddlContext?.database;
+				if (!database || !orgTable || !orgName) return null;
+				const temporary = entry.temporaryTables?.has(temporaryTableKey(database, orgTable, entry.ddlContext?.caseMode ?? 0));
+				return {database, table: orgTable, column: orgName,
+					...(temporary || entry.temporaryTablesUncertain ? {sourceSession: entry.ddlSessionId} : {}),
+					...(temporary ? {temporary: true as const} : {})};
+			});
 			source = undefined;
 			if (candidate && fields && fields.length <= maxColumns) {
 				const columns = fields.map(({orgName}) => orgName);

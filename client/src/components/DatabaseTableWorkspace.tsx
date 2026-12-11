@@ -5,6 +5,7 @@ import {databaseQueryPageSize, type DatabaseCell, type DatabaseFieldValue, type 
 	type DatabaseQuery, type DatabaseRow, type DatabaseTableSchema, type DatabaseTarget, type MysqlProfile} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
 import DatabaseGrid, {type DatabaseGridColumn} from "./DatabaseGrid.tsx";
+import DatabaseFieldDdl from "./DatabaseFieldDdl.tsx";
 import DatabasePagination from "./DatabasePagination.tsx";
 import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
 
@@ -215,12 +216,14 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 		setLoading(true);
 		setQuery((current) => ({...current, page, fallbackPage: Math.min(currentPage, page - 1)}));
 	};
-	const fields = schema?.columns.map(({name, type}, index) => {
+	const fields = schema?.columns.map(({name}, index) => {
 		const primaryKey = schema.primaryKey.includes(name);
 		return {
 			filterName: name,
 			primaryKey,
-			title: <span title={type}>{primaryKey && <small className="database-pk">PK</small>}{name}</span>,
+			title: <span>{primaryKey && <small className="database-pk">PK</small>}
+				<DatabaseFieldDdl name={name} connectionId={connectionId} connectionName={profile.name}
+					source={{database, table, column: name}} /></span>,
 			key: name,
 			render: (_: unknown, row: DatabaseRow) => display(row.cells[index] ?? null)
 		};

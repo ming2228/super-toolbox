@@ -1,7 +1,7 @@
 import request from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 import type {
-	DatabaseAutomaticQueryPage, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseCollation, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
+	DatabaseAutomaticQueryPage, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseCollation, DatabaseColumnDdl, DatabaseColumnSource, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
 	DatabaseDdl, DatabaseDdlChange, DatabaseDdlDefinition, DatabaseDdlReference, DatabaseDdlReferenceResult, DatabaseFieldValue, DatabasePage, DatabaseQuery,
 	DatabaseQueryPage, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseSqlDiagnostic, DatabaseSqlHover, DatabaseStatementProgress,
 	DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
@@ -60,9 +60,14 @@ export default {
 	applyCellEdits: (id: string, input: DatabaseCellEdits) =>
 		request.post<DatabaseCellEditsResult>(`${connection(id)}/cell-edits`, {...input, apply: true}, changes),
 
-	ddl: (target: DatabaseTarget) => request.get<DatabaseDdl>(`${connection(target.connectionId)}/ddl`, tableParams(target)),
-	ddlDefinition: (target: DatabaseTarget, session?: string) => request.get<DatabaseDdlDefinition>(
-		`${connection(target.connectionId)}/ddl/definition`, {...tableParams(target), ...(session ? {session} : {})}),
+	ddl: (target: DatabaseTarget, refresh = false) => request.get<DatabaseDdl>(`${connection(target.connectionId)}/ddl`,
+		{...tableParams(target), ...(refresh ? {refresh: "1"} : {})}),
+	ddlDefinition: (target: DatabaseTarget, options: {session?: string; sourceSession?: string; refresh?: boolean} = {}) => request.get<DatabaseDdlDefinition>(
+		`${connection(target.connectionId)}/ddl/definition`, {...tableParams(target), ...(options.session ? {session: options.session} : {}),
+			...(options.sourceSession ? {sourceSession: options.sourceSession} : {}), ...(options.refresh ? {refresh: "1"} : {})}),
+	columnDdl: (id: string, {sourceSession, temporary, ...source}: DatabaseColumnSource, session: string | undefined, signal: AbortSignal) =>
+		request.get<DatabaseColumnDdl>(`${connection(id)}/ddl/column`, {...source, ...((sourceSession && session) ? {sourceSession, session} : {}),
+			...(temporary ? {temporary: "true"} : {})}, {signal}),
 	ddlReference: (id: string, input: DatabaseDdlReference) => request.post<DatabaseDdlReferenceResult>(
 		`${connection(id)}/ddl/reference`, input, changes),
 	collations: (id: string, database: string) =>

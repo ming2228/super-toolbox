@@ -14,6 +14,7 @@ import DatabaseQueryConsole from "../components/DatabaseQueryConsole.tsx";
 import DatabaseConsoleHistory from "../components/DatabaseConsoleHistory.tsx";
 import {useDatabaseConsoleDrafts} from "../components/useDatabaseConsoleDrafts.ts";
 import DatabaseDdlModal, {type DatabaseDdlTarget} from "../components/DatabaseDdlModal.tsx";
+import {ddlMessage} from "../components/databaseSqlHover.ts";
 import DatabaseDdlWorkspace from "../components/DatabaseDdlWorkspace.tsx";
 import {RequestTabBar} from "../components/httpClient/RequestTabBar.tsx";
 import {getRequestTabCloseKeys, nextRequestTabAfterClose, requestTabId, type RequestTabCloseScope} from "../components/httpClient/requestTabs.ts";
@@ -51,7 +52,7 @@ function readActiveTabKey(): string | null {
 
 export default function DatabaseManagerPage() {
 	const active = useKeepAliveActive();
-	const {message, modal} = App.useApp();
+	const {message, modal, notification} = App.useApp();
 	const [profiles, setProfiles] = useState<MysqlProfile[]>([]);
 	const [listError, setListError] = useState("");
 	const [revision, setRevision] = useState(0);
@@ -276,7 +277,7 @@ export default function DatabaseManagerPage() {
 		const opened = findOpenDdl();
 		if (opened) setActiveKey((key) => key === source.id ? opened.id : key);
 		else if (response.success) showDdl(source, response.result);
-		else void message.error(response.message);
+		else notification.error({key: `ddl-open-${JSON.stringify(target)}`, title: ddlMessage(response.message)});
 	};
 
 	const openConsole = async (request: () => Promise<AppClient.Result<DatabaseConsole>>): Promise<boolean> => {

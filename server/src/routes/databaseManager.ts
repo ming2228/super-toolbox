@@ -24,6 +24,7 @@ const consoleGeneration = z.number().int().positive();
 const consoleDraft = z.object({sql: z.string().max(300_000), database: identifier.nullable()});
 const session = z.string().regex(/^[a-f0-9]{32}$/);
 const targetQuery = z.object({database: identifier, table: identifier, session: session.optional()});
+const ddlQuery = targetQuery.extend({refresh: z.literal("1").optional(), sourceSession: session.optional()});
 const sqlReference = z.object({sql: z.string().min(1).max(300_000), position: z.number().int().min(0),
 	database: identifier.optional(), session: session.optional()});
 const ssh = z.object({
@@ -199,12 +200,20 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 		const {database} = z.object({database: identifier.optional()}).parse(request.query);
 		return Result.ok(await manager.completion(connectionParams.parse(request.params).id, database));
 	});
-	app.get("/connections/:id/ddl", async (request) => Result.ok(await manager.ddl({
-		connectionId: connectionParams.parse(request.params).id, ...targetQuery.parse(request.query)
-	})));
+	app.get("/connections/:id/ddl", async (request) => {
+		const {database, table, refresh} = ddlQuery.parse(request.query);
+		return Result.ok(await manager.ddl({connectionId: connectionParams.parse(request.params).id, database, table}, refresh === "1"));
+	});
 	app.get("/connections/:id/ddl/definition", async (request) => {
-		const {session, ...target} = targetQuery.parse(request.query);
-		return Result.ok(await manager.ddlDefinition({connectionId: connectionParams.parse(request.params).id, ...target}, session));
+		const {session, refresh, sourceSession, ...target} = ddlQuery.parse(request.query);
+		return Result.ok(await manager.ddlDefinition({connectionId: connectionParams.parse(request.params).id, ...target}, session, refresh === "1", sourceSession));
+	});
+	app.get("/connections/:id/ddl/column", async (request) => {
+		const {session, sourceSession, column, database, table, temporary} = ddlQuery.extend({
+			column: identifier, temporary: z.literal("true").optional()
+		}).parse(request.query);
+		const target = {connectionId: connectionParams.parse(request.params).id, database, table};
+		return Result.ok(await manager.columnDdl(target, column, session, sourceSession, temporary === "true"));
 	});
 	app.post("/connections/:id/ddl/reference", async (request) => {
 		const input = sqlReference.parse(request.body);
