@@ -8,8 +8,6 @@ allowBuilds:
   core-js: true
   # SSH uses ssh2's JavaScript implementation.
   cpu-features: false
-  # The desktop build uses NSIS for Windows.
-  electron-winstaller: false
   esbuild: true
   ffmpeg-static: true
   ssh2: false

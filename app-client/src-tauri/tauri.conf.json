@@ -1,0 +1,10 @@
+{
+  "productName": "Node Tools",
+  "version": "0.1.0",
+  "identifier": "local.nodetools.rust",
+  "app": { "windows": [] },
+  "bundle": {
+    "active": true,
+    "resources": { "../dist/": "web/" }
+  }
+}

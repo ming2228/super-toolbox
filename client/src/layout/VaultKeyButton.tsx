@@ -29,6 +29,7 @@ type KeyModal = "set" | "unlock" | "manage" | null;
 type ManageStep = "oldKey" | "choose" | "modify";
 
 export function VaultKeyButton({collapsed}: {collapsed: boolean}) {
+	const [unavailable, setUnavailable] = useState(false);
 	const [status, setStatus] = useState<VaultStatus | null>(null);
 	const [keyModal, setKeyModal] = useState<KeyModal>(null);
 	const [submitting, setSubmitting] = useState(false);
@@ -48,7 +49,10 @@ export function VaultKeyButton({collapsed}: {collapsed: boolean}) {
 	const refreshStatus = async () => {
 		try {
 			const res = await vault.getStatus();
-			if (res.code === 200 && res.result) {
+			setUnavailable(res.code === 501);
+			if (res.code === 501) {
+				setStatus(null);
+			} else if (res.code === 200 && res.result) {
 				setStatus(res.result);
 			} else {
 				message.error(res.message || "无法获取密钥状态");
@@ -65,7 +69,7 @@ export function VaultKeyButton({collapsed}: {collapsed: boolean}) {
 		});
 	}, []);
 
-	const buttonLabel =
+	const buttonLabel = unavailable ? "密钥库暂不可用" :
 		status?.userKeyEnabled && !status.unlocked ? "输入密钥" : "设置密钥";
 
 	const openKeyModal = () => {

@@ -1,16 +1,12 @@
 {
   "name": "app-client",
-  "version": "1.0.0",
   "private": true,
-  "type": "module",
-  "main": "main.cjs",
+  "version": "0.1.0",
   "scripts": {
-    "build:runtime": "node scripts/build-runtime.mjs",
-    "start": "pnpm build:runtime && electron .",
-    "package": "pnpm -w build && pnpm build:runtime && node scripts/package.mjs"
+    "package": "node scripts/package.mjs",
+    "server": "node scripts/package.mjs --server"
   },
   "devDependencies": {
-    "electron": "45.6.1",
-    "electron-builder": "26.18.0"
+    "@tauri-apps/cli": "3.0.0-alpha.6"
   }
 }

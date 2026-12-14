@@ -1,0 +1,196 @@
+import {normalizeStaticSitePlan,resolveStaticSiteHeaders} from "../../../server/src/shared/cosStaticSite.ts";
+import {createCosAccount,deleteCosAccount,getCosAccountSecrets,listCosAccounts,updateCosAccount} from "../../../server/src/utils/cosAccountStore.ts";
+import {getImageConvertConfig,saveImageConvertConfig,normalizeImageConvertConfig} from "../../../server/src/utils/imageConvertConfig.ts";
+import {editor,expireSessions,invalidateDdl,sessionReference,sessionDefinition} from "./workbench.js";
+import {assertReadOnlySql,readOnlyStatement} from "../../../server/src/utils/mysqlWorkbench.js";
+import {quickSqlRoutes} from "../../../server/src/routes/quickSql.ts";
+import {dbMigrateRoutes} from "../../../server/src/routes/dbMigrate.ts";
+import {gitRoutes} from "../../../server/src/routes/git.ts";
+import {extractDownloadUrls} from "../../../shared/batchDownload.ts";
+import {mysqlConnRoutes} from "../../../server/src/routes/mysqlConn.ts";
+import {progress} from "./progress.js";
+import {registerHttpClientLoadtestRoutes} from "../../../server/src/routes/httpClientLoadtest.ts";
+import {useDocs} from "./native.js";
+import {dataShareRoutes} from "../../../server/src/routes/dataShare.ts";
+import {formatRoutes} from "../../../server/src/routes/format.ts";
+import {codeConvertRoutes} from "../../../server/src/routes/codeConvert.ts";
+import {resume} from "./jobs.js";
+import {releaseRedis} from "./redis.js";
+import {redisRoutes} from "../../../server/src/routes/redis.ts";
+import {MysqlQueryBatch} from "../../../server/src/utils/mysqlQueryBatch.ts";
+import {mcp} from "./mcp.js";
+import {parseRedisOverview,parseDatabasesConfig} from "../../../server/src/utils/redisInfoParse.ts";
+import {ensureVaultDb} from "../../../server/src/utils/vaultDb.ts";
+import {jsonEditorRoutes} from "../../../server/src/routes/jsonEditor.ts";
+import {vaultRoutes} from "../../../server/src/routes/vault.ts";
+import {mindMapRoutes} from "../../../server/src/routes/mindMap.ts";
+import {mcpSettingsRoutes} from "../../../server/src/routes/mcpSettings.ts";
+import {requireVaultUnlocked} from "../../../server/src/utils/vaultService.ts";
+import {http,prepare,finish,mock} from "./http.js";
+import {tools,credentials} from "./tools.js";
+
+const routes=[];
+async function register(prefix,install){
+    const hooks=[];
+    const app={
+        addHook(name,fn){if(name==="onRequest") hooks.push(fn);},
+        setErrorHandler(fn){this.handleError=fn;}
+    };
+    for(const method of ["GET","PUT","POST","DELETE","PATCH"]){
+        app[method.toLowerCase()]=(path,...handlers)=>{
+            const pattern=(prefix+path).replace(/\/$/,"").split("/");
+            routes.push({method,pattern,hooks,handler:handlers.at(-1),app});
+        };
+    }
+    await install(app,{desktop:true});
+}
+globalThis.initialize=async()=>{
+    ensureVaultDb();
+    await register("mysqlConn",mysqlConnRoutes);
+    await register("dbMigrate",dbMigrateRoutes);
+    await register("quickSql",quickSqlRoutes);
+    await register("git",gitRoutes);
+    await register("dataShare",dataShareRoutes);
+    await register("json",formatRoutes);
+    await register("codeConvert",codeConvertRoutes);
+    await register("httpClient",registerHttpClientLoadtestRoutes);
+    await register("redis",redisRoutes);
+    await register("vault",vaultRoutes);
+    await register("jsonEditor",jsonEditorRoutes);
+    await register("mindMap",mindMapRoutes);
+    await register("mcpSettings",mcpSettingsRoutes);
+};
+const ok=result=>({code:200,message:"success",success:true,result:result??null});
+export function fail(message,statusCode=400){throw Object.assign(Error(message),{statusCode});}
+const waiting=new Map();
+async function dispatch(req){
+    const {method,path,body,headers}=req;
+    if(req.op==="sessionReference")return ok(sessionReference(body));
+    if(req.op==="sessionDefinition")return ok(sessionDefinition(body));
+    if(req.op==="editorFallback")return ok(await editor(req.id,req.action,body));
+    if(req.op==="resume"){resume(req);await Promise.resolve();return ok(null);}
+    if(req.op==="site"){
+        globalThis.TextEncoder??=class {encode(str){return {length:host.bytes(str)}}};
+        const plan=normalizeStaticSitePlan(body);
+        for(const file of plan.files)file.headers=resolveStaticSiteHeaders(plan.headers,file.headers);
+        return ok(plan);
+    }
+    if(req.op==="cos")return ok(getCosAccountSecrets(body.connectionId));
+    if(req.op==="convert")return ok(normalizeImageConvertConfig(body));
+    if(path==="tencentCos/connections"&&method==="GET")return ok(listCosAccounts());
+    if(path==="tencentCos/connections"&&method==="POST")return ok(createCosAccount(body));
+    if(path?.startsWith("tencentCos/connections/")){
+        const id=path.split("/")[2];
+        if(method==="PUT")return ok(updateCosAccount(id,body));
+        if(method==="DELETE")return ok(deleteCosAccount(id));
+    }
+    if(path==="tencentCos/imageConvertConfig"&&method==="GET")return ok(getImageConvertConfig());
+    if(path==="tencentCos/imageConvertConfig"&&method==="PUT")return ok(saveImageConvertConfig(body));
+    if(req.op==="urls")return ok(extractDownloadUrls(body));
+    if(req.op==="mock")return ok(mock(req));
+    if(req.op==="mcpPoll"){
+        const value=waiting.get(req.id);
+        if(value)waiting.delete(req.id);
+        return ok(value);
+    }
+    if(req.op==="mcp"&&body?.method==="tools/call"&&body.params?.name==="http_send_saved"){
+        const id=host.uuid();
+        const done=value=>{
+            waiting.set(id,value);
+            while(waiting.size>32)waiting.delete(waiting.keys().next().value);
+        };
+        mcp(body,req.authorization).then(result=>done({result}),e=>done({status:e.statusCode??400}));
+        return ok({pending:id});
+    }
+    if(req.op==="mcp")return ok(await mcp(body,req.authorization));
+    if(req.op==="credentials"){
+        const cfg=credentials(req);
+        if(req.area==="databaseManager" && req.action==="query"){
+            if(typeof body.sql!=="string"||body.sql.length>300000)fail("SQL 长度无效");
+            const batch=new MysqlQueryBatch(body.sql,{limitResults:true});
+            const statements=[];
+            for(let stmt;(stmt=batch.next());){
+                if(statements.length>=200)fail("一次最多执行 200 条语句");
+                if(cfg.settings?.readOnly)assertReadOnlySql(stmt.sql);
+                // Resolve direct column references with the same MySQL grammar and
+                // read-only expression policy as the original workbench.
+                if(!cfg.settings?.readOnly && /^\s*SELECT\b/i.test(stmt.sql)){
+                    const ast=readOnlyStatement(stmt.sql);
+                    const table=ast?.from?.length===1?ast.from[0]:null;
+                    if(table?.table && !table.expr && !ast.groupby && !ast.distinct && !ast.with?.length &&
+                        !ast._next && Array.isArray(ast.columns) &&
+                        ast.columns.every(c=>c.expr.type==="column_ref" && typeof c.expr.column==="string")){
+                        stmt.rowSource={database:table.db,table:table.table,columns:ast.columns.map(c=>c.expr.column)};
+                    }
+                }
+                if(stmt.sqlAtOffset){
+                    const a=stmt.sqlAtOffset(1),b=stmt.sqlAtOffset(2);
+                    let i=0;
+                    while(i<a.length&&a[i]===b[i])i++;
+                    if(a[i]==="1"&&b[i]==="2")stmt.paging=[a.slice(0,i),a.slice(i+1)];
+                }
+                statements.push(stmt);
+            }
+            if(!statements.length)fail("请输入 SQL");
+            // An intervening USE, CALL or DDL can change the meaning of an unqualified table.
+            if(statements.some(s=>s.command!=="SELECT"))for(const s of statements)delete s.rowSource;
+            if(statements.some(s=>["CREATE","DROP","ALTER","RENAME","TRUNCATE"].includes(s.command)))invalidateDdl(req.id);
+            return ok({...cfg,statements});
+        }
+        return ok(cfg);
+    }
+    if(req.op==="overview")return ok(parseRedisOverview(body.info,parseDatabasesConfig(body.config)));
+    if(req.op==="prepare") return ok(prepare(body));
+    if(req.op==="finish") return ok(finish(body,req.output));
+    const parts=path.replace(/\/$/,"").split("/").map(decodeURIComponent);
+    const [area,...rest]=parts;
+    if(area==="documentViewer"&&rest[0]==="progress")return ok(progress(method,rest[1],body));
+    if(area==="httpClient"&&rest[0]!=="loadtests")return ok(await http(method,rest,body,req.query,req.uploads));
+    if(area==="databaseManager"){
+        if(method!=="GET" && headers["x-node-tools-database"]!=="1")fail("请求来源未授权",403);
+        requireVaultUnlocked();
+    }
+    if(area==="databaseManager"){
+        if(rest[0]==="connections"&&rest[1]&&method!=="GET"&&(rest.length===2||rest[2]==="ddl"))invalidateDdl(rest[1]);
+        if(method==="POST"&&rest.join("/")==="query/diagnostics")return ok(await editor(null,"query/diagnostics",body));
+        if(rest[0]==="connections"&&rest.length===4){
+            const action=rest.slice(2).join("/");
+            if(method==="GET"&&action==="ddl/column")return ok(await editor(rest[1],action,req.query));
+            if(method==="POST"&&["ddl/reference","query/hover"].includes(action))return ok(await editor(rest[1],action,body));
+        }
+        if(rest[0]==="connections"&&rest.length===3){
+            if(method==="POST"&&rest[2]==="ddl")return ok(await editor(rest[1],"ddl",body));
+            if(method==="GET"&&rest[2]==="collations")return ok(await editor(rest[1],"collations",req.query));
+        }
+    }
+    if(["vault","mysqlConn","databaseManager","mcpSettings"].includes(area)&&method!=="GET"&&
+        (area!=="databaseManager"||rest[0]==="connections"&&rest.length===2))expireSessions();
+    if(area==="vault" && ["set-key","unlock"].includes(rest[0])){
+        if(!Number.isSafeInteger(body.idleTimeout)||body.idleTimeout<1||!["hours","minutes"].includes(body.idleUnit)) fail("无效的自动锁定时间");
+    }
+    for(const r of routes){
+        if(r.method!==method||parts.length!==r.pattern.length)continue;
+        const params={};
+        if(!r.pattern.every((p,i)=>{
+            if(!p.startsWith(":"))return p===parts[i];
+            params[p.slice(1)]=parts[i];return true;
+        }))continue;
+        req.params=params;
+        const reply={header(k,v){if(k==="Set-Cookie")req.cookie=v;},send:v=>v};
+        for(const hook of r.hooks){const denied=await hook(req,reply);if(denied)return denied;}
+        try{return await r.handler(req,reply);}
+        catch(e){if(r.app.handleError)return r.app.handleError(e,req,reply);throw e;}
+    }
+    return ok(await tools(area,method,rest,body,req.query));
+}
+globalThis.dispatch=async raw=>{
+    const req=JSON.parse(raw);
+    useDocs(req.docs);
+    try{
+        const response=await dispatch(req);
+        return JSON.stringify({response,cookie:req.cookie});
+    }catch(e){
+        if(e.fetchDoc)return JSON.stringify({fetchDoc:e.fetchDoc});
+        return JSON.stringify({response:{code:e.statusCode??400,message:e.message,success:false,result:null,vaultLocked:e.vaultLocked}});
+    }finally{releaseRedis();useDocs();}
+};

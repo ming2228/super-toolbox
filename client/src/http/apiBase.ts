@@ -1,6 +1,8 @@
 declare global {
 	interface Window {
 		readonly nodeToolsDesktop?: true;
+		readonly nodeToolsSession?: string;
+		readonly nodeToolsMedia?: string;
 	}
 }
 

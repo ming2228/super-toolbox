@@ -1,5 +1,4 @@
 /dist/
 /.dist-*/
-/runtime/
-/.runtime-*/
-/release/
+/src-tauri/target/
+/src-tauri/gen/

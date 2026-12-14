@@ -1,0 +1,15 @@
+*
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**
+!target/
+target/*
+!target/package/
+target/package/*
+!target/package/web/
+!target/package/web/**
+
+!build.rs
+!target/package/http.js
+!target/package/storage.js

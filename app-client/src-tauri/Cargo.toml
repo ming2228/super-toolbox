@@ -1,0 +1,18 @@
+[package]
+name = "node-tools"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "=3.0.0-alpha.5", features = [] }
+
+[dependencies]
+axum = "0.8"
+tauri = { version = "=3.0.0-alpha.7", features = [] }
+tauri-runtime-cef = "=3.0.0-alpha.8"
+node-tools-server = {path="../../rust-server"}
+tokio = {version="1",features= ["rt-multi-thread", "net"] }
+uuid = {version="1",features= ["v4"] }
+
+[profile.release]
+strip = true

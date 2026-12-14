@@ -1,31 +1,36 @@
-import {build} from "electron-builder";
-import {createRequire} from "node:module";
+import {execFileSync} from "node:child_process";
+import {cpSync, existsSync, mkdirSync, rmSync} from "node:fs";
 import {fileURLToPath} from "node:url";
+import path from "node:path";
 
-const require = createRequire(import.meta.url);
-const dir = process.argv.includes("--dir");
-
-// The local service uses the root project's production dependencies.
-await build({
-	projectDir: fileURLToPath(new URL("../../", import.meta.url)),
-	dir,
-	publish: "never",
-	config: {
-		appId: "local.nodetools.desktop",
-		productName: "Node Tools",
-		electronVersion: require("electron/package.json").version,
-		directories: {output: "app-client/release"},
-		extraMetadata: {main: "app-client/main.cjs"},
-		files: [
-			"app-client/main.cjs",
-			"app-client/preload.cjs",
-			"app-client/server.cjs",
-			"app-client/dist/**/*",
-			"app-client/runtime/**/*"
-		],
-		asar: false,
-		npmRebuild: false,
-		mac: {target: ["dmg"], identity: "-", hardenedRuntime: false},
-		win: {target: ["nsis"]}
-	}
-});
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const desktop = path.join(root, "app-client");
+const output = path.join(root, "rust-server", "target", "package");
+const mediaName=process.platform==="win32"?"ffmpeg.exe":"ffmpeg";
+const media=process.env.NODE_TOOLS_FFMPEG || path.join(root,"node_modules","ffmpeg-static",mediaName);
+const exe = process.platform === "win32" ? "node-tools-server.exe" : "node-tools-server";
+function run(cwd, command, ...args) {
+    execFileSync(command, args, {cwd, stdio:"inherit"});
+}
+function pnpm(cwd, ...args) {
+    const cli = process.env.npm_execpath;
+    if (cli?.match(/\.[cm]?js$/)) run(cwd, process.execPath, cli, ...args);
+    else run(cwd, cli || "pnpm", ...args);
+}
+run(root, "cargo", "build", "--manifest-path", "rust-server/Cargo.toml", "--bin", "node-tools-server", "--release", "--locked", "--target-dir", "rust-server/target");
+pnpm(root, "run", "build");
+mkdirSync(output, {recursive:true});
+run(root, process.execPath, "rust-server/scripts/build.mjs", path.join(output, "http.js"));
+cpSync(path.join(root,"rust-server","target","release",exe), path.join(output,exe));
+rmSync(path.join(output,"web"), {recursive:true,force:true});
+cpSync(path.join(desktop,"dist"),path.join(output,"web"),{recursive:true});
+console.log("Server:",output);
+if (!process.argv.includes("--server")) {
+    // Cargo links the same service library into the CEF executable.
+    const options=process.argv.slice(2);
+    if(existsSync(media)){
+        const resource=path.resolve(media);
+        options.push("--config",JSON.stringify({bundle:{resources:{[resource]:"media/"+mediaName}}}));
+    }else console.warn("No FFmpeg resource. Media conversion will require a system installation.");
+    pnpm(desktop,"exec","tauri","build", ...options);
+}

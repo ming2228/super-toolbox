@@ -18,6 +18,10 @@ export function setVaultUnlockHandler(handler: () => void) {
 }
 
 instance.interceptors.request.use(function (config) {
+	const token = typeof window !== "undefined" && window.nodeToolsSession;
+	if (token && config.url && new URL(config.url, window.location.href).origin === window.location.origin) {
+		config.headers.set("X-Node-Tools-Desktop", token);
+	}
 	// FormData 时删除 Content-Type，让浏览器自动设置 boundary
 	if (config.data instanceof FormData) {
 		config.headers.set("Content-Type", void 0);

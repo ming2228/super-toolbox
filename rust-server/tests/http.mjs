@@ -1,0 +1,285 @@
+import {spawn} from "node:child_process";
+import {once} from "node:events";
+import {createServer} from "node:http";
+import {mkdtemp,rm,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {createHash} from "node:crypto";
+import {test,before,after} from "node:test";
+import assert from "node:assert/strict";
+let service, dir, base, url, calls=0;
+const echo=createServer(async(req,res)=>{
+    calls++;
+    if(req.url==="/echo/set")res.setHeader("set-cookie",["a=1; Path=/","b=2; Path=/"]);
+    let body="";
+    for await(const chunk of req)body+=chunk;
+    res.setHeader("content-type","application/json");
+    res.end(JSON.stringify({body,url:req.url,headers:req.headers}));
+});
+before(async()=>{
+    dir=await mkdtemp(join(tmpdir(),"rust-http-"));
+    await writeFile(join(dir,"index.html"),"test");
+    echo.listen(0,"127.0.0.1");
+    await once(echo,"listening");
+    url="http://127.0.0.1:"+echo.address().port+"/echo";
+    service=spawn(process.env.NODE_TOOLS_TEST_BIN || "rust-server/target/debug/node-tools-server",[],{
+        stdio:["ignore","pipe","inherit"],
+        env:{...process.env,NODE_TOOLS_IMPORT_SQLITE:undefined,NODE_TOOLS_WEB:dir,NODE_TOOLS_DATA:dir,NODE_TOOLS_BIND:"127.0.0.1:0"}
+    });
+    const [line]=await once(service.stdout,"data");
+    base=String(line).trim().split(" ").at(-1)+"/httpClient/";
+});
+after(async()=>{
+    service?.kill();
+    echo.close();
+    if(dir) await rm(dir,{recursive:true,force:true});
+});
+async function call(path,body,method=body?"POST":"GET"){
+    const form=body instanceof FormData;
+    const r=await fetch(base+path,{method,body:form?body:JSON.stringify(body),
+        headers:form?{}:{"content-type":"application/json"},signal:AbortSignal.timeout(8000)});
+    return r.json();
+}
+async function api(...args){
+    const r=await call(...args);
+    assert.equal(r.code,200,r.message);
+    return r.result;
+}
+test("saved draft, inherited ops, exact signed bytes, environment writeback",async()=>{
+    const col=await api("collections",{name:"test",preOps:[{type:"setHeader",key:"x-inherited",value:"ok"}]});
+    const env=await api("environments",{name:"test",vars:[{key:"token",value:"old"}]});
+    const req=await api("requests",{name:"sign",collectionId:col.id,method:"POST",url});
+    const result=await api("send",{id:req.id,environmentId:env.id,bodyMode:"json",bodyText:'{"id":"{{late}}","nonce":"@guid"}',
+        headers:[{key:"x-sign",value:"",enabled:false}],
+        preOps:[{type:"script",code:`
+            pm.environment.set("late","ready");
+            const payload=JSON.parse(pm.request.body.raw);
+            payload.literal="@guid";
+            pm.request.body.raw=JSON.stringify(payload);
+            const head=pm.request.headers.all().find(h=>h.key==="x-sign");
+            head.disabled=false;
+            head.value=require("crypto-js").SHA1("fixture:"+pm.request.body.raw).toString();
+            pm.request.headers.add({key:"x-added",value:"yes"});
+        `},{type:"script",code:'if(pm.request.headers["x-added"]!=="yes")throw Error("header");'}],
+        postOps:[{type:"script",code:'pm.environment.set("token","new");pm.test("signed",()=>{if(pm.response.json().body!==pm.request.body.raw)throw Error("body")})'}],
+        assertions:[{type:"status",op:"eq",value:200},{type:"jsonpath",path:"$.url",op:"eq",value:"/echo"},
+            {type:"script",code:'pm.test("expected failure",()=>{throw Error("no")})'}]});
+    const seen=JSON.parse(result.body);
+    assert.equal(seen.headers["x-sign"],createHash("sha1").update("fixture:"+seen.body).digest("hex"));
+    assert.equal(seen.headers["x-added"],"yes");
+    assert.equal(seen.headers["x-inherited"],"ok");
+    assert.equal(JSON.parse(seen.body).literal,"@guid");
+    assert.notEqual(JSON.parse(seen.body).nonce,"@guid");
+    assert.equal(JSON.parse(seen.body).id,"ready");
+    assert.deepEqual(result.tests.map(t=>t.passed),[true,true,true,false]);
+    const vars=await api("environments/"+env.id+"/vars");
+    assert.deepEqual(vars.map(v=>v.value),["new"]);
+    assert.equal((await api("logs/latest?requestId="+req.id)).status,200);
+});
+test("async timer, nested requests and urlencoded edits",async()=>{
+    const r=await api("send",{url,method:"POST",bodyMode:"urlencoded",formItems:[{key:"a",value:"1"}],
+        preScript:`await new Promise(r=>setTimeout(r,5));
+        const res=await pm.sendRequest({url:pm.request.url+"?nested=yes"});
+        console.log(res.json().url);
+        pm.request.body.urlencoded[0].value="a b";`,
+        postScript:'await pm.sendRequest({url:pm.request.url});'});
+    assert.deepEqual(r.logs,["/echo?nested=yes"]);
+    assert.equal(r.preRequests.length,1);
+    assert.equal(r.postRequests.length,1);
+    assert.equal(JSON.parse(r.body).body,"a=a+b");
+});
+test("multipart uploads preserve file bytes and script edits",async()=>{
+    const fd=new FormData();
+    fd.append("payload",JSON.stringify({url,method:"POST",bodyMode:"multipart",
+        formItems:[{id:"1",kind:"text",key:"key",value:"old"},{id:"2",kind:"file",key:"upload"}],
+        preScript:'pm.request.body.formdata[0].value="changed"'}));
+    fd.append("__file_2",new Blob(["fixture bytes"]),"fixture.txt");
+    const r=await api("send",fd);
+    assert.match(JSON.parse(r.body).body,/changed[\s\S]*fixture bytes/);
+});
+test("module rejection and timeouts prevent outgoing requests",async()=>{
+    const start=calls;
+    for(const [code,pattern] of [['require("fs")',/不支持/],['while(true){}',/interrupt|timed out/i],['await new Promise(()=>{})',/timed out/]]){
+        const r=await call("send",{url,preScript:code});
+        assert.equal(r.code,400);
+        assert.match(r.message,pattern);
+    }
+    assert.equal(calls,start);
+});
+test("same script and assertions on Node and Rust",async()=>{
+    process.env.SQLITE_DIR=join(dir,"node-reference");
+    const {ensureVaultDb,closeVaultDb}=await import("../../server/src/utils/vaultDb.ts");
+    const {createCollection}=await import("../../server/src/utils/httpClientStore.ts");
+    const {sendHttp}=await import("../../server/src/utils/httpClientSend.ts");
+    ensureVaultDb();
+    try{
+        const input={url,method:"POST",query:[],headers:[],bodyMode:"raw",bodyText:"{{user}}",authMode:"none",auth:{},
+            preScript:`pm.environment.set("user","中文"); pm.request.headers["x-test"]=require("crypto-js").SHA1(pm.request.body.raw).toString();`,
+            postScript:`pm.test("echo",()=>{if(pm.response.json().body!=="中文")throw Error("body")}); console.log(pm.response.code);`,
+            assertions:[{type:"status",op:"eq",value:200},{type:"header",name:"content-type",op:"contains",value:"json"},
+                {type:"jsonpath",path:"$.url",op:"eq",value:"/echo"},{type:"var",key:"user",op:"eq",value:"中文"}]};
+        const node=await sendHttp({...input,environmentId:null,collectionId:createCollection("test").id});
+        const rust=await api("send",input);
+        const summary=r=>[r.status,r.logs,r.tests,JSON.parse(r.body).body,JSON.parse(r.body).headers["x-test"]];
+        assert.deepEqual(summary(rust),summary(node));
+        assert.ok(rust.tests.every(t=>t.passed));
+    } finally {closeVaultDb();}
+});
+test("disallowed origin and missing IDs are rejected",async()=>{
+    const res=await fetch(base+"collections",{headers:{origin:"https://example.org"}});
+    assert.equal((await res.json()).code,403);
+    const vault=await fetch(new URL("/vault/status",base));
+    assert.equal((await vault.json()).code,200);
+    assert.equal((await call("send",{id:"missing",url})).code,400);
+    assert.ok((await api("collections")).every(c=>c.id));
+});
+test("saved case, default values, nested polling and cycle rejection",async()=>{
+    const col=await api("collections",{name:"poll"});
+    const env=await api("environments",{name:"local"});
+    await api("envVarMatrix",{rows:[{key:"endpoint",defaultValue:url,values:{[env.id]:""}}]},"PUT");
+    const child=await api("requests",{name:"child",collectionId:col.id,url:"{{endpoint}}",method:"POST",bodyMode:"raw",bodyText:"case"});
+    const c=await api("requests/"+child.id+"/cases",{name:"saved"});
+    const parent=await api("requests",{name:"parent",collectionId:col.id,url,method:"GET"});
+    const r=await api("send",{id:parent.id,environmentId:env.id,postScript:`
+        for(let i=0;i<2;i++){
+            const nested=await pm.sendRequest({requestId:"${child.id}",caseId:"${c.id}"});
+            pm.test("nested",()=>{if(nested.json().body!=="case") throw Error("case")});
+        }`});
+    assert.equal(r.postRequests.length,2);
+    assert.deepEqual(r.tests.map(t=>t.passed),[true,true]);
+    const count=calls;
+    const cycle=await call("send",{id:parent.id,preScript:'await pm.sendRequest("'+parent.id+'")'});
+    assert.match(cycle.message,/循环/);
+    assert.equal(calls,count);
+});
+
+test("environment cookies, manual headers and auto toggle",async()=>{
+    const {id}=await api("environments",{name:"cookies"});
+    const path="environments/"+id+"/cookies";
+    await api(path,{cookieAuto:true},"PATCH");
+    const send=suffix=>api("send",{environmentId:id,url:url+suffix,method:"GET",headers:[{key:"Cookie",value:"manual=1",enabled:true}]});
+    await send("/set");
+    assert.equal((await api(path)).length,2);
+    const response=await send("");
+    assert.equal(JSON.parse(response.body).headers.cookie,"manual=1; a=1; b=2");
+    assert.equal(response.actualRequest.headers.cookie,"[REDACTED]");
+    await api(path,{cookieAuto:false},"PATCH");
+    assert.equal(JSON.parse((await send("")).body).headers.cookie,"manual=1");
+});
+
+test("collection mock and Swagger preview",async()=>{
+    const socket=createServer().listen(0,"127.0.0.1");
+    await once(socket,"listening");
+    const port=socket.address().port;
+    await new Promise(resolve=>socket.close(resolve));
+    const origin="http://127.0.0.1:"+port;
+    const col=await api("collections",{name:"mock"});
+    const spec={openapi:"3.0.0",info:{title:"Demo",version:"1.0"},paths:{"/demo":{get:{responses:{"200":{description:"OK"}}}}}};
+    await api("requests",{name:"swagger",collectionId:col.id,method:"GET",url:origin+"/v3/api-docs",exampleStatus:200,exampleBody:JSON.stringify(spec)});
+    await api("collections/"+col.id,{mockEnabled:true,mockPort:port},"PATCH");
+    assert.deepEqual(await (await fetch(origin+"/v3/api-docs")).json(),spec);
+    assert.ok((await api("import/fromUrl/preview",{url:origin})).collections.length);
+    await api("collections/"+col.id,{mockEnabled:false},"PATCH");
+});
+
+test("loop with typed variables, interval, pagination and stop",async()=>{
+    const col=await api("collections",{name:"loop"});
+    const req=await api("requests",{name:"loop",collectionId:col.id,method:"POST",url});
+    const config={requestId:req.id,caseId:null,environmentId:null,
+        variables:[{name:"items",valueType:"json",value:'["a","b"]'}],
+        indexRules:[{name:"i",arrayPath:"items",mode:"increment"}],
+        execution:{mode:"count",count:2,intervalMs:20,onError:"stop",stopCondition:{join:"and",items:[]}},
+        requestParams:{path:[],query:[],headers:[],bodyMode:"raw",bodyText:"{{items[i]}}",formItems:[],authMode:"none",auth:{}}};
+    const run=await api("loop/start",{config});
+    const path="loop/runs/"+run.id;
+    let status;
+    for(let i=0;i<60;i++){
+        await new Promise(resolve=>setTimeout(resolve,40));
+        status=await api(path);
+        if(status.state!=="running")break;
+    }
+    assert.equal(status.state,"finished",JSON.stringify(status));
+    assert.equal(status.succeeded,2);
+    assert.equal((await api(path+"/results?page=1&pageSize=1")).total,2);
+    assert.equal(JSON.parse((await api(path+"/results/2")).response.body).body,"b");
+    const multipart=structuredClone(config);
+    multipart.execution.count=1;
+    multipart.requestParams.bodyMode="multipart";
+    multipart.requestParams.formItems=[{id:"f",key:"upload",value:"",kind:"file"}];
+    const form=new FormData();
+    form.append("payload",JSON.stringify({config:multipart}));
+    form.append("__file_f",new Blob(["loop-file-contents"]),"example.txt");
+    const started=await (await fetch(base+"loop/start",{method:"POST",body:form})).json();
+    assert.equal(started.code,200,started.message);
+    const upload="loop/runs/"+started.result.id;
+    for(let i=0;i<80;i++){
+        await new Promise(resolve=>setTimeout(resolve,40));
+        if((await api(upload)).state!=="running")break;
+    }
+    const result=await api(upload+"/results/1");
+    assert.match(result.response?.body??"",/loop-file-contents/,JSON.stringify(result));
+    config.execution.intervalMs=10000;
+    const second=await api("loop/start",{config});
+    await api("loop/runs/"+second.id+"/stop",{});
+});
+
+test("loadtest ends at configured count and persists metrics",async()=>{
+    const item=await api("loadtests",{name:"local"});
+    const path="loadtests/"+item.id;
+    await api(path,{vuTarget:2,rampSeconds:0,durationSeconds:null,maxRequests:4,steps:[{kind:"manual",sortOrder:1,name:"echo",method:"GET",url}]},"PATCH");
+    assert.equal((await api(path+"/start",{})).running,true);
+    for(let n=0;n<60;n++){
+        await new Promise(resolve=>setTimeout(resolve,50));
+        if(!await api("loadtests/run/current"))break;
+    }
+    const reports=await api(path+"/reports");
+    assert.equal(reports[0]?.status,"finished");
+    assert.equal(reports[0].summary.completed,4);
+    assert.equal(reports[0].summary.failed,0,JSON.stringify(reports[0].samples));
+});
+
+test("loadtest accepts 40 virtual users and saves a full step snapshot",async()=>{
+    const item=await api("loadtests",{name:"concurrency"});
+    const path="loadtests/"+item.id;
+    await api(path,{vuTarget:40,rampSeconds:0,durationSeconds:null,maxRequests:44,steps:[{kind:"manual",sortOrder:1,name:"echo",method:"GET",url}]},"PATCH");
+    const start=calls;
+    await api(path+"/start",{});
+    for(let n=0;n<200;n++){
+        await new Promise(resolve=>setTimeout(resolve,50));
+        if(!await api("loadtests/run/current"))break;
+    }
+    const [report]=await api(path+"/reports");
+    assert.equal(report.status,"finished");
+    assert.equal(report.summary.completed,44);
+    assert.equal(report.summary.failed,0);
+    assert.equal(calls-start,44);
+    const full=await api(path+"/reports/"+report.id);
+    assert.equal(full.configSnapshot.steps[0].url,url);
+});
+
+test("loadtest reuses setup variables and VU cookies without saving them to the workspace",async()=>{
+    const item=await api("loadtests",{name:"setup"});
+    const path="loadtests/"+item.id;
+    const env=await api("environments",{name:"setup",vars:[{key:"testScope",value:"original"}]});
+    const preOps=[{id:"initialize",type:"script",code:'pm.environment.set("testScope","changed");'}];
+    const preRun=[{key:"step:initialize:0",source:"step",sourceId:"initialize",opIndex:0,enabled:true,frequency:"once-all"}];
+    await api(path,{vuTarget:1,rampSeconds:0,durationSeconds:null,maxRequests:2,steps:[
+        {kind:"manual",sortOrder:1,name:"login",method:"GET",url:url+"/set",preOps,preRun},
+        {kind:"manual",sortOrder:2,name:"read",method:"GET",url:url+"/{{testScope}}",assertions:[
+            {type:"jsonpath",path:"$.url",op:"eq",value:"/echo/changed"},
+            {type:"jsonpath",path:"$.headers.cookie",op:"contains",value:"a=1"}
+        ]}
+    ]},"PATCH");
+    const start=calls;
+    await api(path+"/start",{environmentId:env.id});
+    for(let i=0;i<80;i++){
+        await new Promise(resolve=>setTimeout(resolve,50));
+        if(!await api("loadtests/run/current"))break;
+    }
+    const [report]=await api(path+"/reports");
+    assert.equal(report.status,"finished");
+    assert.equal(report.summary.failed,0,JSON.stringify(report.samples));
+    assert.equal(calls-start,2);
+    assert.equal((await api("environments/"+env.id+"/vars")).find(x=>x.key==="testScope").value,"original");
+    assert.equal((await api("environments/"+env.id+"/cookies")).length,0);
+});

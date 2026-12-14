@@ -4,6 +4,12 @@ import defaultInstance from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 
 const BASE = apiUrl("/localFiles");
+
+// Video, image and anchor requests cannot set the desktop API header.
+function mediaUrl(url: string): string {
+    const ticket = typeof window !== "undefined" && window.nodeToolsMedia;
+    return ticket ? url + (url.includes("?") ? "&" : "?") + "__media=" + encodeURIComponent(ticket) : url;
+}
 const INBOX_BASE = BASE + "/inbox";
 
 export interface LocalFilesFolder {
@@ -148,7 +154,7 @@ export function listRecentMedia(projectId: string, limit = 20) {
 }
 
 export function mediaCoverUrl(contentMd5: string): string {
-	return apiUrl(`/localFiles/meta/cover/${encodeURIComponent(contentMd5)}`);
+	return mediaUrl(apiUrl(`/localFiles/meta/cover/${encodeURIComponent(contentMd5)}`));
 }
 
 /** 列出项目目录；空 path 为项目根（文件夹列表） */
@@ -170,7 +176,7 @@ export function fileUrl(projectRoute: string, relPath: string): string {
 		.filter(Boolean)
 		.map(encodeURIComponent)
 		.join("/");
-	return `${BASE}/${encodeURIComponent(projectRoute)}/${parts}`;
+	return mediaUrl(`${BASE}/${encodeURIComponent(projectRoute)}/${parts}`);
 }
 
 /** FLV 等需 ffmpeg 管道 remux 才能在浏览器播放 */
@@ -189,13 +195,13 @@ export function playbackUrl(projectRoute: string, relPath: string, startSec = 0,
 		.map(encodeURIComponent)
 		.join("/");
 	if (!needsRemuxPlayback(relPath)) {
-		return `${BASE}/${encodeURIComponent(projectRoute)}/${parts}`;
+		return mediaUrl(`${BASE}/${encodeURIComponent(projectRoute)}/${parts}`);
 	}
 	const query = new URLSearchParams();
 	if (startSec > 0.25) query.set("t", String(startSec));
 	if (forceTranscode) query.set("transcode", "1");
 	const q = query.size ? `?${query}` : "";
-	return `${BASE}/remux/${encodeURIComponent(projectRoute)}/${parts}${q}`;
+	return mediaUrl(`${BASE}/remux/${encodeURIComponent(projectRoute)}/${parts}${q}`);
 }
 
 export function downloadUrl(projectRoute: string, relPath: string): string {
@@ -204,7 +210,7 @@ export function downloadUrl(projectRoute: string, relPath: string): string {
 		.filter(Boolean)
 		.map(encodeURIComponent)
 		.join("/");
-	return `${BASE}/download/${encodeURIComponent(projectRoute)}/${parts}`;
+	return mediaUrl(`${BASE}/download/${encodeURIComponent(projectRoute)}/${parts}`);
 }
 
 export function getDirectoryTree(project: string, path: string) {
@@ -250,7 +256,7 @@ export function getZipJob(jobId: string) {
 }
 
 export function zipJobFileUrl(jobId: string): string {
-	return `${BASE}/zip-jobs/${encodeURIComponent(jobId)}/file`;
+	return mediaUrl(`${BASE}/zip-jobs/${encodeURIComponent(jobId)}/file`);
 }
 
 /** 分享页前端路由 */
@@ -397,7 +403,7 @@ export function inboxZip(body: {name: string}) {
 }
 
 export function inboxDownloadUrl(name: string): string {
-	return apiUrl("/localFiles/inbox/download/" + encodeURIComponent(name));
+	return mediaUrl(apiUrl("/localFiles/inbox/download/" + encodeURIComponent(name)));
 }
 
 export default {
