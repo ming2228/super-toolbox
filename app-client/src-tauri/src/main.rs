@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod listener;
+
 use node_tools_server::Desktop;
 use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
@@ -33,9 +35,16 @@ fn main() {
             let url = if let Some(value) = std::env::var_os("NODE_TOOLS_REMOTE") {
                 remote(&value.to_string_lossy())?
             } else {
-                let socket = std::net::TcpListener::bind("127.0.0.1:0")?;
+                let socket = listener::bind(listener::PREFERRED_PORT)?;
                 socket.set_nonblocking(true)?;
-                let host = socket.local_addr()?.to_string();
+                let address = socket.local_addr()?;
+                if address.port() != listener::PREFERRED_PORT {
+                    eprintln!(
+                        "Node Tools port {} is in use. Listening on http://{address}",
+                        listener::PREFERRED_PORT
+                    );
+                }
+                let host = address.to_string();
                 let url = Url::parse(&format!("http://{host}/"))?;
                 let token = uuid::Uuid::new_v4().to_string();
                 let media = uuid::Uuid::new_v4().to_string();
