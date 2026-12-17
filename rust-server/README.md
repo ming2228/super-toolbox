@@ -7,7 +7,15 @@
 - 独立服务包：`pnpm --filter app-client run server`
 - 完整打包：`pnpm --filter app-client run package`
 
-完整打包先生成宿主平台服务端和 React 静态资源，再由 Tauri 将同一 Rust 库链接进桌面程序。桌面产物位于 app-client/src-tauri/target/release/bundle。桌面应用不启动独立服务端子进程，不携带 Node 运行时。打包时优先使用 NODE_TOOLS_FFMPEG 指定的目标平台可执行文件，其次使用项目 ffmpeg-static 二进制。若两者均缺失，运行时需另行提供 FFmpeg。
+完整打包先生成宿主平台服务端和 React 静态资源，再由 Tauri 将同一 Rust 库链接进桌面程序。macOS 默认打包将 DMG 保存到 app-client/release/，同名文件在新包生成后替换。桌面应用不启动独立服务端子进程，不携带 Node 运行时。打包时优先使用 NODE_TOOLS_FFMPEG 指定的目标平台可执行文件，其次使用项目 ffmpeg-static 二进制。若两者均缺失，运行时需另行提供 FFmpeg。
+
+## 构建空间管理
+
+- 项目根目录的 Cargo 配置让独立服务和桌面端共用 `rust-server/target`。调试与测试配置关闭调试符号和增量缓存。需要断点调试时，可用 `CARGO_PROFILE_DEV_DEBUG=1` 或 `CARGO_PROFILE_TEST_DEBUG=1` 临时开启。
+- CEF 默认按版本和平台复用 `app-client/.cef/` 下的文件。已有 CEF 缓存可以通过 `CEF_PATH` 指定。
+- 默认 macOS 打包成功后保留 DMG，移除临时 .app 和 Release 编译中间文件。完整打包耗时会增加。连续打包可用 `NODE_TOOLS_KEEP_BUILD=1 pnpm --filter app-client run package` 保留编译缓存。需要独立 .app 时用 `pnpm --filter app-client run package --bundles app`，自定义参数模式保留 Tauri 原生输出目录 `rust-server/target/release/bundle/`。
+- 单独运行 `pnpm --filter app-client run server` 保留服务端编译缓存。默认清理不会删除 `rust-server/target/package`。独立服务的默认数据目录位于该包内，勿直接删除整个 target 或执行无范围限制的 cargo clean。建议用 NODE_TOOLS_DATA 把长期使用的数据放到构建目录之外。
+- 执行 `node --test app-client/scripts/artifacts.test.mjs` 可验证安装包归档、失败保留和清理范围。
 
 ## 独立部署
 
@@ -25,7 +33,7 @@ docker run --rm -p 127.0.0.1:3000:3000 -v node-tools-data:/opt/node-tools/data n
 并行启动隔离测试实例时，设置 NODE_TOOLS_DATA 并将 NODE_TOOLS_CEF_CACHE 指向独立的绝对路径，避免与已运行实例争用浏览器缓存。默认使用随机回环端口、独立应用数据目录和每次启动生成的会话令牌。可设置 NODE_TOOLS_REMOTE 为可信 HTTPS 服务根地址或 HTTP 回环地址。这种模式直接加载远程网页，不启动本地服务。需对方同时提供页面和 API。例如已在本机启动原 Node Web 服务时，macOS 可运行：
 
 ```sh
-NODE_TOOLS_REMOTE=http://127.0.0.1:3000 "app-client/src-tauri/target/release/bundle/macos/Node Tools.app/Contents/MacOS/node-tools"
+NODE_TOOLS_REMOTE=http://127.0.0.1:3000 "/Applications/Node Tools.app/Contents/MacOS/node-tools"
 ```
 
 ## SQLite 数据

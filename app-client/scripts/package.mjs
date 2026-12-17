@@ -2,10 +2,15 @@ import {execFileSync} from "node:child_process";
 import {cpSync, existsSync, mkdirSync, rmSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import path from "node:path";
+import {cleanBuild, publishMac} from "./artifacts.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const desktop = path.join(root, "app-client");
-const output = path.join(root, "rust-server", "target", "package");
+const target = path.join(root, "rust-server", "target");
+const output = path.join(target, "package");
+process.env.CARGO_TARGET_DIR = target;
+process.env.CEF_PATH ||= path.join(desktop, ".cef");
+const keepCache = process.env.NODE_TOOLS_KEEP_BUILD === "1";
 const mediaName=process.platform==="win32"?"ffmpeg.exe":"ffmpeg";
 const media=process.env.NODE_TOOLS_FFMPEG || path.join(root,"node_modules","ffmpeg-static",mediaName);
 const exe = process.platform === "win32" ? "node-tools-server.exe" : "node-tools-server";
@@ -17,7 +22,7 @@ function pnpm(cwd, ...args) {
     if (cli?.match(/\.[cm]?js$/)) run(cwd, process.execPath, cli, ...args);
     else run(cwd, cli || "pnpm", ...args);
 }
-run(root, "cargo", "build", "--manifest-path", "rust-server/Cargo.toml", "--bin", "node-tools-server", "--release", "--locked", "--target-dir", "rust-server/target");
+run(root, "cargo", "build", "--manifest-path", "rust-server/Cargo.toml", "--bin", "node-tools-server", "--release", "--locked");
 pnpm(root, "run", "build");
 mkdirSync(output, {recursive:true});
 run(root, process.execPath, "rust-server/scripts/build.mjs", path.join(output, "http.js"));
@@ -28,9 +33,14 @@ console.log("Server:",output);
 if (!process.argv.includes("--server")) {
     // Cargo links the same service library into the CEF executable.
     const options=process.argv.slice(2);
+    const standard = options.length === 0;
     if(existsSync(media)){
         const resource=path.resolve(media);
         options.push("--config",JSON.stringify({bundle:{resources:{[resource]:"media/"+mediaName}}}));
     }else console.warn("No FFmpeg resource. Media conversion will require a system installation.");
     pnpm(desktop,"exec","tauri","build", ...options);
+    // Custom targets and bundle selections retain Tauri's native output layout.
+    if (standard && process.platform === "darwin") {
+        publishMac(target, path.join(desktop,"release"), keepCache);
+    } else if (standard && !keepCache) cleanBuild(target);
 }
