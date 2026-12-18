@@ -324,6 +324,15 @@ async fn dispatch(
     if method != "POST" || !matches!(path.as_str(), "httpClient/send" | "httpClient/sendSnapshot") {
         if path.starts_with("vault/") && method != "GET" {
             state.sessions.clear(None);
+            redis_client::clear();
+        }
+        if method == "POST"
+            && path
+                .strip_prefix("redis/connections/")
+                .and_then(|p| p.split_once('/'))
+                .is_some_and(|(_, op)| matches!(op, "update" | "delete"))
+        {
+            redis_client::clear();
         }
         if matches!(method.as_str(), "PATCH" | "DELETE") {
             if let Some(id) = path.strip_prefix("databaseManager/connections/") {
