@@ -1,6 +1,7 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Key} from "react";
 import {ConfigProvider, Dropdown, Table, Typography, theme, type TableColumnType, type TableProps, type TableRef} from "antd";
-import type {DatabaseCell} from "../../../shared/databaseManager.ts";
+import {useDatabaseRowActions, type DatabaseRowActions} from "./DatabaseRowActions.tsx";
+import type {DatabaseRow, DatabaseRowSource} from "../../../shared/databaseManager.ts";
 import DatabaseGridToolbar, {type DatabaseGridEditing, type DatabaseGridRefresh} from "./DatabaseGridToolbar.tsx";
 import DatabaseCellPreview, {type LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 import {useDatabaseGridEdits, type GridDraftHistoryControl} from "./useDatabaseGridEdits.ts";
@@ -10,10 +11,12 @@ const horizontalScrollbarHeight = 8;
 const columnSampleSize = 32;
 const databaseTableTheme = {components: {Table: {headerBorderRadius: 0}}};
 
-export type DatabaseGridColumn<Row> = TableColumnType<Row> & {filterName?: string; primaryKey?: boolean};
+export type DatabaseGridColumn<Row> = TableColumnType<Row> & {filterName?: string};
 
-export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?: string}>({columns, dataSource, page, loadCellText, editing, draftHistory, updateDeniedColumns, exportName, refresh, ...props}: Omit<TableProps<Row>, "columns"> & {
+export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSource, rowActions, dataSource, page, loadCellText, editing, draftHistory, updateDeniedColumns, exportName, refresh, ...props}: Omit<TableProps<Row>, "columns"> & {
 	columns: DatabaseGridColumn<Row>[];
+	rowSource?: DatabaseRowSource;
+	rowActions?: DatabaseRowActions;
 	page: number;
 	loadCellText: LoadDatabaseCellText;
 	editing?: DatabaseGridEditing;
@@ -42,6 +45,8 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 
 	const editGrid = useDatabaseGridEdits({gridRef, rows: filteredRows, dataSource, page, editing, busy: isBusy, loadCellText, draftHistory, updateDeniedColumns});
 
+	const {column: actionColumn, editor} = useDatabaseRowActions<Row>(rowSource, rowActions, isBusy || Boolean(editGrid.draft), updateDeniedColumns);
+	const schema = rowSource?.schema;
 	const sizedColumns = useMemo(() => {
 		const context = document.createElement("canvas").getContext("2d");
 		const bodyFont = `${fontSize}px ${fontFamily}`;
@@ -61,14 +66,16 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 			}
 			if (context) context.font = headerFont;
 			const headerPadding = column.filterName === undefined ? 18 : 44;
-			const keyBadgeWidth = column.primaryKey ? measure("PK") + 5 : 0;
+			const primaryKey = schema?.primaryKey.includes(schema.columns[index]?.name);
+			const keyBadgeWidth = primaryKey ? measure("PK") + 5 : 0;
 			const headerWidth = measure(heading) + headerPadding + keyBadgeWidth;
 			const width = Math.ceil(Math.max(84, headerWidth, Math.min(290, contentWidth) + 16));
-			return {...column, width};
+			return {...column, width, title: primaryKey && typeof column.title !== "function"
+				? <span><small className="database-pk">PK</small>{column.title}</span> : column.title};
 		});
-	}, [columns, dataSource, fontFamily, fontSize, fontWeightStrong]);
+	}, [columns, schema, dataSource, fontFamily, fontSize, fontWeightStrong]);
 	const filterColumns = useMemo(() => sizedColumns.map<TableColumnType<Row>>((column, index) => {
-		const {filterName, primaryKey, ...definition} = column;
+		const {filterName, ...definition} = column;
 		const getCellProps: NonNullable<typeof column.onCell> = (row, rowIndex) => ({
 			role: "cell", ...definition.onCell?.(row, rowIndex),
 		});
@@ -132,7 +139,8 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 			},
 		};
 	}), [sizedColumns, dataSource, filters, expanded, loadCellText, editGrid, isBusy, updateDeniedColumns]);
-	const tableWidth = Math.max(viewport.width, sizedColumns.reduce((width, column) => width + column.width, 0), 1);
+	const tableColumns = actionColumn ? [...filterColumns, actionColumn] : filterColumns;
+	const tableWidth = Math.max(viewport.width, sizedColumns.reduce((width, column) => width + column.width, Number(actionColumn?.width ?? 0)), 1);
 	const hasHorizontalScroll = tableWidth > viewport.width;
 	const bodyHeight = Math.max(1, viewport.height - viewport.header - (hasHorizontalScroll ? horizontalScrollbarHeight : 0));
 
@@ -191,6 +199,7 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 	};
 
 	return <>
+		{editor}
 		<DatabaseGridToolbar editing={editing && {...editing, onApplied: (result) => {
 			clearEdits();
 			editing.onApplied(result);
@@ -206,7 +215,7 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 			style={{"--database-grid-body-height": `${bodyHeight}px`, "--database-grid-scrollbar-height": `${horizontalScrollbarHeight}px`,
 				"--database-grid-row-base": colorBgContainer, "--database-grid-row-tint": colorFillAlter} as CSSProperties}>
 		<ConfigProvider theme={databaseTableTheme}>
-			<Table<Row> {...props} ref={tableRef} columns={filterColumns} dataSource={filteredRows} virtual bordered size="small" pagination={false}
+			<Table<Row> {...props} ref={tableRef} columns={tableColumns} dataSource={filteredRows} virtual bordered size="small" pagination={false}
 				rowClassName={(row, index, indent) => [
 					typeof props.rowClassName === "function" ? props.rowClassName(row, index, indent) : props.rowClassName,
 					editGrid.includesRow(row) && "database-grid-row-highlighted"

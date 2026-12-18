@@ -3,6 +3,7 @@ import {Alert, App, Flex, Tabs, Tag, Tooltip, Typography} from "antd";
 import {databaseQueryPageSize, type DatabaseCell, type DatabaseCellEditsResult, type DatabaseQueryRefresh, type DatabaseQueryResult, type DatabaseResultSet} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
 import {createGridDraftHistory, type GridDraftHistory} from "../utils/databaseGridDraftHistory.ts";
+import type {DatabaseRowActions} from "./DatabaseRowActions.tsx";
 import DatabaseGrid from "./DatabaseGrid.tsx";
 import DatabaseDdlCode from "./DatabaseDdlCode.tsx";
 import DatabaseFieldDdl from "./DatabaseFieldDdl.tsx";
@@ -20,12 +21,12 @@ type AppliedEdits = ReadonlyMap<string, ReadonlyMap<number, DatabaseCell> | null
 type ChangePage = (page: number, fetchNext?: boolean) => void;
 const emptyDraftHistory = createGridDraftHistory();
 
-function QueryRows({item, connectionId, connectionName, session, current, confirmedPages, canFetchNext, busy, onPage, loadCellText, editing, applied, draftHistory, refresh}: {
+function QueryRows({item, connectionId, connectionName, session, current, confirmedPages, canFetchNext, busy, onPage, loadCellText, editing, applied, draftHistory, refresh, rowActions}: {
 	item: DatabaseResultSet; current?: Page; confirmedPages: number; canFetchNext: boolean;
 	connectionId: string; connectionName: string; session: string;
 	busy: boolean; onPage: ChangePage;
 	loadCellText: LoadDatabaseCellText; editing?: DatabaseGridEditing; applied: AppliedEdits; draftHistory: GridDraftHistoryControl;
-	refresh: DatabaseGridRefresh;
+	refresh: DatabaseGridRefresh; rowActions?: DatabaseRowActions;
 }) {
 	const columns = useMemo(() => (item.columns ?? []).map((name, column) => {
 		const source = item.columnSources?.[column];
@@ -62,7 +63,7 @@ function QueryRows({item, connectionId, connectionName, session, current, confir
 
 	return <>
 		{(current?.truncated ?? item.truncated) && <Alert type="info" title="结果读取中断或超出缓存上限，当前显示已保存的部分" />}
-		<DatabaseGrid<QueryRow> page={page} rowKey="index" loading={busy && !refresh.loading} dataSource={rows} columns={columns} loadCellText={loadCellText}
+		<DatabaseGrid<QueryRow> rowSource={rowSource} rowActions={rowActions} page={page} rowKey="index" loading={busy && !refresh.loading} dataSource={rows} columns={columns} loadCellText={loadCellText}
 			editing={editing} draftHistory={draftHistory} updateDeniedColumns={current ? current.updateDeniedColumns : item.updateDeniedColumns}
 			exportName={`查询结果-${item.statement}`} refresh={refresh} />
 		<Flex className="database-table-footer database-query-pagination" align="center" justify="space-between" gap={8} wrap>
@@ -79,7 +80,7 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 	onRefreshed: () => void;
 	onBusyChange: (busy: boolean) => void; onPendingChange: (pending: boolean) => void;
 }) {
-	const {modal, notification} = App.useApp();
+	const {modal, notification, message} = App.useApp();
 	const [activeIndex, setActiveIndex] = useState(0);
 	const [refreshed, setRefreshed] = useState<Partial<Record<number, DatabaseQueryRefresh>>>({});
 	const [refreshingIndex, setRefreshingIndex] = useState<number>();
@@ -161,6 +162,36 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 			onBusyChange(false);
 		}
 	};
+	const source = current ? current.rowSource : item.rowSource;
+	const afterMutation = async (editId: string, pending: boolean, operation: string) => {
+		onPendingChange(pending);
+		// A consumed snapshot cannot be reused if the subsequent refresh fails.
+		setApplied(previous => new Map(previous).set(editId, null));
+		if (pending) {
+			void message.success(operation + "已加入事务，提交或回滚后请刷新结果");
+			return;
+		}
+		void message.success("已" + operation + "记录");
+		await refreshResult();
+	};
+	const rowActions: DatabaseRowActions | undefined = !readOnly && source && replay && (current ? current.editIds : item.editIds)?.some(Boolean) ? {
+		onBusyChange,
+		async onSave(row, fields) {
+			if (!row.editId) return "记录已过期，请刷新结果";
+			const changes = fields.map(field => ({
+				column: source.schema.columns.findIndex(column => column.name === field.column), value: field.value
+			}));
+			const response = await manager.applyCellEdits(connectionId, {session, rows: [{editId: row.editId, changes}]});
+			if (!response.success) return response.message;
+			await afterMutation(row.editId, response.result.pendingTransaction, "修改");
+		},
+		async onDelete(row) {
+			if (!row.editId) return;
+			const response = await manager.deleteQueryRow(connectionId, session, row.editId);
+			if (!response.success) return showError("删除失败", response.message);
+			await afterMutation(row.editId, response.result.pendingTransaction, "删除");
+		}
+	} : undefined;
 	const requestRefresh = () => {
 		if (!draftHistory.value.drafts.size) {
 			void refreshResult();
@@ -242,7 +273,7 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 			{item.error ? <Alert type="error" showIcon title={`第 ${item.statement} 条语句执行失败`} description={item.error} />
 				: item.columns ? <QueryRows key={activeIndex} item={item} connectionId={connectionId} connectionName={connectionName}
 					session={session} current={current} busy={busy} loadCellText={loadCellText}
-					confirmedPages={confirmedPages} canFetchNext={canFetchNext} editing={editing} applied={applied} draftHistory={draftHistory}
+					confirmedPages={confirmedPages} canFetchNext={canFetchNext} editing={editing} rowActions={rowActions} applied={applied} draftHistory={draftHistory}
 					refresh={{enabled: Boolean(replay), loading: refreshingIndex === activeIndex, onRefresh: requestRefresh}}
 					onPage={(page, fetchNext) => void loadPage(page, fetchNext)} />
 					: <Typography.Text className="database-console-timing">{item.affectedRows ?? 0} 行受影响 {item.message}</Typography.Text>}

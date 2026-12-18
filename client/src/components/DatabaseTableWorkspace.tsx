@@ -1,16 +1,15 @@
 import {useCallback, useEffect, useMemo, useState} from "react";
-import {DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined} from "@ant-design/icons";
-import {Alert, App, Button, Empty, Flex, Input, Modal, Popconfirm, Select, Space, Spin, Tag, Typography} from "antd";
+import {PlusOutlined, SearchOutlined} from "@ant-design/icons";
+import {Alert, App, Button, Flex, Input, Select, Space, Spin, Tag, Typography} from "antd";
 import {databaseQueryPageSize, type DatabaseCell, type DatabaseFieldValue, type DatabasePage,
 	type DatabaseQuery, type DatabaseRow, type DatabaseTableSchema, type DatabaseTarget, type MysqlProfile} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
-import DatabaseGrid, {type DatabaseGridColumn} from "./DatabaseGrid.tsx";
+import DatabaseGrid from "./DatabaseGrid.tsx";
+import DatabaseRowEditor from "./DatabaseRowEditor.tsx";
 import DatabaseFieldDdl from "./DatabaseFieldDdl.tsx";
 import DatabasePagination from "./DatabasePagination.tsx";
 import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
 
-type EditorMode = "omit" | "value" | "null";
-type EditorValue = {mode: EditorMode; value: string};
 type TableQuery = DatabaseQuery & {fallbackPage?: number};
 type LoadedPage = {page: number; confirmedPages: number; result: DatabasePage};
 
@@ -19,73 +18,6 @@ function display(value: DatabaseCell) {
 	if (typeof value === "object" && value.kind === "binary") return <Typography.Text type="secondary">{value.bytes} B · 二进制</Typography.Text>;
 	const text = databaseCellText(value);
 	return <span className="database-cell">{databaseCellSingleLine(text)}</span>;
-}
-
-function RowEditor({schema, row, updateDeniedColumns, onClose, onSave}: {
-	schema: DatabaseTableSchema; row: DatabaseRow | null; onClose: () => void;
-	updateDeniedColumns?: readonly string[];
-	onSave: (fields: DatabaseFieldValue[]) => Promise<string | undefined>;
-}) {
-	const [values, setValues] = useState(() => new Map<string, EditorValue>());
-	const [pending, setPending] = useState(false);
-	const [error, setError] = useState("");
-	const inputs = schema.columns.flatMap((column, index) => {
-		const cell = row?.cells[index];
-		if (!column.writable || (row && (schema.primaryKey.includes(column.name) || updateDeniedColumns?.includes(column.name))) ||
-			typeof cell === "object" && cell !== null) return [];
-		const requiresValue = !column.nullable && column.defaultValue === null && !column.extra.includes("auto_increment");
-		const initial: EditorValue = row ? {mode: cell === null ? "null" : "value", value: cell ?? ""}
-			: {mode: requiresValue ? "value" : "omit", value: ""};
-		return [{column, initial}];
-	});
-	const change = (column: string, value: EditorValue) => setValues((current) => new Map(current).set(column, value));
-	const fields = inputs.flatMap(({column, initial}) => {
-		const current = values.get(column.name) ?? initial;
-		if (current.mode === "omit" || (row && initial.mode === current.mode &&
-			(current.mode === "null" || initial.value === current.value))) return [];
-		return [{column: column.name, value: current.mode === "null" ? null : current.value}];
-	});
-	const submit = async () => {
-		setPending(true);
-		setError("");
-		try {
-			setError(await onSave(fields) ?? "");
-		} finally {
-			setPending(false);
-		}
-	};
-	return (
-		<Modal open width={660} title={row ? "编辑记录" : "新增记录"} onCancel={onClose} maskClosable={!pending}
-			keyboard={!pending} closable={!pending} onOk={() => void submit()} confirmLoading={pending}
-			okText="保存" cancelText="取消" cancelButtonProps={{disabled: pending}}
-			okButtonProps={{disabled: Boolean(row && !fields.length)}}>
-			<div className="database-row-fields">
-				{inputs.map(({column, initial}) => {
-					const current = values.get(column.name) ?? initial;
-					const modes = [
-						...(!row ? [{label: "默认", value: "omit"}] : []),
-						{label: "值", value: "value"},
-						...(column.nullable ? [{label: "NULL", value: "null"}] : [])
-					];
-					return <div className="database-row-field" key={column.name}>
-						<div className="database-field-name">
-							<strong>{column.name}</strong> <Typography.Text type="secondary">{column.type}</Typography.Text>
-							{column.comment && <Typography.Text type="secondary" className="database-field-comment"
-								copyable={{text: column.comment}}>{column.comment}</Typography.Text>}
-						</div>
-						<Select<EditorMode> className="database-field-mode" aria-label={`${column.name} 输入方式`} value={current.mode}
-							options={modes} disabled={pending} onChange={(mode) => change(column.name, {...current, mode})} />
-						<Input.TextArea aria-label={column.name} value={current.value} disabled={pending || current.mode !== "value"}
-							placeholder={current.mode === "omit" ? column.defaultValue ?? "使用数据库默认值" : undefined}
-							autoSize={{minRows: 1, maxRows: 5}} maxLength={262_144}
-							onChange={(event) => change(column.name, {...current, value: event.target.value})} />
-					</div>;
-				})}
-				{!inputs.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有可编辑字段" />}
-			</div>
-			{error && <Alert type="error" showIcon title={error} />}
-		</Modal>
-	);
 }
 
 export default function DatabaseTableWorkspace({target: input, profile, session, revisionKey, onPending, onDdl}: {
@@ -108,7 +40,7 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 	const [rowsError, setRowsError] = useState("");
 	const [loading, setLoading] = useState(true);
 	const [revision, setRevision] = useState(0);
-	const [editor, setEditor] = useState<{row: DatabaseRow | null}>();
+	const [inserting, setInserting] = useState(false);
 	const [pending, setPending] = useState(false);
 	const [finishing, setFinishing] = useState(false);
 	const [editingCell, setEditingCell] = useState(false);
@@ -120,8 +52,6 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 	const updateDeniedColumns = result?.updateDeniedColumns ?? schema?.updateDeniedColumns;
 	const deniedIndexes = schema?.columns.flatMap(({name}, index) => updateDeniedColumns?.includes(name) ? [index] : []);
 	const canUpdate = Boolean(schema?.columns.some(({name, writable}) => writable && !updateDeniedColumns?.includes(name)));
-	const canEditRecord = Boolean(schema?.columns.some(({name, writable}) => writable &&
-		!schema.primaryKey.includes(name) && !updateDeniedColumns?.includes(name)));
 	const rows = useMemo(() => result?.rows.map((row, index) => ({...row, index})), [result]);
 	const canFetchNext = Boolean(result?.hasNext) && currentPage === confirmedPages && currentPage < 10_000;
 	const refresh = () => setRevision((current) => current + 1);
@@ -194,11 +124,11 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 		} else refresh();
 	};
 
-	const save = async (fields: DatabaseFieldValue[]) => {
-		const row = editor?.row;
+	const save = async (row: DatabaseRow | null, fields: DatabaseFieldValue[]) => {
+		if (row && !row.key) return "缺少主键，请刷新记录";
 		const response = row?.key ? await manager.edit(target, row.key, fields, scopedSession) : await manager.insert(target, fields, scopedSession);
 		if (!response.success) return response.message;
-		setEditor(undefined);
+		setInserting(false);
 		markPending();
 		void message.success(manual ? "修改已加入事务" : row ? "已保存记录" : "已新增记录");
 		refresh();
@@ -216,32 +146,13 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 		setLoading(true);
 		setQuery((current) => ({...current, page, fallbackPage: Math.min(currentPage, page - 1)}));
 	};
-	const fields = schema?.columns.map(({name}, index) => {
-		const primaryKey = schema.primaryKey.includes(name);
-		return {
-			filterName: name,
-			primaryKey,
-			title: <span>{primaryKey && <small className="database-pk">PK</small>}
-				<DatabaseFieldDdl name={name} connectionId={connectionId} connectionName={profile.name}
-					source={{database, table, column: name}} /></span>,
-			key: name,
-			render: (_: unknown, row: DatabaseRow) => display(row.cells[index] ?? null)
-		};
-	}) ?? [];
-	const tableColumns: DatabaseGridColumn<DatabaseRow & {index: number}>[] = [...fields];
-	if (!readOnly && schema?.type === "table" && schema.primaryKey.length) tableColumns.push({
-		title: "操作", key: "actions", fixed: "right", width: 126,
-		render: (_, row) => <Space size={3}>
-			<Button size="small" type="text" icon={<EditOutlined />} disabled={!row.key || busy || !canEditRecord}
-				onClick={() => setEditor({row})}>编辑</Button>
-			<Popconfirm title="删除这条记录？" placement="bottomRight" okText="删除" cancelText="取消"
-				description={<span className="database-delete-description">{target.database}.{target.table} · {row.key?.join(" / ")}</span>}
-				disabled={!row.key || busy} okButtonProps={{danger: true}}
-				onConfirm={() => row.key && remove(row.key)}>
-				<Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={!row.key || busy}>删除</Button>
-			</Popconfirm>
-		</Space>
-	});
+	const tableColumns = schema?.columns.map(({name}, index) => ({
+		filterName: name,
+		title: <DatabaseFieldDdl name={name} connectionId={connectionId} connectionName={profile.name}
+			source={{database, table, column: name}} />,
+		key: name,
+		render: (_: unknown, row: DatabaseRow) => display(row.cells[index] ?? null)
+	})) ?? [];
 
 	return (
 		<div className="database-table-workspace">
@@ -254,7 +165,7 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 			</header>
 			{schemaError ? <Alert type="error" showIcon title={schemaError} action={<Button onClick={refresh}>重试</Button>} /> : !schema ? <Spin /> : <>
 					<Flex className="database-table-toolbar" wrap gap={8} align="center">
-						{!readOnly && schema.type === "table" && <Button icon={<PlusOutlined />} type="primary" disabled={busy} onClick={() => setEditor({row: null})}>新增记录</Button>}
+						{!readOnly && schema.type === "table" && <Button icon={<PlusOutlined />} type="primary" disabled={busy} onClick={() => setInserting(true)}>新增记录</Button>}
 						{manual && !profile.settings?.readOnly && <>
 							<Button disabled={!pending || busy} onClick={() => void finish("commit")}>提交</Button>
 							<Button disabled={!pending || busy} onClick={() => void finish("rollback")}>回滚</Button>
@@ -269,7 +180,11 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 						{!readOnly && canUpdate && schema.type === "table" && !schema.primaryKey.length && <Typography.Text type="secondary">此表没有主键，双击单元格可修改能唯一定位的记录</Typography.Text>}
 					</Flex>
 					{rowsError && <Alert type="error" showIcon title={rowsError} />}
-					<DatabaseGrid page={currentPage} loadCellText={loadCellText}
+					<DatabaseGrid<DatabaseRow & {index: number}> rowSource={{database, table, schema}}
+						rowActions={readOnly ? undefined : {
+							onSave: save, onDelete: (row) => remove(row.key), onBusyChange: setEditingCell
+						}}
+						page={currentPage} loadCellText={loadCellText}
 						refresh={{enabled: true, loading, onRefresh: refresh}}
 						rowKey={(row) => row.key ? JSON.stringify(row.key) : `page-${currentPage}-${row.index}`}
 						columns={tableColumns} loading={busy} dataSource={rows} exportName={target.table} updateDeniedColumns={deniedIndexes}
@@ -284,8 +199,8 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 							busy={busy} onPage={goToPage} />
 					</Flex>
 			</>}
-			{schema && editor && !readOnly && <RowEditor schema={schema} row={editor.row} updateDeniedColumns={updateDeniedColumns}
-				onClose={() => setEditor(undefined)} onSave={save} />}
+			{schema && inserting && !readOnly && <DatabaseRowEditor schema={schema} row={null} updateDeniedColumns={updateDeniedColumns}
+				onClose={() => setInserting(false)} onSave={(fields) => save(null, fields)} />}
 		</div>
 	);
 }

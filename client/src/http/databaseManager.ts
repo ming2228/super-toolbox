@@ -57,6 +57,8 @@ export default {
 		request.get<{text: string}>(`${connection(id)}/cell-text/${encodeURIComponent(textId)}`, session ? {session} : undefined, {signal}),
 	previewCellEdits: (id: string, input: DatabaseCellEdits) =>
 		request.post<{sql: string}>(`${connection(id)}/cell-edits`, {...input, apply: false}, changes),
+	deleteQueryRow: (id: string, session: string, editId: string) =>
+		request.post<{pendingTransaction: boolean}>(`${connection(id)}/query/delete-row`, {session, editId}, changes),
 	applyCellEdits: (id: string, input: DatabaseCellEdits) =>
 		request.post<DatabaseCellEditsResult>(`${connection(id)}/cell-edits`, {...input, apply: true}, changes),
 
