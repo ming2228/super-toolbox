@@ -1,3 +1,4 @@
+import {userStorage} from "../utils/userStorage.ts";
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {
 	AimOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, EyeOutlined, LoadingOutlined, MoreOutlined,
@@ -44,7 +45,7 @@ const tableTab = ({id, ...target}: DatabaseTableTab): SourceTab => ({
 
 function readActiveTabKey(): string | null {
 	try {
-		return localStorage.getItem(activeTabStorageKey);
+		return userStorage.getItem(activeTabStorageKey);
 	} catch {
 		return null;
 	}
@@ -127,8 +128,8 @@ export default function DatabaseManagerPage() {
 		const selected = activeTab?.definition ? tabs.find(({id}) => id === activeTab.sourceId) : activeTab;
 		const restorable = selected ?? tabs.findLast((tab) => !tab.definition);
 		try {
-			if (restorable) localStorage.setItem(activeTabStorageKey, restorable.id);
-			else localStorage.removeItem(activeTabStorageKey);
+			if (restorable) userStorage.setItem(activeTabStorageKey, restorable.id);
+			else userStorage.removeItem(activeTabStorageKey);
 		} catch {
 			// Tab selection stays usable when browser storage is unavailable.
 		}

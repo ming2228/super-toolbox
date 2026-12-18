@@ -1,3 +1,4 @@
+mod accounts;
 mod app_downloads;
 use app_downloads::AppDownloads;
 pub mod cache;
@@ -144,22 +145,33 @@ pub fn router(
     });
     let files = ServeDir::new(&web);
     let index = ServeFile::new(web.join("index.html"));
-    let mut app = api()
-        .merge(http::routes(
-            desktop
-                .as_ref()
-                .map(|d| {
-                    d.host
-                        .parse::<std::net::SocketAddr>()
-                        .map(|addr| (web.clone(), addr.port()))
-                })
-                .transpose()?,
-            desktop.as_ref().and_then(|d| d.download_dir.clone()),
-            storage::Storage::open(data.clone())?,
-            data,
-        )?)
-        .fallback_service(files);
-    app = app.layer(middleware::from_fn(move |req: Request, next: Next| {
+    let accounts = desktop
+        .as_ref()
+        .map(|_| accounts::Accounts::open(&data))
+        .transpose()?;
+    let mut app = api().merge(http::routes(
+        desktop
+            .as_ref()
+            .map(|d| {
+                d.host
+                    .parse::<std::net::SocketAddr>()
+                    .map(|addr| (web.clone(), addr.port()))
+            })
+            .transpose()?,
+        desktop.as_ref().and_then(|d| d.download_dir.clone()),
+        storage::Storage::open(data.clone())?,
+        data,
+    )?);
+    if let Some(service) = accounts {
+        app = app
+            .route(
+                "/accounts/{*path}",
+                axum::routing::any(|| async { StatusCode::NOT_FOUND }),
+            )
+            .layer(middleware::from_fn_with_state(service, accounts::gate));
+    }
+    app = app.fallback_service(files);
+    app = app.layer(middleware::from_fn(move |mut req: Request, next: Next| {
         let desktop = desktop.as_ref();
         let media = desktop.is_some_and(|d| media_access(&req, d));
         let html = !media
@@ -200,6 +212,9 @@ pub fn router(
                     .map(IntoResponse::into_response)
                     .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
             }
+            if media {
+                req.extensions_mut().insert(accounts::DesktopMedia);
+            }
             let res: Response = next.run(req).await;
             if matches!(
                 res.status(),
@@ -233,10 +248,10 @@ mod tests {
             web,
             root.join("data"),
             Some(Desktop {
+                download_dir: None,
                 host: "127.0.0.1:1234".into(),
                 token: "test".into(),
                 media: "media-test".into(),
-                download_dir: None,
             }),
         )
         .unwrap();

@@ -1,3 +1,4 @@
+import {accountSession} from "./accountSession.ts";
 import axios, {type AxiosInstance, type AxiosRequestConfig, type AxiosResponse} from "axios";
 import {
 	retryAfterVaultUnlock,
@@ -21,6 +22,7 @@ instance.interceptors.request.use(function (config) {
 	const token = typeof window !== "undefined" && window.nodeToolsSession;
 	if (token && config.url && new URL(config.url, window.location.href).origin === window.location.origin) {
 		config.headers.set("X-Node-Tools-Desktop", token);
+		if (accountSession) config.headers.set("X-Node-Tools-Account", accountSession);
 	}
 	// FormData 时删除 Content-Type，让浏览器自动设置 boundary
 	if (config.data instanceof FormData) {

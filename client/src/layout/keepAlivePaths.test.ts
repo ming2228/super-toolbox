@@ -2,6 +2,8 @@ import {describe, it} from "node:test";
 import assert from "node:assert/strict";
 import {
 	DEFAULT_ROUTE,
+	allowedToolPaths,
+	toolDestination,
 	KEEP_ALIVE_PATHS,
 	isKeepAlivePath,
 	matchKeepAlivePath,
@@ -63,5 +65,20 @@ describe("keepAlivePaths", () => {
 		assert.equal(normalizeLastRoute("/share/x"), "/json-tools");
 		assert.equal(normalizeLastRoute("/lan-receive"), "/json-tools");
 		assert.equal(normalizeLastRoute("/lan-upload"), "/json-tools");
+	});
+});
+
+describe("account tool access", () => {
+	it("keeps the original browser routes and excludes account management from tools", () => {
+		assert.deepEqual([...allowedToolPaths()], [...KEEP_ALIVE_PATHS]);
+		assert.equal(matchKeepAlivePath("/accounts"), null);
+	});
+
+	it("restricts direct access and last-route restoration to exact feature codes", () => {
+		const allowed = allowedToolPaths(["git", "redis", "/quick-sql", "unknown"]);
+		assert.deepEqual([...allowed], ["/redis", "/git"]);
+		assert.equal(toolDestination(allowed, "/git"), "/git");
+		assert.equal(toolDestination(allowed, "/quick-sql"), "/redis");
+		assert.equal(toolDestination(allowedToolPaths([]), DEFAULT_ROUTE), "/accounts");
 	});
 });

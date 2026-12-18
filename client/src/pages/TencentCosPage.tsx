@@ -1,3 +1,4 @@
+import {userStorage} from "../utils/userStorage.ts";
 import {useState, useRef, useEffect, useCallback, useMemo} from "react";
 import {
 	notification,
@@ -328,7 +329,7 @@ export default function TencentCosPage() {
 	// 保存面包屑状态到 localStorage
 	const saveBreadcrumbCache = useCallback((bucket: string, region: string, prefixPath: string) => {
 		if (!activeId) return;
-		localStorage.setItem(breadcrumbCacheKey(activeId), JSON.stringify({
+		userStorage.setItem(breadcrumbCacheKey(activeId), JSON.stringify({
 			bucket,
 			region,
 			prefix: prefixPath
@@ -338,7 +339,7 @@ export default function TencentCosPage() {
 	// 清除面包屑缓存
 	const clearBreadcrumbCache = useCallback(() => {
 		if (!activeId) return;
-		localStorage.removeItem(breadcrumbCacheKey(activeId));
+		userStorage.removeItem(breadcrumbCacheKey(activeId));
 	}, [activeId]);
 
 	useEffect(() => {
@@ -346,7 +347,7 @@ export default function TencentCosPage() {
 			setDeleteLocked(true);
 			return;
 		}
-		setDeleteLocked(!(localStorage.getItem(deleteLockedStorageKey(activeId)) === "false"));
+		setDeleteLocked(!(userStorage.getItem(deleteLockedStorageKey(activeId)) === "false"));
 	}, [activeId]);
 
 	// 获取存储桶列表
@@ -368,7 +369,7 @@ export default function TencentCosPage() {
 
 		// 恢复面包屑缓存
 		try {
-			const cache = localStorage.getItem(breadcrumbCacheKey(connId));
+			const cache = userStorage.getItem(breadcrumbCacheKey(connId));
 			if (cache) {
 				const {bucket, region, prefix: cachedPrefix} = JSON.parse(cache);
 				// 验证缓存的桶是否存在于当前桶列表中
@@ -584,7 +585,7 @@ export default function TencentCosPage() {
 				if (res.result?.DomainRule) {
 					const domainList = res.result.DomainRule.filter((item: TencentCos.DomainRule) => item.Status === "ENABLED");
 					setUploadDomains(domainList);
-					const cacheDomain = localStorage.getItem(getSelectedDomainStorageKey());
+					const cacheDomain = userStorage.getItem(getSelectedDomainStorageKey());
 					if (cacheDomain && [...defaultDomains, ...domainList].some(item => item.Name === cacheDomain)) {
 						setUploadSelectedDomain(cacheDomain);
 					} else {
@@ -1040,7 +1041,7 @@ export default function TencentCosPage() {
 				if (res.result?.DomainRule) {
 					const domainList = res.result.DomainRule.filter((item: TencentCos.DomainRule) => item.Status === "ENABLED");
 					setDomains(domainList);
-					const cacheDomain = localStorage.getItem(getSelectedDomainStorageKey());
+					const cacheDomain = userStorage.getItem(getSelectedDomainStorageKey());
 					if (cacheDomain && domainList.some(item => item.Name === cacheDomain)) {
 						// @ts-ignore
 						setSelectedDomain(cacheDomain);
@@ -1165,7 +1166,7 @@ export default function TencentCosPage() {
 	const handleDomainChange = (value: string) => {
 		// @ts-ignore
 		setSelectedDomain(value);
-		localStorage.setItem(getSelectedDomainStorageKey(), value);
+		userStorage.setItem(getSelectedDomainStorageKey(), value);
 	};
 
 	if (pageLoading) {
@@ -1230,7 +1231,7 @@ export default function TencentCosPage() {
 						icon={deleteLocked ? <LockOutlined/> : <UnlockOutlined/>}
 						onClick={() => {
 							if (!activeId) return;
-							localStorage.setItem(deleteLockedStorageKey(activeId), String(!deleteLocked));
+							userStorage.setItem(deleteLockedStorageKey(activeId), String(!deleteLocked));
 							setDeleteLocked(!deleteLocked);
 						}}
 					>
@@ -1570,7 +1571,7 @@ export default function TencentCosPage() {
 							value={uploadSelectedDomain}
 							onChange={(value) => {
 								setUploadSelectedDomain(value);
-								localStorage.setItem(getSelectedDomainStorageKey(), value);
+								userStorage.setItem(getSelectedDomainStorageKey(), value);
 							}}
 							style={{width: "100%"}}
 							options={[

@@ -138,8 +138,8 @@ struct Worker {
     keys: Rc<crypto::Crypto>,
 }
 impl Worker {
-    fn new(dir: &Path, sender: mpsc::WeakSender<Job>) -> Result<Self, String> {
-        let db = Rc::new(sql::open(dir)?);
+    fn new(dir: &Path, sender: mpsc::WeakSender<Job>, allow_import: bool) -> Result<Self, String> {
+        let db = Rc::new(sql::open(dir, allow_import)?);
         db.execute(
             "ATTACH DATABASE ? AS reading",
             [dir.join("reading-progress.db").to_string_lossy().as_ref()],
@@ -210,6 +210,9 @@ impl Worker {
 }
 impl Storage {
     pub fn open(dir: PathBuf) -> Result<Self, String> {
+        Self::start(dir, true)
+    }
+    pub fn start(dir: PathBuf, allow_import: bool) -> Result<Self, String> {
         let (tx, mut rx) = mpsc::channel::<Job>(32);
         let (ready, result) = std::sync::mpsc::sync_channel(1);
         let runtime = tokio::runtime::Handle::current();
@@ -219,7 +222,7 @@ impl Storage {
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let _guard = runtime.enter();
-                match Worker::new(&dir, weak) {
+                match Worker::new(&dir, weak, allow_import) {
                     Ok(worker) => {
                         let _ = ready.send(Ok(()));
                         // Promise::finish stops at the route result. Continue the remaining

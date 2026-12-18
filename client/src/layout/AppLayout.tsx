@@ -1,11 +1,13 @@
 import {useMemo, useState} from "react";
 import {Button, Flex, Layout, Menu} from "antd";
-import {MenuFoldOutlined, MenuUnfoldOutlined} from "@ant-design/icons";
+import {MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined} from "@ant-design/icons";
 import {Navigate, useLocation, useNavigate} from "react-router-dom";
 import {KeepAliveOutlet} from "./KeepAliveOutlet";
 import {LastRouteRedirect} from "./LastRouteRedirect";
 import {
 	DEFAULT_ROUTE,
+	allowedToolPaths,
+	toolDestination,
 	matchKeepAlivePath,
 	readSiderCollapsed,
 	writeSiderCollapsed,
@@ -13,8 +15,9 @@ import {
 import {TOOL_MENU_ITEMS} from "./toolMenu";
 import {VaultKeyButton} from "./VaultKeyButton";
 import {DataShareButtons} from "./DataShareButtons";
-
-import {isDesktopApp} from "../http/apiBase.ts";
+import type {Session} from "../http/accounts.ts";
+import {AccountButton} from "./AccountAccess";
+import AccountsPage from "../pages/AccountsPage";
 import {DownloadHistoryButton} from "./DownloadHistoryButton";
 
 const {Sider, Content} = Layout;
@@ -27,13 +30,21 @@ function toMenuItems(items: typeof TOOL_MENU_ITEMS) {
 	}));
 }
 
-export default function AppLayout() {
+export default function AppLayout({account}: {account?: Session}) {
 	const {pathname} = useLocation();
 	const navigate = useNavigate();
 	const [collapsed, setCollapsed] = useState(() => readSiderCollapsed());
-	const selected = matchKeepAlivePath(pathname);
-
-	const toolItems = useMemo(() => toMenuItems(TOOL_MENU_ITEMS), []);
+	const allowed = useMemo(() => allowedToolPaths(account?.features), [account]);
+	const matched = matchKeepAlivePath(pathname);
+	const accountsOpen = account && pathname === "/accounts";
+	const selected = accountsOpen ? "/accounts" : matched && allowed.has(matched) ? matched : null;
+	const toolItems = useMemo(() => {
+		const items = TOOL_MENU_ITEMS.filter(item => allowed.has(item.path));
+		return [
+			...toMenuItems(items),
+			...(account ? [{key: "/accounts", icon: <TeamOutlined />, label: "用户与权限"}] : []),
+		];
+	}, [account, allowed]);
 
 	const onCollapse = (next: boolean) => {
 		setCollapsed(next);
@@ -70,15 +81,17 @@ export default function AppLayout() {
 					onClick={({key}) => navigate(key)}
 				/>
 				<Flex vertical className="app-sider-footer" gap={8}>
-					{isDesktopApp() && <DownloadHistoryButton collapsed={collapsed} />}
+					{account && <AccountButton account={account} collapsed={collapsed} />}
+					{account && <DownloadHistoryButton collapsed={collapsed} />}
 					<VaultKeyButton collapsed={collapsed} />
-					<DataShareButtons collapsed={collapsed} />
+					{(!account || account.id === "root") && <DataShareButtons collapsed={collapsed} />}
 				</Flex>
 			</Sider>
 			<Content className="app-shell-content">
-				<KeepAliveOutlet />
-				{pathname === "/" ? <LastRouteRedirect /> : null}
-				{pathname !== "/" && !selected ? <Navigate to={DEFAULT_ROUTE} replace /> : null}
+				<KeepAliveOutlet matched={matched} allowed={allowed} />
+				{accountsOpen && <AccountsPage />}
+				{pathname === "/" ? <LastRouteRedirect allowed={allowed} /> : null}
+				{pathname !== "/" && !selected ? <Navigate to={toolDestination(allowed, DEFAULT_ROUTE)} replace /> : null}
 			</Content>
 		</Layout>
 	);

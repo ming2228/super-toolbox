@@ -1,3 +1,4 @@
+import {userStorage} from "./userStorage.ts";
 import type {MediaMeta} from "../http/localFiles.ts";
 import type {DocumentProgress, DocumentProgressInput} from "../http/documentViewer.ts";
 
@@ -90,9 +91,9 @@ export function createBrowserHistory(storage: HistoryStorage) {
 
 // Resolve localStorage at call time so blocked storage is handled by the same guarded code.
 export const browserHistory = createBrowserHistory({
-	getItem: key => localStorage.getItem(key),
+	getItem: key => userStorage.getItem(key),
 	setItem: (key, value) => {
-		localStorage.setItem(key, value);
+		userStorage.setItem(key, value);
 		if (key === PLAYBACK_KEY) window.dispatchEvent(new Event("playback-history-change"));
 	}
 });

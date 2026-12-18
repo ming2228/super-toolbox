@@ -1,3 +1,4 @@
+import {userStorage} from "../../utils/userStorage.ts";
 const STORAGE_KEY = "http-client-open-request-tabs";
 
 export const REQUEST_WORKSPACE_ID = "http-client-request-workspace";
@@ -21,7 +22,7 @@ export function parseRequestTabs(raw: string | null): RequestTabState {
 
 export function readRequestTabs(): RequestTabState {
 	try {
-		return parseRequestTabs(localStorage.getItem(STORAGE_KEY));
+		return parseRequestTabs(userStorage.getItem(STORAGE_KEY));
 	} catch {
 		return {keys: [], activeKey: null};
 	}
@@ -29,7 +30,7 @@ export function readRequestTabs(): RequestTabState {
 
 export function saveRequestTabs(state: RequestTabState) {
 	try {
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+		userStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 	} catch {
 		// The tabs still work when browser storage is unavailable.
 	}

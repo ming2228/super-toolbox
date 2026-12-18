@@ -23,7 +23,7 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 use tokio::sync::Semaphore;
 
 #[derive(Clone)]
-struct HttpState {
+pub(crate) struct HttpState {
     shared: shared::State,
     images: images::Jobs,
     exports: crate::AppDownloads,
@@ -127,11 +127,46 @@ fn local(req: &Request) -> bool {
             .is_none_or(|v| v == "same-origin" || v == "none")
 }
 async fn handle(
-    State(state): State<HttpState>,
+    State(mut state): State<HttpState>,
 
     Query(query): Query<HashMap<String, String>>,
     req: Request,
 ) -> Response {
+    if let Some(workspace) = req.extensions().get::<crate::accounts::Workspace>() {
+        let dir = workspace.dir.clone();
+        let directory = state.exports.directory().ok();
+        let scoped = workspace
+            .state
+            .get_or_try_init(|| async {
+                tokio::task::spawn_blocking(move || {
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    if dir.is_symlink() {
+                        return Err("账号目录无效".to_string());
+                    }
+                    Ok(HttpState {
+                        store: Storage::start(dir.clone(), false)?,
+                        exports: crate::AppDownloads::new(&dir, directory),
+                        shared: shared::State::new(dir),
+                        images: Default::default(),
+                        downloads: Default::default(),
+                        sessions: workbench::Workbench::new(),
+                        slots: Arc::new(Semaphore::new(4)),
+                        client: reqwest::Client::builder()
+                            .redirect(reqwest::redirect::Policy::limited(5))
+                            .build()
+                            .map_err(|e| e.to_string())?,
+                        desktop: true,
+                    })
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            })
+            .await;
+        match scoped {
+            Ok(s) => state = s.clone(),
+            Err(msg) => return error(500, &msg).into_response(),
+        }
+    }
     if req.uri().path().starts_with("/localFiles/") {
         let admin = state.desktop || local(&req);
         return shared::handle(state.shared, admin, query, req)

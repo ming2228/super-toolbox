@@ -98,9 +98,9 @@ fn import_four_live_databases() {
 }
 
 // Use SQLite backup so committed WAL frames are included. Never apply migrations to the source.
-pub fn open(data: &Path) -> Result<Connection, String> {
+pub fn open(data: &Path, allow_import: bool) -> Result<Connection, String> {
     let path = data.join("app-store.db");
-    if let Some(source) = std::env::var_os("NODE_TOOLS_IMPORT_SQLITE") {
+    if let Some(source) = std::env::var_os("NODE_TOOLS_IMPORT_SQLITE").filter(|_| allow_import) {
         import(data, Path::new(&source)).map_err(|e| e.to_string())?;
     }
     let db = Connection::open(&path).map_err(|e| e.to_string())?;
