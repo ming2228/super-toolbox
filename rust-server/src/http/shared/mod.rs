@@ -40,6 +40,7 @@ fn id() -> String {
 #[derive(Clone)]
 pub(super) struct State {
     dir: PathBuf,
+    bound: Arc<Mutex<Vec<std::net::SocketAddr>>>,
     changed: Arc<tokio::sync::Notify>,
     gate: Arc<Mutex<()>>,
     tickets: Arc<Mutex<inbox::Tickets>>,
@@ -50,12 +51,16 @@ impl State {
     pub(super) fn new(dir: PathBuf) -> Self {
         Self {
             dir,
+            bound: Default::default(),
             changed: Default::default(),
             gate: Default::default(),
             tickets: Default::default(),
             chunks: Default::default(),
             archives: Default::default(),
         }
+    }
+    pub(super) fn mcp_enabled(&self) -> bool {
+        crate::mcp_enabled(&self.dir).unwrap_or(false)
     }
     fn load(&self) -> Res<Value> {
         let mut config: Value = match fs::read(self.dir.join("configs.json")) {

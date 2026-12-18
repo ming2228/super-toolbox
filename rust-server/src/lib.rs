@@ -1,5 +1,7 @@
 pub mod cache;
 mod http;
+mod mcp_switch;
+pub use mcp_switch::{mcp_enabled, set_mcp_enabled, subscribe_mcp_changes};
 mod storage;
 use axum::{
     extract::Request,

@@ -41,7 +41,7 @@ pub fn routes(
     let shared = shared::State::new(data);
     let desktop = listener.is_some();
     if let Some((web, port)) = listener {
-        shared::lan::watch(shared.clone(), web, port)
+        shared::lan::watch(shared.clone(), store.clone(), web, port)
     }
     let state = HttpState {
         shared,
@@ -155,67 +155,17 @@ async fn handle(
             .await
             .unwrap_or_else(|e| error(400, &e).into_response());
     }
-    if path == "mcp" {
-        use axum::http::StatusCode;
-        if req.method() != "POST" {
-            return (StatusCode::BAD_REQUEST, "Only POST is supported").into_response();
+    if path == "mcpSettings/lan" {
+        // Desktop requests already passed the session and origin checks in router().
+        if !state.desktop {
+            return error(403, "仅限本机桌面应用").into_response();
         }
-        let authorization = req
-            .headers()
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
-        let Ok(Json(body)) = Json::<Value>::from_request(req, &()).await else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        let Ok(mut packet) = state
-            .store
-            .call(serde_json::json!({"op":"mcp","authorization":authorization,"body":body}))
+        return shared::lan::settings(&state.shared, &state.store, req)
             .await
-        else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        if let Some(ticket) = packet["response"]["result"]["pending"]
-            .as_str()
-            .map(str::to_owned)
-        {
-            let end = std::time::Instant::now() + std::time::Duration::from_secs(155);
-            loop {
-                if std::time::Instant::now() >= end {
-                    return StatusCode::GATEWAY_TIMEOUT.into_response();
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                let Ok(mut poll) = state
-                    .store
-                    .call(serde_json::json!({"op":"mcpPoll","id":ticket}))
-                    .await
-                else {
-                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                };
-                let done = &mut poll["response"]["result"];
-                if done.is_null() {
-                    continue;
-                }
-                if let Some(status) = done["status"].as_u64() {
-                    packet["response"]["code"] = serde_json::json!(status);
-                    packet["response"]["success"] = Value::Bool(false);
-                }
-                packet["response"]["result"] = done["result"].take();
-                break;
-            }
-        }
-        let response = &mut packet["response"];
-        if response["code"] == 401 {
-            return (StatusCode::UNAUTHORIZED, [("www-authenticate", "Bearer")]).into_response();
-        }
-        if response["success"] != true {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-        if response["result"].is_null() {
-            return StatusCode::ACCEPTED.into_response();
-        }
-        return Json(response["result"].take()).into_response();
+            .unwrap_or_else(|e| error(400, &e).into_response());
+    }
+    if path == "mcp" {
+        return mcp(state.store, req, &state.shared, false).await;
     }
     let mut packet = match dispatch(state, path, query, req).await {
         Ok(v) => v,
@@ -230,6 +180,80 @@ async fn handle(
     }
     response
 }
+async fn mcp(store: Storage, req: Request, state: &shared::State, lan: bool) -> Response {
+    use axum::http::StatusCode;
+    let allowed = || state.mcp_enabled() && (!lan || shared::lan::mcp_enabled(state));
+    if !allowed() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if req.method() != "POST" {
+        return (StatusCode::BAD_REQUEST, "Only POST is supported").into_response();
+    }
+    let authorization = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let Ok(Json(body)) = Json::<Value>::from_request(req, &()).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !allowed() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(mut packet) = store
+        .call(serde_json::json!({"op":"mcp","authorization":authorization,"body":body}))
+        .await
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if let Some(ticket) = packet["response"]["result"]["pending"]
+        .as_str()
+        .map(str::to_owned)
+    {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(155);
+        loop {
+            if std::time::Instant::now() >= end {
+                return StatusCode::GATEWAY_TIMEOUT.into_response();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if !state.mcp_enabled() {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            let Ok(mut poll) = store
+                .call(serde_json::json!({"op":"mcpPoll","id":ticket}))
+                .await
+            else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            let done = &mut poll["response"]["result"];
+            if done.is_null() {
+                continue;
+            }
+            if let Some(status) = done["status"].as_u64() {
+                packet["response"]["code"] = serde_json::json!(status);
+                packet["response"]["success"] = Value::Bool(false);
+            }
+            packet["response"]["result"] = done["result"].take();
+            break;
+        }
+    }
+    if !allowed() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let response = &mut packet["response"];
+    if response["code"] == 401 {
+        return (StatusCode::UNAUTHORIZED, [("www-authenticate", "Bearer")]).into_response();
+    }
+    if response["success"] != true {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if response["result"].is_null() {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    Json(response["result"].take()).into_response()
+}
+
 async fn dispatch(
     state: HttpState,
     path: String,

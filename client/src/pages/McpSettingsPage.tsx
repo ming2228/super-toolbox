@@ -7,7 +7,7 @@ import {
 import type {TableColumnsType} from "antd";
 import type {DataNode, TreeProps} from "antd/es/tree";
 import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
-import mcp, {type McpSettings} from "../http/mcpSettings.ts";
+import mcp, {type McpLan, type McpSettings} from "../http/mcpSettings.ts";
 import {isDesktopApp} from "../http/apiBase.ts";
 import vault from "../http/vault.ts";
 import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
@@ -96,6 +96,10 @@ export default function McpSettingsPage() {
 	const accessVersion = useRef(0);
 	const [busy, setBusy] = useState("");
 	const [address, setAddress] = useState("");
+	const [lan, setLan] = useState<McpLan | null>(null);
+	const [lanError, setLanError] = useState(false);
+	const addresses = [...(settings?.addresses ?? []), ...(lan?.enabled ? lan.addresses : [])];
+	const selectedAddress = addresses.includes(address) ? address : addresses[0];
 	const [directoryDraft, setDirectoryDraft] = useState<string | null>(null);
 	const [permissionDetailsId, setPermissionDetailsId] = useState<string | null>(null);
 	const [keyEditor, setKeyEditor] = useState<"create" | McpKeyInfo | null>(null);
@@ -106,6 +110,8 @@ export default function McpSettingsPage() {
 		accessVersion.current += 1;
 		setSettings(null);
 		setAddress("");
+		setLan(null);
+		setLanError(false);
 		setDirectoryDraft(null);
 		setPermissionDetailsId(null);
 		setKeyEditor(null);
@@ -119,7 +125,6 @@ export default function McpSettingsPage() {
 		if (result.success && result.result) {
 			const data = result.result;
 			setSettings(data);
-			setAddress((current) => data.addresses.includes(current) ? current : data.addresses[0] ?? "");
 			setAccess("ready");
 			setUnlockOpen(false);
 			return;
@@ -142,11 +147,13 @@ export default function McpSettingsPage() {
 		reload();
 		const unsubscribe = subscribeVaultStatusChanged(reload);
 		window.addEventListener("focus", reload);
+		window.addEventListener("node-tools-mcp-changed", reload);
 		return () => {
 			readVersion.current += 1;
 			accessVersion.current += 1;
 			unsubscribe();
 			window.removeEventListener("focus", reload);
+			window.removeEventListener("node-tools-mcp-changed", reload);
 		};
 	}, [active, refresh]);
 
@@ -163,6 +170,31 @@ export default function McpSettingsPage() {
 		const timer = window.setTimeout(() => void refresh(), delay);
 		return () => window.clearTimeout(timer);
 	}, [active, settings, refresh]);
+
+	useEffect(() => {
+		if (!active || !settings || !isDesktopApp() || busy === "lan" || busy === "service") return;
+		let cancelled = false;
+		let timer: number | undefined;
+		const load = async () => {
+			const result = await mcp.getLan();
+			if (cancelled) return;
+			if (!result.success) {
+				setLan(null);
+				setLanError(true);
+				return;
+			}
+			setLanError(false);
+			setLan(result.result);
+			if (result.result.serviceEnabled && result.result.enabled) {
+				timer = window.setTimeout(load, result.result.addresses.length ? 15000 : 3000);
+			}
+		};
+		void load();
+		return () => {
+			cancelled = true;
+			window.clearTimeout(timer);
+		};
+	}, [active, settings, busy]);
 
 	const copy = async (text: string, label: string) => {
 		try {
@@ -298,14 +330,35 @@ export default function McpSettingsPage() {
 				</Card>
 			) : (
 				<Flex vertical gap={16}>
-					<Card title={isDesktopApp() ? "本机地址" : "局域网地址"}>
-						{settings.addresses.length ? (
+					<Card title="MCP 地址" extra={isDesktopApp() && (
+						<Space wrap>
+							<Text>MCP 服务</Text>
+							<Switch aria-label="MCP 服务" checked={lan?.serviceEnabled ?? false}
+								disabled={!lan || Boolean(busy)} loading={busy === "service"}
+								onChange={(enabled) => void apply("service", () => mcp.setService(enabled), setLan)} />
+							<Text>允许局域网访问</Text>
+							<Switch aria-label="允许局域网访问" checked={lan?.enabled ?? false}
+								disabled={!lan?.serviceEnabled || Boolean(busy)} loading={busy === "lan"}
+								onChange={(enabled) => void apply("lan", () => mcp.setLan(enabled), (next) => {
+									setLan(next);
+									if (!next.enabled) setAddress("");
+								})} />
+						</Space>
+					)}>
+						{lanError && <Alert type="error" title="无法读取 MCP 服务设置"
+							action={<Button size="small" onClick={() => void refresh()}>重试</Button>} />}
+						{lan?.serviceEnabled === false ? (
+							<Alert type="info" showIcon title="MCP 服务已关闭，本机和局域网均无法访问。重新开启后将沿用当前局域网设置。" />
+						) : addresses.length ? (
 							<>
 								<Space.Compact className="mcp-settings-address">
-									<Select aria-label="MCP 地址" value={address} onChange={setAddress}
-										options={settings.addresses.map((url) => ({label: url, value: url}))} />
-									<Button icon={<CopyOutlined />} onClick={() => void copy(address, "MCP 地址")}>复制地址</Button>
+									<Select aria-label="MCP 地址" value={selectedAddress} onChange={setAddress}
+										options={addresses.map((url) => ({label: (lan?.addresses.includes(url) ? "局域网 · " : "本机 · ") + url, value: url}))} />
+									<Button icon={<CopyOutlined />} onClick={() => void copy(selectedAddress, "MCP 地址")}>复制地址</Button>
 								</Space.Compact>
+								{lan?.enabled && <div><Text type="warning">{lan.addresses.length
+									? "局域网使用明文 HTTP，请仅在可信网络中开启。"
+									: "暂无可用的局域网地址，正在检测网络和端口。"}</Text></div>}
 								<Text type="secondary">Streamable HTTP · 请求头 Authorization: Bearer &lt;MCP 密钥&gt;</Text>
 							</>
 						) : <Alert type="warning" showIcon title="未检测到局域网 IPv4 地址" />}
