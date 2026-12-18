@@ -1,3 +1,4 @@
+import {saveDownload} from "../utils/saveDownload.ts";
 import {LoopExecutionModal} from "../components/httpClient/LoopExecutionModal.tsx";
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Key} from "react";
 import {createPortal} from "react-dom";
@@ -365,12 +366,7 @@ function downloadBase64Zip(base64: string, filename: string) {
 	const bytes = new Uint8Array(binary.length);
 	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
 	const blob = new Blob([bytes], {type: "application/zip"});
-	const url = URL.createObjectURL(blob);
-	const a = document.createElement("a");
-	a.href = url;
-	a.download = filename;
-	a.click();
-	URL.revokeObjectURL(url);
+	return saveDownload(blob, filename);
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -1552,8 +1548,9 @@ export default function HttpClientPage() {
 					environmentIds: values.platform === "openapi" ? [] : values.environmentIds
 				});
 				if (res.code === 200 && res.result?.base64) {
-					downloadBase64Zip(res.result.base64, zipFilename(values.platform));
-					message.success("已导出");
+					const status = await downloadBase64Zip(res.result.base64, zipFilename(values.platform));
+					if (status === "failed") return;
+					if (status === "browser") message.success("已导出");
 					setExportOpen(false);
 					exportForm.resetFields();
 				} else {

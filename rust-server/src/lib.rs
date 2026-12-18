@@ -1,3 +1,5 @@
+mod app_downloads;
+use app_downloads::AppDownloads;
 pub mod cache;
 mod http;
 mod mcp_switch;
@@ -76,6 +78,7 @@ pub struct Desktop {
     pub host: String,
     pub token: String,
     pub media: String,
+    pub download_dir: Option<PathBuf>,
 }
 fn media_access(req: &Request, desktop: &Desktop) -> bool {
     if !matches!(req.method().as_str(), "GET" | "HEAD") {
@@ -151,6 +154,7 @@ pub fn router(
                         .map(|addr| (web.clone(), addr.port()))
                 })
                 .transpose()?,
+            desktop.as_ref().and_then(|d| d.download_dir.clone()),
             storage::Storage::open(data.clone())?,
             data,
         )?)
@@ -232,6 +236,7 @@ mod tests {
                 host: "127.0.0.1:1234".into(),
                 token: "test".into(),
                 media: "media-test".into(),
+                download_dir: None,
             }),
         )
         .unwrap();

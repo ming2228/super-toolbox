@@ -1,3 +1,4 @@
+import {saveDownload} from "../utils/saveDownload.ts";
 import {useCallback, useState} from "react";
 import {
 	Alert,
@@ -111,12 +112,7 @@ export default function CodeConvertPage() {
 			return;
 		}
 		const blob = new Blob([output], {type: "text/plain;charset=utf-8"});
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = "types.d.ts";
-		a.click();
-		URL.revokeObjectURL(url);
+		void saveDownload(blob, "types.d.ts");
 	};
 
 	const menuItems: MenuProps["items"] = CONVERT_MENU.map((item) => ({

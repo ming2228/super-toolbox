@@ -1,3 +1,4 @@
+import {reportBatchError, useBatchOutput} from '../components/imageTools/useBatchOutput.ts';
 import {useDeferredValue, useEffect, useMemo, useRef, useState} from 'react';
 import {Alert, Button, Flex, Input, Progress, Select, Typography} from 'antd';
 import {DownloadOutlined, FolderOpenOutlined, StopOutlined} from '@ant-design/icons';
@@ -14,9 +15,10 @@ function bytes(value: number) {
 }
 
 export default function BatchDownloadPage() {
- const [input, setInput] = useState(''), [directory, setDirectory] = useState('');
+ const [input, setInput] = useState('');
  const [concurrency, setConcurrency] = useState(DEFAULT_DOWNLOAD_CONCURRENCY);
  const [job, setJob] = useState<DownloadJob | null>(null);
+ const [directory, setDirectory] = useBatchOutput(job, '批量下载');
  const [pickerOpen, setPickerOpen] = useState(false), [starting, setStarting] = useState(false);
  const [cancelling, setCancelling] = useState(false), [error, setError] = useState('');
  const startLock = useRef(false), logArea = useRef<HTMLDivElement>(null);
@@ -27,7 +29,7 @@ export default function BatchDownloadPage() {
  const busy = starting || running;
 
  useEffect(() => {
-  if (!active || !running || !job?.id) return;
+  if (!running || !job?.id) return;
   let disposed = false, timer: ReturnType<typeof setTimeout> | undefined;
   const tick = async () => {
    const result = await batchDownloadApi.get(job.id);
@@ -39,7 +41,7 @@ export default function BatchDownloadPage() {
     setError('读取下载进度失败：' + result.message);
     if (result.code === 404) {setJob(null); setCancelling(false); return;}
    }
-   timer = setTimeout(() => void tick(), 700);
+   timer = setTimeout(() => void tick(), active ? 700 : 2500);
   };
   void tick();
   return () => {disposed = true; if (timer) clearTimeout(timer);};
@@ -56,7 +58,7 @@ export default function BatchDownloadPage() {
   try {
    const result = await batchDownloadApi.create(input, directory.trim(), concurrency);
    if (result.success && result.result) {setJob(result.result); setCancelling(false);}
-   else setError(result.message);
+   else {setError(result.message); reportBatchError(result.message);}
   } finally {startLock.current = false; setStarting(false);}
  };
  const cancel = async () => {

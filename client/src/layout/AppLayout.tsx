@@ -14,6 +14,9 @@ import {TOOL_MENU_ITEMS} from "./toolMenu";
 import {VaultKeyButton} from "./VaultKeyButton";
 import {DataShareButtons} from "./DataShareButtons";
 
+import {isDesktopApp} from "../http/apiBase.ts";
+import {DownloadHistoryButton} from "./DownloadHistoryButton";
+
 const {Sider, Content} = Layout;
 
 function toMenuItems(items: typeof TOOL_MENU_ITEMS) {
@@ -67,6 +70,7 @@ export default function AppLayout() {
 					onClick={({key}) => navigate(key)}
 				/>
 				<Flex vertical className="app-sider-footer" gap={8}>
+					{isDesktopApp() && <DownloadHistoryButton collapsed={collapsed} />}
 					<VaultKeyButton collapsed={collapsed} />
 					<DataShareButtons collapsed={collapsed} />
 				</Flex>

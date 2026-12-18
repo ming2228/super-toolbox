@@ -89,7 +89,7 @@ export default function DatabaseGridToolbar({editing, draft, gridBusy, onDiscard
 			await Promise.all(Array.from({length: Math.min(queue.length, 6)}, worker));
 			const values = rows.map((row) => row.map((cell) => cell && typeof cell === "object" && cell.kind === "truncated"
 				? texts.get(cell.textId!) : cell));
-			downloadJsonFile(exportName, JSON.stringify({columns, rows: values}, null, 2));
+			await downloadJsonFile(exportName, JSON.stringify({columns, rows: values}, null, 2));
 		} catch (error) {
 			controller.abort();
 			void message.error(error instanceof Error ? error.message : "导出失败");

@@ -127,7 +127,13 @@ pub(super) fn convert(data: &[u8], config: &Value) -> Res<Vec<u8>> {
 fn num(v: &Value) -> u32 {
     v.as_u64().unwrap_or_default() as u32
 }
-fn process(data: &[u8], settings: &Value, dir: &Path, name: &str) -> Res<Value> {
+fn process(
+    data: &[u8],
+    settings: &Value,
+    dir: &Path,
+    name: &str,
+    exports: &crate::AppDownloads,
+) -> Res<Value> {
     let (mut img, original) = decode(data)?;
     let p = plan("process", settings, img.width(), img.height(), &mut img)?;
     let r = &p["rect"];
@@ -192,7 +198,13 @@ fn process(data: &[u8], settings: &Value, dir: &Path, name: &str) -> Res<Value> 
             format!("{stem}_{i}.{ext}")
         };
         match std::fs::hard_link(temp.path(), dir.join(&name)) {
-            Ok(()) => return Ok(json!({"outputName":name,"width":w,"height":h})),
+            Ok(()) => {
+                let mut output = json!({"outputName":name,"width":w,"height":h});
+                if let Err(error) = exports.record(&dir.join(&name), "image") {
+                    output["recordError"] = json!(error);
+                }
+                return Ok(output);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(err(e)),
         }
@@ -220,7 +232,7 @@ impl Default for Jobs {
         }
     }
 }
-async fn run(slot: Arc<Semaphore>, j: Shared) {
+async fn run(slot: Arc<Semaphore>, j: Shared, exports: crate::AppDownloads) {
     let Ok(_permit) = slot.acquire().await else {
         return;
     };
@@ -246,8 +258,15 @@ async fn run(slot: Arc<Semaphore>, j: Shared) {
         };
         let cfg = cfg.clone();
         let dir = dir.clone();
+        let exports = exports.clone();
         let result = tokio::task::spawn_blocking(move || {
-            process(&std::fs::read(file.path()).map_err(err)?, &cfg, &dir, &name)
+            process(
+                &std::fs::read(file.path()).map_err(err)?,
+                &cfg,
+                &dir,
+                &name,
+                &exports,
+            )
         })
         .await
         .map_err(err)
@@ -255,7 +274,10 @@ async fn run(slot: Arc<Semaphore>, j: Shared) {
         let mut a = j.lock().unwrap();
         let v = &mut a.view;
         let key = match result {
-            Ok(output) => {
+            Ok(mut output) => {
+                if let Some(error) = output.as_object_mut().unwrap().remove("recordError") {
+                    v["recordError"] = error;
+                }
                 v["files"][i]
                     .as_object_mut()
                     .unwrap()
@@ -281,7 +303,12 @@ async fn run(slot: Arc<Semaphore>, j: Shared) {
         json!("completed")
     };
 }
-pub(super) async fn handle(jobs: Jobs, path: &str, req: Request) -> Res<Response> {
+pub(super) async fn handle(
+    jobs: Jobs,
+    path: &str,
+    req: Request,
+    exports: &crate::AppDownloads,
+) -> Res<Response> {
     let post = req.method() == "POST";
     let get = req.method() == "GET";
     let mut upload = None;
@@ -315,11 +342,7 @@ pub(super) async fn handle(jobs: Jobs, path: &str, req: Request) -> Res<Response
     } else if post && path == "batches" {
         let body = Json::<Value>::from_request(req, &()).await.map_err(err)?.0;
         let settings = plan("validate", &body["settings"], 0, 0, &mut [])?;
-        let dir = Path::new(body["outputDirectory"].as_str().unwrap_or("").trim());
-        if !dir.is_absolute() || !dir.is_dir() {
-            return Err("请选择输出目录的绝对路径".into());
-        }
-        let dir = dir.canonicalize().map_err(err)?;
+        let dir = super::downloads::output_directory(&body, exports)?;
         let id = Uuid::new_v4().to_string();
         let view = json!({"id":id,"status":"uploading","outputDirectory":dir,"files":[],"total":0,"processed":0,"succeeded":0,"failed":0,"cancelRequested":false,"createdAt":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()});
         let mut map = jobs.map.lock().unwrap();
@@ -370,7 +393,7 @@ pub(super) async fn handle(jobs: Jobs, path: &str, req: Request) -> Res<Response
         }
         "start" if post && pending && !a.inputs.is_empty() => {
             a.view["status"] = json!("queued");
-            tokio::spawn(run(jobs.slot, j.clone()));
+            tokio::spawn(run(jobs.slot, j.clone(), exports.clone()));
         }
         "cancel" if post && a.view["status"] != "completed" => {
             a.view["cancelRequested"] = json!(true);

@@ -38,6 +38,25 @@ fn log(view: &mut Value, level: &str, message: &str) {
     }
     logs.push(json!({"time":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"level":level,"message":message}));
 }
+pub(super) fn output_directory(
+    body: &Value,
+    exports: &crate::AppDownloads,
+) -> Result<PathBuf, String> {
+    let dir = match body.get("outputDirectory") {
+        None => exports.directory()?,
+        Some(Value::String(value)) if value.trim().is_empty() => exports.directory()?,
+        Some(Value::String(value)) => PathBuf::from(value.trim()),
+        _ => return Err("请选择输出目录的绝对路径".into()),
+    };
+    if !dir.exists() && exports.directory().as_ref().ok() == Some(&dir) {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    if !dir.is_absolute() || !dir.is_dir() {
+        return Err("请选择输出目录的绝对路径".into());
+    }
+    dir.canonicalize().map_err(|e| e.to_string())
+}
+
 pub(super) async fn handle(
     state: &HttpState,
     path: &str,
@@ -53,11 +72,7 @@ pub(super) async fn handle(
                 .map_or(Some(5), Value::as_u64)
                 .filter(|n| (1..=10).contains(n))
                 .ok_or("并发数量必须为 1 到 10")? as usize;
-            let dir = PathBuf::from(body["outputDirectory"].as_str().ok_or("缺少目录")?.trim());
-            if !dir.is_absolute() || !dir.is_dir() {
-                return Err("请选择输出目录的绝对路径".into());
-            }
-            let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+            let dir = output_directory(&body, &state.exports)?;
             let input = body["input"]
                 .as_str()
                 .filter(|s| s.len() <= 2 * 1024 * 1024)
@@ -85,6 +100,7 @@ pub(super) async fn handle(
                 cancel,
             });
             let queue = manager.queue.clone();
+            let exports = state.exports.clone();
             tokio::spawn(async move {
                 let Ok(_permit) = queue.acquire().await else {
                     return;
@@ -104,10 +120,21 @@ pub(super) async fn handle(
                     }
                     let (view, dir, client, mut rx) =
                         (view.clone(), dir.clone(), client.clone(), rx.clone());
+                    let exports = exports.clone();
                     workers.spawn(async move {
                         view.lock().unwrap()["files"][index]["status"] = json!("running");
                         let url = item["url"].as_str().unwrap();
                         let result = download(client, url, &dir, &view, index, &mut rx).await;
+                        let record_error = if let Ok(name) = &result {
+                            let path = dir.join(name);
+                            tokio::task::spawn_blocking(move || exports.record(&path, "batch"))
+                                .await
+                                .map_err(|e| e.to_string())
+                                .and_then(|v| v)
+                                .err()
+                        } else {
+                            None
+                        };
                         let mut data = view.lock().unwrap();
                         let data = &mut *data;
                         let field = match result {
@@ -115,6 +142,10 @@ pub(super) async fn handle(
                                 data["files"][index]["status"] = json!("completed");
                                 data["files"][index]["outputName"] = json!(name);
                                 log(data, "success", &format!("已保存 {name}"));
+                                if let Some(error) = record_error {
+                                    data["recordError"] = json!(error);
+                                    log(data, "error", &format!("写入下载记录失败：{error}"));
+                                }
                                 "succeeded"
                             }
                             Err(_) if *rx.borrow() => {
@@ -262,4 +293,32 @@ async fn download(
     .await;
     let _ = fs::remove_file(tmp).await;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_directory_prefers_explicit_paths_and_requires_one_outside_app() {
+        let root = tempfile::tempdir().unwrap();
+        let selected = tempfile::tempdir().unwrap();
+        let desktop = crate::AppDownloads::new(root.path(), Some(root.path().to_owned()));
+        let standalone = crate::AppDownloads::new(root.path(), None);
+        let explicit = json!({"outputDirectory":selected.path()});
+        for body in [json!({}), json!({"outputDirectory":" "})] {
+            assert_eq!(
+                output_directory(&body, &desktop).unwrap(),
+                root.path().canonicalize().unwrap()
+            );
+            assert!(output_directory(&body, &standalone).is_err());
+        }
+        for exports in [&desktop, &standalone] {
+            assert_eq!(
+                output_directory(&explicit, exports).unwrap(),
+                selected.path().canonicalize().unwrap()
+            );
+            assert!(output_directory(&json!({"outputDirectory":"relative"}), exports).is_err());
+        }
+    }
 }

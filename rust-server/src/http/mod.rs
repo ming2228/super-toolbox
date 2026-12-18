@@ -26,6 +26,7 @@ use tokio::sync::Semaphore;
 struct HttpState {
     shared: shared::State,
     images: images::Jobs,
+    exports: crate::AppDownloads,
     downloads: downloads::Downloads,
     sessions: workbench::Workbench,
     store: Storage,
@@ -35,15 +36,18 @@ struct HttpState {
 }
 pub fn routes(
     listener: Option<(std::path::PathBuf, u16)>,
+    directory: Option<std::path::PathBuf>,
     store: Storage,
     data: std::path::PathBuf,
 ) -> Result<Router, reqwest::Error> {
+    let exports = crate::AppDownloads::new(&data, directory);
     let shared = shared::State::new(data);
     let desktop = listener.is_some();
     if let Some((web, port)) = listener {
         shared::lan::watch(shared.clone(), store.clone(), web, port)
     }
     let state = HttpState {
+        exports,
         shared,
         images: Default::default(),
         downloads: Default::default(),
@@ -56,6 +60,7 @@ pub fn routes(
             .build()?,
     };
     let mut routes = Router::new()
+        .route("/appDownloads", any(handle))
         .route("/mcp", any(handle))
         .route("/mcpSettings", any(handle))
         .route("/mcpSettings/", any(handle));
@@ -82,6 +87,10 @@ pub fn routes(
     }
     Ok(routes
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .route(
+            "/appDownloads/{*path}",
+            any(handle).layer(DefaultBodyLimit::disable()),
+        )
         .route(
             "/tencentCos/{*path}",
             any(handle).layer(DefaultBodyLimit::max(128 * 1024 * 1024)),
@@ -133,8 +142,17 @@ async fn handle(
         return error(403, "仅限本机同源访问").into_response();
     }
     let path = req.uri().path().trim_start_matches('/').to_owned();
+    if path == "appDownloads" || path.starts_with("appDownloads/") {
+        if !state.desktop {
+            return error(403, "仅限桌面端").into_response();
+        }
+        return match state.exports.handle(&path, query, req).await {
+            Ok(value) => crate::ok(value).into_response(),
+            Err(msg) => error(400, &msg).into_response(),
+        };
+    }
     if let Some(route) = path.strip_prefix("imageTools/") {
-        return images::handle(state.images, route, req)
+        return images::handle(state.images, route, req, &state.exports)
             .await
             .unwrap_or_else(|e| error(400, &e).into_response());
     }

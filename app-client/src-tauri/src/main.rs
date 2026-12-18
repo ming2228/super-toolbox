@@ -81,10 +81,11 @@ fn main() {
                 {
                     local_data = Some(data.clone());
                 }
+                let download_dir = app.path().download_dir().ok();
                 tauri::async_runtime::block_on(async move {
                     let listener = tokio::net::TcpListener::from_std(socket)?;
                     let router =
-                        node_tools_server::router(web, data, Some(Desktop { host, token, media }))?;
+                        node_tools_server::router(web, data, Some(Desktop { host, token, media, download_dir }))?;
                     tokio::spawn(async move {
                         if let Err(e) = axum::serve(listener, router).await {
                             eprintln!("Local server failed: {e}")

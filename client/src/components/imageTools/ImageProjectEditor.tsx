@@ -1,3 +1,4 @@
+import {saveDownload} from "../../utils/saveDownload.ts";
 import {useCallback, useEffect, useRef, useState, type SetStateAction} from "react";
 import {Alert, Button, Checkbox, ColorPicker, Flex, Slider, Collapse, Space, Spin, Tooltip, Typography, message} from "antd";
 import {ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeInvisibleOutlined, EyeOutlined, RedoOutlined, ScissorOutlined, UndoOutlined, UploadOutlined} from "@ant-design/icons";
@@ -11,7 +12,6 @@ import {createDefaultImageOps} from "../../utils/imageToolsTypes.ts";
 import {type ApplyImageOpsFn} from "../../utils/imageToolsCompute.ts";
 import {decodeImageFile} from "../../utils/imageToolsDecode.ts";
 import {exportDownloadFileName} from "../../utils/imageToolsExportName.ts";
-import {startBrowserDownload} from "../../utils/utils.ts";
 import {drawImageComposition} from "../../utils/imageToolsRender.ts";
 import {prepareImageExportCanvas} from "../../utils/imageToolsExport.ts";
 import ImageCanvasEditor from "./ImageCanvasEditor.tsx";
@@ -137,10 +137,9 @@ export default function ImageProjectEditor({project, apply, shortcutsEnabled, on
    const blob=await new Promise<Blob | null>(resolve=>output.toBlob(resolve,mime,quality/100));
    if(!blob) throw new Error("导出失败，请减小画布尺寸后重试");
    if(blob.type!==mime) throw new Error("当前浏览器不支持所选导出格式");
-   const url=URL.createObjectURL(blob);
-   startBrowserDownload(url,exportDownloadFileName(exportName.trim() || "画布",format));
-   setTimeout(()=>URL.revokeObjectURL(url),1000);
-   message.success(`已导出 ${output.width} × ${output.height} 图片`);
+   const status=await saveDownload(blob,exportDownloadFileName(exportName.trim() || "画布",format));
+   if(status==="failed") return;
+   if(status==="browser") message.success(`已导出 ${output.width} × ${output.height} 图片`);
    if(mounted.current) setExportOpen(false);
   } catch(error) {const text=error instanceof Error ? error.message : "导出失败";if(mounted.current) setExportError(text);else message.error(text);}
   finally {for(const bitmap of bitmaps) bitmap.close();if(mounted.current) setSaving(false);}

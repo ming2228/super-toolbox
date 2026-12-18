@@ -1,3 +1,4 @@
+import {saveDownload} from "../utils/saveDownload.ts";
 import {useEffect, useMemo, useRef, useState} from "react";
 import {
 	Alert,
@@ -1147,12 +1148,7 @@ export default function DbMigratePage() {
 			return;
 		}
 		const blob = new Blob([logText], {type: "text/plain;charset=utf-8"});
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = `db-migrate-${jobId ?? "logs"}.txt`;
-		a.click();
-		URL.revokeObjectURL(url);
+		void saveDownload(blob, `db-migrate-${jobId ?? "logs"}.txt`);
 	};
 
 	const progressPercent =

@@ -18,6 +18,7 @@ async fn desktop_lan_mcp_round_trip() {
         dir.path().join("web"),
         dir.path().join("data"),
         Some(Desktop {
+            download_dir: None,
             host: addr.to_string(),
             token: token.clone(),
             media: uuid::Uuid::new_v4().to_string(),
@@ -172,6 +173,7 @@ async fn desktop_switch_blocks_local_mcp_only() {
         dir.path().into(),
         data.clone(),
         Some(Desktop {
+            download_dir: None,
             host: host.into(),
             token: "fixture".into(),
             media: "fixture".into(),

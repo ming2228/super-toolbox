@@ -1,3 +1,4 @@
+import {saveDownload} from "../utils/saveDownload.ts";
 import {useState} from "react";
 import {
 	Button,
@@ -64,12 +65,7 @@ function rowKey(item: SharePreviewItem) {
 
 function downloadNtshare(envelope: ShareEnvelope) {
 	const blob = new Blob([JSON.stringify(envelope)], {type: "application/json;charset=utf-8"});
-	const url = URL.createObjectURL(blob);
-	const a = document.createElement("a");
-	a.href = url;
-	a.download = "node-tools.ntshare";
-	a.click();
-	URL.revokeObjectURL(url);
+	return saveDownload(blob, "node-tools.ntshare");
 }
 
 export function DataShareButtons({collapsed}: {collapsed: boolean}) {
@@ -116,8 +112,9 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 					confirmShareKey: values.confirmShareKey,
 				});
 				if (res.code === 200 && res.result) {
-					downloadNtshare(res.result);
-					message.success("已导出");
+					const status = await downloadNtshare(res.result);
+					if (status === "failed") return;
+					if (status === "browser") message.success("已导出");
 					closeExport();
 				} else {
 					showShareError(res, "导出失败");

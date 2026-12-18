@@ -1,3 +1,4 @@
+import {saveDownload} from "../utils/saveDownload.ts";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {
 	Alert,
@@ -45,7 +46,7 @@ import {
 	type SideBySideRow
 } from "../components/git/gitLogModel.ts";
 import {highlightDiffSides} from "../components/git/diffHighlightLoader.ts";
-import {copyToClipboard, startBrowserDownload} from "../utils/utils.ts";
+import {copyToClipboard} from "../utils/utils.ts";
 import GitConflictEditor, {type ConflictDraft} from "../components/git/GitConflictEditor.tsx";
 import type {HighlightLine} from "../components/git/diffHighlight.ts";
 import "../components/git/diffHighlight.css";
@@ -748,9 +749,8 @@ export default function GitPage() {
 			}
 			else {
 				const bytes = Uint8Array.from(atob(res.result.base64), (char) => char.charCodeAt(0));
-				const url = URL.createObjectURL(new Blob([bytes], {type: "application/octet-stream"}));
-				startBrowserDownload(url, `${shortHash(commit.hash)}.patch`);
-				setTimeout(() => URL.revokeObjectURL(url), 1000);
+				const blob = new Blob([bytes], {type: "application/octet-stream"});
+				await saveDownload(blob, `${shortHash(commit.hash)}.patch`);
 			}
 		} else {
 			const values: Record<string, string> = {

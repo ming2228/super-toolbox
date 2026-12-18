@@ -237,7 +237,7 @@ export default function JsonEditorPage() {
 			} else {
 				file = await fetchFile(id);
 			}
-			downloadJsonFile(file.name, file.content);
+			await downloadJsonFile(file.name, file.content);
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "导出失败");
 		}

@@ -1,3 +1,4 @@
+import {saveDownload} from "../utils/saveDownload.ts";
 import {useEffect, useState} from "react";
 import {
 	Tabs,
@@ -29,19 +30,6 @@ import {iconfont} from "../http";
 
 const {Text, Paragraph} = Typography;
 const {Dragger} = Upload;
-
-function triggerDownload(blob: Blob, filename: string) {
-	const url = URL.createObjectURL(blob);
-	const a = document.createElement("a");
-	a.href = url;
-	a.download = filename;
-	a.click();
-	URL.revokeObjectURL(url);
-}
-
-function triggerTextDownload(svg: string, filename: string) {
-	triggerDownload(new Blob([svg], {type: "image/svg+xml"}), filename);
-}
 
 /** SVG 批量 → iconfont */
 function IconfontBuildPanel() {
@@ -109,8 +97,7 @@ function IconfontBuildPanel() {
 				prefix,
 				startUnicode
 			});
-			triggerDownload(blob, filename);
-			message.success("iconfont 包已下载");
+			if (await saveDownload(blob, filename, "download") === "browser") message.success("iconfont 包已下载");
 		} catch (e) {
 			setError(getErrorMessage(e));
 		} finally {
@@ -321,10 +308,10 @@ function TextToSvgPanel() {
 		}
 	};
 
-	const handleDownloadSvg = () => {
+	const handleDownloadSvg = async () => {
 		if (!svgOutput) return;
-		triggerTextDownload(svgOutput, "text-icon.svg");
-		message.success("SVG 已下载");
+		const blob = new Blob([svgOutput], {type: "image/svg+xml"});
+		if (await saveDownload(blob, "text-icon.svg", "download") === "browser") message.success("SVG 已下载");
 	};
 
 	return (
