@@ -9,6 +9,14 @@
 
 完整打包先生成宿主平台服务端和 React 静态资源，再由 Tauri 将同一 Rust 库链接进桌面程序。macOS 默认打包将 DMG 保存到 app-client/release/，新包通过 hdiutil 校验并就位后，将发布目录、previous 子目录和默认构建目录里的旧版 Node Tools DMG 移到废纸篓。同版本重打包也保留旧包到废纸篓。桌面应用不启动独立服务端子进程，不携带 Node 运行时。打包时优先使用 NODE_TOOLS_FFMPEG 指定的目标平台可执行文件，其次使用项目 ffmpeg-static 二进制。若两者均缺失，运行时需另行提供 FFmpeg。
 
+## 桌面后台运行
+
+macOS 关闭窗口后可从状态栏恢复，Windows 可从任务托盘恢复。选择「启动界面」会显示原窗口。菜单「退出」直接退出整个应用。macOS 的 ⌘Q 会询问要在后台运行、取消还是退出 App。
+
+「启用 MCP」默认勾选，和 MCP 设置页同步。关闭后本机和局域网的 MCP 请求都被拒绝，既有密钥与局域网偏好保留，其他桌面功能继续运行。已交给外部系统执行的操作不会被撤回。
+
+「开机启动」默认关闭，勾选后在当前用户登录时以 `--background` 启动。macOS 使用用户 LaunchAgent，Windows 使用当前用户的 Run 注册表项。请先将应用安装到固定位置，移动应用后需在新位置重新勾选。系统的登录项权限也需要允许应用启动。
+
 ## macOS 图标与本机签名
 
 桌面端使用 `app-client/src-tauri/icons/toolbox.png` 作为图标原稿。使用项目内 Tauri CLI 的 `icon` 命令生成 `icon.icns`、`icon.ico` 和 `icon.png`。
