@@ -1,8 +1,8 @@
 import {execFileSync} from "node:child_process";
-import {cpSync, existsSync, mkdirSync, rmSync} from "node:fs";
+import {cpSync, existsSync, mkdirSync, readFileSync, rmSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import path from "node:path";
-import {cleanBuild, publishMac} from "./artifacts.mjs";
+import {cleanBuild, publishMac, snapshotMac} from "./artifacts.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const desktop = path.join(root, "app-client");
@@ -10,6 +10,15 @@ const target = path.join(root, "rust-server", "target");
 const output = path.join(target, "package");
 process.env.CARGO_TARGET_DIR = target;
 process.env.CEF_PATH ||= path.join(desktop, ".cef");
+// Keep the same macOS signing identity across local builds without committing personal details.
+if (process.platform === "darwin" && !process.argv.includes("--server")) {
+    const identityFile = path.join(desktop, ".macos-signing-identity");
+    if (existsSync(identityFile)) {
+        const identity = readFileSync(identityFile, "utf8").trim();
+        if (!/^[a-f0-9]{40}$/i.test(identity)) throw Error("Invalid macOS signing identity fingerprint");
+        process.env.APPLE_SIGNING_IDENTITY = identity;
+    }
+}
 const keepCache = process.env.NODE_TOOLS_KEEP_BUILD === "1";
 const mediaName=process.platform==="win32"?"ffmpeg.exe":"ffmpeg";
 const media=process.env.NODE_TOOLS_FFMPEG || path.join(root,"node_modules","ffmpeg-static",mediaName);
@@ -38,9 +47,9 @@ if (!process.argv.includes("--server")) {
         const resource=path.resolve(media);
         options.push("--config",JSON.stringify({bundle:{resources:{[resource]:"media/"+mediaName}}}));
     }else console.warn("No FFmpeg resource. Media conversion will require a system installation.");
+    const before = process.platform === "darwin" ? snapshotMac(target) : null;
     pnpm(desktop,"exec","tauri","build", ...options);
-    // Custom targets and bundle selections retain Tauri's native output layout.
-    if (standard && process.platform === "darwin") {
-        publishMac(target, path.join(desktop,"release"), keepCache);
+    if (before) {
+        publishMac(target, path.join(desktop,"release"), keepCache, {before, custom:!standard});
     } else if (standard && !keepCache) cleanBuild(target);
 }
