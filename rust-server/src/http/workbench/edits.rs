@@ -296,11 +296,12 @@ impl Session {
         if schema != edits.schema {
             return Err("表结构已变化，请刷新".into());
         }
-        let engine: String = sqlx::query_scalar(
+        let engine: String = sqlx::query(
             "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",
         )
         .bind(db)
         .bind(table)
+        .try_map(mysql::first_text)
         .fetch_one(&mut *conn)
         .await?;
         if !engine.eq_ignore_ascii_case("innodb") {
@@ -450,9 +451,12 @@ impl Session {
         if page["error"].is_string() {
             return Ok(());
         }
-        let (current,mode,readonly):(Option<String>,String,i64)=sqlx::query_as(
+        let (current,mode,readonly):(Option<String>,String,i64)=sqlx::query(
             "SELECT DATABASE(), CAST(@@SESSION.sql_mode AS CHAR), CAST(@@SESSION.transaction_read_only AS SIGNED)"
-        ).fetch_one(&mut self.conn).await?;
+        )
+            .try_map(|r| Ok((mysql::optional_metadata_text(&r,0)?,mysql::metadata_text(&r,1)?,r.try_get(2)?)))
+            .fetch_one(&mut self.conn)
+            .await?;
         if mode
             .split(',')
             .any(|m| matches!(m, "ANSI_QUOTES" | "NO_BACKSLASH_ESCAPES"))

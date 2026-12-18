@@ -20,7 +20,13 @@ pub(super) struct Context {
 impl Context {
     pub(super) async fn capture(session: &mut Session, stmt: &Value) -> Result<Self, Error> {
         let (database, mode): (Option<String>, String) =
-            sqlx::query_as("SELECT DATABASE(), CAST(@@SESSION.sql_mode AS CHAR)")
+            sqlx::query("SELECT DATABASE(), CAST(@@SESSION.sql_mode AS CHAR)")
+                .try_map(|r| {
+                    Ok((
+                        mysql::optional_metadata_text(&r, 0)?,
+                        mysql::metadata_text(&r, 1)?,
+                    ))
+                })
                 .fetch_one(&mut session.conn)
                 .await?;
         Ok(Self {

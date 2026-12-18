@@ -33,9 +33,12 @@ impl Workbench {
         {
             return Err("查询会话已变化".into());
         }
-        let (database,mode,case_mode):(Option<String>,String,i64)=sqlx::query_as(
+        let (database,mode,case_mode):(Option<String>,String,i64)=sqlx::query(
             "SELECT DATABASE(), CAST(@@SESSION.sql_mode AS CHAR), CAST(@@lower_case_table_names AS SIGNED)"
-        ).fetch_one(&mut session.conn).await?;
+        )
+            .try_map(|r| Ok((mysql::optional_metadata_text(&r,0)?,mysql::metadata_text(&r,1)?,r.try_get(2)?)))
+            .fetch_one(&mut session.conn)
+            .await?;
         let mut plan=store.call(json!({"op":"sessionReference","body":{"action":action,"input":input,"mode":mode,"caseMode":case_mode}})).await?;
         if plan["response"]["code"] != 200 {
             return Ok(plan);

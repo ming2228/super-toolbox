@@ -65,7 +65,48 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     const db="/databaseManager/connections";
     const serverPublicKey=await readFile(join(dir,"db","public_key.pem"),"utf8");
     const login={host,port:+mysql,user:"root",password};
-    await api(db+"/test",{...login,transport:{serverPublicKey}});
+    const baseline=await api(db+"/test",{...login,transport:{serverPublicKey}});
+    await t.test("MySQL accepts VARBINARY version and database names",async()=>{
+        // Only this connection requests a binary result from the isolated MySQL fixture.
+        const statements=new Map([
+            ["SELECT VERSION()", "SELECT CAST(VERSION() AS BINARY)"],
+            ["SHOW DATABASES", "SELECT CAST(SCHEMA_NAME AS BINARY) FROM information_schema.SCHEMATA"]
+        ]);
+        const rewritten=new Set();
+        const proxy=createServer(client=>{
+            const upstream=connect(+mysql,host);
+            upstream.pipe(client);
+            upstream.on("error",()=>client.destroy());
+            client.on("error",()=>upstream.destroy());
+            client.on("close",()=>upstream.destroy());
+            let pending=Buffer.alloc(0);
+            client.on("data",chunk=>{
+                pending=Buffer.concat([pending,chunk]);
+                // TCP chunks may split or combine MySQL packets (3-byte length + sequence).
+                while(pending.length>=4){
+                    const size=4+pending.readUIntLE(0,3);
+                    if(pending.length<size)return;
+                    let packet=pending.subarray(0,size);
+                    pending=pending.subarray(size);
+                    const sql=packet[4]===0x16 ? packet.toString("utf8",5) : null; // COM_STMT_PREPARE
+                    if(statements.has(sql)){
+                        packet=Buffer.concat([packet.subarray(0,5),Buffer.from(statements.get(sql))]);
+                        packet.writeUIntLE(packet.length-4,0,3);
+                        rewritten.add(sql);
+                    }
+                    upstream.write(packet);
+                }
+            });
+        });
+        proxy.listen(0,host);
+        await once(proxy,"listening");
+        try{
+            const result=await api(db+"/test",{...login,port:proxy.address().port});
+            assert.deepEqual(rewritten,new Set(statements.keys()));
+            assert.equal(result.version,baseline.version);
+            assert.ok(result.databases.includes("fixture"));
+        }finally{proxy.close();}
+    });
     const pair=ssh2.utils.generateKeyPairSync("ed25519");
     const fingerprint="SHA256:"+createHash("sha256").update(ssh2.utils.parseKey(pair.public).getPublicSSH()).digest("base64").replace(/=+$/,"");
     const sshd=new ssh2.Server({hostKeys:[pair.private]},client=>{

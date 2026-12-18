@@ -4,11 +4,28 @@ mod transport;
 
 use serde_json::{json, Value};
 use sqlx::{
-    mysql::{MySqlConnectOptions, MySqlSslMode},
+    mysql::{MySqlConnectOptions, MySqlRow, MySqlSslMode},
     Connection, MySqlConnection, Row,
 };
 use std::collections::HashMap;
 pub(crate) type Error = Box<dyn std::error::Error + Send + Sync>;
+// MySQL may label textual metadata as binary. Skip the column type check only
+// for known metadata fields. SQLx still validates UTF-8 during decoding.
+pub(super) fn metadata_text(row: &MySqlRow, index: usize) -> Result<String, sqlx::Error> {
+    row.try_get_unchecked(index)
+}
+
+pub(super) fn optional_metadata_text(
+    row: &MySqlRow,
+    index: usize,
+) -> Result<Option<String>, sqlx::Error> {
+    row.try_get_unchecked(index)
+}
+
+pub(super) fn first_text(row: MySqlRow) -> Result<String, sqlx::Error> {
+    metadata_text(&row, 0)
+}
+
 pub(crate) fn ident(value: &str) -> Result<String, Error> {
     if value.is_empty() || value.contains('\0') || value.chars().count() > 64 {
         return Err("无效的数据库标识符".into());
@@ -60,10 +77,12 @@ pub(crate) async fn run(
         return Err("未选择该数据库".into());
     }
     if matches!(action, "test" | "databases" | "search") {
-        let version: String = sqlx::query_scalar("SELECT VERSION()")
+        let version: String = sqlx::query("SELECT VERSION()")
+            .try_map(first_text)
             .fetch_one(&mut *conn)
             .await?;
-        let mut databases: Vec<String> = sqlx::query_scalar("SHOW DATABASES")
+        let mut databases: Vec<String> = sqlx::query("SHOW DATABASES")
+            .try_map(first_text)
             .fetch_all(&mut *conn)
             .await?;
         databases.retain(|v| permitted(v));
@@ -71,23 +90,34 @@ pub(crate) async fn run(
             return Ok(json!({"version":version,"databases":databases}));
         }
         let term = q.get("q").ok_or("缺少搜索词")?.to_lowercase();
-        let matches:Vec<_>=sqlx::query("SELECT TABLE_SCHEMA,TABLE_NAME,CAST(TABLE_TYPE AS CHAR CHARACTER SET utf8mb4) FROM information_schema.TABLES WHERE LOCATE(?,LOWER(TABLE_NAME))>0 LIMIT 1000")
-            .bind(&term).fetch_all(&mut *conn).await?.into_iter().filter_map(|r|{
-                let schema=r.try_get_unchecked::<String,_>(0).ok()?;let name=r.try_get_unchecked::<String,_>(1).ok()?;let kind=r.try_get_unchecked::<String,_>(2).ok()?;
-                permitted(&schema).then(||json!({"database":schema,"name":name,"type":if kind=="VIEW"{"view"}else{"table"}}))
-            }).collect();
+        let matches:Vec<_> = sqlx::query("SELECT TABLE_SCHEMA,TABLE_NAME,CAST(TABLE_TYPE AS CHAR CHARACTER SET utf8mb4) FROM information_schema.TABLES WHERE LOCATE(?,LOWER(TABLE_NAME))>0 LIMIT 1000")
+            .bind(&term)
+            .try_map(|r| Ok((metadata_text(&r, 0)?, metadata_text(&r, 1)?, metadata_text(&r, 2)?)))
+            .fetch_all(&mut *conn).await?.into_iter()
+            .filter(|(schema,_,_)| permitted(schema))
+            .map(|(schema,name,kind)| json!({"database":schema,"name":name,"type":if kind=="VIEW"{"view"}else{"table"}}))
+            .collect();
         databases.retain(|d| d.to_lowercase().contains(&term));
         return Ok(json!({"databases":databases,"matches":matches}));
     }
     if action == "completion" {
-        let rows:Vec<(String,String,String)>=sqlx::query_as("SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS WHERE (?='' OR TABLE_SCHEMA=?) ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION LIMIT 50000").bind(db).bind(db).fetch_all(&mut *conn).await?;
+        let rows:Vec<(String,String,String)> = sqlx::query("SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS WHERE (?='' OR TABLE_SCHEMA=?) ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION LIMIT 50000")
+            .bind(db)
+            .bind(db)
+            .try_map(|r| Ok((metadata_text(&r,0)?,metadata_text(&r,1)?,metadata_text(&r,2)?)))
+            .fetch_all(&mut *conn)
+            .await?;
         return Ok(json!(rows
             .into_iter()
             .filter(|r| permitted(&r.0))
             .collect::<Vec<_>>()));
     }
     if action == "tables" {
-        let tables:Vec<(String,String)>=sqlx::query_as("SELECT TABLE_NAME,CAST(TABLE_TYPE AS CHAR CHARACTER SET utf8mb4) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME").bind(db).fetch_all(&mut *conn).await?;
+        let tables:Vec<(String,String)> = sqlx::query("SELECT TABLE_NAME,CAST(TABLE_TYPE AS CHAR CHARACTER SET utf8mb4) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME")
+            .bind(db)
+            .try_map(|r| Ok((metadata_text(&r,0)?,metadata_text(&r,1)?)))
+            .fetch_all(&mut *conn)
+            .await?;
         return Ok(Value::Array(
             tables
                 .into_iter()
@@ -99,25 +129,39 @@ pub(crate) async fn run(
     }
     let table = q.get("table").ok_or("缺少表名")?;
     let target = format!("{}.{}", ident(db)?, ident(table)?);
-    let (kind,comment):(String,String)=sqlx::query_as("SELECT CAST(TABLE_TYPE AS CHAR CHARACTER SET utf8mb4),CAST(TABLE_COMMENT AS CHAR CHARACTER SET utf8mb4) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?").bind(db).bind(table).fetch_one(&mut *conn).await?;
+    let (kind,comment):(String,String) = sqlx::query("SELECT CAST(TABLE_TYPE AS CHAR CHARACTER SET utf8mb4),CAST(TABLE_COMMENT AS CHAR CHARACTER SET utf8mb4) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?")
+            .bind(db)
+            .bind(table)
+            .try_map(|r| Ok((metadata_text(&r,0)?,metadata_text(&r,1)?)))
+            .fetch_one(&mut *conn)
+            .await?;
     let kind = if kind == "VIEW" { "view" } else { "table" };
     if action.starts_with("ddl") {
         let ddl: String = sqlx::query(&format!("SHOW CREATE TABLE {target}"))
+            .try_map(|r| metadata_text(&r, 1))
             .fetch_one(&mut *conn)
-            .await?
-            .try_get_unchecked(1)?;
-        let indexes:Vec<String>=sqlx::query_scalar("SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=?").bind(db).bind(table).fetch_all(&mut *conn).await?;
+            .await?;
+        let indexes:Vec<String> = sqlx::query("SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=?")
+            .bind(db)
+            .bind(table)
+            .try_map(first_text)
+            .fetch_all(&mut *conn)
+            .await?;
         return Ok(
             json!({"target":{"connectionId":cfg["id"],"database":db,"table":table},"kind":kind,"sql":ddl,"comment":comment,"indexes":indexes}),
         );
     }
-    let rows=sqlx::query("SELECT COLUMN_NAME,COLUMN_TYPE,DATA_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION").bind(db).bind(table).fetch_all(&mut *conn).await?;
+    let rows = sqlx::query("SELECT COLUMN_NAME,COLUMN_TYPE,DATA_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION")
+            .bind(db)
+            .bind(table)
+            .fetch_all(&mut *conn)
+            .await?;
     let mut columns = vec![];
     let mut fields = vec![];
     let mut binary = vec![];
     for r in rows {
-        let name: String = r.try_get_unchecked(0)?;
-        let dtype: String = r.try_get_unchecked(2)?;
+        let name: String = metadata_text(&r, 0)?;
+        let dtype: String = metadata_text(&r, 2)?;
         let col = ident(&name)?;
         let bin = matches!(
             dtype.as_str(),
@@ -136,19 +180,29 @@ pub(crate) async fn run(
         } else {
             format!("CAST({col} AS CHAR CHARACTER SET utf8mb4)")
         });
-        let extra: String = r.try_get_unchecked(5)?;
+        let extra: String = metadata_text(&r, 5)?;
         let writable = !readonly
             && kind == "table"
             && !bin
             && !extra.contains("VIRTUAL GENERATED")
             && !extra.contains("STORED GENERATED");
-        columns.push(json!({"name":name,"type":r.try_get_unchecked::<String,_>(1)?,"dataType":dtype,"nullable":r.try_get_unchecked::<String,_>(3)?=="YES","defaultValue":r.try_get_unchecked::<Option<String>,_>(4)?,"extra":r.try_get_unchecked::<String,_>(5)?,"comment":r.try_get_unchecked::<String,_>(6)?,"writable":writable}));
+        columns.push(json!({"name":name,"type":metadata_text(&r, 1)?,"dataType":dtype,"nullable":metadata_text(&r, 3)?=="YES","defaultValue":optional_metadata_text(&r, 4)?,"extra":extra,"comment":metadata_text(&r, 6)?,"writable":writable}));
     }
-    let keys:Vec<String>=sqlx::query_scalar("SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND INDEX_NAME='PRIMARY' ORDER BY SEQ_IN_INDEX").bind(db).bind(table).fetch_all(&mut *conn).await?;
+    let keys:Vec<String> = sqlx::query("SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND INDEX_NAME='PRIMARY' ORDER BY SEQ_IN_INDEX")
+            .bind(db)
+            .bind(table)
+            .try_map(first_text)
+            .fetch_all(&mut *conn)
+            .await?;
     if action == "schema" {
-        let indexes:Vec<(String,Option<String>,Option<u64>)>=sqlx::query_as(
+        let indexes:Vec<(String,Option<String>,Option<u64>)>=sqlx::query(
             "SELECT INDEX_NAME,COLUMN_NAME,CAST(SUB_PART AS UNSIGNED) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND NON_UNIQUE=0 AND INDEX_NAME<>'PRIMARY' ORDER BY INDEX_NAME,SEQ_IN_INDEX"
-        ).bind(db).bind(table).fetch_all(&mut *conn).await?;
+        )
+            .bind(db)
+            .bind(table)
+            .try_map(|r| Ok((metadata_text(&r, 0)?, optional_metadata_text(&r, 1)?, r.try_get(2)?)))
+            .fetch_all(&mut *conn)
+            .await?;
         let unique: Vec<Vec<&str>> = indexes
             .chunk_by(|a, b| a.0 == b.0)
             .filter_map(|parts| {
