@@ -42,6 +42,7 @@ pub(super) struct State {
     dir: PathBuf,
     changed: Arc<tokio::sync::Notify>,
     gate: Arc<Mutex<()>>,
+    tickets: Arc<Mutex<inbox::Tickets>>,
     chunks: Arc<Mutex<HashMap<String, inbox::Chunk>>>,
     archives: Arc<Mutex<HashMap<String, archive::Job>>>,
 }
@@ -51,6 +52,7 @@ impl State {
             dir,
             changed: Default::default(),
             gate: Default::default(),
+            tickets: Default::default(),
             chunks: Default::default(),
             archives: Default::default(),
         }

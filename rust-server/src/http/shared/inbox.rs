@@ -2,6 +2,33 @@ use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use ring::hmac;
 use std::io::{Cursor, Read, Seek, SeekFrom};
+const QR_TTL_MS: u64 = 120_000;
+#[derive(Default)]
+pub(super) struct Tickets(std::collections::VecDeque<(String, u64, u64)>);
+
+impl Tickets {
+    fn create(&mut self, rev: u64, time: u64) -> Value {
+        let token = B64.encode(Uuid::new_v4().as_bytes());
+        let expires = time + QR_TTL_MS;
+        // Keep recently displayed codes usable while the phone opens the page.
+        self.0.retain(|(_, r, exp)| *r == rev && *exp > time);
+        if self.0.len() >= 16 {
+            self.0.pop_front();
+        }
+        self.0.push_back((token.clone(), rev, expires));
+        json!({"token":token,"expiresAt":expires})
+    }
+
+    fn redeem(&mut self, ticket: &str, rev: u64, time: u64) -> bool {
+        let Some(index) = self.0.iter().position(|(token, _, _)| token == ticket) else {
+            return false;
+        };
+        self.0
+            .remove(index)
+            .is_some_and(|(_, r, exp)| r == rev && exp > time)
+    }
+}
+
 const SIZE: u64 = 8 * 1024 * 1024;
 pub(super) struct Chunk {
     started: Instant,
@@ -284,8 +311,35 @@ pub(super) async fn handle(
     if rec["enabled"] != true {
         return Err("接收已关闭".into());
     }
-    if op == "login" {
+    if post && op == "qr-ticket" {
+        // Local admin only. LAN guests can redeem a ticket but cannot mint one.
+        root(&rec)?;
+        key(&rec)?;
+        if s(&rec, "passwordHash").is_empty() {
+            return Err("未设置接收密钥，无需扫码授权".into());
+        }
+        let rev = rec["rev"].as_u64().unwrap_or(0);
+        let ticket = state.tickets.lock().map_err(err)?.create(rev, now());
+        return Ok(ok(ticket));
+    }
+    if post && op == "login" {
         let b = body(req).await?;
+        if let Some(ticket) = b["ticket"].as_str() {
+            let rec = state.load()?["localFiles"]["inbox"].take();
+            let rev = rec["rev"].as_u64().unwrap_or(0);
+            if rec["enabled"] != true
+                || !state
+                    .tickets
+                    .lock()
+                    .map_err(err)?
+                    .redeem(ticket, rev, now())
+            {
+                return Ok(
+                    crate::error(401, "二维码已失效，请重新扫码或输入接收密钥").into_response()
+                );
+            }
+            return issue(&rec);
+        }
         if !verify(
             b["password"].as_str().unwrap_or(""),
             s(&rec, "passwordHash"),
@@ -393,5 +447,39 @@ pub(super) async fn handle(
             Ok(ok(json!({"ok":true})))
         }
         _ => Err("操作无效".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn guests_cannot_issue_qr_tickets() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::new(dir.path().into());
+        let request = Request::new(axum::body::Body::empty());
+        let response = handle(state, &["inbox", "qr-ticket"], request, true, false)
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["code"],
+            403
+        );
+    }
+
+    #[test]
+    fn qr_tickets_are_single_use_expiring_and_bound_to_settings() {
+        let mut tickets = Tickets::default();
+        let a = tickets.create(1, 0);
+        let b = tickets.create(1, 0);
+        let c = tickets.create(1, 0);
+        assert!(!tickets.redeem("invalid", 1, 1));
+        assert!(tickets.redeem(s(&a, "token"), 1, QR_TTL_MS - 1));
+        assert!(!tickets.redeem(s(&a, "token"), 1, QR_TTL_MS - 1));
+        assert!(!tickets.redeem(s(&b, "token"), 2, 1));
+        assert!(!tickets.redeem(s(&c, "token"), 1, QR_TTL_MS));
     }
 }

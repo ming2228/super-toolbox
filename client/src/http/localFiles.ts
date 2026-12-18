@@ -110,7 +110,7 @@ export function browseHostFs(dirPath?: string) {
 }
 
 export function getLanAddresses() {
-	return defaultInstance.get<{addresses: string[]}>(BASE + "/fs/lan");
+	return defaultInstance.get<{addresses: string[]}>(BASE + "/fs/lan", undefined, {timeout: 5000});
 }
 
 export function resolveMediaMeta(projectId: string, path: string) {
@@ -308,8 +308,12 @@ export function inboxList() {
 	return defaultInstance.get<InboxEntry[]>(INBOX_BASE + "/list");
 }
 
-export function inboxLogin(body: {password: string}) {
-	return defaultInstance.post<{token: string; expiresAt: number}>(INBOX_BASE + "/login", body);
+export function inboxQrTicket() {
+	return defaultInstance.post<{token: string; expiresAt: number}>(INBOX_BASE + "/qr-ticket", {}, {timeout: 5000});
+}
+
+export function inboxLogin(body: {password: string} | {ticket: string}) {
+	return defaultInstance.post<{token: string; expiresAt: number}>(INBOX_BASE + "/login", body, {timeout: 10000});
 }
 
 export function inboxHeartbeat(token: string) {
@@ -438,6 +442,7 @@ export default {
 	inboxEnable,
 	inboxDisable,
 	inboxList,
+	inboxQrTicket,
 	inboxLogin,
 	inboxHeartbeat,
 	inboxUpload,

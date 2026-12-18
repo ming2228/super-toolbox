@@ -110,9 +110,22 @@ test("batch downloads preserve existing files and Git uses isolated repository",
     assert.equal((await upload("bad")).code,401);
     assert.equal((await upload(login.token)).code,200);
     assert.equal((await api(local+"inbox/list"))[0].name,"test.png");
+    const ticket=await api(local+"inbox/qr-ticket",{});
+    assert.ok(ticket.expiresAt>Date.now() && ticket.expiresAt<=Date.now()+120000);
+    assert.equal((await upload(ticket.token)).code,401);
+    const redeem=async ticket=>(await fetch(base+local+"inbox/login",{
+        method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({ticket})
+    })).json();
+    const attempts=await Promise.all([redeem(ticket.token),redeem(ticket.token)]);
+    assert.deepEqual(attempts.map(a=>a.code).sort(),[200,401]);
+    const session=attempts.find(a=>a.code===200).result;
+    assert.equal((await upload(session.token)).code,200);
+    const pending=await api(local+"inbox/qr-ticket",{});
     await api(local+"inbox/disable",{});
     await api(local+"inbox/enable",{});
     assert.equal((await upload(login.token)).code,401);
+    assert.equal((await upload(session.token)).code,401);
+    assert.equal((await redeem(pending.token)).code,401);
     echo.listen(0,"127.0.0.1");
     await once(echo,"listening");
     const url="http://127.0.0.1:"+echo.address().port+"/one";
