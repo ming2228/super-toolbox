@@ -50,9 +50,9 @@ await build({
         b.onLoad({filter:/mysqlWorkbench\.ts$/},async({path})=>{
             const source=await readFile(path,"utf8");
             const start=source.indexOf("export function databaseError");
-            const end=source.indexOf("function usesSessionVariables");
+            const end=source.indexOf("type Session =",start);
             if(start<0||end<start)throw Error("mysql policy adapter needs updating");
-            return {loader:"ts",contents:'import nodeSqlParser from "node-sql-parser";\n'+source.slice(start,end)+'\nexport {readOnlyStatement};'};
+            return {loader:"ts",contents:'import nodeSqlParser from "node-sql-parser";\n'+source.slice(start,end)+'\nexport {readOnlyStatement,usesSessionVariables,containsIndirectSource};'};
         });
         b.onLoad({filter:/redisService\.ts$/},async ({path})=>({
             loader:"ts",contents:'import {idleTimer as setTimeout, cancelIdle as clearTimeout} from "ioredis";\n'+await readFile(path,"utf8")

@@ -28,7 +28,7 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 	const [filters, setFilters] = useState<ReadonlyMap<Key, ReadonlySet<string>>>(() => new Map());
 	const [expanded, setExpanded] = useState<{row: Row; column: number}>();
 	const [editBusy, setEditBusy] = useState(false);
-	const isBusy = editBusy || (typeof props.loading === "boolean" ? props.loading : props.loading?.spinning === true);
+	const isBusy = editBusy || refresh.loading || (typeof props.loading === "boolean" ? props.loading : props.loading?.spinning === true);
 	const {token: {fontSize, fontFamily, fontWeightStrong, colorBgContainer, colorFillAlter}} = theme.useToken();
 
 	const filteredRows = useMemo(() => {
@@ -200,7 +200,7 @@ export default function DatabaseGrid<Row extends {cells: DatabaseCell[]; editId?
 		}}} draft={editGrid.draft} gridBusy={isBusy} onDiscard={clearEdits} exportName={`${exportName}-第${page}页.json`} loadCellText={loadCellText} refresh={refresh}
 			columns={columns.flatMap(({filterName}) => filterName === undefined ? [] : [filterName])}
 			rows={filteredRows?.map(({cells}) => cells) ?? []} />
-		<div ref={gridRef} role="region" aria-label="数据表格" tabIndex={0}
+		<div ref={gridRef} role="region" aria-busy={isBusy} aria-label="数据表格" tabIndex={0}
 			onCopy={editGrid.onCopy} onPaste={editGrid.onPaste} onKeyDown={editGrid.onKeyDown}
 			className={hasHorizontalScroll ? "database-grid database-grid-wide" : "database-grid"}
 			style={{"--database-grid-body-height": `${bodyHeight}px`, "--database-grid-scrollbar-height": `${horizontalScrollbarHeight}px`,

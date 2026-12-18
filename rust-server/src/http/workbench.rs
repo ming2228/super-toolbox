@@ -10,6 +10,8 @@ use std::{
 use tokio::sync::Mutex as AsyncMutex;
 
 mod edits;
+mod replay;
+use sqlx::Connection;
 mod metadata;
 type Runs = Arc<Mutex<HashMap<(String, String, String), (Instant, Value)>>>;
 struct Progress {
@@ -36,7 +38,8 @@ struct Session {
     source: String,
     edits: edits::Edits,
     result_edits: HashMap<usize, edits::Edits>,
-    queries: Vec<Value>,
+    metadata: Vec<Value>,
+    pinned: bool,
     conn: MySqlConnection,
     fingerprint: Vec<u8>,
     pending: bool,
@@ -80,7 +83,7 @@ impl Workbench {
         q: &HashMap<String, String>,
         body: &Value,
     ) -> Result<Value, Error> {
-        let statements = cfg.as_object_mut().and_then(|o| o.remove("statements"));
+        let mut statements = cfg.as_object_mut().and_then(|o| o.remove("statements"));
         let sid = body["session"].as_str().or_else(|| {
             q.get("session")
                 .or_else(|| q.get("previewSession"))
@@ -140,6 +143,30 @@ impl Workbench {
             .as_ref()
             .to_vec();
         let manual = cfg["settings"]["transaction"] == "manual";
+        let replay = if let Some(id) = op
+            .strip_prefix("query/results/")
+            .filter(|_| body.is_object())
+        {
+            let batch = id.strip_suffix("/refresh").unwrap_or(id);
+            let index = body["index"].as_u64().ok_or("结果不存在")? as usize;
+            let stmt = statements.take().ok_or("缺少查询")?[0].take();
+            let binding = replay::Binding(&fingerprint, sid, batch, index, &stmt["originalSql"]);
+            let context = binding.verify(body["replayToken"].as_str().ok_or("缺少查询凭证")?)?;
+            if !context.allows(guard.as_ref(), batch) {
+                return Err("会话已变更，请重新执行".into());
+            }
+            if let Some(s) = guard.as_mut() {
+                if s.conn.ping().await.is_err() {
+                    guard.take();
+                    if !context.allows(None, batch) {
+                        return Err("原查询依赖已断开的会话".into());
+                    }
+                }
+            }
+            Some((batch, context, stmt))
+        } else {
+            None
+        };
         // A cancelled request drops its connection rather than recycling a half-read stream.
         let mut s = if let Some(s) = guard.take() {
             if s.fingerprint != fingerprint {
@@ -147,7 +174,10 @@ impl Workbench {
             }
             s
         } else {
-            if op == "session" || op.starts_with("query/results/") || op.starts_with("cell-") {
+            if matches!(op, "session" | "query/delete-row")
+                || (op.starts_with("query/results/") && replay.is_none())
+                || op.starts_with("cell-")
+            {
                 return Err("会话或结果已过期".into());
             }
             let mut conn = mysql::connect(&cfg).await?;
@@ -161,7 +191,8 @@ impl Workbench {
                 source: uuid::Uuid::new_v4().simple().to_string(),
                 edits: Default::default(),
                 result_edits: Default::default(),
-                queries: vec![],
+                metadata: vec![],
+                pinned: manual,
                 conn,
                 fingerprint,
                 pending: false,
@@ -191,6 +222,7 @@ impl Workbench {
                 s.query(
                     &cfg,
                     body,
+                    sid,
                     statements.ok_or("缺少语句")?,
                     manual,
                     progress.as_ref(),
@@ -198,12 +230,17 @@ impl Workbench {
                 .await
             }
             "rows" => s.browse(&cfg, q, body).await,
+            "query/delete-row" => s.delete_result(&cfg, body, manual).await,
             "cell-edit" | "cell-edits" => {
                 s.edit_result(&cfg, body, op == "cell-edit", manual).await
             }
             _ if op.starts_with("cell-text/") => s.result_text(&op[10..]),
             _ if op.starts_with("query/results/") && body.is_object() => {
-                s.automatic(&cfg, &op[14..], body).await
+                let (batch, context, mut stmt) = replay.ok_or("缺少查询")?;
+                match context.restore(&mut s, batch, &mut stmt).await {
+                    Ok(()) => s.replay(&cfg, op.ends_with("/refresh"), body, &stmt).await,
+                    Err(err) => Err(err),
+                }
             }
             _ if op.starts_with("query/results/") => s.page(&cfg, &op[14..], q).await,
             _ => mysql::run(&mut s.conn, &cfg, op, q, body).await,
@@ -214,38 +251,25 @@ impl Workbench {
     }
 }
 impl Session {
-    async fn automatic(&mut self, cfg: &Value, id: &str, body: &Value) -> Result<Value, Error> {
-        let refresh = id.ends_with("/refresh");
-        if id.trim_end_matches("/refresh") != self.batch {
-            return Err("查询结果已过期".into());
-        }
-        let i = body["index"].as_u64().ok_or("结果不存在")? as usize;
-        let stmt = self.queries.get(i).cloned().ok_or("结果不存在")?;
-        let paging = stmt["paging"].as_array().ok_or("该查询不支持自动翻页")?;
-        let page = body["page"].as_u64().unwrap_or(1).clamp(1, 1000000);
-        let sql = format!(
-            "{}{}{}",
-            paging[0].as_str().unwrap(),
-            (page - 1) * 500,
-            paging[1].as_str().unwrap()
-        );
-        let start = Instant::now();
+    async fn read_page(&mut self, sql: String) -> Result<(Vec<Value>, Vec<String>, bool), Error> {
         let mut rows = vec![];
         let mut names = vec![];
         let mut size = 0;
+        let mut truncated = false;
         let mut stream = (&mut self.conn).fetch_many(sql.as_str());
         while let Some(item) = stream.try_next().await? {
             if let Either::Right(row) = item {
                 if rows.is_empty() {
                     names = row.columns().iter().map(|c| c.name().to_string()).collect()
                 }
+                if size >= 8 * 1024 * 1024 || rows.len() >= 10000 {
+                    truncated = true;
+                    continue;
+                }
                 let mut cells = vec![];
                 for j in 0..row.len() {
                     let value = row.try_get_unchecked::<Option<Vec<u8>>, _>(j)?;
-                    size += value.as_ref().map_or(0, Vec::len) + 16;
-                    if size > 8 * 1024 * 1024 || rows.len() >= 500 {
-                        return Err("结果过大".into());
-                    }
+                    size += value.as_ref().map_or(0, |v| v.len() + 16);
                     cells.push(match value {
                         None => Value::Null,
                         Some(bytes) => match String::from_utf8(bytes) {
@@ -260,20 +284,84 @@ impl Session {
             }
         }
         drop(stream);
-        let mut output = json!({"rows":rows,"hasNext":rows.len()==500,"truncated":false,"readOnly":true,"pendingTransaction":self.pending});
-        output["columns"] = json!(names);
-        self.prepare_result(cfg, i, &stmt, &mut output).await;
-        if page == 1 {
-            self.rows[i] = rows
+
+        Ok((rows, names, truncated))
+    }
+    async fn replay(
+        &mut self,
+        cfg: &Value,
+        refresh: bool,
+        body: &Value,
+        stmt: &Value,
+    ) -> Result<Value, Error> {
+        let i = body["index"].as_u64().ok_or("结果不存在")? as usize;
+        let mut page = body["page"].as_u64().unwrap_or(1).clamp(1, 1000000) as usize;
+        let start = Instant::now();
+        let (rows, names, count, automatic, truncated) =
+            if let Some(paging) = stmt["paging"].as_array() {
+                let sql = |p: usize| {
+                    format!(
+                        "{}{}{}",
+                        paging[0].as_str().unwrap(),
+                        (p - 1) * 500,
+                        paging[1].as_str().unwrap()
+                    )
+                };
+                let (mut rows, mut names, mut truncated) = self.read_page(sql(page)).await?;
+                if refresh && page > 1 && rows.is_empty() {
+                    let (mut low, mut high) = (1, page);
+                    while low + 1 < high {
+                        let mid = (low + high) / 2;
+                        let (data, columns, cut) = self.read_page(sql(mid)).await?;
+                        if data.is_empty() {
+                            high = mid;
+                        } else {
+                            low = mid;
+                            rows = data;
+                            names = columns;
+                            truncated = cut;
+                        }
+                    }
+                    page = low;
+                    if low == 1 {
+                        (rows, names, truncated) = self.read_page(sql(1)).await?;
+                    }
+                }
+                let count = rows.len();
+                (rows, names, count, true, truncated)
+            } else {
+                if !refresh {
+                    return Err("该查询不支持自动翻页".into());
+                }
+                let (rows, names, truncated) = self
+                    .read_page(stmt["sql"].as_str().ok_or("缺少语句")?.to_owned())
+                    .await?;
+                let count = rows.len();
+                page = page.min(count.div_ceil(500).max(1));
+                (
+                    rows.into_iter().skip((page - 1) * 500).take(500).collect(),
+                    names,
+                    count,
+                    false,
+                    truncated,
+                )
+            };
+        let mut output = json!({"columns":names,"rows":rows,"rowCount":count,"truncated":truncated,"readOnly":true,"pendingTransaction":self.pending});
+        if automatic {
+            output["autoLimit"] = json!(500);
+            output["hasNext"] = json!(count == 500);
+        }
+        // A failed probe for the next page leaves the current page visible.
+        if refresh || count > 0 {
+            self.prepare_result(cfg, i, stmt, &mut output).await;
         }
         if refresh {
-            output["columns"] = json!(names);
             output["statement"] = json!(i + 1);
             output["part"] = json!(1);
             output["summary"] = stmt["summary"].clone();
             output["sql"] = stmt["originalSql"].clone();
-            output["autoLimit"] = json!(500);
             output["refreshable"] = json!(true);
+            output["replayToken"] = body["replayToken"].clone();
             return Ok(
                 json!({"result":output,"page":page,"elapsedMs":start.elapsed().as_millis(),"pendingTransaction":self.pending}),
             );
@@ -302,7 +390,7 @@ impl Session {
             .min(rows.len());
         let mut output = json!({"rows":&rows[offset..(offset+size).min(rows.len())],"total":rows.len(),"readOnly":true});
         let i = number("index")?;
-        let stmt = self.queries[i].clone();
+        let stmt = self.metadata.get(i).ok_or("结果不存在")?.clone();
         output["columns"] = stmt["resultColumns"].clone();
         self.prepare_result(cfg, i, &stmt, &mut output).await;
         Ok(output)
@@ -311,6 +399,7 @@ impl Session {
         &mut self,
         cfg: &Value,
         body: &Value,
+        sid: &str,
         statements: Value,
         manual: bool,
         progress: Option<&Progress>,
@@ -330,17 +419,32 @@ impl Session {
         self.result_edits.clear();
         self.edits = Default::default();
         self.rows.clear();
-        self.queries.clear();
+        self.metadata.clear();
         self.batch = uuid::Uuid::new_v4().simple().to_string();
-        let mut results = vec![];
+        let mut results: Vec<Value> = vec![];
         let mut bytes = 0;
         for (i, stmt) in statements.as_array().ok_or("缺少语句")?.iter().enumerate() {
             if let Some(run) = progress {
                 run.report(stmt, i)
             }
-            self.queries.push(stmt.clone());
+            self.metadata.push(json!({"rowSource":stmt["rowSource"]}));
+            if stmt["replayable"] != true {
+                self.pinned = true;
+                for prior in &mut results {
+                    if let Some(object) = prior.as_object_mut() {
+                        for field in ["hasNext", "refreshable", "replayToken"] {
+                            object.remove(field);
+                        }
+                    }
+                }
+            }
+            let context = if stmt["replayable"] == true {
+                replay::Context::capture(self, stmt).await.ok()
+            } else {
+                None
+            };
             let sql = stmt["sql"].as_str().ok_or("无效 SQL")?;
-            let mut result = json!({"statement":i+1,"part":1,"summary":stmt["summary"],"sql":sql,"readOnly":true});
+            let mut result = json!({"statement":i+1,"part":1,"summary":stmt["summary"],"sql":stmt["originalSql"],"readOnly":true});
             let mut rows = Vec::new();
             let mut stream = (&mut self.conn).fetch_many(sql);
             loop {
@@ -381,12 +485,27 @@ impl Session {
             }
             if stmt["paging"].is_array() {
                 result["autoLimit"] = json!(500);
-                result["hasNext"] = json!(rows.len() >= 500);
+                if context.is_some() {
+                    result["hasNext"] = json!(rows.len() >= 500);
+                }
+            }
+            if let Some(context) = context.filter(|_| result["error"].is_null()) {
                 result["refreshable"] = json!(true);
-                result["sql"] = stmt["originalSql"].clone();
+                if rows.is_empty() {
+                    result["columns"] = json!([]);
+                    result["rows"] = json!([]);
+                    result["rowCount"] = json!(0);
+                }
+                result["replayToken"] = json!(context.issue(&replay::Binding(
+                    &self.fingerprint,
+                    sid,
+                    &self.batch,
+                    i,
+                    &stmt["originalSql"]
+                ))?);
             }
             if result["error"].is_null() && !rows.is_empty() {
-                self.queries[i]["resultColumns"] = result["columns"].clone();
+                self.metadata[i]["resultColumns"] = result["columns"].clone();
                 self.prepare_result(cfg, i, stmt, &mut result).await;
             }
             self.rows.push(rows);

@@ -2,7 +2,7 @@ import {normalizeStaticSitePlan,resolveStaticSiteHeaders} from "../../../server/
 import {createCosAccount,deleteCosAccount,getCosAccountSecrets,listCosAccounts,updateCosAccount} from "../../../server/src/utils/cosAccountStore.ts";
 import {getImageConvertConfig,saveImageConvertConfig,normalizeImageConvertConfig} from "../../../server/src/utils/imageConvertConfig.ts";
 import {editor,expireSessions,invalidateDdl,sessionReference,sessionDefinition} from "./workbench.js";
-import {assertReadOnlySql,readOnlyStatement} from "../../../server/src/utils/mysqlWorkbench.js";
+import {assertReadOnlySql,readOnlyStatement,usesSessionVariables,containsIndirectSource} from "../../../server/src/utils/mysqlWorkbench.js";
 import {quickSqlRoutes} from "../../../server/src/routes/quickSql.ts";
 import {dbMigrateRoutes} from "../../../server/src/routes/dbMigrate.ts";
 import {gitRoutes} from "../../../server/src/routes/git.ts";
@@ -105,7 +105,8 @@ async function dispatch(req){
     if(req.op==="mcp")return ok(await mcp(body,req.authorization));
     if(req.op==="credentials"){
         const cfg=credentials(req);
-        if(req.area==="databaseManager" && req.action==="query"){
+        const replay=req.action?.startsWith("query/results/") && body!=null;
+        if(req.area==="databaseManager" && (req.action==="query" || replay)){
             if(typeof body.sql!=="string"||body.sql.length>300000)fail("SQL 长度无效");
             const batch=new MysqlQueryBatch(body.sql,{limitResults:true});
             const statements=[];
@@ -114,11 +115,13 @@ async function dispatch(req){
                 if(cfg.settings?.readOnly)assertReadOnlySql(stmt.sql);
                 // Resolve direct column references with the same MySQL grammar and
                 // read-only expression policy as the original workbench.
-                if(!cfg.settings?.readOnly && /^\s*SELECT\b/i.test(stmt.sql)){
-                    const ast=readOnlyStatement(stmt.sql);
+                const ast=readOnlyStatement(stmt.sql);
+                stmt.replayable=ast?.type==="select";
+                stmt.localOnly=usesSessionVariables(ast);
+                if(/^\s*SELECT\b/i.test(stmt.sql)){
                     const table=ast?.from?.length===1?ast.from[0]:null;
                     if(table?.table && !table.expr && !ast.groupby && !ast.distinct && !ast.with?.length &&
-                        !ast._next && Array.isArray(ast.columns) &&
+                        !ast._next && !ast.having && !Object.values(ast).some(containsIndirectSource) && Array.isArray(ast.columns) &&
                         ast.columns.every(c=>c.expr.type==="column_ref" && typeof c.expr.column==="string")){
                         stmt.rowSource={database:table.db,table:table.table,columns:ast.columns.map(c=>c.expr.column)};
                     }
@@ -131,9 +134,10 @@ async function dispatch(req){
                 }
                 statements.push(stmt);
             }
+            if(replay && (statements.length!==1 || !statements[0].replayable || statements[0].originalSql!==body.sql))fail("仅允许重新执行原始只读查询");
             if(!statements.length)fail("请输入 SQL");
             // An intervening USE, CALL or DDL can change the meaning of an unqualified table.
-            if(statements.some(s=>s.command!=="SELECT"))for(const s of statements)delete s.rowSource;
+            if(statements.some(s=>s.command!=="SELECT" || !s.replayable))for(const s of statements)delete s.rowSource;
             if(statements.some(s=>["CREATE","DROP","ALTER","RENAME","TRUNCATE"].includes(s.command)))invalidateDdl(req.id);
             return ok({...cfg,statements});
         }

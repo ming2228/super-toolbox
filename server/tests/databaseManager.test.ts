@@ -13,7 +13,7 @@ import {MysqlQueryBatch} from "../src/utils/mysqlQueryBatch.js";
 import {validateMysqlQueryEditor} from "../src/utils/mysqlQueryDiagnostics.js";
 import {mysqlColumnDefinition, mysqlHoverReference, mysqlTableReference} from "../src/utils/mysqlTableReference.js";
 import {MysqlQueryResults} from "../src/utils/mysqlQueryResults.js";
-import {editableColumnTypes, editStrategy, MysqlRowEdits, planCellEdit, planRowEdit, previewCellEdit, type MysqlRowSource} from "../src/utils/mysqlRowEdits.js";
+import {editableColumnTypes, editStrategy, MysqlRowEdits, planCellEdit, planQueryDelete, planRowEdit, previewCellEdit, type MysqlRowSource} from "../src/utils/mysqlRowEdits.js";
 import {MysqlCellTexts} from "../src/utils/mysqlCellTexts.js";
 import {rejectMcpDatabaseHttp} from "../src/utils/mcpDatabaseHttp.js";
 import {closeVaultDb} from "../src/utils/vaultDb.js";
@@ -194,6 +194,24 @@ test("uses UPDATE privileges for edits without treating them as INSERT privilege
 	assert.throws(() => buildRowMutation(target, restricted, "update", [{column: "remark", value: "new"}], ["42", "east"]),
 		{statusCode: 403, message: "只读，不可更新"});
 	assert.match(buildRowMutation(target, restricted, "insert", [{column: "remark", value: "new"}]).sql, /^INSERT /);
+});
+
+test("query deletes use the complete original key in index order and verify projected values", () => {
+	const source: MysqlRowSource = {target, columns: ["remark", "tenant", "id"], session: "query", allowAll: true,
+		schema: {...schema, uniqueKeys: [["tenant"]], engine: "InnoDB"}};
+	const values = [null, "east", "9007199254740993"];
+	const plan = planQueryDelete(source, values, source.schema);
+	assert.ok(plan.sql.startsWith("DELETE FROM `sample-db`.`odd``table` WHERE `id` = CAST(? AS DECIMAL(20,0)) AND `tenant` = ?"));
+	assert.ok(plan.sql.includes("`remark` IS NULL"));
+	assert.ok(plan.sql.endsWith("LIMIT 1"));
+	assert.deepEqual(plan.params, ["9007199254740993", "east", "east", "9007199254740993"]);
+	for (const invalid of [
+		{...source, session: "pool" as const}, {...source, session: "table" as const},
+		{...source, columns: ["remark", "tenant"]}, {...source, schema: {...source.schema, primaryKey: []}},
+	]) assert.throws(() => planQueryDelete(invalid, values, invalid.schema), {statusCode: 409});
+	assert.throws(() => planQueryDelete(source, values, {...source.schema, primaryKey: ["id"]}), {statusCode: 409});
+	assert.throws(() => planQueryDelete(source, values, {...source.schema, type: "view"}), {statusCode: 409});
+	assert.throws(() => planQueryDelete(source, values, {...source.schema, columns: schema.columns.slice(0, 2)}), {statusCode: 409});
 });
 
 test("inline edit references are scoped to one connection and session and can be consumed once", () => {
@@ -422,20 +440,55 @@ test("caches and pages the results separately, and rejects stale or foreign batc
 	assert.equal(store.page("connection", "console", batch.id, 0, 1, 25), undefined);
 });
 
+const replayContext = {session: Symbol(), fingerprint: "connection", sqlMode: "", canReconnect: true};
+
+test("replays only the matching result after row expiry and revokes it on lock", async () => {
+	const store = new MysqlQueryResults();
+	const batch = store.start("connection", "console");
+	const sql = "SELECT 42 LIMIT 600 OFFSET 3";
+	const info = {statement: 1, part: 1, columns: ["id"], summary: sql, sql};
+	store.addRow(batch, store.addResult(batch, info), ["old"]);
+	store.setResultQuery(batch, 0, sql, false, replayContext);
+	const [response] = store.complete(batch);
+	assert.equal(response?.sql, sql);
+	assert.ok(response?.replayToken);
+	assert.ok(!JSON.stringify(batch).includes(sql));
+	const replay = {sql, replayToken: response.replayToken};
+	batch.accessed -= 301_000;
+	store.sweep(false);
+	assert.equal(store.page("connection", "console", batch.id, 0, 1, 500), undefined);
+	for (const invalid of [{...replay, sql: "SELECT 43"}, {...replay, replayToken: "x".repeat(48)}]) {
+		assert.equal(await store.refresh("connection", "console", batch.id, 0, 1, invalid, async () => assert.fail()), undefined);
+	}
+	assert.equal(store.queryContext("other", "console", batch.id, 0, replay), undefined);
+	const fresh = await store.refresh("connection", "console", batch.id, 0, 1, replay, async (current, statement) => {
+		assert.equal(statement, sql);
+		store.addRow(current, store.addResult(current, {...info, sql: undefined, summary: ""}), ["fresh"]);
+	});
+	assert.equal(fresh?.result.sql, sql);
+	assert.equal(fresh?.result.replayToken, replay.replayToken);
+	assert.deepEqual(fresh?.result.rows, [["fresh"]]);
+	assert.ok(!JSON.stringify(batch).includes(sql));
+	store.sweep(true);
+	assert.equal(store.queryContext("connection", "console", batch.id, 0, replay), undefined);
+});
+
 test("fetches a full automatic next page and stops on a short or empty page without replacing cached results", async () => {
 	const store = new MysqlQueryResults();
 	const batch = store.start("connection", "console");
 	const info = {statement: 1, part: 1, columns: ["id"], summary: "orders", autoLimit: 500, readOnly: true};
 	const initial = store.addResult(batch, info);
 	for (let index = 0; index < 500; index++) store.addRow(batch, initial, [String(index)]);
-	store.setResultQuery(batch, 0, "SELECT id FROM orders ORDER BY id LIMIT 500",
-		(offset) => `SELECT id FROM orders ORDER BY id LIMIT 500 OFFSET ${offset}`);
+	const sql = "SELECT id FROM orders ORDER BY id";
+	store.setResultQuery(batch, 0, sql, true, replayContext);
 	const other = store.addResult(batch, {...info, statement: 2});
 	store.addRow(batch, other, ["other"]);
-	assert.equal(store.complete(batch)[0]?.hasNext, true);
+	const [response] = store.complete(batch);
+	assert.equal(response?.hasNext, true);
+	const replay = {sql, replayToken: response!.replayToken!};
 	for (const [page, count] of [[2, 500], [3, 21], [4, 0]] as const) {
 		const offset = (page - 1) * 500;
-		const result = await store.automaticPage("connection", "console", batch.id, 0, page, async (current, sql) => {
+		const result = await store.automaticPage("connection", "console", batch.id, 0, page, replay, async (current, sql) => {
 			assert.equal(sql, `SELECT id FROM orders ORDER BY id LIMIT 500 OFFSET ${offset}`);
 			const fetched = store.addResult(current, info);
 			for (let index = 0; index < count; index++) store.addRow(current, fetched, [String(offset + index)]);
@@ -448,7 +501,7 @@ test("fetches a full automatic next page and stops on a short or empty page with
 	assert.deepEqual(store.page("connection", "console", batch.id, 0, 1, 500)?.rows[0], ["0"]);
 	assert.deepEqual(store.page("connection", "console", batch.id, 1, 1, 500)?.rows, [["other"]]);
 	store.clearResultQueries(batch);
-	assert.equal(await store.automaticPage("connection", "console", batch.id, 0, 2, async () => assert.fail("Query must not run")), undefined);
+	assert.equal(await store.automaticPage("connection", "console", batch.id, 0, 2, replay, async () => assert.fail("Query must not run")), undefined);
 });
 
 test("refreshes only the selected result with its original SQL and leaves cached data intact on failure", async () => {
@@ -456,11 +509,14 @@ test("refreshes only the selected result with its original SQL and leaves cached
 	const batch = store.start("connection", "console");
 	const first = {statement: 1, part: 1, summary: "orders", columns: ["id"]};
 	store.addRow(batch, store.addResult(batch, first), ["old"]);
-	store.setResultQuery(batch, 0, "SELECT id FROM orders LIMIT 600");
+	const sql = "SELECT id FROM orders LIMIT 600";
+	store.setResultQuery(batch, 0, sql, false, replayContext);
 	store.addRow(batch, store.addResult(batch, {...first, statement: 2}), ["other"]);
-	assert.equal(store.complete(batch)[0]?.refreshable, true);
+	const [response] = store.complete(batch);
+	assert.equal(response?.refreshable, true);
+	const replay = {sql, replayToken: response!.replayToken!};
 
-	const secondPage = await store.refresh("connection", "console", batch.id, 0, 3, async (current, sql) => {
+	const secondPage = await store.refresh("connection", "console", batch.id, 0, 3, replay, async (current, sql) => {
 		assert.equal(sql, "SELECT id FROM orders LIMIT 600");
 		const replacement = store.addResult(current, first);
 		for (let i = 0; i < 600; i++) store.addRow(current, replacement, [`new-${i}`]);
@@ -473,31 +529,31 @@ test("refreshes only the selected result with its original SQL and leaves cached
 	assert.deepEqual(store.page("connection", "console", batch.id, 0, 2, 500)?.rows[0], ["new-500"]);
 	assert.deepEqual(store.page("connection", "console", batch.id, 1, 1, 500)?.rows, [["other"]]);
 
-	await assert.rejects(() => store.refresh("connection", "console", batch.id, 0, 1, async (current) => {
+	await assert.rejects(() => store.refresh("connection", "console", batch.id, 0, 1, replay, async (current) => {
 		store.addRow(current, store.addResult(current, first), ["partial"]);
 		throw new Error("refresh failed");
 	}), /refresh failed/);
 	assert.deepEqual(store.page("connection", "console", batch.id, 0, 1, 500)?.rows[0], ["new-0"]);
-	assert.equal(await store.refresh("connection", "console", batch.id, 1, 1, async () => assert.fail("Query must not run")), undefined);
+	assert.equal(await store.refresh("connection", "console", batch.id, 1, 1, replay, async () => assert.fail("Query must not run")), undefined);
 });
 
 test("refreshes the requested automatic offset and falls back to the last page when rows disappear", async () => {
 	const store = new MysqlQueryResults();
 	const batch = store.start("connection", "console");
 	const info = {statement: 1, part: 1, columns: ["id"], summary: "orders", autoLimit: 500};
-	const sqlAtOffset = (offset: number) => `SELECT id FROM orders ORDER BY id LIMIT 500 OFFSET ${offset}`;
+	const sql = "SELECT id FROM orders ORDER BY id";
 	store.addRow(batch, store.addResult(batch, info), ["cached"]);
-	store.setResultQuery(batch, 0, sqlAtOffset(0), sqlAtOffset);
-	store.complete(batch);
+	store.setResultQuery(batch, 0, sql, true, replayContext);
+	const replay = {sql, replayToken: store.complete(batch)[0]!.replayToken!};
 	const offsets: number[] = [];
 	let total = 2600;
 	const read = async (current: typeof batch, sql: string) => {
-		const offset = Number(sql.split(" OFFSET ").at(-1));
+		const offset = Number(sql.split(" OFFSET ")[1] ?? 0);
 		offsets.push(offset);
 		const result = store.addResult(current, info);
 		for (let index = offset; index < Math.min(total, offset + 500); index++) store.addRow(current, result, [String(index)]);
 	};
-	const refreshed = await store.refresh("connection", "console", batch.id, 0, 5, read);
+	const refreshed = await store.refresh("connection", "console", batch.id, 0, 5, replay, read);
 	assert.deepEqual(offsets, [2000]);
 	assert.equal(refreshed?.page, 5);
 	assert.deepEqual(refreshed?.result.rows?.[0], ["2000"]);
@@ -505,17 +561,41 @@ test("refreshes the requested automatic offset and falls back to the last page w
 	assert.deepEqual(store.page("connection", "console", batch.id, 0, 1, 500)?.rows[0], ["cached"]);
 
 	total = 510;
-	const clamped = await store.refresh("connection", "console", batch.id, 0, 5, read);
+	const clamped = await store.refresh("connection", "console", batch.id, 0, 5, replay, read);
 	assert.equal(clamped?.page, 2);
 	assert.equal(clamped?.result.rows?.length, 10);
 	assert.deepEqual(clamped?.result.rows?.[0], ["500"]);
 	assert.equal(clamped?.result.hasNext, false);
-	assert.deepEqual((await store.automaticPage("connection", "console", batch.id, 0, 1, read))?.rows[0], ["0"]);
+	assert.deepEqual((await store.automaticPage("connection", "console", batch.id, 0, 1, replay, read))?.rows[0], ["0"]);
 
 	total = 0;
-	const empty = await store.refresh("connection", "console", batch.id, 0, 5, read);
+	const empty = await store.refresh("connection", "console", batch.id, 0, 5, replay, read);
 	assert.equal(empty?.page, 1);
 	assert.deepEqual(empty?.result.rows, []);
+});
+
+test("guides older result tabs to reload before requesting a refresh or another page", async t => {
+	const directory = await mkdtemp(join(tmpdir(), "node-tools-old-tab-"));
+	const previous = process.env.SQLITE_DIR;
+	process.env.SQLITE_DIR = directory;
+	const app = Fastify();
+	t.after(async () => {
+		await app.close();
+		closeVaultDb();
+		if (previous === undefined) delete process.env.SQLITE_DIR;
+		else process.env.SQLITE_DIR = previous;
+		await rm(directory, {recursive: true, force: true});
+	});
+	await app.register(databaseManagerRoutes);
+	const url = "/connections/fixture/query/results/" + "a".repeat(32);
+	for (const suffix of ["", "/refresh"]) {
+		for (const extra of [{}, {sql: "SELECT 1"}]) {
+			const response = await app.inject({method: "POST", url: url + suffix,
+				headers: {"x-node-tools-database": "1"}, payload: {session: "b".repeat(32), index: 0, page: 1, ...extra}});
+			assert.equal(response.json().code, 400);
+			assert.match(response.json().message, /重新加载整个页面.*执行/);
+		}
+	}
 });
 
 test("persists workspace tabs and keeps query console history when closing mixed tabs", async (t) => {

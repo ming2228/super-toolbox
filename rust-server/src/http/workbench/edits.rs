@@ -138,32 +138,8 @@ impl Session {
             .as_array()
             .filter(|v| !v.is_empty() && v.len() <= 500)
             .ok_or("无效行数")?;
-        let target_info = self.edits.target.clone();
-        let q = &target_info;
-        let db = q.get("database").ok_or("编辑会话已过期")?;
-        if matches!(
-            db.to_ascii_lowercase().as_str(),
-            "mysql" | "sys" | "information_schema" | "performance_schema"
-        ) {
-            return Err("禁止修改系统表".into());
-        }
-        let table = q.get("table").ok_or("缺少表")?;
-        let target = format!("{}.{}", ident(db)?, ident(table)?);
-        self.persistent(&target).await?;
-        let schema = mysql::run(&mut self.conn, cfg, "schema", q, &Value::Null).await?;
-        if schema != self.edits.schema {
-            return Err("表结构已变化，请刷新".into());
-        }
-        let engine: String = sqlx::query_scalar(
-            "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",
-        )
-        .bind(db)
-        .bind(table)
-        .fetch_one(&mut self.conn)
-        .await?;
-        if !engine.eq_ignore_ascii_case("innodb") {
-            return Err("批量编辑需要 InnoDB 表".into());
-        }
+        let target = Self::validate_target(&mut self.conn, cfg, &self.edits).await?;
+        let schema = &self.edits.schema;
         let mut ids = HashSet::new();
         let mut checks = Vec::new();
         let mut statements = vec![];
@@ -226,7 +202,10 @@ impl Session {
         if b["apply"] != true {
             return Ok(json!({"sql":statements.join(";\n")}));
         }
-        let existing = self.pending || manual;
+        // SET autocommit=0 can open a transaction outside the manual-mode UI.
+        // START TRANSACTION would implicitly commit earlier writes in that case.
+        let autocommit = Self::writable_autocommit(&mut self.conn).await?;
+        let existing = self.pending || manual || !autocommit;
         let save = format!("nt_{}", token());
         let begin = if existing {
             format!("SAVEPOINT {save}")
@@ -288,10 +267,52 @@ impl Session {
 
 // Never infer an update target from the result's column labels alone.
 impl Session {
-    async fn persistent(&mut self, target: &str) -> Result<(), Error> {
+    async fn writable_autocommit(conn: &mut MySqlConnection) -> Result<bool, Error> {
+        let (readonly,auto):(i64,i64)=sqlx::query_as(
+            "SELECT CAST(@@SESSION.transaction_read_only AS SIGNED), CAST(@@SESSION.autocommit AS SIGNED)"
+        ).fetch_one(conn).await?;
+        if readonly != 0 {
+            return Err("只读事务".into());
+        }
+        Ok(auto != 0)
+    }
+    async fn validate_target(
+        conn: &mut MySqlConnection,
+        cfg: &Value,
+        edits: &Edits,
+    ) -> Result<String, Error> {
+        let q = &edits.target;
+        let db = q.get("database").ok_or("编辑会话已过期")?;
+        if matches!(
+            db.to_ascii_lowercase().as_str(),
+            "mysql" | "sys" | "information_schema" | "performance_schema"
+        ) {
+            return Err("禁止修改系统表".into());
+        }
+        let table = q.get("table").ok_or("缺少表")?;
+        let target = format!("{}.{}", ident(db)?, ident(table)?);
+        Self::persistent(conn, &target).await?;
+        let schema = mysql::run(&mut *conn, cfg, "schema", q, &Value::Null).await?;
+        if schema != edits.schema {
+            return Err("表结构已变化，请刷新".into());
+        }
+        let engine: String = sqlx::query_scalar(
+            "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",
+        )
+        .bind(db)
+        .bind(table)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !engine.eq_ignore_ascii_case("innodb") {
+            return Err("结果编辑需要 InnoDB 表".into());
+        }
+
+        Ok(target)
+    }
+    async fn persistent(conn: &mut MySqlConnection, target: &str) -> Result<(), Error> {
         let ddl: String = sqlx::query(&format!("SHOW CREATE TABLE {target}"))
             .persistent(false)
-            .fetch_one(&mut self.conn)
+            .fetch_one(conn)
             .await?
             .try_get_unchecked(1)?;
         if !ddl.starts_with("CREATE TABLE ") {
@@ -305,6 +326,74 @@ impl Session {
             .values()
             .find_map(|e| e.text(key).ok())
             .map_or_else(|| self.edits.text(key), Ok)
+    }
+    // Only a snapshot created for this query session may identify a deletion.
+    // A single prepared DELETE preserves the caller's transaction and never
+    // starts (or implicitly commits) a transaction of its own.
+    pub(super) async fn delete_result(
+        &mut self,
+        cfg: &Value,
+        b: &Value,
+        manual: bool,
+    ) -> Result<Value, Error> {
+        if cfg["settings"]["readOnly"] == true {
+            return Err("只读连接".into());
+        }
+        let id = b["editId"].as_str().ok_or("缺少编辑标识")?;
+        let edits = self
+            .result_edits
+            .values_mut()
+            .find(|e| e.rows.contains_key(id))
+            .ok_or("查询行已过期，请刷新")?;
+        let old = &edits.rows[id];
+        let locator = old["locator"].as_array().ok_or("缺少行定位信息")?;
+        let keys = edits.schema["primaryKey"]
+            .as_array()
+            .filter(|pk| !pk.is_empty() && pk.len() == locator.len())
+            .ok_or("删除需要完整主键")?;
+        let mut filters = Vec::new();
+        let mut values = Vec::new();
+        for (key, field) in keys.iter().zip(locator) {
+            if key != &field["name"] || !field["value"].is_string() {
+                return Err("主键不完整".into());
+            }
+            let name = ident(key.as_str().ok_or("主键名无效")?)?;
+            let value = field["value"].as_str();
+            values.extend([value, value]);
+            filters.push(format!(
+                "{name} = ? AND BINARY CAST({name} AS CHAR CHARACTER SET utf8mb4) = BINARY ?"
+            ));
+        }
+        // Reject stale visible values as well as missing rows.
+        for (index, pos) in edits.projection.iter().enumerate() {
+            let col = &edits.schema["columns"][*pos];
+            let cell = &old["cells"][index];
+            if keys.contains(&col["name"]) || cell.is_object() {
+                continue;
+            }
+            let name = ident(col["name"].as_str().ok_or("字段名无效")?)?;
+            values.push(cell.as_str());
+            filters.push(format!(
+                "BINARY CAST({name} AS CHAR CHARACTER SET utf8mb4) <=> BINARY ?"
+            ));
+        }
+        let target = Self::validate_target(&mut self.conn, cfg, edits).await?;
+        let autocommit = Self::writable_autocommit(&mut self.conn).await?;
+        let sql = format!(
+            "DELETE FROM {target} WHERE {} LIMIT 1",
+            filters.join(" AND ")
+        );
+        let mut delete = sqlx::query(&sql).persistent(false);
+        for value in values {
+            delete = delete.bind(value);
+        }
+        let result = delete.execute(&mut self.conn).await?;
+        if result.rows_affected() != 1 {
+            return Err("原记录已变化，请刷新".into());
+        }
+        edits.rows.remove(id);
+        self.pending |= manual || !autocommit;
+        Ok(json!({"pendingTransaction":self.pending}))
     }
     pub(super) async fn edit_result(
         &mut self,
@@ -358,19 +447,15 @@ impl Session {
         let Some(table) = source["table"].as_str() else {
             return Ok(());
         };
-        if cfg["settings"]["readOnly"] == true
-            || page["error"].is_string()
-            || page["truncated"] == true
-        {
+        if page["error"].is_string() {
             return Ok(());
         }
         let (current,mode,readonly):(Option<String>,String,i64)=sqlx::query_as(
             "SELECT DATABASE(), CAST(@@SESSION.sql_mode AS CHAR), CAST(@@SESSION.transaction_read_only AS SIGNED)"
         ).fetch_one(&mut self.conn).await?;
-        if readonly != 0
-            || mode
-                .split(',')
-                .any(|m| matches!(m, "ANSI_QUOTES" | "NO_BACKSLASH_ESCAPES"))
+        if mode
+            .split(',')
+            .any(|m| matches!(m, "ANSI_QUOTES" | "NO_BACKSLASH_ESCAPES"))
         {
             return Ok(());
         }
@@ -411,7 +496,12 @@ impl Session {
         {
             return Ok(());
         }
-        self.persistent(&target).await?;
+        Self::persistent(&mut self.conn, &target).await?;
+        let projected: Vec<_> = projection.iter().map(|i| &columns[*i]).collect();
+        page["rowSource"] = json!({"database":q["database"],"table":q["table"],"schema":{"type":"table","columns":projected,"primaryKey":schema["primaryKey"]}});
+        if readonly != 0 || cfg["settings"]["readOnly"] == true || page["truncated"] == true {
+            return Ok(());
+        }
         let mut types = json!({});
         let mut editable = vec![];
         for (i, pos) in projection.iter().enumerate() {

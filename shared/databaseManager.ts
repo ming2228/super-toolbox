@@ -76,7 +76,10 @@ export type DatabaseConsoleHistoryItem = {
 
 export type DatabaseColumnSource = {database: string; table: string; column: string; sourceSession?: string; temporary?: true};
 
+/** Original table columns in result order, including the full primary key in table order. */
+export type DatabaseRowSource = {database: string; table: string; schema: DatabaseTableSchema};
 export type DatabaseResultSet = {
+	rowSource?: DatabaseRowSource;
 	statement: number;
 	part: number;
 	summary: string;
@@ -84,6 +87,7 @@ export type DatabaseResultSet = {
 	autoLimit?: number;
 	hasNext?: boolean;
 	refreshable?: boolean;
+	replayToken?: string;
 	readOnly?: boolean;
 	columns?: string[];
 	columnSources?: (DatabaseColumnSource | null)[];
@@ -107,9 +111,10 @@ export type DatabaseStatementProgress = DatabaseSqlRange & {
 };
 export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean;
 	readOnly?: boolean; statementProgress?: DatabaseStatementProgress};
+export type DatabaseQueryReplay = {session: string; index: number; page: number; sql: string; replayToken: string};
 export type DatabaseQueryRefresh = {result: DatabaseResultSet; page: number; elapsedMs: number; pendingTransaction: boolean};
 export type DatabaseQueryPage = {rows: DatabaseCell[][]; total: number; readOnly?: boolean; editIds?: (string | null)[]; updateDeniedColumns?: number[]};
-export type DatabaseAutomaticQueryPage = {rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean; readOnly?: boolean; editIds?: (string | null)[]; editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};
+export type DatabaseAutomaticQueryPage = {rowSource?: DatabaseRowSource; columns: string[]; rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean; readOnly?: boolean; editIds?: (string | null)[]; editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};
 export type DatabaseCollation = {charset: string; collation: string};
 export type DatabaseDdlChange =
 	| {kind: "database"; collation: string}

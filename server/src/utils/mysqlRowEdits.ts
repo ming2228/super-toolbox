@@ -8,7 +8,7 @@ import {isGeneratedColumn, type MysqlTableSchema} from "./mysqlTableSchema.js";
 type Original = string | number | Buffer | null;
 type Strategy = {kind: "primary" | "unique" | "all"; names: string[]};
 export type MysqlRowSource = {
-	target: DatabaseTarget; schema: MysqlTableSchema; columns: string[]; session: "pool" | "table" | "query"; allowAll: boolean;
+	target: DatabaseTarget; schema: MysqlTableSchema; columns: string[]; session: "pool" | "table" | "query"; allowAll: boolean; generation?: symbol;
 };
 
 const ttl = 300_000;
@@ -122,6 +122,28 @@ function compare(column: DatabaseColumn, value: Original, exact: boolean, params
 		return `${name} = CAST(? AS DECIMAL(65,${scale}))`;
 	}
 	return `${name} = ?`;
+}
+
+export function planQueryDelete(source: MysqlRowSource, values: Original[], current: MysqlTableSchema) {
+	const {target, schema, columns} = source;
+	if (source.session !== "query" || current.type !== "table" || schema.type !== "table" ||
+		editStrategy(source, values)?.kind !== "primary" ||
+		JSON.stringify(schema.primaryKey) !== JSON.stringify(current.primaryKey) ||
+		JSON.stringify(schema.columns) !== JSON.stringify(current.columns)) {
+		return fail(409, "查询结果缺少完整主键或表结构已变化，请重新执行查询");
+	}
+	// Match the original key in index order and reject concurrent changes to the projected values.
+	const params: Original[] = [];
+	const match = (name: string, exact: boolean) => {
+		const column = current.columns.find(field => field.name === name);
+		const value = values[columns.indexOf(name)];
+		if (!column || !(value === null || typeof value === "string" || Buffer.isBuffer(value) ||
+			(typeof value === "number" && Number.isFinite(value)))) return fail(409, "无法核对查询原始值，请重新执行查询");
+		return compare(column, value, exact, params);
+	};
+	// Keep indexable predicates on the key in addition to exact comparisons (including case).
+	const predicates = [...current.primaryKey.map(name => match(name, false)), ...columns.map(name => match(name, true))];
+	return {sql: `DELETE FROM ${id(target.database)}.${id(target.table)} WHERE ${predicates.join(" AND ")} LIMIT 1`, params};
 }
 
 export function planCellEdit(source: MysqlRowSource, values: Original[], column: number, value: string, current: MysqlTableSchema) {

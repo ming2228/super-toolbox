@@ -1,7 +1,8 @@
-import {randomBytes} from "node:crypto";
+import {createHash, randomBytes} from "node:crypto";
 import {
-	databaseQueryPageSize, type DatabaseAutomaticQueryPage, type DatabaseCell, type DatabaseQueryPage, type DatabaseResultSet
+	databaseQueryPageSize, type DatabaseAutomaticQueryPage, type DatabaseCell, type DatabaseQueryPage, type DatabaseQueryReplay, type DatabaseResultSet
 } from "../../../shared/databaseManager.js";
+import {MysqlQueryBatch} from "./mysqlQueryBatch.js";
 
 const expiryMs = 300_000;
 const cacheBudget = 96 * 1024 * 1024;
@@ -9,10 +10,12 @@ const batchBudget = 32 * 1024 * 1024;
 const resultBudget = 16 * 1024 * 1024;
 
 export type MysqlResultQueryContext = {session: symbol; fingerprint: string; database?: string; sqlMode: string; canReconnect: boolean};
-type StoredQuery = {sql: string; sqlAtOffset?: (offset: number) => string; context?: MysqlResultQueryContext};
+export type ResultReplay = Pick<DatabaseQueryReplay, "sql" | "replayToken">;
+type StoredQuery = {digest: string; token: string; automatic: boolean; context: MysqlResultQueryContext};
+const digest = (sql: string) => createHash("sha256").update(sql, "utf16le").digest("hex");
 type StoredResult = {info: DatabaseResultSet; rows: Buffer[]; editIds: (string | null)[]; bytes: number; full: boolean; query?: StoredQuery};
 type Batch = {
-	id: string; connectionId: string; sessionId: string; results: StoredResult[]; bytes: number; running: boolean; accessed: number;
+	id: string; connectionId: string; sessionId: string; results: StoredResult[]; bytes: number; running: boolean; accessed: number; rowsExpired?: boolean;
 };
 
 export class MysqlQueryResults {
@@ -25,6 +28,11 @@ export class MysqlQueryResults {
 
 	start(connectionId: string, sessionId: string) {
 		this.release(connectionId, sessionId);
+		// Bound abandoned consoles independently of the five-minute row budget.
+		if (this.batches.size >= 128) {
+			const oldest = [...this.batches.values()].filter(b => !b.running).sort((a, b) => a.accessed - b.accessed)[0];
+			if (oldest) this.remove(oldest);
+		}
 		const batch: Batch = {id: randomBytes(16).toString("hex"), connectionId, sessionId,
 			results: [], bytes: 0, running: true, accessed: Date.now()};
 		this.batches.set(sessionId, batch);
@@ -48,7 +56,7 @@ export class MysqlQueryResults {
 			return;
 		}
 		result.rows.push(encoded);
-		if (result.info.editableColumns) result.editIds.push(editId ?? null);
+		if (result.info.editableColumns || result.info.rowSource && !result.info.readOnly) result.editIds.push(editId ?? null);
 		result.bytes += bytes;
 		batch.bytes += bytes;
 		this.bytes += bytes;
@@ -64,10 +72,10 @@ export class MysqlQueryResults {
 		result.full = true;
 	}
 
-	setResultQuery(batch: Batch, index: number, sql: string, sqlAtOffset?: (offset: number) => string, context?: MysqlResultQueryContext): void {
+	setResultQuery(batch: Batch, index: number, sql: string, automatic: boolean, context: MysqlResultQueryContext): void {
 		const result = batch.results[index];
 		if (!result?.info.columns || batch.results.length !== index + 1) return;
-		result.query = {sql, sqlAtOffset, context};
+		result.query = {digest: digest(sql), token: randomBytes(24).toString("hex"), automatic, context};
 	}
 
 	clearResultQueries(batch: Batch): void {
@@ -85,26 +93,35 @@ export class MysqlQueryResults {
 	complete(batch: Batch, size = databaseQueryPageSize): DatabaseResultSet[] {
 		batch.running = false;
 		batch.accessed = Date.now();
-		return batch.results.map((result) => this.describe(result, size));
+		return batch.results.map((result) => {
+			const response = this.describe(result, size);
+			// SQL and its display prefix belong only to the response.
+			result.info = {...result.info, summary: ""};
+			delete result.info.sql;
+			return response;
+		});
 	}
 
 	private describe({info, rows, editIds, full, query}: StoredResult, size: number, start = 0): DatabaseResultSet {
 		return info.columns ? {...info, rows: readRows(rows, start, size), rowCount: rows.length,
 			...(editIds.length ? {editIds: editIds.slice(start, start + size)} : {}),
-			...(query ? {refreshable: true} : {}),
-			...(query?.sqlAtOffset ? {hasNext: !full && rows.length >= databaseQueryPageSize} : {})} : info;
+			...(query ? {refreshable: true, replayToken: query.token} : {}),
+			...(query?.automatic ? {hasNext: !full && rows.length >= databaseQueryPageSize} : {})} : info;
 	}
 
-	queryContext(connectionId: string, sessionId: string, batchId: string, index: number): MysqlResultQueryContext | undefined {
-		return this.findBatch(connectionId, sessionId, batchId)?.results[index]?.query?.context;
+	queryContext(connectionId: string, sessionId: string, batchId: string, index: number, replay: ResultReplay) {
+		const stored = this.findBatch(connectionId, sessionId, batchId)?.results[index]?.query;
+		if (!stored || stored.token !== replay.replayToken || stored.digest !== digest(replay.sql)) return;
+		return stored.context;
 	}
 
-	async refresh(connectionId: string, sessionId: string, batchId: string, index: number, page: number,
+	async refresh(connectionId: string, sessionId: string, batchId: string, index: number, page: number, replay: ResultReplay,
 		read: (batch: Batch, sql: string, info: DatabaseResultSet) => Promise<void>): Promise<{result: DatabaseResultSet; page: number} | undefined> {
 		const batch = this.findBatch(connectionId, sessionId, batchId);
 		const original = batch?.results[index];
-		const query = original?.query;
-		if (!batch || !original || !query) return undefined;
+		if (!batch || !original || !this.queryContext(connectionId, sessionId, batchId, index, replay)) return undefined;
+		const query = new MysqlQueryBatch(replay.sql).next();
+		if (!query || query.originalSql !== replay.sql) return undefined;
 		const savedResults = batch.results.length;
 		const readPage = async (page: number) => {
 			const sql = page === 1 ? query.sql : query.sqlAtOffset?.((page - 1) * databaseQueryPageSize) ?? query.sql;
@@ -136,14 +153,17 @@ export class MysqlQueryResults {
 				if (!refreshed) return undefined;
 			}
 			if (!query.sqlAtOffset) page = Math.min(page, Math.max(1, Math.ceil(refreshed.rows.length / databaseQueryPageSize)));
-			refreshed.query = query;
+			refreshed.query = original.query;
+			refreshed.info = {...refreshed.info, summary: ""};
+			delete refreshed.info.sql;
 			const result = this.describe(refreshed, databaseQueryPageSize, query.sqlAtOffset ? 0 : (page - 1) * databaseQueryPageSize);
 			// An offset page is returned to the caller, while the first-page cache stays at offset zero.
 			if (page === 1 || !query.sqlAtOffset) {
+				batch.rowsExpired = false;
 				batch.results[index] = refreshed;
 				batch.results[savedResults] = original;
 			}
-			return {result, page};
+			return {result: {...result, sql: replay.sql, summary: query.summary}, page};
 		} finally {
 			while (batch.results.length > savedResults) this.discardLast(batch, batch.results.at(-1));
 			batch.running = false;
@@ -166,22 +186,24 @@ export class MysqlQueryResults {
 			...(includeColumns ? {columns: result.info.columns} : {})};
 	}
 
-	async automaticPage(connectionId: string, sessionId: string, batchId: string, index: number, page: number,
+	async automaticPage(connectionId: string, sessionId: string, batchId: string, index: number, page: number, replay: ResultReplay,
 		read: (batch: Batch, sql: string, info: DatabaseResultSet) => Promise<void>): Promise<Omit<DatabaseAutomaticQueryPage, "pendingTransaction"> | undefined> {
 		const batch = this.findBatch(connectionId, sessionId, batchId);
 		const original = batch?.results[index];
-		if (!batch || !original?.query?.sqlAtOffset) return undefined;
+		if (!batch || !original?.query?.automatic || !this.queryContext(connectionId, sessionId, batchId, index, replay)) return undefined;
+		const query = new MysqlQueryBatch(replay.sql).next();
+		if (!query?.sqlAtOffset || query.originalSql !== replay.sql) return undefined;
 		const savedResults = batch.results.length;
 		batch.running = true;
 		try {
 			// Stream the requested page under the existing budgets without replacing any original result.
-			await read(batch, page === 1 ? original.query.sql : original.query.sqlAtOffset((page - 1) * databaseQueryPageSize), original.info);
+			await read(batch, page === 1 ? query.sql : query.sqlAtOffset((page - 1) * databaseQueryPageSize), original.info);
 			const result = batch.results[savedResults];
 			if (this.batches.get(sessionId) !== batch || !result?.info.columns || batch.results.length !== savedResults + 1) return undefined;
-			return {rows: readRows(result.rows, 0, databaseQueryPageSize), truncated: Boolean(result.info.truncated),
+			return {columns: result.info.columns, rows: readRows(result.rows, 0, databaseQueryPageSize), truncated: Boolean(result.info.truncated),
 				...(result.info.readOnly !== undefined ? {readOnly: result.info.readOnly} : {}),
 				...(result.info.updateDeniedColumns ? {updateDeniedColumns: result.info.updateDeniedColumns} : {}),
-				editColumnTypes: result.info.editColumnTypes,
+				rowSource: result.info.rowSource, editColumnTypes: result.info.editColumnTypes,
 				...(result.editIds.length ? {editIds: result.editIds.slice(0, databaseQueryPageSize)} : {}),
 				hasNext: !result.full && result.rows.length >= databaseQueryPageSize};
 		} finally {
@@ -203,7 +225,8 @@ export class MysqlQueryResults {
 	sweep(locked: boolean): void {
 		const now = Date.now();
 		for (const batch of this.batches.values()) {
-			if (locked || (!batch.running && now - batch.accessed > expiryMs)) this.remove(batch);
+			if (locked) this.remove(batch);
+			else if (!batch.running && now - batch.accessed > expiryMs) this.expireRows(batch);
 		}
 	}
 
@@ -214,15 +237,31 @@ export class MysqlQueryResults {
 	private findBatch(connectionId: string, sessionId: string, batchId: string): Batch | undefined {
 		const batch = this.batches.get(sessionId);
 		if (!batch || batch.id !== batchId || batch.connectionId !== connectionId || batch.running) return undefined;
-		if (Date.now() - batch.accessed <= expiryMs) return batch;
-		this.remove(batch);
+		if (Date.now() - batch.accessed > expiryMs) this.expireRows(batch);
+		if (this.batches.get(sessionId) === batch) return batch;
+	}
+
+	// Keep only the per-result verification context until a new run, close or vault lock.
+	private expireRows(batch: Batch): void {
+		if (batch.rowsExpired) return;
+		if (!batch.results.some(result => result.query)) return this.remove(batch);
+		batch.rowsExpired = true;
+		this.bytes -= batch.bytes;
+		batch.bytes = 0;
+		for (const result of batch.results) {
+			const {statement, part, autoLimit, readOnly} = result.info;
+			result.info = {statement, part, autoLimit, readOnly, summary: ""};
+			result.bytes = 0;
+			result.rows = [];
+			result.editIds = [];
+		}
 	}
 
 	private reserve(bytes: number): boolean {
 		if (this.bytes + bytes <= cacheBudget) return true;
-		const candidates = [...this.batches.values()].filter((batch) => !batch.running).sort((a, b) => a.accessed - b.accessed);
+		const candidates = [...this.batches.values()].filter((batch) => !batch.running && batch.bytes).sort((a, b) => a.accessed - b.accessed);
 		for (const batch of candidates) {
-			this.remove(batch);
+			this.expireRows(batch);
 			if (this.bytes + bytes <= cacheBudget) return true;
 		}
 		return false;

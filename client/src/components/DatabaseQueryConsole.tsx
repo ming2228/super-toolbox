@@ -194,7 +194,7 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 					onClick={() => editorRef.current?.execute()}>执行</Button>
 				{execution?.progress.elapsedMs !== undefined && <span className="database-statement-time" aria-label="语句执行耗时"
 					title={`第 ${execution.progress.statement} 条语句`}>{(execution.progress.elapsedMs / 1000).toFixed(1)} 秒</span>}
-				{profile.settings?.transaction === "manual" && <>
+				{(profile.settings?.transaction === "manual" || pending) && <>
 					<Button size="small" disabled={!pending || busy} onClick={() => void finish("commit")}>提交</Button>
 					<Button size="small" disabled={!pending || busy} onClick={() => void finish("rollback")}>回滚</Button>
 				</>}

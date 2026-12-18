@@ -21,8 +21,12 @@ const id = z.string().min(1).max(128);
 const connectionParams = z.object({id});
 const consoleParams = z.object({id: z.coerce.number().int().positive()});
 const consoleGeneration = z.number().int().positive();
-const consoleDraft = z.object({sql: z.string().max(300_000), database: identifier.nullable()});
 const session = z.string().regex(/^[a-f0-9]{32}$/);
+const missingReplay = "缺少原查询信息，请重新加载整个页面，再选中原查询并点击执行";
+const resultReplay = z.object({session, index: z.number().int().min(0).max(2000),
+	page: z.number().int().min(1).max(1_000_000), sql: z.string({error: missingReplay}).min(1).max(300_000),
+	replayToken: z.string({error: missingReplay}).length(48)});
+const consoleDraft = z.object({sql: z.string().max(300_000), database: identifier.nullable()});
 const targetQuery = z.object({database: identifier, table: identifier, session: session.optional()});
 const ddlQuery = targetQuery.extend({refresh: z.literal("1").optional(), sourceSession: session.optional()});
 const sqlReference = z.object({sql: z.string().min(1).max(300_000), position: z.number().int().min(0),
@@ -82,6 +86,7 @@ function handle(error: unknown) {
 	if (e.vaultLocked) return Result.vaultLockedError(e.message);
 	if (e.statusCode) return Result.error(e.statusCode, e.message);
 	if (e.code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED") return Result.error(400, "此 MySQL 账户需要 TLS 或已验证的服务器 RSA 公钥");
+	if (e.code === "ER_TABLEACCESS_DENIED_ERROR" || e.code === "ER_COLUMNACCESS_DENIED_ERROR") return Result.error(403, "当前 MySQL 账户无权执行此操作");
 	if (e.code === "ER_ACCESS_DENIED_ERROR") return Result.error(403, "MySQL 拒绝登录，请检查账号、密码与主机授权");
 	return Result.error(502, e.sqlMessage || e.message || e.code || "MySQL 操作失败");
 }
@@ -275,15 +280,13 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 	});
 	app.post("/connections/:id/query/results/:batchId", async (request) => {
 		const {id, batchId} = connectionParams.extend({batchId: session}).parse(request.params);
-		const input = z.object({session, index: z.number().int().min(0).max(2000),
-			page: z.number().int().min(1).max(1_000_000)}).parse(request.body);
-		return Result.ok(await manager.workbench.automaticPage(id, input.session, batchId, input.index, input.page));
+		const input = resultReplay.parse(request.body);
+		return Result.ok(await manager.workbench.automaticPage(id, batchId, input));
 	});
 	app.post("/connections/:id/query/results/:batchId/refresh", async (request) => {
 		const {id, batchId} = connectionParams.extend({batchId: session}).parse(request.params);
-		const input = z.object({session, index: z.number().int().min(0).max(2000),
-			page: z.number().int().min(1).max(1_000_000).default(1)}).parse(request.body);
-		return Result.ok(await manager.workbench.refreshResult(id, input.session, batchId, input.index, input.page));
+		const input = resultReplay.parse(request.body);
+		return Result.ok(await manager.workbench.refreshResult(id, batchId, input));
 	});
 	app.post("/connections/:id/session", async (request) => {
 		const input = z.object({session, action: z.enum(["commit", "rollback", "close"])}).parse(request.body);
@@ -303,6 +306,11 @@ export async function databaseManagerRoutes(app: FastifyInstance) {
 		const {id, textId} = connectionParams.extend({textId: session}).parse(request.params);
 		const input = z.object({session: session.optional()}).parse(request.query);
 		return Result.ok(manager.cellText(id, textId, input.session));
+	});
+	app.post("/connections/:id/query/delete-row", async (request) => {
+		const {id} = connectionParams.parse(request.params);
+		const input = z.object({session, editId: session}).strict().parse(request.body);
+		return Result.ok(await manager.deleteQueryRow(id, input.session, input.editId));
 	});
 	app.post("/connections/:id/cell-edit", {bodyLimit: 25 * 1024 * 1024}, async (request) => {
 		const {id} = connectionParams.parse(request.params);

@@ -8,7 +8,7 @@ import {getDatabaseCredentials} from "./mysqlConnStore.js";
 import {SYSTEM_DATABASES} from "./mysqlMigrateService.js";
 import {managerConnectionOptions, openManagerConnection, type MysqlCredentials} from "./mysqlManagerConnection.js";
 import {autocommitFlag, driverConnection, inTransactionFlag, isReadOnlyTransaction, MysqlWorkbench, noBackslashEscapesFlag} from "./mysqlWorkbench.js";
-import {editStrategy, isPersistentTable, planRowEdit, previewCellEdit, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
+import {editStrategy, isPersistentTable, planQueryDelete, planRowEdit, previewCellEdit, transactionSettings, type MysqlRowSource} from "./mysqlRowEdits.js";
 import {binaryTypes, tableSchema, userDatabase} from "./mysqlTableSchema.js";
 import {buildManagerDdl} from "./mysqlManagerDdl.js";
 import {databaseUpdateDeniedMessage, type DatabaseDdlChange} from "../../../shared/databaseManager.js";
@@ -45,6 +45,50 @@ export async function testDatabaseLogin(cfg: MysqlCredentials) {
 		return {version: await getVersion(conn), databases: await discoverDatabases(conn)};
 	} finally {
 		await conn.end();
+	}
+}
+
+// Keep an existing transaction intact, including changes made before this operation.
+async function applyRowChanges<T extends Pick<ReturnType<typeof planRowEdit>, "sql" | "params"> &
+	Partial<Pick<ReturnType<typeof planRowEdit>, "lockSql" | "identityParams">>>(
+	conn: Connection, target: DatabaseTarget, existing: boolean, lockRows: boolean, plan: () => Promise<T[]>) {
+	const raw = driverConnection(conn);
+	const begin = !existing || !(raw.serverStatus & inTransactionFlag);
+	const autoCommit = !existing || Boolean(raw.serverStatus & autocommitFlag);
+	const savepoint = begin ? undefined : "node_tools_" + randomBytes(8).toString("hex");
+	if (begin) {
+		if (lockRows) await conn.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+		await conn.beginTransaction();
+	} else if (savepoint) await conn.query("SAVEPOINT " + savepoint);
+	let serverStatus = raw.serverStatus;
+	try {
+		// Keep the table definition stable while planning and applying the batch.
+		await conn.query({sql: `SELECT 1 FROM ${qualified(target)} LIMIT 0`, timeout: 15_000});
+		const updates = await plan();
+		for (const update of updates) {
+			if (update.lockSql) {
+				const [matches] = await conn.execute<RowDataPacket[]>({sql: update.lockSql, timeout: 15_000}, update.identityParams);
+				if (matches.length !== 1) fail(409, matches.length ? "原始值匹配多条记录，无法确定要更新的行" : "原始记录已变化，请刷新数据");
+			}
+			const [result] = await conn.execute<ResultSetHeader>({sql: update.sql, timeout: 15_000}, update.params);
+			if (result.affectedRows !== 1) fail(409, "原始记录已变化，请刷新数据");
+			serverStatus = result.serverStatus;
+		}
+		if (begin && autoCommit) await conn.commit();
+		else if (savepoint) await conn.query("RELEASE SAVEPOINT " + savepoint);
+		return {updates, pendingTransaction: existing && !(begin && autoCommit) && Boolean(serverStatus & inTransactionFlag)};
+	} catch (error) {
+		if (begin) await conn.rollback().catch(() => conn.destroy());
+		else if (savepoint) {
+			try {
+				await conn.query("ROLLBACK TO SAVEPOINT " + savepoint);
+				await conn.query("RELEASE SAVEPOINT " + savepoint);
+			} catch {
+				// A deadlock or lost connection may have rolled back the whole transaction.
+				conn.destroy();
+			}
+		}
+		throw error;
 	}
 }
 
@@ -331,6 +375,30 @@ export class DatabaseManager {
 		return {text};
 	}
 
+	async deleteQueryRow(connectionId: string, session: string, editId: string): Promise<{pendingTransaction: boolean}> {
+		if (getDatabaseCredentials(connectionId).settings?.readOnly) fail(403, "连接处于只读模式");
+		return this.workbench.use(connectionId, session, async (conn, entry) => {
+			const {source, values} = this.workbench.rowEdits.read(connectionId, session, editId);
+			if (source.session !== "query" || source.generation !== entry.generation) fail(409, "查询来源已变化，请重新执行查询");
+			const settings = await transactionSettings(conn);
+			const status = driverConnection(conn).serverStatus;
+			if (entry.readOnly || isReadOnlyTransaction(status, settings.readOnly)) fail(403, "当前会话处于只读模式");
+			const {target} = source;
+			const {pendingTransaction} = await applyRowChanges(conn, target, true, false, async () => {
+				if (!await isPersistentTable(conn, target)) fail(409, "查询来源已变化，请重新执行查询");
+				const current = await tableSchema(conn, target);
+				if (current.engine.toLowerCase() !== "innodb" && ((status & inTransactionFlag) || !(status & autocommitFlag))) {
+					fail(409, "在事务中删除记录需要支持事务的 InnoDB 表");
+				}
+				this.workbench.rowEdits.read(connectionId, session, editId);
+				return [planQueryDelete(source, values, current)];
+			});
+			this.workbench.rowEdits.consume(editId);
+			entry.pending = pendingTransaction;
+			return {pendingTransaction};
+		}, undefined, true);
+	}
+
 	async editCell(connectionId: string, input: DatabaseCellEdit, apply: boolean): Promise<{sql: string} | DatabaseCellEditResult> {
 		const {session, editId, column, value} = input;
 		const result = await this.editCells(connectionId, {session, rows: [{editId, changes: [{column, value}]}]}, apply, false);
@@ -376,51 +444,19 @@ export class DatabaseManager {
 				return {sql: updates.map((update) => previewCellEdit(update, noBackslashEscapes)).join(";\n")};
 			}
 
-			const begin = !existing || !(raw.serverStatus & inTransactionFlag);
-			const autoCommit = !existing || Boolean(raw.serverStatus & autocommitFlag);
-			const savepoint = begin ? undefined : "node_tools_" + randomBytes(8).toString("hex");
-			if (begin) {
-				if (lockRows) await conn.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-				await conn.beginTransaction();
-			} else if (savepoint) await conn.query("SAVEPOINT " + savepoint);
-			let serverStatus = raw.serverStatus;
-			try {
-				// Keep the table definition stable while planning and applying the batch.
-				await conn.query({sql: `SELECT 1 FROM ${qualified(target)} LIMIT 0`, timeout: 15_000});
-				const updates = await plan();
-				for (const update of updates) {
-					if (update.lockSql) {
-						const [matches] = await conn.execute<RowDataPacket[]>({sql: update.lockSql, timeout: 15_000}, update.identityParams);
-						if (matches.length !== 1) fail(409, matches.length ? "原始值匹配多条记录，无法确定要更新的行" : "原始记录已变化，请刷新数据");
-					}
-					const [result] = await conn.execute<ResultSetHeader>({sql: update.sql, timeout: 15_000}, update.params);
-					if (result.affectedRows !== 1) fail(409, "原始记录已变化，请刷新数据");
-					serverStatus = result.serverStatus;
-				}
-				if (begin && autoCommit) await conn.commit();
-				else if (savepoint) await conn.query("RELEASE SAVEPOINT " + savepoint);
-				for (const editId of ids) this.workbench.rowEdits.consume(editId);
-				return {
-					rows: updates.map(({editId, changes}) => ({editId, changes: changes.map(({column, value}) => ({
-						column, cell: value === null ? null : this.workbench.cellTexts.preview(value, connectionId, input.session),
-					}))})),
-					pendingTransaction: existing && !(begin && autoCommit) && Boolean(serverStatus & inTransactionFlag),
-				};
-			} catch (error) {
-				if (begin) await conn.rollback().catch(() => conn.destroy());
-				else if (savepoint) {
-					try {
-						await conn.query("ROLLBACK TO SAVEPOINT " + savepoint);
-						await conn.query("RELEASE SAVEPOINT " + savepoint);
-					} catch {
-						// A deadlock or lost connection may have rolled back the whole transaction.
-						conn.destroy();
-					}
-				}
-				throw error;
-			}
+			const {updates, pendingTransaction} = await applyRowChanges(conn, target, existing, lockRows, plan);
+			for (const editId of ids) this.workbench.rowEdits.consume(editId);
+			return {
+				rows: updates.map(({editId, changes}) => ({editId, changes: changes.map(({column, value}) => ({
+					column, cell: value === null ? null : this.workbench.cellTexts.preview(value, connectionId, input.session),
+				}))})),
+				pendingTransaction,
+			};
 		};
 		if (existing) return this.workbench.use(connectionId, input.session, async (conn, entry) => {
+			if (initial.some(({source}) => source.session === "query" && source.generation !== entry.generation)) {
+				fail(409, "查询会话已变化，请刷新结果");
+			}
 			try {
 				const result = await run(conn);
 				if ("pendingTransaction" in result) entry.pending = result.pendingTransaction;

@@ -21,7 +21,9 @@ pub fn action<'a>(method: &str, path: &'a str) -> Option<(&'a str, &'a str, &'a 
         ("databaseManager", "GET" | "POST", v) if v.starts_with("query/results/") => {
             Some((area, id, op))
         }
-        ("databaseManager", "POST", "cell-edit" | "cell-edits") => Some((area, id, op)),
+        ("databaseManager", "POST", "cell-edit" | "cell-edits" | "query/delete-row") => {
+            Some((area, id, op))
+        }
         ("databaseManager", "GET", v)
             if v.starts_with("cell-text/") || v.starts_with("query/progress/") =>
         {
@@ -80,7 +82,13 @@ pub(super) async fn run(
         }
     }
     let value = tokio::time::timeout(
-        Duration::from_secs(if op == "query" { 120 } else { 12 }),
+        Duration::from_secs(
+            if op == "query" || (op.starts_with("query/results/") && body.is_object()) {
+                120
+            } else {
+                12
+            },
+        ),
         async {
             if area == "redis" {
                 redis_client::run(cfg, op, &query, &body).await

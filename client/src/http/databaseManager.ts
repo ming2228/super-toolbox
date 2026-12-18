@@ -3,7 +3,7 @@ import {apiUrl} from "./apiBase.ts";
 import type {
 	DatabaseAutomaticQueryPage, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseCollation, DatabaseColumnDdl, DatabaseColumnSource, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
 	DatabaseDdl, DatabaseDdlChange, DatabaseDdlDefinition, DatabaseDdlReference, DatabaseDdlReferenceResult, DatabaseFieldValue, DatabasePage, DatabaseQuery,
-	DatabaseQueryPage, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseSqlDiagnostic, DatabaseSqlHover, DatabaseStatementProgress,
+	DatabaseQueryPage, DatabaseQueryRefresh, DatabaseQueryReplay, DatabaseQueryResult, DatabaseSqlDiagnostic, DatabaseSqlHover, DatabaseStatementProgress,
 	DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
 	DatabaseWorkspaceEntry, MysqlProfile, MysqlSettings, MysqlTransport
 } from "../../../shared/databaseManager.ts";
@@ -86,10 +86,10 @@ export default {
 		request.post<DatabaseSqlHover | null>(`${connection(id)}/query/hover`, input, {...changes, signal}),
 	queryPage: (id: string, session: string, batchId: string, index: number, page: number, size: number) =>
 		request.get<DatabaseQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, {session, index, page, size}),
-	automaticQueryPage: (id: string, session: string, batchId: string, index: number, page: number) =>
-		request.post<DatabaseAutomaticQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, {session, index, page}, queryChanges),
-	refreshQueryResult: (id: string, session: string, batchId: string, index: number, page: number) =>
-		request.post<DatabaseQueryRefresh>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}/refresh`, {session, index, page}, queryChanges),
+	automaticQueryPage: (id: string, batchId: string, input: DatabaseQueryReplay) =>
+		request.post<DatabaseAutomaticQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, input, queryChanges),
+	refreshQueryResult: (id: string, batchId: string, input: DatabaseQueryReplay) =>
+		request.post<DatabaseQueryRefresh>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}/refresh`, input, queryChanges),
 	session: (id: string, session: string, action: "commit" | "rollback" | "close") =>
 		request.post<null>(`${connection(id)}/session`, {session, action}, changes),
 	rows: (target: DatabaseTarget, query: DatabaseQuery, session?: string, previewSession?: string) => request.get<DatabasePage>(`${connection(target.connectionId)}/rows`, {
