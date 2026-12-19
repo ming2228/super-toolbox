@@ -1,3 +1,4 @@
+import {randomId} from "../../utils/randomId.ts";
 import {saveDownload} from "../../utils/saveDownload.ts";
 import {useCallback, useEffect, useRef, useState, type SetStateAction} from "react";
 import {Alert, Button, Checkbox, ColorPicker, Flex, Slider, Collapse, Space, Spin, Tooltip, Typography, message} from "antd";
@@ -77,7 +78,7 @@ export default function ImageProjectEditor({project, apply, shortcutsEnabled, on
     const decoded=await decodeImageFile(file);
     if(!decoded.ok) {message.error(`${file.name}：${decoded.message}`);continue;}
     if(!validCanvasSize(decoded.buffer.width,decoded.buffer.height)) {message.error(`${file.name}：图片尺寸过大（单边最多 16384 像素、总像素最多 3200 万）`);continue;}
-    layers.push(createImageLayer(crypto.randomUUID(),file.name,decoded.kind,decoded.buffer));
+    layers.push(createImageLayer(randomId(),file.name,decoded.kind,decoded.buffer));
    }
    if(layers.length) commit(current=>addImageLayers(current,layers));
   } finally {importBusy.current=false;if(mounted.current) setImporting(false);}

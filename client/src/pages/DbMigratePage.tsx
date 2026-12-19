@@ -1,3 +1,4 @@
+import {copyToClipboard} from "../utils/utils.ts";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {saveDownload} from "../utils/saveDownload.ts";
 import {useEffect, useMemo, useRef, useState} from "react";
@@ -1140,7 +1141,7 @@ export default function DbMigratePage() {
 			return;
 		}
 		try {
-			await navigator.clipboard.writeText(logText);
+			await copyToClipboard(logText);
 			message.success(hasLogFilter ? "已复制筛选后的日志" : "已复制日志");
 		} catch {
 			message.error("复制失败");

@@ -1,3 +1,4 @@
+import {randomId} from "../../utils/randomId.ts";
 import {scheduleHttpSave, trackHttpSave} from "./workspaceSave.ts";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {
@@ -106,7 +107,7 @@ function emptyKv() {
 function withOpIds(ops: HttpOp[]): LoadtestLocalOp[] {
 	return ops.map((op) => {
 		const row = op as LoadtestLocalOp;
-		return row.id ? row : {...op, id: crypto.randomUUID()};
+		return row.id ? row : {...op, id: randomId()};
 	});
 }
 
@@ -135,7 +136,7 @@ function syncLocalOpRun(ops: LoadtestLocalOp[], run: LoadtestPreRunEntry[]): Loa
 
 function emptyStep(kind: LoadtestStepKind, sortOrder: number, loadtestId: string): HttpLoadtestStep {
 	return {
-		id: crypto.randomUUID(),
+		id: randomId(),
 		loadtestId,
 		sortOrder,
 		kind,

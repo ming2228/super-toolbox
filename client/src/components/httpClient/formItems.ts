@@ -1,7 +1,8 @@
+import {randomId} from "../../utils/randomId.ts";
 import type {HttpBodyMode, HttpFormItem} from "../../http/httpClient.ts";
 
 export function emptyFormItem(): HttpFormItem {
-	return {id: crypto.randomUUID(), key: "", value: "", enabled: true, kind: "text"};
+	return {id: randomId(), key: "", value: "", enabled: true, kind: "text"};
 }
 
 export function formItemsAfterBodyModeChange(

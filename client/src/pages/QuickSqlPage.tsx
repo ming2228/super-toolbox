@@ -1,3 +1,4 @@
+import {copyToClipboard} from "../utils/utils.ts";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {showImportDraft} from "../utils/showImportDraft.tsx";
 import {useCallback, useEffect, useRef, useState} from "react";
@@ -393,7 +394,7 @@ export default function QuickSqlPage() {
 
 	const copyText = useCallback(async (text: string) => {
 		try {
-			await navigator.clipboard.writeText(text);
+			await copyToClipboard(text);
 			message.success("已复制到剪贴板");
 		} catch {
 			message.error("复制失败");

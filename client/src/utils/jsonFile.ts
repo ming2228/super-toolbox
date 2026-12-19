@@ -1,3 +1,4 @@
+import {randomId} from "./randomId.ts";
 import {saveDownload} from "./saveDownload.ts";
 import {JSON_PREVIEW_INLINE_LIMIT, parseJsonImportAsync} from "./jsonFormatAsync.ts";
 
@@ -52,7 +53,7 @@ export function nextUntitledName(existingNames: string[]): string {
 export function createNewFile(existingNames: string[]): JsonEditorFile {
 	const now = Date.now();
 	return {
-		id: crypto.randomUUID(),
+		id: randomId(),
 		name: nextUntitledName(existingNames),
 		content: "{}",
 		updatedAt: now

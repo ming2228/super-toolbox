@@ -1,3 +1,4 @@
+import {copyToClipboard} from "../utils/utils.ts";
 import {saveDownload} from "../utils/saveDownload.ts";
 import {useCallback, useState} from "react";
 import {
@@ -99,7 +100,7 @@ export default function CodeConvertPage() {
 			return;
 		}
 		try {
-			await navigator.clipboard.writeText(output);
+			await copyToClipboard(output);
 			message.success("已复制到剪贴板");
 		} catch {
 			message.error("复制失败");

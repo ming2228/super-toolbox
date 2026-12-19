@@ -1,3 +1,4 @@
+import {randomId} from "../utils/randomId.ts";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {scheduleHttpSave, trackHttpSave} from "../components/httpClient/workspaceSave.ts";
 import {ActionButton} from "../components/PanelControls.tsx";
@@ -316,7 +317,7 @@ function snapshotToDraft(snap: HttpSendSnapshot): EditorDraft {
 	const formItems =
 		snap.bodyMode === "urlencoded" && snap.body
 			? [...new URLSearchParams(snap.body).entries()].map(([key, value]) => ({
-					id: crypto.randomUUID(),
+					id: randomId(),
 					key,
 					value,
 					enabled: true,

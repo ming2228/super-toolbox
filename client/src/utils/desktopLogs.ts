@@ -1,3 +1,4 @@
+import {randomId} from "./randomId.ts";
 import http from "../http/defaultInstance";
 import type {LogPreviewBlock, LogPreviewLine, LogProgress, LogQuery, LogSearch, LogSearchRow, LogTimeCandidate} from "./logAnalyzer";
 import type {LogAnalyzerWorker} from "./logAnalyzerWorker";
@@ -54,7 +55,7 @@ export class DesktopLogs implements LogEngine {
 	}
 
 	private async run<T>(method: string, params: object, progress?: LogProgress): Promise<T> {
-		const job = crypto.randomUUID();
+		const job = randomId();
 		this.job = job;
 		try {
 			await request(method, {source: this.source, job, ...params});

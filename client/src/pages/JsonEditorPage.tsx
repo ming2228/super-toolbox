@@ -1,3 +1,4 @@
+import {randomId} from "../utils/randomId.ts";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {showImportDraft} from "../utils/showImportDraft.tsx";
@@ -194,7 +195,7 @@ export default function JsonEditorPage() {
 				const name = resolveUniqueFileName(file.name, names);
 				names = [...names, name];
 				const item: JsonEditorFile = {
-					id: crypto.randomUUID(),
+					id: randomId(),
 					name,
 					content,
 					updatedAt: Date.now()

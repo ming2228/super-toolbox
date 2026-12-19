@@ -1,3 +1,4 @@
+import {randomId} from "../../utils/randomId.ts";
 import {reportBatchError, useBatchOutput} from './useBatchOutput.ts';
 import {useEffect,useRef,useState,type ChangeEvent,type DragEvent} from 'react';
 import {Alert,App,Button,Flex,Input,Progress,Table,Tag,Typography} from 'antd';
@@ -42,7 +43,7 @@ export default function ImageBatchPanel({visible}:{visible:boolean}) {
   const valid=selected.filter(file=>/\.(jpe?g|png|webp|gif|tiff?)$/i.test(file.name) && file.size>0 && file.size<=64*1024*1024);
   if(valid.length!==selected.length) message.warning('已忽略不支持的文件、空文件或超过64 MiB的图片');
   if(files.length+valid.length>1000){message.warning('每个任务最多1000张图片');return;}
-  setFiles(current=>[...current,...valid.map(file=>({id:crypto.randomUUID(),file}))]);setJob(null);setError('');
+  setFiles(current=>[...current,...valid.map(file=>({id:randomId(),file}))]);setJob(null);setError('');
  };
  const start=async()=>{
   if(busyRef.current) return;
