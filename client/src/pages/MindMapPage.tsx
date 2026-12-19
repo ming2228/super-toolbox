@@ -1,3 +1,4 @@
+import {guardDraft} from "../utils/draftGuard.ts";
 import {userStorage} from "../utils/userStorage.ts";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {
@@ -165,17 +166,7 @@ export default function MindMapPage() {
 		void save();
 	}, [commitDraft, save]);
 
-	const dirty = Boolean(draft && draft.document !== draft.file);
-	useEffect(() => {
-		if (!dirty) return;
-		const preventLoss = (event: BeforeUnloadEvent) => {
-			if (draftRef.current?.document === draftRef.current?.file) return;
-			event.preventDefault();
-			event.returnValue = "";
-		};
-		window.addEventListener("beforeunload", preventLoss);
-		return () => window.removeEventListener("beforeunload", preventLoss);
-	}, [dirty]);
+	useEffect(() => guardDraft(() => draftRef.current?.document !== draftRef.current?.file), []);
 
 	const act = async (action: () => Promise<void>) => {
 		if (working.current) return;

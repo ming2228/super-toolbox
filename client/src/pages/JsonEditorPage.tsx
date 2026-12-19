@@ -1,3 +1,4 @@
+import {guardDraft} from "../utils/draftGuard.ts";
 import {randomId} from "../utils/randomId.ts";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {useCallback, useEffect, useRef, useState} from "react";
@@ -47,6 +48,7 @@ export default function JsonEditorPage() {
 	const [files, setFiles] = useState<JsonEditorFile[]>([]);
 	const [activeFileId, setActiveId] = useState<string | null>(null);
 	const [dirtyIds, setDirtyIds] = useState<Set<string>>(new Set());
+	useEffect(() => guardDraft(() => dirtyIds.size > 0), [dirtyIds]);
 	const [importing, setImporting] = useState(false);
 	const [importLabel, setImportLabel] = useState("");
 
@@ -209,7 +211,11 @@ export default function JsonEditorPage() {
 		}
 		if (lastImportedId) {
 			setActiveId(lastImportedId);
-			await setActiveFileId(lastImportedId);
+			try {
+				await setActiveFileId(lastImportedId);
+			} catch (error) {
+				message.error(error instanceof Error ? error.message : "保存当前文件选择失败");
+			}
 		}
 		setImporting(false);
 		setImportLabel("");
@@ -249,6 +255,9 @@ export default function JsonEditorPage() {
 	const handleDelete = async (id: string) => {
 		try {
 			await deleteFile(id);
+			if (activeFileId === id) cancelPersist();
+			saves.current.delete(id);
+			setDirtyIds(prev => { const next = new Set(prev); next.delete(id); return next; });
 			const next = files.filter((f) => f.id !== id);
 			setFiles(next);
 			if (activeFileId === id) {
@@ -296,6 +305,8 @@ export default function JsonEditorPage() {
 	const handleClearAll = async () => {
 		try {
 			await clearAll();
+			cancelPersist();
+			saves.current.clear();
 			setFiles([]);
 			setActiveId(null);
 			setDirtyIds(new Set());

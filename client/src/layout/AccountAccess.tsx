@@ -1,3 +1,4 @@
+import {accountChangeWarning} from "../utils/draftGuard.ts";
 import {useEffect, useState} from "react";
 import {Alert, App, Button, Card, Dropdown, Flex, Form, Input, Modal, Typography} from "antd";
 import {LogoutOutlined, SwapOutlined, UserOutlined} from "@ant-design/icons";
@@ -32,6 +33,8 @@ function LoginForm({currentUser}: {currentUser?: string}) {
 		username: string; password: string; newPassword: string; recoveryKey: string;
 	}) => {
 		if (pending) return;
+		const warning = switching && (!recovering || sameAccountName(username, currentUser)) && accountChangeWarning();
+		if (warning) return setError(warning);
 		setPending(true);
 		setSuccess("");
 		setError("");
@@ -152,6 +155,11 @@ export function AccountButton({account, collapsed}: {account: Session; collapsed
 			okText: "退出登录",
 			cancelText: "取消",
 			async onOk() {
+				const warning = accountChangeWarning();
+				if (warning) {
+					message.warning(warning);
+					return;
+				}
 				try {
 					await logout();
 					window.location.replace("/");
