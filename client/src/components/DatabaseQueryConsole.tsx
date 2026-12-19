@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {CaretRightOutlined, ReloadOutlined} from "@ant-design/icons";
 import {Alert, App, Button, Empty, Flex, Select, Splitter, Tag} from "antd";
-import type {SQLNamespace} from "@codemirror/lang-sql";
+import {mysqlCompletionSource} from "./quickSql/mysqlCompletion.ts";
 import type {DatabaseConsoleDraft, DatabaseDdlDefinition, DatabaseQueryResult, DatabaseSqlDiagnostic,
 	DatabaseStatementProgress, MysqlProfile} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
@@ -19,7 +19,6 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 	const {message, notification} = App.useApp();
 	const [database, setDatabase] = useState(initialDatabase);
 	const [databases, setDatabases] = useState<string[]>([]);
-	const [columns, setColumns] = useState<[string, string, string][]>([]);
 	const [sql, setSql] = useState(initialSql ?? "");
 	const [result, setResult] = useState<DatabaseQueryResult>();
 	const [error, setError] = useState("");
@@ -79,28 +78,17 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 		return () => {valid = false;};
 	}, [profile.id, profile.updateAt, metadataVersion]);
 
-	useEffect(() => {
-		let valid = true;
-		void manager.completion(profile.id, database).then((response) => {
-			if (valid && response.success) setColumns(response.result);
-		});
-		return () => {valid = false;};
-	}, [profile.id, profile.updateAt, database, metadataVersion]);
-
-	const {namespace, editorSchema} = useMemo(() => {
-		const catalogs = new Map<string, Map<string, string[]>>();
-		for (const [catalog, table, column] of columns) {
-			let tables = catalogs.get(catalog);
-			if (!tables) catalogs.set(catalog, tables = new Map());
-			let names = tables.get(table);
-			if (!names) tables.set(table, names = []);
-			names.push(column);
-		}
-		return {
-			namespace: Object.fromEntries([...catalogs].map(([catalog, tables]) => [catalog, Object.fromEntries(tables)])) as SQLNamespace,
-			editorSchema: {tables: [...(catalogs.get(database ?? "") ?? [])].map(([name, fields]) => ({name, columns: fields.map((field) => ({name: field}))}))}
-		};
-	}, [columns, database]);
+	const completionSource = useMemo(() => mysqlCompletionSource({
+		database: database ?? "",
+		databases,
+		load: async name => {
+			const response = await manager.completion(profile.id, name || undefined);
+			if (!response.success) throw new Error(response.message);
+			return response.result;
+		},
+	}),
+	// Rebuild the metadata cache after reconnecting or manually refreshing the schema.
+	[profile.id, profile.updateAt, database, databases, metadataVersion]);
 
 	const updateBusy = (value: boolean) => {
 		activeRequest.current = value;
@@ -216,11 +204,11 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 			action={<Button size="small" onClick={onRetryDraft}>重试保存</Button>} />}
 		<Splitter layout="vertical" className="database-console-splitter">
 			<Splitter.Panel defaultSize="43%" min={100}>
-				<SqlEditor ref={editorRef} dialect="mysql" schema={editorSchema} value={sql} annotations={annotations} onChange={(value) => {
+				<SqlEditor ref={editorRef} dialect="mysql" value={sql} annotations={annotations} onChange={(value) => {
 					setSql(value);
 					onDraftChange({sql: value, database: database ?? null});
 				}}
-					completionSchema={namespace} defaultSchema={database} onExecute={run} executeDisabled={busy} middleButtonSelection
+					completionSource={completionSource} onExecute={run} executeDisabled={busy} middleButtonSelection
 					onFormat={(text) => {
 						try {
 							return formatSql(text, "mysql");

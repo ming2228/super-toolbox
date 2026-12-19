@@ -2,7 +2,8 @@ import {forwardRef, useEffect, useImperativeHandle, useRef, useState, type Mouse
 import {Compartment, EditorSelection, EditorState, Prec} from "@codemirror/state";
 import {closeHoverTooltips, hoverTooltip, keymap, rectangularSelection} from "@codemirror/view";
 import {EditorView, basicSetup} from "codemirror";
-import {MySQL, PostgreSQL, SQLite, sql, type SQLNamespace} from "@codemirror/lang-sql";
+import {MySQL, PostgreSQL, SQLite, sql} from "@codemirror/lang-sql";
+import type {CompletionSource} from "@codemirror/autocomplete";
 import {oneDark} from "@codemirror/theme-one-dark";
 import {Dropdown} from "antd";
 import type {SqlDialect} from "../../http/quickSql.ts";
@@ -19,12 +20,14 @@ function schemaMap(schema: ColumnCompletionSchema): Record<string, string[]> {
 	return out;
 }
 
-function buildSqlExtension(dialect: SqlDialect, schema: ColumnCompletionSchema, completionSchema?: SQLNamespace, defaultSchema?: string) {
+function buildSqlExtension(dialect: SqlDialect, schema?: ColumnCompletionSchema, completionSource?: CompletionSource) {
 	const sqlDialect = DIALECT[dialect];
-	if (completionSchema) return [
-		sql({dialect: sqlDialect, schema: completionSchema, defaultSchema}),
-		sqlDialect.language.data.of({autocomplete: columnCompletionSource(schema, IDENT_QUOTE[dialect])})
+	// sql() installs generic keywords and table names that would mix into scoped suggestions.
+	if (completionSource) return [
+		sqlDialect.language,
+		sqlDialect.language.data.of({autocomplete: completionSource})
 	];
+	if (!schema) return sql({dialect: sqlDialect});
 	return [
 		sql({dialect: sqlDialect, schema: schemaMap(schema)}),
 		sqlDialect.language.data.of({
@@ -90,12 +93,11 @@ function formatEditor(view: EditorView, format: FormatSql, scope: FormatScope) {
 
 export type SqlEditorProps = {
 	dialect: SqlDialect;
-	schema: ColumnCompletionSchema;
+	schema?: ColumnCompletionSchema;
 	value: string;
 	onChange: (sql: string) => void;
 	readOnly?: boolean;
-	completionSchema?: SQLNamespace;
-	defaultSchema?: string;
+	completionSource?: CompletionSource;
 	onExecute?: ExecuteSql;
 	onFormat?: FormatSql;
 	executeDisabled?: boolean;
@@ -113,7 +115,7 @@ export type SqlEditorHandle = {
 
 /** 挂载 CodeMirror；schema/dialect 变化时通过 Compartment 换语言扩展，不重建整个 editor。 */
 const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor(
-	{dialect, schema, value, onChange, readOnly, completionSchema, defaultSchema, onExecute, onFormat, executeDisabled,
+	{dialect, schema, value, onChange, readOnly, completionSource, onExecute, onFormat, executeDisabled,
 		onTableReference, onHoverReference, middleButtonSelection, annotations},
 	ref
 ) {
@@ -145,7 +147,7 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 				...(annotations ? [sqlEditorAnnotations] : []),
 				...(middleButtonSelection ? [rectangularSelection({eventFilter: (event) => event.button === 1})] : []),
 				oneDark,
-				languageCompartment.of(buildSqlExtension(dialect, schema, completionSchema, defaultSchema)),
+				languageCompartment.of(buildSqlExtension(dialect, schema, completionSource)),
 				Prec.high(keymap.of([{key: "Mod-Enter", run(view) {
 					const execute = onExecuteRef.current;
 					if (!execute) return false;
@@ -232,8 +234,8 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 	useEffect(() => {
 		const view = viewRef.current;
 		if (!view) return;
-		view.dispatch({effects: languageCompartment.reconfigure(buildSqlExtension(dialect, schema, completionSchema, defaultSchema))});
-	}, [dialect, schema, languageCompartment, completionSchema, defaultSchema]);
+		view.dispatch({effects: languageCompartment.reconfigure(buildSqlExtension(dialect, schema, completionSource))});
+	}, [dialect, schema, languageCompartment, completionSource]);
 
 	useEffect(() => {
 		const view = viewRef.current;
