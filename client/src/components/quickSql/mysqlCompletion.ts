@@ -2,6 +2,7 @@ import {pickedCompletion, type Completion, type CompletionContext, type Completi
 import {ensureSyntaxTree} from "@codemirror/language";
 import {MySQL} from "@codemirror/lang-sql";
 import {EditorSelection} from "@codemirror/state";
+import {mysqlMatch} from "./mysqlMatch.ts";
 import {mysqlContext} from "./mysqlContext.ts";
 import {mysqlFunctions} from "./mysqlFunctions.ts";
 import {mysqlScope, type Catalogs} from "./mysqlScope.ts";
@@ -121,11 +122,24 @@ export function mysqlCompletionSource({database, databases, load}: Metadata): Co
 		}
 
 		const options: Completion[] = [];
-		const matches = (name: string) => name.toLowerCase().startsWith(prefix);
+		const highlights = new Map<string, number[]>();
+		// Flush identifiers before syntax. Within each group, equal-quality
+		// matches keep the original metadata or curated suggestion order.
+		const buckets: Completion[][] = [];
+		function flush() {
+			for (const bucket of buckets) if (bucket) for (const option of bucket) options.push(option);
+			buckets.length = 0;
+		}
+		function add(option: Completion, match = mysqlMatch(option.label, prefix)) {
+			if (!match) return;
+			(buckets[match.rank] ??= []).push(option);
+			highlights.set(option.label, match.ranges);
+		}
 		const addName = (label: string, type: string, detail?: string, owner?: string) => {
-			if (!matches(label)) return;
+			const match = mysqlMatch(label, prefix);
+			if (!match) return;
 			const apply = (owner ? identifier(owner) + "." : "") + (quoted ? quote(label) : identifier(label));
-			options.push({label, type, detail, apply});
+			add({label, type, detail, apply}, match);
 		};
 		if (site.kind === "table" || site.kind === "database") {
 			if (site.kind === "table") {
@@ -161,22 +175,21 @@ export function mysqlCompletionSource({database, databases, load}: Metadata): Co
 				for (const s of sources) if (s.alias) addName(s.alias, "variable", s.name);
 			}
 		}
-		// An exact field name wins within the identifier group, never across groups.
-		if (prefix) options.sort((a, b) => Number(same(b.label, prefix)) - Number(same(a.label, prefix)));
+		flush();
 		if (!quoted) {
 			for (const label of site.keywords ?? []) {
-				if (matches(label)) options.push({label, type: "keyword"});
+				add({label, type: "keyword"});
 			}
 			if (site.kind === "expression") {
 				for (const {kind, option} of functions) {
 					if (site.functions !== "all" && kind === "window") continue;
 					if (site.functions === "scalar" && kind === "aggregate") continue;
-					if (matches(option.label)) options.push(option);
+					add(option);
 				}
 			}
 		}
+		flush();
 		if (!options.length) return null;
-		// Keep semantic ordering even when a lower-ranked keyword is an exact match.
-		return {from, to, options, filter: false, getMatch: () => prefix ? [0, prefix.length] : []};
+		return {from, to, options, filter: false, getMatch: option => highlights.get(option.label) ?? []};
 	};
 }

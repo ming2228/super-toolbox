@@ -43,14 +43,15 @@ test("common statements and clause tails outrank aliases and unrelated tables", 
 
 test("looks past the cursor and suppresses irrelevant schema objects", async () => {
 	for (const prefix of ["op", "open", "OPEN"]) {
-		const {labels} = await complete("select " + prefix + "| from users");
-		assert.deepEqual(labels, ["openid"]);
+		const {labels, options} = await complete("select " + prefix + "| from users");
+		assert.equal(labels[0], "openid");
+		assert.deepEqual(options.filter(o => o.type !== "function").map(o => o.label), ["openid"]);
 	}
 	const {labels} = await complete("select | from users");
 	assert.deepEqual(labels.slice(0, 3), ["id", "openid", "name"]);
 	assert.ok(labels.includes("count") && labels.includes("distinct"));
 	assert.ok(!labels.includes("other") && !labels.includes("member"));
-	assert.deepEqual((await complete("select * from op|")).labels, ["open_douyin"]);
+	assert.deepEqual((await complete("select * from op|")).labels, ["open_douyin", "shop"]);
 	assert.deepEqual((await complete("select * from users where w|")).labels.includes("wechat_log"), false);
 	assert.deepEqual((await complete("select | from unknown")).labels.includes("openid"), false);
 	assert.deepEqual((await complete("select * from users where |")).labels.slice(0, 3), ["id", "openid", "name"]);
@@ -75,7 +76,9 @@ test("supports CTEs, subqueries, DML, semicolons and comments", async () => {
 	for (const text of ["update users set |", "insert into users (|) values (1)"]) {
 		assert.deepEqual((await complete(text)).labels, ["id", "openid", "name"]);
 	}
-	assert.deepEqual((await complete("select 'x;y' from member; select op| from users")).labels, ["openid"]);
+	const second = await complete("select 'x;y' from member; select op| from users");
+	assert.equal(second.labels[0], "openid");
+	assert.deepEqual(second.options.filter(o => o.type !== "function").map(o => o.label), ["openid"]);
 	for (const text of ["select 'se|'", "select \"se|\"", "select 1 -- se|", "select /* se| */ 1", "# se|"]) {
 		assert.equal((await complete(text)).result, null);
 	}
@@ -96,8 +99,8 @@ test("reuses concurrent metadata lookups and separates explicit databases", asyn
 test("function completion preserves existing parentheses and positions the caret", async () => {
 	for (const [text, expected] of [["select date| from users", "select date_format() from users"], ["select date|(created) from users", "select date_format(created) from users"]]) {
 		const {state, result, options, labels} = await complete(text);
-		assert.deepEqual(labels.slice(0, 5), ["date_format", "date_add", "date_sub", "datediff", "date"]);
-		const option = options[0];
+		assert.deepEqual(labels.slice(0, 5), ["date", "date_format", "date_add", "date_sub", "datediff"]);
+		const option = options[1];
 		assert.ok(typeof option.apply === "function" && result);
 		const view = {state, dispatch(spec: TransactionSpec) { this.state = state.update(spec).state; }};
 		option.apply(view as unknown as EditorView, option, result.from, result.to!);
@@ -113,7 +116,9 @@ test("restricts USING and ON to visible columns and handles result aliases", asy
 	assert.deepEqual((await complete(start + "on b.| join users b on b.id=w.id")).labels, []);
 	assert.equal((await complete("select count(distinct op|) from users")).labels[0], "openid");
 	assert.equal((await complete("select count(*) as total from users order by tot|")).labels[0], "total");
-	assert.deepEqual((await complete("select count(*) as total from users where tot|")).labels, []);
+	const where = await complete("select count(*) as total from users where tot|");
+	assert.ok(where.labels.includes("sec_to_time"));
+	assert.deepEqual(where.options.filter(o => o.type !== "function"), []);
 });
 
 test("keeps aggregate and window functions out of row filters", async () => {
@@ -122,4 +127,41 @@ test("keeps aggregate and window functions out of row filters", async () => {
 	const groups = await complete("select id from users group by id having |");
 	assert.ok(groups.labels.includes("count") && !groups.labels.includes("row_number"));
 	assert.ok((await complete("select row_n| from users")).labels.includes("row_number"));
+});
+
+test("fuzzy completion keeps scope and highlights original label offsets", async () => {
+	const provider = mysqlCompletionSource({
+		database: "shop", databases: ["shop", "bzg_test_v1"],
+		load: async db => [[db, "bzg_mini_user", "is_auth"], [db, "mini_api_blacklist", "is_admin"]]
+	});
+	for (const [sql, label, ranges] of [
+		["select * from mini|", "bzg_mini_user", [4, 8]],
+		["select * from miniu|", "bzg_mini_user", [4, 8, 9, 10]],
+		["select * from MINIuser|", "bzg_mini_user", [4, 8, 9, 13]],
+		["select * from bzgmini|", "bzg_mini_user", [0, 3, 4, 8]],
+		["select * from bmu|", "bzg_mini_user", [0, 1, 4, 5, 9, 10]],
+		["select * from bzg_mini_user where isa|", "is_auth", [0, 2, 3, 4]],
+		["select a.ia| from bzg_mini_user a", "is_auth", [0, 1, 3, 4]],
+		["select jsona|", "json_arrayagg", [0, 4, 5, 6]],
+		["select jsagg|", "json_arrayagg", [0, 2, 5, 6, 11, 13]],
+		["slt|", "select", [0, 1, 2, 3, 5, 6]],
+		["use testv|", "bzg_test_v1", [4, 8, 9, 10]],
+		["select mu| from bzg_mini_user mini_user", "mini_user", [0, 1, 5, 6]]
+	] as const) {
+		const {result, options} = await complete(sql, provider);
+		const option = options.find(o => o.label === label);
+		assert.ok(option, sql);
+		assert.deepEqual(result?.getMatch?.(option), ranges, sql);
+	}
+	assert.deepEqual((await complete("select * from mini|", provider)).labels, ["mini_api_blacklist", "bzg_mini_user"]);
+	assert.ok(!(await complete("select isa| from bzg_mini_user", provider)).labels.includes("is_admin"));
+});
+
+test("ranks exact, prefix, compact, substring, initials and subsequence matches in order", async () => {
+	const tables = ["apple_beta", "axxb", "prefix_a_b", "prefix_ab", "a_b", "abc", "ab"];
+	const provider = mysqlCompletionSource({
+		database: "shop", databases: ["shop"], load: async db => tables.map(name => [db, name, "id"])
+	});
+	const {labels} = await complete("select * from ab|", provider);
+	assert.deepEqual(labels, ["ab", "abc", "a_b", "prefix_ab", "prefix_a_b", "apple_beta", "axxb"]);
 });
