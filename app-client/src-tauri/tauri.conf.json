@@ -1,6 +1,6 @@
 {
   "productName": "Node Tools",
-  "version": "0.1.18",
+  "version": "0.1.20",
   "identifier": "local.nodetools.rust",
   "app": { "windows": [] },
   "bundle": {
