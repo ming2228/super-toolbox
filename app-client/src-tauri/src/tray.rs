@@ -1,8 +1,6 @@
 use crate::autostart;
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use node_tools_server::McpTray;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
@@ -105,27 +103,16 @@ fn report_error<R: Runtime>(app: &AppHandle<R>, reason: &str) {
     eprintln!("Node Tools: {reason}");
     restore(app);
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.eval("window.alert('无法保存菜单设置，请检查系统权限后重试。')");
+        let _ = window.eval("window.alert('无法保存菜单设置，请检查当前账号及系统权限后重试。')");
     }
 }
 
 pub fn install<R: Runtime>(
     app: &AppHandle<R>,
-    data: Option<PathBuf>,
+    local: Option<McpTray>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut changes = node_tools_server::subscribe_mcp_changes();
-    let enabled = data
-        .as_ref()
-        .is_some_and(|d| node_tools_server::mcp_enabled(d).unwrap_or(false));
     let open = MenuItem::with_id(app, "tray-open", "启动界面", true, None::<&str>)?;
-    let mcp = CheckMenuItem::with_id(
-        app,
-        "tray-mcp",
-        "启用 MCP",
-        data.is_some(),
-        enabled,
-        None::<&str>,
-    )?;
+    let mcp = CheckMenuItem::with_id(app, "tray-mcp", "启用 MCP", false, false, None::<&str>)?;
     let startup = CheckMenuItem::with_id(
         app,
         "tray-login",
@@ -154,7 +141,7 @@ pub fn install<R: Runtime>(
     let builder = builder.icon_templated(template());
     #[cfg(windows)]
     let builder = builder.icon(app.default_window_icon().ok_or("missing App icon")?.clone());
-    let target = data.clone();
+    let target = local.clone();
     let toggle = mcp.clone();
     builder
         .on_menu_event(move |app, e| match e.id.as_ref() {
@@ -164,10 +151,10 @@ pub fn install<R: Runtime>(
                 app.exit(0);
             }
             "tray-mcp" => {
-                if let Some(dir) = &target {
+                if let Some(tray) = &target {
                     if let Ok(value) = toggle.is_checked() {
-                        if let Err(e) = node_tools_server::set_mcp_enabled(dir, value) {
-                            let _ = toggle.set_checked(!value);
+                        if let Err(e) = tray.set_enabled(value) {
+                            let _ = toggle.set_checked(tray.enabled());
                             report_error(app, &e);
                         }
                     }
@@ -184,14 +171,22 @@ pub fn install<R: Runtime>(
             _ => {}
         })
         .build(app)?;
-    if let Some(dir) = data {
+    if let Some(tray) = local {
         let handle = app.clone();
+        let mut changes = node_tools_server::subscribe_mcp_changes();
+        let mut identity = tray.subscribe_identity();
         tauri::async_runtime::spawn(async move {
-            while changes.changed().await.is_ok() {
-                let _ = mcp.set_checked(node_tools_server::mcp_enabled(&dir).unwrap_or(false));
-                if let Some(window) = handle.get_webview_window("main") {
-                    let _ =
-                        window.eval("window.dispatchEvent(new Event('node-tools-mcp-changed'))");
+            loop {
+                let allowed = tray.can_manage().await;
+                let _ = mcp.set_enabled(allowed);
+                let _ = mcp.set_checked(tray.enabled());
+                tokio::select! {
+                    _ = identity.changed() => {}
+                    _ = changes.changed() => {
+                        if let Some(window) = handle.get_webview_window("main") {
+                            let _ = window.eval("window.dispatchEvent(new Event('node-tools-mcp-changed'))");
+                        }
+                    }
                 }
             }
         });

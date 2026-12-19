@@ -1,5 +1,6 @@
 import path from "node:path";
-import {cp, mkdtemp, rename, rm} from "node:fs/promises";
+import {createHash} from "node:crypto";
+import {cp, mkdtemp, readdir, readFile, rename, rm, writeFile} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import {defineConfig, type Plugin} from "vite";
 import react from "@vitejs/plugin-react";
@@ -22,6 +23,16 @@ function copyDesktopBuild(): Plugin {
 				const staging = await mkdtemp(path.join(appClientDir, ".dist-"));
 				try {
 					await cp(dir, staging, {recursive: true});
+					// Hash the finished files, independent of build time and directory order.
+					const digest = createHash("sha256");
+					const files = await readdir(staging, {recursive: true, withFileTypes: true});
+					const names = files.filter(file => file.isFile())
+						.map(file => path.relative(staging, path.join(file.parentPath, file.name))).sort();
+					for (const name of names) {
+						digest.update(name.split(path.sep).join("/")).update("\0");
+						digest.update(createHash("sha256").update(await readFile(path.join(staging, name))).digest());
+					}
+					await writeFile(path.join(staging, "web-build.txt"), digest.digest("hex").slice(0, 16));
 					await rm(appDist, {recursive: true, force: true});
 					await rename(staging, appDist);
 				} finally {
@@ -45,6 +56,7 @@ export default defineConfig({
 		// 监听所有网卡，便于局域网用本机 IP 访问（复制链接「局域网」）
 		host: true,
 		proxy: {
+			"/accounts": apiProxy(),
 			"/imageTools": apiProxy(),
 			"/batchDownload": apiProxy(),
 			"/redis": apiProxy(),
@@ -64,6 +76,7 @@ export default defineConfig({
 			"/dataShare": apiProxy(),
 			"/httpClient": apiProxy(),
 			"/mcpSettings": apiProxy(),
+			"/serverSettings": apiProxy(),
 			"/git": apiProxy(),
 			"/assets/fonts": apiProxy()
 		}

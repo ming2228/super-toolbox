@@ -10,21 +10,6 @@ mod tray;
 use node_tools_server::Desktop;
 use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
-fn remote(value: &str) -> Result<Url, Box<dyn std::error::Error>> {
-    let url = Url::parse(value)?;
-    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    if !(url.scheme() == "https" || (url.scheme() == "http" && local))
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("NODE_TOOLS_REMOTE must be an HTTPS origin or localhost HTTP origin".into());
-    }
-    Ok(url)
-}
-
 #[tauri_runtime_cef::cef_entry_point]
 fn main() {
     let background = cfg!(any(target_os = "macos", windows))
@@ -48,11 +33,9 @@ fn main() {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
             #[cfg(any(target_os = "macos", windows))]
-            let mut local_data = None;
-            let mut init = String::new();
-            let url = if let Some(value) = std::env::var_os("NODE_TOOLS_REMOTE") {
-                remote(&value.to_string_lossy())?
-            } else {
+            let local_tray;
+            let init;
+            let url = {
                 let socket = listener::bind(listener::PREFERRED_PORT)?;
                 socket.set_nonblocking(true)?;
                 let address = socket.local_addr()?;
@@ -63,7 +46,10 @@ fn main() {
                     );
                 }
                 let host = address.to_string();
-                let url = Url::parse(&format!("http://{host}/"))?;
+                let web = app.path().resource_dir()?.join("web");
+                let build = std::fs::read_to_string(web.join("web-build.txt"))?;
+                let mut url = Url::parse(&format!("http://{host}/"))?;
+                url.query_pairs_mut().append_pair("build", &format!("{}-{}", env!("CARGO_PKG_VERSION"), build.trim()));
                 let token = uuid::Uuid::new_v4().to_string();
                 let media = uuid::Uuid::new_v4().to_string();
                 init = format!(
@@ -73,26 +59,44 @@ fn main() {
                 }});
             }}"#
                 );
-                let web = app.path().resource_dir()?.join("web");
                 let data = std::env::var_os("NODE_TOOLS_DATA")
                     .map(std::path::PathBuf::from)
                     .unwrap_or(app.path().app_data_dir()?.join("data"));
-                #[cfg(any(target_os = "macos", windows))]
-                {
-                    local_data = Some(data.clone());
+                if let Some(origin)=std::env::var_os("NODE_TOOLS_REMOTE"){
+                    let id=node_tools_server::bootstrap_service_connection(&data,&origin.to_string_lossy())?;
+                    url.query_pairs_mut().append_pair("service",&id);
                 }
                 let download_dir = app.path().download_dir().ok();
-                tauri::async_runtime::block_on(async move {
+                let _tray = tauri::async_runtime::block_on(async move {
                     let listener = tokio::net::TcpListener::from_std(socket)?;
-                    let router =
-                        node_tools_server::router(web, data, Some(Desktop { host, token, media, download_dir }))?;
+                    let (router, tray) =
+                        node_tools_server::router_with_tray(web, data, Desktop { host, token, media, download_dir })
+                            .inspect_err(|error| {
+                                #[cfg(target_os = "macos")]
+                                {
+                                    use objc2_app_kit::NSAlert;
+                                    use objc2_foundation::NSString;
+                                    if let Some(main) = objc2::MainThreadMarker::new() {
+                                        let alert = NSAlert::new(main);
+                                        alert.setMessageText(&NSString::from_str("无法启动 Node Tools 本地服务"));
+                                        alert.setInformativeText(&NSString::from_str(&format!("{error}\n请检查系统钥匙串、数据目录和剩余空间。请保留原数据及备份。")));
+                                        alert.runModal();
+                                    }
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                eprintln!("无法启动本地服务：{error}");
+                            })?;
                     tokio::spawn(async move {
                         if let Err(e) = axum::serve(listener, router).await {
                             eprintln!("Local server failed: {e}")
                         }
                     });
-                    Ok::<_, Box<dyn std::error::Error>>(())
+                    Ok::<_, Box<dyn std::error::Error>>(tray)
                 })?;
+                #[cfg(any(target_os = "macos", windows))]
+                {
+                    local_tray = Some(_tray);
+                }
                 url
             };
             let origin = url.origin();
@@ -104,7 +108,7 @@ fn main() {
                 .initialization_script(init)
                 .build()?;
             #[cfg(any(target_os = "macos", windows))]
-            tray::install(app.handle(), local_data)?;
+            tray::install(app.handle(), local_tray)?;
             #[cfg(windows)]
             {
                 let handle = app.handle().clone();
