@@ -680,3 +680,18 @@ test("persists workspace tabs and keeps query console history when closing mixed
 	assert.equal((await call("DELETE", `${base}/${id}`)).code, 200);
 	assert.deepEqual((await call("GET", `${base}/history`)).result, []);
 });
+
+test("ROLLBACK TO keeps the transaction open, including WORK and comments", () => {
+	const batch = new MysqlQueryBatch("ROLLBACK TO s; rollback work /* partial */ to savepoint s; ROLLBACK; ROLLBACK WORK;");
+	assert.equal(batch.next()?.transactionContinues, true);
+	assert.equal(batch.next()?.transactionContinues, true);
+	assert.equal(batch.next()?.transactionContinues, undefined);
+	assert.equal(batch.next()?.transactionContinues, undefined);
+});
+
+test("explicit transaction chaining preserves the next transaction", () => {
+	const batch = new MysqlQueryBatch("COMMIT WORK AND CHAIN; ROLLBACK AND CHAIN; COMMIT AND NO CHAIN;");
+	assert.equal(batch.next()?.transactionContinues, true);
+	assert.equal(batch.next()?.transactionContinues, true);
+	assert.equal(batch.next()?.transactionContinues, undefined);
+});

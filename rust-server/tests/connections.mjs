@@ -259,6 +259,20 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     assert.equal((await api(conn+"rows"+target)).rows[2].cells[1],"committed");
     await api(conn+"rows"+target,{values:[{column:"id",value:"4"},{column:"title",value:"discard"}]});
     await api(conn+"rows/delete"+target,{key:["4"]});
+    for (const command of ["COMMIT AND CHAIN", "ROLLBACK AND CHAIN"]) {
+        const chained=await query("BEGIN; "+command+"; UPDATE items SET title='chained' WHERE id=3");
+        assert.equal(chained.results.length,3);
+        assert.equal(chained.pendingTransaction,true);
+        assert.equal((await query("ROLLBACK AND NO CHAIN")).pendingTransaction,false);
+        assert.equal((await api(conn+"rows"+target)).rows[2].cells[1],"committed");
+    }
+    const partialRollback=await query("BEGIN; UPDATE items SET title='pending' WHERE id=3; SAVEPOINT s; ROLLBACK /* partialRollback */ TO SAVEPOINT s");
+    assert.equal(partialRollback.results.at(-1).error,undefined);
+    assert.equal(partialRollback.pendingTransaction,true);
+    const afterPartial=(await query("SELECT title,id FROM items WHERE id=3")).results[0];
+    assert.equal((await edit(afterPartial.editIds[0],"after-savepoint")).pendingTransaction,true);
+    assert.equal((await query("ROLLBACK")).pendingTransaction,false);
+    assert.equal((await api(conn+"rows"+target)).rows[2].cells[1],"committed");
     assert.equal((await query("SELECT COUNT(*) AS count FROM items")).results[0].rowSource,undefined);
     assert.equal((await query("SELECT a.id,b.title FROM items a JOIN items b ON a.id=b.id")).results[0].rowSource,undefined);
     for(const sql of ["SELECT id FROM items HAVING id>0","SELECT id FROM items WHERE id IN (SELECT id FROM items)"]){

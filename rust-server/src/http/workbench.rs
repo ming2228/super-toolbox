@@ -515,7 +515,7 @@ impl Session {
                 break;
             }
             match stmt["command"].as_str() {
-                Some("COMMIT" | "ROLLBACK") => self.pending = false,
+                Some("COMMIT" | "ROLLBACK") => self.pending = stmt["transactionContinues"] == true,
                 Some("BEGIN" | "START") => self.pending = true,
                 _ if manual => self.pending = true,
                 _ => {}
