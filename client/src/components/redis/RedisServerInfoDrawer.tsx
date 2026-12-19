@@ -1,4 +1,4 @@
-import {Button, Descriptions, Drawer, Spin, Table} from "antd";
+import {Alert, Button, Descriptions, Drawer, Spin, Table} from "antd";
 import {formatMemoryBytes} from "../../utils/redisMetaFormat.ts";
 import {hitRateText} from "../../utils/redisOverview.ts";
 
@@ -25,7 +25,8 @@ function formatUsedMemory(bytes: number | null): string {
 }
 
 function formatMaxMemory(bytes: number | null): string {
-	if (bytes == null || bytes === 0) return "无上限";
+	if (bytes == null) return EMPTY;
+	if (bytes === 0) return "无上限";
 	return formatMemoryBytes(bytes);
 }
 
@@ -60,6 +61,8 @@ export default function RedisServerInfoDrawer({
 			}
 		>
 			<Spin spinning={loading}>
+				{overview?.keyspaceAvailable === false && <Alert type="warning" showIcon
+					message="Redis 未提供 Key 数量统计，可继续浏览可用的 DB。" />}
 				<Descriptions column={1} size="small" bordered className="redis-server-info-dl">
 					<Descriptions.Item label="版本">{dash(overview?.version)}</Descriptions.Item>
 					<Descriptions.Item label="角色">{dash(overview?.role)}</Descriptions.Item>

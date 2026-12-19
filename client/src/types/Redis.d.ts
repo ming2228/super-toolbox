@@ -68,6 +68,7 @@ declare namespace RedisTool {
 		opsPerSec: number | null;
 		keyspaceHits: number | null;
 		keyspaceMisses: number | null;
+		keyspaceAvailable?: boolean;
 		databases: number | null;
 		keyspace: KeyspaceRow[];
 	}

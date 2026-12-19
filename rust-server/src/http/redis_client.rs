@@ -52,6 +52,26 @@ pub async fn run(
     result
 }
 
+// Managed instances can restrict INFO independently of data access.
+fn overview_info(reply: &redis::Value) -> Result<Option<String>, Error> {
+    match reply {
+        redis::Value::ServerError(err) => {
+            let disabled = err.code() == "ERR"
+                && err.details().is_some_and(|detail| {
+                    let message = detail.to_ascii_lowercase();
+                    message.starts_with("unknown command")
+                        || message.starts_with("unsupported command")
+                });
+            if err.code() == "NOPERM" || disabled {
+                return Ok(None);
+            }
+            Err(redis::RedisError::from(err.clone()).into())
+        }
+        redis::Value::BulkString(bytes) => Ok(Some(String::from_utf8_lossy(bytes).into_owned())),
+        _ => Ok(Some(redis::from_redis_value(reply)?)),
+    }
+}
+
 async fn read(
     mut conn: redis::aio::MultiplexedConnection,
     cfg: &Value,
@@ -75,7 +95,7 @@ async fn read(
             let [info, config] = replies.as_slice() else {
                 return Err("Redis 概览响应不完整".into());
             };
-            let info = redis::from_redis_value::<String>(info)?;
+            let info = overview_info(info)?;
             // CONFIG may be disabled on managed Redis servers.
             let config = redis::from_redis_value::<Vec<String>>(config).ok();
             Ok(json!({"info":info,"config":config}))
@@ -149,5 +169,41 @@ async fn read(
             Ok(json!({"key":key,"type":kind,"ttl":ttl,"value":value,"encoding":encoding}))
         }
         _ => Err("未支持的 Redis 操作".into()),
+    }
+}
+
+#[cfg(test)]
+mod overview_tests {
+    use super::overview_info;
+    use redis::parse_redis_value;
+
+    #[test]
+    fn restricted_info_is_optional_but_auth_and_service_errors_propagate() {
+        for reply in [
+            "-NOPERM cannot run info",
+            "-ERR unknown command 'INFO'",
+            "-ERR unsupported command INFO",
+        ] {
+            let value = parse_redis_value(format!("{reply}\r\n").as_bytes()).unwrap();
+            assert_eq!(overview_info(&value).unwrap(), None);
+        }
+        for reply in [
+            "-NOAUTH Authentication required",
+            "-LOADING please wait",
+            "-ERR other error",
+        ] {
+            let value = parse_redis_value(format!("{reply}\r\n").as_bytes()).unwrap();
+            assert!(overview_info(&value).is_err());
+        }
+    }
+
+    #[test]
+    fn non_utf8_metadata_preserves_keyspace_lines() {
+        let value =
+            redis::Value::BulkString(b"meta:\xff\r\n# Keyspace\r\ndb0:keys=1,expires=0".to_vec());
+        assert!(overview_info(&value)
+            .unwrap()
+            .unwrap()
+            .contains("db0:keys=1"));
     }
 }

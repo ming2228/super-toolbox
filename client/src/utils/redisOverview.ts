@@ -1,4 +1,5 @@
 export type RedisOverviewKeyspace = {
+	keyspaceAvailable?: boolean;
 	databases: number | null;
 	keyspace: {db: number; keys: number; expires: number}[];
 };
@@ -15,8 +16,8 @@ export function buildDbSelectOptions(
 		dbs = [...new Set([0, ...overview.keyspace.map((r) => r.db), selectedDb])].sort((a, b) => a - b);
 	}
 	return dbs.map((db) => {
-		const keys = countByDb.get(db) ?? 0;
-		return {value: db, label: `${db}（${keys.toLocaleString("en-US")}）`};
+		const keys = countByDb.get(db) ?? (overview.keyspaceAvailable === false ? null : 0);
+		return {value: db, label: `${db}（${keys?.toLocaleString("en-US") ?? "—"}）`};
 	});
 }
 

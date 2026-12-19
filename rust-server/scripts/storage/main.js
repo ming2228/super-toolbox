@@ -143,7 +143,11 @@ async function dispatch(req){
         }
         return ok(cfg);
     }
-    if(req.op==="overview")return ok(parseRedisOverview(body.info,parseDatabasesConfig(body.config)));
+    if(req.op==="overview"){
+        const info=body.info ?? "";
+        const overview=parseRedisOverview(info,parseDatabasesConfig(body.config));
+        return ok({...overview,keyspaceAvailable:overview.keyspace.length>0 || /^# Keyspace\s*$/mi.test(info)});
+    }
     if(req.op==="prepare") return ok(prepare(body));
     if(req.op==="finish") return ok(finish(body,req.output));
     const parts=path.replace(/\/$/,"").split("/").map(decodeURIComponent);
