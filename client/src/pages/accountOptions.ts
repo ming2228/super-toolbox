@@ -19,7 +19,7 @@ export function userOptions(accounts: Map<string, Account>, me: string, moving?:
 }
 
 export function grantOptions(delegable: string[]) {
-	return delegable.filter(feature => feature !== "mcp-settings" && feature !== "lan-share");
+	return delegable.filter(feature => feature !== "lan-share" && feature !== "server-settings");
 }
 
 export type GrantFields = {

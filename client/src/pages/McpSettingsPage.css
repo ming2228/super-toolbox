@@ -5,11 +5,7 @@
 	padding: 16px;
 }
 
-.mcp-settings-heading {
-	margin-bottom: 16px;
-}
-
-.mcp-settings-unlock {
+.mcp-settings-status {
 	max-width: 420px;
 }
 

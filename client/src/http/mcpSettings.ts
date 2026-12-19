@@ -4,10 +4,11 @@ import type {McpKeyInfo, McpKeyPatch, McpLogDirectory, McpPermission} from "../.
 export type McpLan = {serviceEnabled: boolean; enabled: boolean; addresses: string[]};
 
 export type McpSettings = {
+	isRoot: boolean;
+	allowedPermissions: McpPermission[];
 	addresses: string[];
 	keys: McpKeyInfo[];
 	logDirectories: McpLogDirectory[];
-	vaultRemainingMs: number;
 };
 
 const BASE = "/mcpSettings";

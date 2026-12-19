@@ -8,13 +8,13 @@ function account(id: string, parentId: string | null, status: Account["status"] 
 		features: [], delegable: [], deleted: status === "deleted", disabled: status === "disabled"};
 }
 
-it("limits direct grants to active descendants and excludes device settings", () => {
+it("limits direct grants to active descendants and allows MCP settings but excludes LAN sharing", () => {
 	const users = [account("root", null), account("a", "root"), account("b", "a"),
 		account("c", null, "orphan"), account("d", "c", "frozen"), account("e", "a", "disabled"),
 		account("f", "root", "deleted")];
 	const accounts = new Map(users.map(user => [user.id, user]));
 	assert.deepEqual(userOptions(accounts, "root").map(option => option.value), ["a", "b"]);
-	assert.deepEqual(grantOptions(["redis", "lan-share", "mcp-settings", "git"]), ["redis", "git"]);
+	assert.deepEqual(grantOptions(["redis", "lan-share", "server-settings", "mcp-settings", "git"]), ["redis", "mcp-settings", "git"]);
 });
 
 it("allows cross-level moves and reassignment but excludes cycles and unchanged parents", () => {

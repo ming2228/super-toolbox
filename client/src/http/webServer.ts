@@ -1,0 +1,44 @@
+// Only an HTTP(S) origin is allowed. Reject credentials, paths, URL escapes and
+// abbreviated numeric hosts before URL() can silently rewrite them.
+const originPattern = /^https?:\/\/(\[[a-f\d:.]+\]|[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*)(?::\d{1,5})?\/?$/i;
+
+export function normalizeServer(input: string): string {
+	const host = originPattern.exec(input)?.[1];
+	if (!host || /\s/.test(input)) return "";
+	try {
+		const url = new URL(input);
+		if (url.port === "0" || (!host.startsWith("[") && url.hostname !== host.toLowerCase())) return "";
+		return url.origin;
+	} catch {
+		return "";
+	}
+}
+
+export function defaultServer(search: string, builtIn = "") {
+	const params = new URLSearchParams(search);
+	return normalizeServer(params.get("server") ?? builtIn);
+}
+
+export const webServerKey = "node-tools:web-server";
+export const webServiceId = (origin: string) => "web:" + encodeURIComponent(origin);
+
+export function selectedServer() {
+	if (typeof window === "undefined" || window.nodeToolsDesktop || !window.location) return "";
+	const {pathname, search} = window.location;
+	if (/^\/(?:lan-upload\/?$|lan-receive\/?$|share\/[^/]+)/.test(pathname)) return "";
+	if (new URLSearchParams(search).has("server")) return "";
+	try {
+		return normalizeServer(window.sessionStorage.getItem(webServerKey) ?? "");
+	} catch {
+		return "";
+	}
+}
+
+export function webAccessLink(address: string, desktop: boolean) {
+	const url = new URL(address);
+	const local = ["localhost", "[::1]", "127.0.0.1"].includes(url.hostname);
+	if (desktop && local) url.hostname = "127.0.0.1";
+	const label = local ? "本机访问" : desktop ? "局域网访问" : "Web 访问";
+	url.searchParams.set("server", url.origin);
+	return {label, address: url.origin, href: url.href};
+}
