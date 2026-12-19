@@ -1,9 +1,10 @@
-import {rankLogTimeCandidates, type LogPreviewBlock, type LogPreviewLine, type LogProgress, type LogQuery, type LogSearch, type LogSearchRow, type LogTimeCandidate} from "./logAnalyzer";
+import {rankLogTimeCandidates, type LogScanTask, type LogScanResult, type LogPreviewBlock, type LogPreviewLine, type LogProgress, type LogQuery, type LogSearch, type LogSearchRow, type LogTimeCandidate} from "./logAnalyzer";
 import LogWorkerScript from "../workers/logAnalyzer.worker?worker&inline";
 
-const LOG_WORKER_COUNT = 6;
+const LOG_WORKER_COUNT = Math.min(6, Math.max(1, (navigator.hardwareConcurrency || 4) - 1));
 
 type LogMethods = {
+	scanChunk: {args: [task: LogScanTask]; result: LogScanResult};
 	previewTotal: {args: [fileId: number]; result: number};
 	previewHead: {args: [fileId: number, query?: LogQuery]; result: LogPreviewBlock};
 	previewBlock: {args: [fileId: number, block: number, query?: LogQuery]; result: LogPreviewBlock};
@@ -14,9 +15,11 @@ type LogMethods = {
 };
 
 type Method = keyof LogMethods;
-export type LogWorkerRequest = {files: File[]; directory: FileSystemDirectoryHandle} | {
+export type LogWorkerRequest = {files: File[]; directory: FileSystemDirectoryHandle; width: number} | {
 	[K in Method]: {id: number; method: K; args: LogMethods[K]["args"]};
 }[Method];
+export type LogScanRequest = {task: LogScanTask; port: MessagePort};
+export type LogScanReply = {result: LogScanResult} | {error: string};
 export type LogWorkerResponse = {id: number} & (
 	{progress: number} | {error: string} | {result: unknown}
 );
@@ -33,10 +36,18 @@ class LogWorker {
 	private nextId = 0;
 	private error?: Error;
 
-	constructor(files: File[], directory: FileSystemDirectoryHandle) {
+	constructor(files: File[], directory: FileSystemDirectoryHandle, dispatch: (task: LogScanTask) => Promise<LogScanResult>) {
 		// Keep the worker matched to the page even when a rebuild replaces the assets on disk.
 		this.worker = new LogWorkerScript();
-		this.worker.onmessage = ({data}: MessageEvent<LogWorkerResponse>) => {
+		this.worker.onmessage = ({data}: MessageEvent<LogWorkerResponse | LogScanRequest>) => {
+			if ("task" in data) {
+				const reply = (message: LogScanReply) => {
+					data.port.postMessage(message);
+					data.port.close();
+				};
+				void dispatch(data.task).then(result => reply({result}), error => reply({error: String(error.message ?? error)}));
+				return;
+			}
 			const request = this.pending.get(data.id);
 			if (!request) return;
 			if ("progress" in data) {
@@ -49,7 +60,7 @@ class LogWorker {
 		};
 		this.worker.onerror = () => this.close(new Error("日志读取线程已中断，请刷新页面后重新打开文件"));
 		try {
-			this.worker.postMessage({files, directory} satisfies LogWorkerRequest);
+			this.worker.postMessage({files, directory, width: LOG_WORKER_COUNT} satisfies LogWorkerRequest);
 		} catch (error) {
 			this.worker.terminate();
 			throw error;
@@ -88,6 +99,19 @@ export class LogAnalyzerWorker {
 	private readonly slots = new Map<number, LogWorker>();
 	private readonly assignment: number[];
 	private closed = false;
+	private readonly freeSlots = Array.from({length: LOG_WORKER_COUNT}, (_, slot) => slot);
+	private readonly waiting: ((slot: number) => void)[] = [];
+
+	private async dispatch(task: LogScanTask): Promise<LogScanResult> {
+		const slot = this.freeSlots.shift() ?? await new Promise<number>(resolve => this.waiting.push(resolve));
+		try {
+			return await this.worker(slot).request("scanChunk", [task]);
+		} finally {
+			const next = this.waiting.shift();
+			if (next) next(slot);
+			else this.freeSlots.push(slot);
+		}
+	}
 
 	constructor(files: File[], directory: FileSystemDirectoryHandle) {
 		this.files = files;
@@ -107,7 +131,7 @@ export class LogAnalyzerWorker {
 		if (this.closed) throw new DOMException("日志读取已停止", "AbortError");
 		let worker = this.slots.get(slot);
 		if (!worker) {
-			worker = new LogWorker(this.files, this.directory);
+			worker = new LogWorker(this.files, this.directory, task => this.dispatch(task));
 			this.slots.set(slot, worker);
 		}
 		return worker;
@@ -176,13 +200,20 @@ export class LogAnalyzerWorker {
 
 	async searchRows(search: LogSearch, offset: number, limit: number): Promise<LogSearchRow[]> {
 		let remaining = offset;
+		const rows: LogSearchRow[] = [];
 		for (const file of search.files) {
-			if (remaining < file.count) {
-				return this.worker(this.assignment[file.fileId]).request("searchRows", [search, offset, limit]);
+			if (remaining >= file.count) {
+				remaining -= file.count;
+				continue;
 			}
-			remaining -= file.count;
+			// A result page can cross owners. Keep each file's index on its original worker.
+			const worker = this.worker(this.assignment[file.fileId]);
+			const part = await worker.request("searchRows", [{...search, files: [file]}, remaining, limit - rows.length]);
+			rows.push(...part);
+			if (rows.length >= limit) break;
+			remaining = 0;
 		}
-		return [];
+		return rows;
 	}
 
 	async locate(fileIds: number[], input: string, rangeMinutes: number | null, progress?: LogProgress): Promise<LogTimeCandidate[]> {

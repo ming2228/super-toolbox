@@ -14,6 +14,7 @@ pub fn bootstrap_service_connection(data: &Path, origin: &str) -> Result<String,
 }
 
 pub(super) struct Services {
+    logs: crate::desktop_logs::Logs,
     connections: Connections,
     download_dir: Option<PathBuf>,
     history: PathBuf,
@@ -23,6 +24,7 @@ pub(super) struct Services {
 impl Services {
     pub(super) fn new(data: &Path, desktop: &Desktop) -> Self {
         Self {
+            logs: crate::desktop_logs::Logs::new(data),
             connections: Connections::new(data),
             download_dir: desktop.download_dir.clone(),
             history: data.join("service-downloads"),
@@ -32,7 +34,11 @@ impl Services {
     pub(super) async fn dispatch(&self, req: Request, next: Next) -> Response {
         let path = req.uri().path();
         let remote = req.headers().contains_key("x-node-tools-service");
-        if !remote && path != "/serviceConnections" && !path.starts_with("/serviceConnections/") {
+        if path != "/desktopLogs"
+            && !remote
+            && path != "/serviceConnections"
+            && !path.starts_with("/serviceConnections/")
+        {
             return next.run(req).await;
         }
         // No guest, MCP bearer or media-ticket exceptions on the client API.
@@ -43,7 +49,15 @@ impl Services {
         {
             return axum::http::StatusCode::FORBIDDEN.into_response();
         }
-        let mut res = if remote && (path == "/appDownloads" || path.starts_with("/appDownloads/")) {
+        let mut res = if path == "/desktopLogs" {
+            match self.logs.handle(req, &self.connections).await {
+                Ok(value) => ok(value).into_response(),
+                Err(e) if e == crate::service_connections::OFFLINE => {
+                    error(503, &e).into_response()
+                }
+                Err(e) => error(400, &e).into_response(),
+            }
+        } else if remote && (path == "/appDownloads" || path.starts_with("/appDownloads/")) {
             match self.download(req).await {
                 Ok(result) => ok(result).into_response(),
                 Err(e) => error(400, &e).into_response(),

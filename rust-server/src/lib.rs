@@ -6,6 +6,7 @@ mod http;
 mod mcp_switch;
 pub use mcp_switch::{mcp_enabled, set_mcp_enabled, subscribe_mcp_changes, McpTray};
 mod cors;
+mod desktop_logs;
 mod desktop_services;
 mod service_connections;
 mod storage;
@@ -263,7 +264,7 @@ fn build_with_web(
         ))
         .layer(axum::Extension(store));
     if let Some(local) = &desktop {
-        let control = web_access::Control::new(&data, service, local.host.clone());
+        let control = web_access::Control::new(&data, service.clone(), local.host.clone());
         let browser = transport(app.clone(), &web, None, true, &data)?.layer(axum::Extension(
             web_access::Mode::App(std::sync::Arc::downgrade(&control)),
         ));
@@ -279,7 +280,8 @@ fn build_with_web(
     } else {
         app = app.layer(axum::Extension(web_access::Mode::Server(web_enabled)));
     }
-    Ok((transport(app, &web, desktop, web_enabled, &data)?, tray))
+    let app = transport(app, &web, desktop, web_enabled, &data)?;
+    Ok((app.layer(axum::Extension(service)), tray))
 }
 
 fn transport(

@@ -278,6 +278,14 @@ impl Accounts {
             .is_ok_and(|login| login.id == "root")
     }
 
+    pub(crate) fn desktop_log_user(&self, token: &str) -> Result<String, String> {
+        let login = self.authenticate(Channel::Desktop, token)?;
+        if !self.tree.allows(&login.id, "log-analyzer") {
+            return Err("没有日志分析权限".into());
+        }
+        Ok(login.id.clone())
+    }
+
     fn session(&self, channel: Channel, token: &str) -> Result<Value, String> {
         let login = if channel == Channel::Web {
             self.authenticate(channel, token).ok()

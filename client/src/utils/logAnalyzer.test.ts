@@ -164,3 +164,25 @@ test("whole-row matches are projected onto both displayed segments", async () =>
 	assert.deepEqual((await analyzer.previewSegment(0, 1, 1, literal)).ranges, [[0, 2]]);
 	assert.equal(first.lines[1].segment?.count, 1);
 });
+
+test("parallel time lookup handles a page split by long rows and preserves date-only deduplication", async () => {
+	const files = [
+		new Blob(["2026-11-23 10:04\n", "中".repeat(400_000), " 2026-11-23 10:00\n",
+			"2026-11-23 10:02\n", "\n".repeat(497), "2026-11-23 10:01"]),
+		new Blob(["2026-11-23 10:01"]),
+	];
+	const helper = new LogAnalyzer(files);
+	const starts: number[] = [];
+	const owner = new LogAnalyzer(files, undefined, {
+		width: 2,
+		run(task) {
+			starts.push(task.firstLine);
+			return helper.scanChunk(task);
+		},
+	});
+	const date = await owner.locate([0, 1], "2026-11-23", null);
+	assert.deepEqual(starts, [1, 2, 3]);
+	assert.deepEqual(date.map(hit => [hit.fileId, hit.number]), [[0, 1], [1, 1], [0, 501]]);
+	const timed = await owner.locate([0, 1], "2026-11-23 10:00");
+	assert.deepEqual(timed.map(hit => [hit.fileId, hit.number]), [[0, 2], [1, 1], [0, 501], [0, 3], [0, 1]]);
+});

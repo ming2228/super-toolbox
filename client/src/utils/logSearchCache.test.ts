@@ -152,3 +152,55 @@ test("rebuilds unreadable JSON and preserves blank-match results without empty h
 	assert.equal(result.total, 2);
 	assert.deepEqual((await analyzer.searchRows(result, 0, 1))[0].ranges, []);
 });
+
+test("parallel scans merge out-of-order UTF-8 chunks once and reuse the original cache", async t => {
+	const path = await mkdtemp(join(tmpdir(), "log-search-parallel-"));
+	t.after(() => rm(path, {recursive: true, force: true}));
+	const cache = createLogSearchCache(createTestCacheDirectory(path));
+	const files = [new Blob(["\uFEFF", "中😀\r\n".repeat(32_000), "中😀"])];
+	const helper = new LogAnalyzer(files);
+	const starts: number[] = [];
+	const first = Promise.withResolvers<void>();
+	const owner = new LogAnalyzer(files, cache, {
+		width: 2,
+		async run(task) {
+			starts.push(task.firstLine);
+			if (task.start === 0) await first.promise;
+			const part = await helper.scanChunk(task);
+			if (task.end === files[0].size) first.resolve();
+			return part;
+		},
+	});
+	const progress: number[] = [];
+	const query = {text: "^中😀$", caseSensitive: true, regex: true};
+	const search = await owner.search([0], query, percent => progress.push(percent));
+	assert.deepEqual(starts, [1, 16_001, 32_001]);
+	assert.equal(search.total, 32_001);
+	assert.deepEqual(await cache.get(search.files[0].digest, query), {count: 32_001, runs: [1, 32_001]});
+	assert.deepEqual((await owner.searchRows(search, 15999, 2)).map(row => row.number), [16000, 16001]);
+	assert.equal(progress.at(-1), 100);
+	assert.ok(progress.every((value, i) => !i || value > progress[i - 1]));
+	assert.equal((await owner.search([0], query)).cachedFiles, 1);
+	assert.equal(starts.length, 3);
+});
+
+test("a failed parallel scan leaves no partial cache and can be retried", async t => {
+	const path = await mkdtemp(join(tmpdir(), "log-search-retry-"));
+	t.after(() => rm(path, {recursive: true, force: true}));
+	const cache = createLogSearchCache(createTestCacheDirectory(path));
+	const files = [new Blob(["\n".repeat(16000), "last"])];
+	const helper = new LogAnalyzer(files);
+	let fail = true;
+	const owner = new LogAnalyzer(files, cache, {
+		width: 2,
+		async run(task) {
+			if (task.start && fail) throw new Error("读取中断");
+			return helper.scanChunk(task);
+		},
+	});
+	const query = {text: "last", caseSensitive: true, regex: false};
+	await assert.rejects(owner.search([0], query), /读取中断/);
+	assert.deepEqual(await readdir(path), []);
+	fail = false;
+	assert.equal((await owner.search([0], query)).total, 1);
+});

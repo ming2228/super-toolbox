@@ -17,6 +17,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) const OFFLINE: &str = "无法连接服务，请检查地址和网络";
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Connection {
     id: String,
@@ -210,6 +212,14 @@ impl Connections {
     }
 
     pub(crate) async fn remote_user(&self, headers: &HeaderMap) -> Result<String, String> {
+        self.remote_identity(headers, None).await
+    }
+
+    pub(crate) async fn remote_identity(
+        &self,
+        headers: &HeaderMap,
+        feature: Option<&str>,
+    ) -> Result<String, String> {
         let denied = "请先登录远程服务";
         let token = headers
             .get("x-node-tools-account")
@@ -225,6 +235,13 @@ impl Connections {
         let id = session["id"].as_str().ok_or(denied)?;
         if session["token"] != token || (id != "root" && Uuid::parse_str(id).is_err()) {
             return Err(denied.into());
+        }
+        if feature.is_some_and(|name| {
+            !session["features"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|v| v == name))
+        }) {
+            return Err("没有该功能的使用权限".into());
         }
         Ok(id.to_owned())
     }
@@ -246,7 +263,7 @@ impl Connections {
             .timeout(Duration::from_secs(8))
             .send()
             .await
-            .map_err(|_| "无法连接服务，请检查地址和网络")?;
+            .map_err(|_| OFFLINE)?;
         if !response.status().is_success() {
             return Err(invalid);
         }

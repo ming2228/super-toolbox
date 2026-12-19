@@ -1,3 +1,4 @@
+import {logUi} from "./log-ui.mjs";
 import {generateKey, recoverRoot} from "./recovery-ui.mjs";
 // Runs against an isolated Rust test workspace, without a desktop token.
 import assert from "node:assert/strict";
@@ -40,6 +41,7 @@ try {
     await signedIn(root);
     await root.reload();
     await signedIn(root);
+    await logUi(root,false);
     await root.goto(origin+"/server-settings");
     await root.getByLabel("授权访问目录").waitFor();
     await root.getByText(process.env.TEST_API_ONLY ? /Web 端已关闭/ : /Web 端已开启/).waitFor();

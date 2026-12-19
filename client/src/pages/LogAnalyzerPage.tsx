@@ -9,6 +9,8 @@ import {
 	DEFAULT_LOG_TIME_RANGE_MINUTES, isLogDateOnly,
 	type LogQuery, type LogSearch, type LogSearchRow, type LogTimeCandidate,
 } from "../utils/logAnalyzer";
+import {isDesktopApp} from "../http/apiBase";
+import {DesktopLogs, pickDesktopLogs, releaseDesktopLogs, clearDesktopLogs, type DesktopSource, type LogEngine} from "../utils/desktopLogs";
 import {LogAnalyzerWorker} from "../utils/logAnalyzerWorker";
 import {logFilePickers, openLogDirectory, openLogFile, pickLogFile, refreshLogSource, type LogSource} from "../utils/logFileSources";
 import {createLogSearchCache} from "../utils/logSearchCache";
@@ -18,6 +20,7 @@ const RESULT_PAGE_SIZE = 25;
 const numberFormat = new Intl.NumberFormat("zh-CN");
 const sizeFormat = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 1});
 const paginationLocale = {jump_to: "跳至", page: "页", prev_page: "上一页", next_page: "下一页"};
+type Source = LogSource | DesktopSource;
 type Scope = "file" | "directory";
 type Target = {fileId: number; line?: number};
 type LogHeaderState = {openButtons: ReactNode; loading: boolean; error: string; supported: boolean};
@@ -56,11 +59,11 @@ function LogHeader({openButtons, loading, error, supported, sourceLabel, onClear
 	</>;
 }
 
-function LogWorkspace({initialSource, header}: {initialSource: LogSource; header: LogHeaderState}) {
+function LogWorkspace({initialSource, header}: {initialSource: Source; header: LogHeaderState}) {
 	const active = useKeepAliveActive();
 	const {message} = App.useApp();
 	const [source, setSource] = useState(initialSource);
-	const [worker, setWorker] = useState<LogAnalyzerWorker | null>(null);
+	const [worker, setWorker] = useState<LogEngine | null>(null);
 	const [workerVersion, setWorkerVersion] = useState(0);
 	const [target, setTarget] = useState<Target>({fileId: 0});
 	const [scope, setScope] = useState<Scope>("file");
@@ -94,7 +97,7 @@ function LogWorkspace({initialSource, header}: {initialSource: LogSource; header
 
 	useEffect(() => {
 		try {
-			const session = new LogAnalyzerWorker(source.entries.map(entry => entry.file), source.directory);
+			const session = "native" in source ? new DesktopLogs(source.native) : new LogAnalyzerWorker(source.entries.map(entry => entry.file), source.directory);
 			setWorker(session);
 			return () => session.close();
 		} catch (error) {
@@ -195,9 +198,15 @@ function LogWorkspace({initialSource, header}: {initialSource: LogSource; header
 		clearTime();
 		let cacheCleared = false;
 		try {
-			const removed = await createLogSearchCache(source.directory).clear();
-			cacheCleared = true;
-			const refreshed = await refreshLogSource(source);
+			let removed: number;
+			let refreshed: Source;
+			if ("native" in source) {
+				({removed, source: refreshed} = await clearDesktopLogs(source.native));
+			} else {
+				removed = await createLogSearchCache(source.directory).clear();
+				cacheCleared = true;
+				refreshed = await refreshLogSource(source);
+			}
 			const fileId = Math.max(0, refreshed.entries.findIndex(entry => entry.path === file.path));
 			setTarget({fileId});
 			setSource(refreshed);
@@ -344,19 +353,29 @@ function LogWorkspace({initialSource, header}: {initialSource: LogSource; header
 			okButtonProps={{danger: true}} cancelButtonProps={{disabled: clearing}}
 			confirmLoading={clearing} closable={!clearing} keyboard={!clearing} mask={{closable: !clearing}}
 			onOk={() => void clearSearchCache()} onCancel={() => {if (!clearing) setClearOpen(false);}}>
-			<p>清除「{source.directory.name}」下 <code>.cache/log-search-cache</code> 中的搜索缓存并重新读取日志。</p>
+			{"native" in source ? <p>清除 App 中「{source.label}」的本机搜索缓存并重新读取日志。</p>
+				: <p>清除「{source.directory.name}」下 <code>.cache/log-search-cache</code> 中的搜索缓存并重新读取日志。</p>}
 		</Modal>
 	</>;
 }
 
 export default function LogAnalyzerPage() {
-	const [session, setSession] = useState<{source: LogSource; id: number}>();
+	const [session, setSession] = useState<{source: Source; id: number}>();
 	const [fileHandle, setFileHandle] = useState<FileSystemFileHandle>();
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState("");
-	const supported = !!(logFilePickers.showDirectoryPicker && logFilePickers.showOpenFilePicker);
+	const desktop = isDesktopApp();
+	const releaseTimer = useRef<number | undefined>(undefined);
+	const native = session && "native" in session.source ? session.source.native : undefined;
+	useEffect(() => {
+		window.clearTimeout(releaseTimer.current);
+		return () => {
+			if (native) releaseTimer.current = window.setTimeout(() => releaseDesktopLogs(native), 0);
+		};
+	}, [native]);
+	const supported = desktop || !!(logFilePickers.showDirectoryPicker && logFilePickers.showOpenFilePicker);
 
-	async function open(choose: () => Promise<LogSource>) {
+	async function open(choose: () => Promise<Source>) {
 		setLoading(true);
 		setError("");
 		try {
@@ -385,9 +404,9 @@ export default function LogAnalyzerPage() {
 	const header: LogHeaderState = {
 		openButtons: <>
 			<Button icon={<FileTextOutlined />} disabled={!supported || loading || !!fileHandle}
-				onClick={() => void chooseFile()}>打开文件</Button>
+				onClick={() => desktop ? void open(() => pickDesktopLogs(false)) : void chooseFile()}>打开文件</Button>
 			<Button icon={<FolderOpenOutlined />} disabled={!supported || loading || !!fileHandle}
-				onClick={() => void open(openLogDirectory)}>打开文件夹</Button>
+				onClick={() => void open(desktop ? () => pickDesktopLogs(true) : openLogDirectory)}>打开文件夹</Button>
 		</>,
 		loading: loading && !fileHandle,
 		error: fileHandle ? "" : error,

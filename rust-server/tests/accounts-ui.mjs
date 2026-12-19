@@ -1,3 +1,4 @@
+import {logUi} from "./log-ui.mjs";
 import {generateKey, recoverRoot} from "./recovery-ui.mjs";
 // Run from the ignored Rust accounts_ui test with Playwright available on NODE_PATH.
 import assert from "node:assert/strict";
@@ -21,6 +22,7 @@ try {
     await page.reload();
     await button("我的密码").waitFor();
     assert.equal(await page.getByText(/锁定 Vault|设置密钥|迁移旧版加密数据/).count(),0);
+    await logUi(page,true);
     const documents = [];
     const recordDocument = request => {
         if (request.resourceType() === "document") documents.push(request.url());

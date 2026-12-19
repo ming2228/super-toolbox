@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent} from "react";
 import {Alert, Button, Empty, InputNumber, Spin} from "antd";
 import {LOG_PAGE_SIZE, logPageOfLine, type LogLine, type LogPreviewBlock, type LogPreviewLine, type LogQuery} from "../utils/logAnalyzer";
-import type {LogAnalyzerWorker} from "../utils/logAnalyzerWorker";
+import type {LogEngine} from "../utils/desktopLogs";
 import {
 	adjacentWindowStart, clampLogLine, LOG_WINDOW_LINES, logAnchorOffset, logRowAtOffset, logWindowAnchor,
 	logWindowLayout, previewBlocksForWindow, windowLineCount, windowStartForLine, type LogWindowAnchor,
@@ -35,7 +35,7 @@ export function HighlightedLine({line}: {line: LogLine}) {
 type BlockRequest = {query?: LogQuery; pending: Promise<LogPreviewBlock>};
 
 function usePreviewBlocks(
-	worker: LogAnalyzerWorker, fileId: number, query: LogQuery | undefined, firstLine: number, count: number, total: number | null,
+	worker: LogEngine, fileId: number, query: LogQuery | undefined, firstLine: number, count: number, total: number | null,
 ) {
 	const requests = useRef(new Map<number, BlockRequest>());
 	const [loaded, setLoaded] = useState(new Map<number, LogPreviewBlock>());
@@ -186,7 +186,7 @@ function FileScrollbar({line, total, onJump}: {line: number; total: number | nul
 }
 
 export function LogVirtualPreview({worker, fileId, query, target, active, onLineJump}: {
-	worker: LogAnalyzerWorker;
+	worker: LogEngine;
 	fileId: number;
 	query?: LogQuery;
 	target: {line?: number};

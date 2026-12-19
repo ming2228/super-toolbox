@@ -214,6 +214,13 @@ async fn accounts_ui() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = listener.local_addr().unwrap().to_string();
     let token = uuid::Uuid::new_v4().to_string();
+    let logs = tmp.path().join("data/log-ui-fixture");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("sample.log"),
+        "普通行\r\n".repeat(499) + "needle first\n" + &"ordinary\n".repeat(40000) + "NEEDLE last",
+    )
+    .unwrap();
     let router = crate::router(
         "../app-client/dist".into(),
         tmp.path().join("data"),
