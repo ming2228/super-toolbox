@@ -13,6 +13,44 @@ try {
     const password = "test-password";
     const signedIn = page => page.getByRole("button", {name:"当前用户 root"}).waitFor();
     if (process.env.TEST_REMOTE) {
+        // Serve the real bundle on an insecure origin without binding any LAN interface.
+        const lanPage = await browser.newPage({serviceWorkers:"block"});
+        const lan = "http://192.0.2.1:51965";
+        await lanPage.route("**/*", async route => {
+            const req = route.request();
+            if (new URL(req.url()).origin !== lan) return route.abort();
+            const response = await route.fetch({
+                url: origin + req.url().slice(lan.length), maxRedirects: 0,
+                headers: {...req.headers(), host:new URL(origin).host, origin, referer:origin+"/"}
+            });
+            await route.fulfill({response});
+        });
+        await lanPage.goto(lan+"?server="+encodeURIComponent(lan));
+        assert.equal(await lanPage.evaluate(()=>window.isSecureContext),false);
+        await lanPage.locator("#username").fill("root");
+        await lanPage.locator("#password").fill(password);
+        await lanPage.locator("button[type=submit]").click();
+        await signedIn(lanPage);
+        const menu = name => lanPage.getByRole("menuitem",{name}).click();
+        await menu("JSON 编辑器");
+        await lanPage.locator(".json-editor-page").getByRole("button",{name:/新\s*建/}).click();
+        await lanPage.getByText("untitled-1.json",{exact:true}).first().waitFor();
+        await menu("代码转换");
+        const source = lanPage.getByPlaceholder("粘贴 Java 代码");
+        await source.fill("class First { int a; }");
+        await lanPage.locator('input[type=file][accept*=".java"]').setInputFiles(
+            ["Second","Third"].map(n=>({name:n+".java",mimeType:"text/plain",buffer:Buffer.from("class "+n+" { int x; }")}))
+        );
+        await lanPage.waitForFunction(()=>[...document.querySelectorAll("textarea")].some(e=>e.value.includes("class Third")));
+        assert.equal((await source.inputValue()).match(/class /g).length,3);
+        const [conversion] = await Promise.all([
+            lanPage.waitForRequest(r=>r.url().endsWith("/codeConvert/javaToDts")),
+            lanPage.locator(".code-convert-workspace button.ant-btn-primary").click()
+        ]);
+        assert.equal(conversion.postDataJSON().sources.length,3);
+        await lanPage.waitForFunction(()=>["First","Second","Third"].every(n=>
+            document.querySelector('textarea[placeholder="转换结果将显示在这里"]').value.includes(n)));
+        await lanPage.close();
         const remote = await browser.newPage();
         const api = process.env.TEST_REMOTE;
         const leaks = [];
