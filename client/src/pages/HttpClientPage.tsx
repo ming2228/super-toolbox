@@ -1,3 +1,4 @@
+import {ActionButton} from "../components/PanelControls.tsx";
 import {saveDownload} from "../utils/saveDownload.ts";
 import {LoopExecutionModal} from "../components/httpClient/LoopExecutionModal.tsx";
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Key} from "react";
@@ -30,15 +31,15 @@ import type {DataNode} from "antd/es/tree";
 import type {MenuProps} from "antd";
 import type {UploadFile} from "antd/es/upload/interface";
 import {
-	AimOutlined,
+
 	DeleteOutlined,
-	ExportOutlined,
-	ImportOutlined,
+
+
 	LoadingOutlined,
 	PlusOutlined,
 	SendOutlined,
 	SettingOutlined,
-	ShrinkOutlined,
+
 	UploadOutlined
 } from "@ant-design/icons";
 import httpClient, {
@@ -122,7 +123,6 @@ import {
 	type RequestTabCloseScope
 } from "../components/httpClient/requestTabs.ts";
 import {LoadtestPanel} from "../components/httpClient/LoadtestPanel.tsx";
-import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
 
 const {DirectoryTree} = Tree;
@@ -291,8 +291,7 @@ function parseKey(key: string): {kind: NodeKind; id: string} {
 	return {kind: key.slice(0, idx) as NodeKind, id: key.slice(idx + 1)};
 }
 
-function showError(res: {message?: string; vaultLocked?: boolean}, fallback: string) {
-	if (res.vaultLocked || isVaultLockedMessage(res.message || fallback)) return;
+function showError(res: {message?: string}, fallback: string) {
 	message.error(res.message || fallback);
 }
 
@@ -2464,26 +2463,14 @@ export default function HttpClientPage() {
 									]
 								}}
 							>
-								<Button
-									size="small"
-									icon={<PlusOutlined />}
-									title="添加"
-									aria-label="添加"
-								/>
+								<ActionButton action="add" />
 							</Dropdown>
-							<Button
-								size="small"
-								icon={<ShrinkOutlined />}
-								disabled={expandedKeys.length === 0}
-								title="收起全部"
-								aria-label="收起全部"
+							<ActionButton action="collapse" disabled={expandedKeys.length === 0}
 								onClick={() => setExpandedKeys([])}
 							/>
 						</Space>
 						<Space size={4}>
-							<Button
-								size="small"
-								icon={<AimOutlined />}
+							<ActionButton action="locate"
 								disabled={!selectedFolderId && !selectedRequestId && !selectedCaseId && !selectedLoadtestId && !selectedHistoryId}
 								title="定位到选中项"
 								aria-label="定位到选中项"
@@ -2507,16 +2494,12 @@ export default function HttpClientPage() {
 									);
 								}}
 							/>
-							<Button
-								size="small"
-								icon={<ImportOutlined />}
+							<ActionButton action="import"
 								title="导入"
 								aria-label="导入 HTTP 数据"
 								onClick={() => setImportOpen(true)}
 							/>
-							<Button
-								size="small"
-								icon={<ExportOutlined />}
+							<ActionButton action="export"
 								title="导出"
 								aria-label="导出 HTTP 数据"
 								onClick={() => setExportOpen(true)}

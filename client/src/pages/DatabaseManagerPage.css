@@ -8,7 +8,7 @@
 	padding: 14px;
 }
 
-.database-explorer, .database-operations {
+.database-operations {
 	display: flex;
 	min-width: 0;
 	min-height: 0;
@@ -19,7 +19,7 @@
 	background: #141414;
 }
 
-.database-explorer-header, .database-table-heading {
+.database-table-heading {
 	padding: 10px 12px;
 	border-bottom: 1px solid #303030;
 }
@@ -34,9 +34,6 @@
 	padding-inline: 8px;
 }
 
-.database-tree.ant-tree {
-	background: transparent;
-}
 
 .database-tree.ant-tree .ant-tree-treenode,
 .database-tree.ant-tree .ant-tree-node-content-wrapper {
@@ -304,14 +301,6 @@
 	}
 }
 
-.database-explorer-search {
-	flex-shrink: 0;
-	padding: 8px 8px 0;
-}
-
-.database-tree.ant-tree .ant-tree-switcher {
-	margin-inline-end: 0;
-}
 
 .database-schema-checklist {
 	display: grid;

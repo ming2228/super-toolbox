@@ -28,7 +28,7 @@ export type EditConnectionModalProps = {
 
 /**
  * 编辑连库项目的连接信息。方言不可修改（由后端拒绝），用户名/密码不会从服务端回传，
- * 留空表示保留原值 —— 这正是 Vault 被清空/重置后重新填入密码的入口，无需删库重建。
+ * 留空表示保留原值。
  */
 export default function EditConnectionModal({open, project, submitting, onCancel, onSubmit}: EditConnectionModalProps) {
 	const [form] = Form.useForm<FormValues>();
@@ -104,7 +104,7 @@ export default function EditConnectionModal({open, project, submitting, onCancel
 						<Form.Item name="username" label="用户名" extra="留空则保留原用户名">
 							<Input />
 						</Form.Item>
-						<Form.Item name="password" label="密码" extra="留空则保留原密码；Vault 被清空/重置后需在此重新输入">
+						<Form.Item name="password" label="密码" extra="留空则保留原密码">
 							<Input.Password />
 						</Form.Item>
 					</>

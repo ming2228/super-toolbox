@@ -1,3 +1,4 @@
+import {useDataImportSuccess} from "../../utils/dataImport.ts";
 import {useEffect, useRef, useState} from "react";
 import {
 	Button,
@@ -12,7 +13,6 @@ import {
 	Typography
 } from "antd";
 import mysqlConn, {type MysqlConnInput, type MysqlConnPublic} from "../../http/mysqlConn.ts";
-import {isVaultLockedMessage} from "../../utils/vaultLocked.ts";
 
 const {Text, Paragraph} = Typography;
 
@@ -22,14 +22,12 @@ export type MysqlConnSelectModalProps = {
 	open: boolean;
 	onCancel: () => void;
 	onSelect: (connId: string, connName: string) => void;
-	onNeedVaultUnlock: (retry: () => Promise<void>) => void;
 };
 
 export default function MysqlConnSelectModal({
 	open,
 	onCancel,
 	onSelect,
-	onNeedVaultUnlock
 }: MysqlConnSelectModalProps) {
 	const [mode, setMode] = useState<Mode>("list");
 	const [conns, setConns] = useState<MysqlConnPublic[]>([]);
@@ -37,28 +35,20 @@ export default function MysqlConnSelectModal({
 	const [submitting, setSubmitting] = useState(false);
 	const [editingConn, setEditingConn] = useState<MysqlConnPublic | null>(null);
 	const [form] = Form.useForm<MysqlConnInput>();
-	const activeFetchRef = useRef(false);
-
-	const requestVaultUnlockFor = (msg: string, retry: () => Promise<void>) => {
-		if (!isVaultLockedMessage(msg)) return false;
-		onNeedVaultUnlock(retry);
-		return true;
-	};
+	const fetchSeq = useRef(0);
 
 	const loadConns = async () => {
-		if (activeFetchRef.current) return;
-		activeFetchRef.current = true;
+		const seq = ++fetchSeq.current;
 		setLoading(true);
 		try {
 			const res = await mysqlConn.listMysqlConns();
-			if (res.code === 200 && res.result) {
+			if (seq === fetchSeq.current && res.code === 200 && res.result) {
 				setConns(res.result);
 			}
 		} catch {
 			// ignore
 		} finally {
-			setLoading(false);
-			activeFetchRef.current = false;
+			if (seq === fetchSeq.current) setLoading(false);
 		}
 	};
 
@@ -67,7 +57,7 @@ export default function MysqlConnSelectModal({
 			setConns([]);
 			setMode("list");
 			setLoading(false);
-			activeFetchRef.current = false;
+			fetchSeq.current++;
 		}
 	}, [open]);
 
@@ -76,6 +66,10 @@ export default function MysqlConnSelectModal({
 			void loadConns();
 		}
 	}, [open, mode]);
+
+	useDataImportSuccess("mysql", () => {
+		if (open && mode === "list") void loadConns();
+	});
 
 	const handleSelect = async (conn: MysqlConnPublic) => {
 		onSelect(conn.id, conn.name);
@@ -90,11 +84,11 @@ export default function MysqlConnSelectModal({
 				setConns((prev) => prev.filter((c) => c.id !== id));
 			} else {
 				const msg = res.message || "删除失败";
-				if (!requestVaultUnlockFor(msg, () => handleDelete(id))) message.error(msg);
+				message.error(msg);
 			}
 		} catch (e) {
 			const msg = e instanceof Error ? e.message : "删除失败";
-			if (!requestVaultUnlockFor(msg, () => handleDelete(id))) message.error(msg);
+			message.error(msg);
 		}
 	};
 
@@ -106,14 +100,13 @@ export default function MysqlConnSelectModal({
 			if (res.code === 200 && res.result) {
 				message.success("已保存");
 				setMode("list");
-				void loadConns();
 			} else {
 				const msg = res.message || "保存失败";
-				if (!requestVaultUnlockFor(msg, handleCreate)) message.error(msg);
+				message.error(msg);
 			}
 		} catch (e) {
 			if (e instanceof Error) {
-				if (!requestVaultUnlockFor(e.message, handleCreate)) message.error(e.message || "保存失败");
+				message.error(e.message || "保存失败");
 			} else {
 				message.error("保存失败");
 			}
@@ -131,14 +124,13 @@ export default function MysqlConnSelectModal({
 			if (res.code === 200 && res.result) {
 				message.success("已更新");
 				setMode("list");
-				void loadConns();
 			} else {
 				const msg = res.message || "更新失败";
-				if (!requestVaultUnlockFor(msg, handleUpdate)) message.error(msg);
+				message.error(msg);
 			}
 		} catch (e) {
 			if (e instanceof Error) {
-				if (!requestVaultUnlockFor(e.message, handleUpdate)) message.error(e.message || "更新失败");
+				message.error(e.message || "更新失败");
 			} else {
 				message.error("更新失败");
 			}
@@ -169,7 +161,6 @@ export default function MysqlConnSelectModal({
 	const handleBack = () => {
 		setEditingConn(null);
 		setMode("list");
-		void loadConns();
 	};
 
 	const handleModalCancel = () => {

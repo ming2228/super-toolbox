@@ -1,3 +1,4 @@
+import {emitDataImportSuccess} from "../utils/dataImport.ts";
 import {saveDownload} from "../utils/saveDownload.ts";
 import {useState} from "react";
 import {
@@ -22,7 +23,6 @@ import dataShare, {
 	type ShareEnvelope,
 	type SharePreviewItem,
 } from "../http/dataShare.ts";
-import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 
 const CATEGORY_OPTIONS: {label: string; value: ShareCategory}[] = [
 	{label: "JSON 编辑器", value: "json"},
@@ -48,8 +48,7 @@ const CONFLICT_ACTIONS: {label: string; value: Exclude<ShareAction, "create">}[]
 
 const SHARE_KEY_MIN_LEN = 6;
 
-function showShareError(res: {message?: string; vaultLocked?: boolean}, fallback: string) {
-	if (res.vaultLocked || isVaultLockedMessage(res.message || fallback)) return;
+function showShareError(res: {message?: string}, fallback: string) {
 	message.error(res.message || fallback);
 }
 
@@ -192,6 +191,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 				decisions,
 			});
 			if (res.code === 200) {
+				emitDataImportSuccess(decisions, previewItems);
 				message.success("导入成功");
 				closeImport();
 			} else {

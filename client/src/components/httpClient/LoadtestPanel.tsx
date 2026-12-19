@@ -38,7 +38,6 @@ import httpClient, {
 	type LoadtestSnapshot,
 	type LoadtestStepKind
 } from "../../http/httpClient.ts";
-import {isVaultLockedMessage} from "../../utils/vaultLocked.ts";
 import {AssertionEditor, OpsEditor} from "./OpsPanel.tsx";
 import {KvTable} from "./KvTable.tsx";
 import {JsonBodyEditor} from "./JsonBodyEditor.tsx";
@@ -95,8 +94,7 @@ export type LoadtestPanelProps = {
 	onRenamed: (name: string) => void;
 };
 
-function showError(res: {message?: string; vaultLocked?: boolean}, fallback: string) {
-	if (res.vaultLocked || isVaultLockedMessage(res.message || fallback)) return;
+function showError(res: {message?: string}, fallback: string) {
 	message.error(res.message || fallback);
 }
 

@@ -1,3 +1,5 @@
+import {useDataImportSuccess} from "../utils/dataImport.ts";
+import {showImportDraft} from "../utils/showImportDraft.tsx";
 import {useCallback, useEffect, useRef, useState} from "react";
 import type {MouseEvent as ReactMouseEvent} from "react";
 import {Button, Empty, Flex, List, Spin, Typography, message} from "antd";
@@ -10,9 +12,6 @@ import quickSql, {
 	type SqlSnippet,
 	type SqlValidateResult
 } from "../http/quickSql.ts";
-import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
-import {useVaultUnlockSync} from "../utils/useVaultUnlockSync.ts";
-import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
 import ProjectList from "../components/quickSql/ProjectList.tsx";
 import CreateProjectModal from "../components/quickSql/CreateProjectModal.tsx";
 import EditConnectionModal from "../components/quickSql/EditConnectionModal.tsx";
@@ -51,6 +50,7 @@ export default function QuickSqlPage() {
 	const [projectLoading, setProjectLoading] = useState(false);
 	const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const pendingSaveRef = useRef<{snippetId: string; content: string} | null>(null);
+	const savingRef = useRef<typeof pendingSaveRef.current>(null);
 	const validateSeqRef = useRef(0);
 
 	const [schemaHeight, setSchemaHeight] = useState(SCHEMA_PANEL_DEFAULT_HEIGHT);
@@ -59,16 +59,19 @@ export default function QuickSqlPage() {
 	const [creating, setCreating] = useState(false);
 	const [editingConnection, setEditingConnection] = useState<SqlProjectPublic | null>(null);
 	const [editingConnectionSubmitting, setEditingConnectionSubmitting] = useState(false);
-	const [vaultUnlockOpen, setVaultUnlockOpen] = useState(false);
-	const pendingUnlockRetryRef = useRef<(() => Promise<void>) | null>(null);
 
 	const sqlEditorRef = useRef<SqlEditorHandle>(null);
 	const [validateResult, setValidateResult] = useState<SqlValidateResult | null>(null);
 	const [validating, setValidating] = useState(false);
 	const [paramModalOpen, setParamModalOpen] = useState(false);
 
+	const listSeq = useRef(0);
+	const importSeq = useRef(0);
+	const [projectRevision, setProjectRevision] = useState(0);
 	const refreshProjects = useCallback(async () => {
+		const seq = ++listSeq.current;
 		const res = await quickSql.listProjects();
+		if (seq !== listSeq.current) return [];
 		if (res.code === 200 && Array.isArray(res.result)) {
 			setProjects(res.result);
 			return res.result;
@@ -77,26 +80,54 @@ export default function QuickSqlPage() {
 		return [];
 	}, []);
 
-	useEffect(() => {
-		void (async () => {
-			const list = await refreshProjects();
-			try {
-				const res = await quickSql.getActive();
-				if (res.code === 200 && res.result) {
-					const {projectId, snippetId} = res.result;
-					if (projectId && list.some((p) => p.id === projectId)) {
-						setActiveId(projectId);
-						setSelectedSnippetId(snippetId ?? null);
-					}
+	const restoreProjects = useCallback(async () => {
+		const request = refreshProjects();
+		const seq = listSeq.current;
+		try {
+			const list = await request;
+			if (seq !== listSeq.current) return;
+			const res = await quickSql.getActive();
+			if (seq !== listSeq.current) return;
+			if (res.code === 200 && res.result) {
+				const {projectId, snippetId} = res.result;
+				if (projectId && list.some((p) => p.id === projectId)) {
+					setActiveId(projectId);
+					setSelectedSnippetId(snippetId ?? null);
 				}
-			} catch {
-				/* best-effort restore, ignore failures */
-			} finally {
+			}
+		} catch {
+			/* best-effort restore, ignore failures */
+		} finally {
+			if (seq === listSeq.current) {
 				setProjectsLoading(false);
 				setActiveRestored(true);
 			}
-		})();
+		}
 	}, [refreshProjects]);
+
+	useEffect(() => { void restoreProjects(); }, [restoreProjects]);
+
+	useDataImportSuccess("sql", ({overwritten}) => {
+		if (!activeRestored) {
+			void restoreProjects();
+			return;
+		}
+		void refreshProjects();
+		const active = projects.find(p => p.id === activeId);
+		if (!active || !overwritten.sql?.includes(active.name)) return;
+
+		// 覆盖会重建片段和目录，旧片段 ID 不能继续保存或选中。
+		importSeq.current++;
+		if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+		const pending = pendingSaveRef.current ?? savingRef.current;
+		if (pending) showImportDraft(activeSnippet?.name ?? active.name, pending.content);
+		pendingSaveRef.current = null;
+		savingRef.current = null;
+		setSelectedSnippetId(null);
+		setActiveSnippet(null);
+		setProject(null);
+		setProjectRevision(prev => prev + 1);
+	});
 
 	useEffect(() => {
 		if (!activeRestored) return;
@@ -153,7 +184,7 @@ export default function QuickSqlPage() {
 		return () => {
 			cancelled = true;
 		};
-	}, [activeId]);
+	}, [activeId, projectRevision]);
 
 	/**
 	 * 立即保存尚未落盘的编辑内容（切换 SQL 前 / 组件卸载前调用），避免丢失未保存的修改。
@@ -167,8 +198,11 @@ export default function QuickSqlPage() {
 			saveTimerRef.current = null;
 		}
 		pendingSaveRef.current = null;
+		savingRef.current = pending;
+		const seq = importSeq.current;
 		try {
 			const res = await quickSql.updateSnippet(pending.snippetId, {content: pending.content});
+			if (seq !== importSeq.current || savingRef.current !== pending) return false;
 			if (res.code !== 200) {
 				message.error(res.message || "保存失败");
 				if (pendingSaveRef.current == null) pendingSaveRef.current = pending;
@@ -176,9 +210,12 @@ export default function QuickSqlPage() {
 			}
 			return true;
 		} catch (e) {
+			if (seq !== importSeq.current || savingRef.current !== pending) return false;
 			message.error(e instanceof Error ? e.message : "保存失败");
 			if (pendingSaveRef.current == null) pendingSaveRef.current = pending;
 			return false;
+		} finally {
+			if (savingRef.current === pending) savingRef.current = null;
 		}
 	}, []);
 
@@ -239,12 +276,6 @@ export default function QuickSqlPage() {
 		[selectedSnippetId, flushPendingSave]
 	);
 
-	/** 因 vault 未解锁失败的操作（创建连库项目 / 刷新结构）弹出解锁框，解锁成功后重试同一操作。 */
-	const requestVaultUnlock = useCallback((retry: () => Promise<void>) => {
-		pendingUnlockRetryRef.current = retry;
-		setVaultUnlockOpen(true);
-	}, []);
-
 	const submitCreate = useCallback(async (body: SqlProjectCreateBody): Promise<boolean> => {
 		setCreating(true);
 		try {
@@ -260,32 +291,12 @@ export default function QuickSqlPage() {
 				return true;
 			}
 			const msg = res.message || "创建失败";
-			if (isVaultLockedMessage(msg)) {
-				requestVaultUnlock(async () => {
-					await submitCreate(body);
-				});
-			} else {
-				message.error(msg);
-			}
+			message.error(msg);
 			return false;
 		} finally {
 			setCreating(false);
 		}
-	}, [refreshProjects, flushPendingSave, requestVaultUnlock]);
-
-	const handleVaultUnlocked = useCallback(async () => {
-		setVaultUnlockOpen(false);
-		const retry = pendingUnlockRetryRef.current;
-		pendingUnlockRetryRef.current = null;
-		if (retry) await retry();
-	}, []);
-
-	useVaultUnlockSync({
-		setUnlockOpen: setVaultUnlockOpen,
-		onUnlocked: () => {
-			void handleVaultUnlocked();
-		},
-	});
+	}, [refreshProjects, flushPendingSave]);
 
 	const handleDeleteProject = useCallback(async (id: string) => {
 		setDeletingId(id);
@@ -453,6 +464,7 @@ export default function QuickSqlPage() {
 				</div>
 				<div className="quick-sql-col-tree">
 					<FileTreePanel
+						key={projectRevision}
 						projectId={activeId || null}
 						selectedSnippetId={selectedSnippetId}
 						onSelectSnippet={(id) => void selectSnippet(id)}
@@ -523,10 +535,9 @@ export default function QuickSqlPage() {
 						{!project && <Empty description="请选择项目" />}
 						{project && (
 							<SchemaPanel
-								key={project.id}
+								key={`${project.id}:${projectRevision}`}
 								project={project}
 								onProjectUpdate={setProject}
-								onNeedVaultUnlock={requestVaultUnlock}
 							/>
 						)}
 					</div>
@@ -546,15 +557,6 @@ export default function QuickSqlPage() {
 				submitting={editingConnectionSubmitting}
 				onCancel={() => setEditingConnection(null)}
 				onSubmit={submitEditConnection}
-			/>
-
-			<VaultUnlockModal
-				open={vaultUnlockOpen}
-				onCancel={() => {
-					setVaultUnlockOpen(false);
-					pendingUnlockRetryRef.current = null;
-				}}
-				onUnlocked={() => void handleVaultUnlocked()}
 			/>
 
 			<FillParamsModal

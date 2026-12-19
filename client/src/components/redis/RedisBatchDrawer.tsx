@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState, type Key} from "react";
+import {useEffect, useRef, useState, type Key} from "react";
 import {
 	Button,
 	Drawer,
@@ -39,7 +39,6 @@ interface Props {
 	selectedDbPreferences: Record<string, number>;
 	checkedKeys: Key[];
 	defaultConnectionId?: string;
-	withVaultUnlock?: (action: () => void | Promise<void>) => Promise<boolean>;
 	onDone?: (payload: {
 		results?: RedisTool.RedisBatchTargetResult[];
 		forceResults?: RedisTool.RedisBatchForceResult["results"];
@@ -64,7 +63,6 @@ export default function RedisBatchDrawer({
 	selectedDbPreferences,
 	checkedKeys,
 	defaultConnectionId,
-	withVaultUnlock,
 	onDone
 }: Props) {
 	const writeIdRef = useRef(1);
@@ -79,14 +77,6 @@ export default function RedisBatchDrawer({
 	const [mismatches, setMismatches] = useState<RedisTool.RedisBatchMismatch[]>([]);
 	const [mismatchOpen, setMismatchOpen] = useState(false);
 	const [forceResults, setForceResults] = useState<RedisTool.RedisBatchForceResult["results"]>([]);
-
-	const runUnlocked = useCallback(
-		async (action: () => void | Promise<void>) => {
-			if (withVaultUnlock) await withVaultUnlock(action);
-			else await action();
-		},
-		[withVaultUnlock]
-	);
 
 	useEffect(() => {
 		if (!open) return;
@@ -154,24 +144,22 @@ export default function RedisBatchDrawer({
 	};
 
 	const executeBatch = async (body: RedisTool.RedisBatchRequest) => {
-		await runUnlocked(async () => {
-			setRunning(true);
-			try {
-				const res = await redis.runBatch(body);
-				if (res.code !== 200 || !res.result) {
-					message.error(res.message);
-					return;
-				}
-				lastWritesRef.current = body.writes;
-				setResults(res.result.results);
-				setMismatches(res.result.mismatches);
-				setForceResults([]);
-				onDone?.({results: res.result.results});
-				if (res.result.mismatches.length > 0) setMismatchOpen(true);
-			} finally {
-				setRunning(false);
+		setRunning(true);
+		try {
+			const res = await redis.runBatch(body);
+			if (res.code !== 200 || !res.result) {
+				message.error(res.message);
+				return;
 			}
-		});
+			lastWritesRef.current = body.writes;
+			setResults(res.result.results);
+			setMismatches(res.result.mismatches);
+			setForceResults([]);
+			onDone?.({results: res.result.results});
+			if (res.result.mismatches.length > 0) setMismatchOpen(true);
+		} finally {
+			setRunning(false);
+		}
 	};
 
 	const handleExecute = () => {
@@ -204,21 +192,19 @@ export default function RedisBatchDrawer({
 
 	const handleForce = async () => {
 		const items = mapMismatchesToForceItems(mismatches, lastWritesRef.current);
-		await runUnlocked(async () => {
-			setForceLoading(true);
-			try {
-				const res = await redis.forceBatch({items});
-				if (res.code !== 200 || !res.result) {
-					message.error(res.message);
-					return;
-				}
-				setForceResults(res.result.results);
-				setMismatchOpen(false);
-				onDone?.({forceResults: res.result.results});
-			} finally {
-				setForceLoading(false);
+		setForceLoading(true);
+		try {
+			const res = await redis.forceBatch({items});
+			if (res.code !== 200 || !res.result) {
+				message.error(res.message);
+				return;
 			}
-		});
+			setForceResults(res.result.results);
+			setMismatchOpen(false);
+			onDone?.({forceResults: res.result.results});
+		} finally {
+			setForceLoading(false);
+		}
 	};
 
 	return (

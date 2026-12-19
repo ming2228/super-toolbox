@@ -1,0 +1,37 @@
+.redis-page .redis-connections {
+	flex: 0 0 clamp(235px, 24vw, 330px);
+}
+
+.redis-connections .redis-panel-scroll {
+	padding: 7px 8px;
+}
+
+.redis-connections .ant-tree {
+	background: transparent;
+}
+
+.redis-connections .ant-tree-node-content-wrapper {
+	min-width: 0;
+	padding-inline: 0;
+}
+
+.redis-connection-name {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	overflow-wrap: anywhere;
+	white-space: normal;
+	line-height: 1.45;
+	min-height: 24px;
+}
+
+.redis-key-workspace {
+	display: flex;
+	flex: 1;
+	gap: 12px;
+	min-width: 0;
+}
+
+.redis-key-workspace[inert] {
+	opacity: 0.65;
+}

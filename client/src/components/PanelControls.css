@@ -1,0 +1,42 @@
+.connection-panel {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	height: 100%;
+	box-sizing: border-box;
+	overflow: hidden;
+	background: #141414;
+	border: 1px solid #303030;
+	border-radius: 8px;
+}
+
+.panel-heading, .panel-actions {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.panel-heading {
+	justify-content: space-between;
+	flex-wrap: wrap;
+	padding: 10px 12px;
+	border-bottom: 1px solid #303030;
+	font-size: 14px;
+	flex-shrink: 0;
+}
+
+.panel-heading strong { font-weight: 600; }
+.panel-actions { margin-inline-start: auto; }
+.ant-btn.panel-action.ant-btn-icon-only {
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	flex-shrink: 0;
+}
+.ant-btn.panel-action .anticon { font-size: 14px; }
+.panel-search { flex-shrink: 0; padding: 8px 8px 0; }
+.panel-search .ant-input-affix-wrapper { height: 24px; }
+.connection-panel .ant-tree { background: transparent; }
+.connection-panel .ant-tree .ant-tree-treenode { min-height: 28px; align-items: center; }
+.connection-panel .ant-tree .ant-tree-switcher { margin-inline-end: 0; }
