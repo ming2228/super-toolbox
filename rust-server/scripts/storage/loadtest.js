@@ -9,6 +9,7 @@ import {MemoryCookieJar} from "../../../server/src/utils/httpClientLoadtestConte
 import {requireVaultUnlocked} from "../../../server/src/utils/vaultService.ts";
 import {inputFromSaved,sendHttp} from "./jobs.js";
 let current;
+export function isRunning(){return !!current;}
 export function requestStop(){if(current)current.stop=true;}
 export function stopActiveRunFor(id){
     if(current?.test.id===id)throw Object.assign(Error("请先停止压测"),{statusCode:409});

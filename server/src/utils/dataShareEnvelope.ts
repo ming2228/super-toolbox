@@ -19,7 +19,8 @@ export function sealShareInner(inner: unknown, shareKey: string): ShareEnvelope 
 	assertShareKey(shareKey);
 	return {
 		format: SHARE_FORMAT,
-		innerVersion: SHARE_INNER_VERSION,
+		// Older importers silently ignore unknown categories. Refuse those readers for HTTP snapshots.
+		innerVersion: inner && typeof inner === "object" && "http" in inner && inner.http ? 2 : SHARE_INNER_VERSION,
 		ciphertext: vaultEncrypt(JSON.stringify(inner), shareKey),
 	};
 }
@@ -30,7 +31,7 @@ export function openShareInner(envelope: unknown, shareKey: string): unknown {
 		throw Object.assign(new Error("文件损坏"), {statusCode: 400});
 	}
 	const env = envelope as ShareEnvelope;
-	if (env.format !== SHARE_FORMAT || env.innerVersion !== SHARE_INNER_VERSION || typeof env.ciphertext !== "string") {
+	if (env.format !== SHARE_FORMAT || (env.innerVersion !== SHARE_INNER_VERSION && env.innerVersion !== 2) || typeof env.ciphertext !== "string") {
 		throw Object.assign(new Error("文件损坏"), {statusCode: 400});
 	}
 	try {

@@ -1,3 +1,5 @@
+import {hasRunningLoop} from "../utils/httpClientLoopEngine.js";
+import {isRunning as hasLoadtest} from "../utils/httpClientLoadtestEngine.js";
 import type {FastifyInstance, FastifyRequest} from "fastify";
 import {Result} from "../entity/Result.js";
 import {assertShareKey, openShareInner, sealShareInner} from "../utils/dataShareEnvelope.js";
@@ -57,6 +59,9 @@ export async function dataShareRoutes(fastify: FastifyInstance, options: ShareOp
 				decisions: ShareDecision[];
 			};
 			const inner = openShareInner(envelope, shareKey) as ShareInner;
+			if (inner.http && decisions.some(d => d.kind === "http" && d.action !== "skip") && (hasRunningLoop() || hasLoadtest())) {
+				return Result.error(409, "请先停止 HTTP 客户端的循环和压测任务，再导入工作区");
+			}
 			commitShareInner(inner, decisions, (kind, id) => options.onOverwrite?.(request, kind, id));
 			return Result.ok(null);
 		} catch (e) {

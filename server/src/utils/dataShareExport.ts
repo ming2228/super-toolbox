@@ -1,3 +1,4 @@
+import {exportHttpBackup} from "./httpClientBackup.js";
 import {listCosAccounts, getCosAccountSecrets} from "./cosAccountStore.js";
 import {SHARE_CATEGORIES, type ShareCategory, type ShareInner} from "./dataShareTypes.js";
 import {listJsonEditFiles, getJsonEditFile} from "./jsonEditStore.js";
@@ -123,9 +124,12 @@ export function buildShareInner(categories: ShareCategory[]): ShareInner {
 	requireVaultUnlocked();
 	assertCategories(categories);
 	const selected = new Set<string>(categories);
+	const http = selected.has("http") ? exportHttpBackup() : undefined;
+	if (selected.has("http") && selected.size === 1 && !http) throw validationError("HTTP 客户端暂无可导出的数据");
 	return {
 		exportedAt: new Date().toISOString(),
-		categories,
+		categories: http ? categories : categories.filter(c => c !== "http"),
+		...(http ? {http} : {}),
 		jsonEdit: selected.has("json") ? exportJsonEdit() : [],
 		sqlProjects: selected.has("sql") ? exportSqlProjects() : [],
 		redis: selected.has("redis") ? exportRedis() : [],

@@ -1,3 +1,4 @@
+import {scheduleHttpSave, trackHttpSave} from "./workspaceSave.ts";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {
 	Alert,
@@ -616,7 +617,7 @@ export function LoadtestPanel({
 		async (opts?: {silent?: boolean}): Promise<boolean> => {
 			if (!hydratedRef.current) return false;
 			if (!opts?.silent) setSaving(true);
-			const res = await httpClient.patchLoadtest(id, {
+			const res = await trackHttpSave(httpClient.patchLoadtest(id, {
 				...(nameDirtyRef.current ? {name} : {}),
 				vuTarget,
 				rampSeconds,
@@ -646,7 +647,7 @@ export function LoadtestPanel({
 					postOps: s.postOps,
 					postRun: s.postRun
 				}))
-			});
+			}));
 			if (!opts?.silent) setSaving(false);
 			if (res.code !== 200 || !res.result) {
 				showError(res, "保存失败");
@@ -697,10 +698,9 @@ export function LoadtestPanel({
 			steps
 		});
 		if (!shouldAutosave({loading, lastKey: lastSavedRef.current, nextKey})) return;
-		const timer = window.setTimeout(() => {
+		return scheduleHttpSave(() => {
 			void persistRef.current({silent: true});
 		}, LOADTEST_AUTOSAVE_MS);
-		return () => window.clearTimeout(timer);
 	}, [loading, name, vuTarget, rampSeconds, durationSeconds, maxRequests, steps]);
 
 	const handleSave = async () => {

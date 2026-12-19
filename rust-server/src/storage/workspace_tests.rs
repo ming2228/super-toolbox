@@ -145,3 +145,88 @@ async fn unversioned_database_is_left_alone() {
         1
     );
 }
+
+#[tokio::test]
+#[ignore = "requires Node.js and installed dependencies"]
+async fn http_share_node_rust_roundtrip() {
+    fn node(mode: &str, file: &Path) {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("node")
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
+            .args([
+                "--import",
+                "tsx",
+                "server/tests/fixtures/httpShareInterop.ts",
+                mode,
+            ])
+            .arg(file)
+            .env("SQLITE_DIR", dir.path())
+            .env("CONFIG_STORE_DIR", dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "Node.js {mode} failed: {status}");
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("node.ntshare");
+    node("export", &source);
+    let envelope: Value = serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
+    assert_eq!(envelope["innerVersion"], 2);
+    assert!(!envelope.to_string().contains("fixture-http-secret"));
+
+    let store = workspace(tmp.path()).unwrap();
+    let mut body = json!({"envelope":envelope,"shareKey":"portable-key"});
+    let preview = ok(&store, "dataShare/preview", body.clone()).await;
+    let items = preview["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["kind"], "http");
+    assert_eq!(items[0]["sourceId"], "workspace");
+    assert_eq!(items[0]["conflict"], false);
+    assert!(!preview.to_string().contains("fixture-http-secret"));
+    assert_eq!(
+        ok(&store, "httpClient/collections", Value::Null).await,
+        json!([])
+    );
+
+    body["decisions"] = json!([{"kind":"http","sourceId":"workspace","action":"create"}]);
+    ok(&store, "dataShare/commit", body).await;
+    let collections = ok(&store, "httpClient/collections", Value::Null).await;
+    assert_eq!(collections[0]["name"], "Node 合集");
+    let id = collections[0]["id"].as_str().unwrap();
+    let path = format!("httpClient/collections/{id}");
+    let vars = ok(&store, &format!("{path}/vars"), Value::Null).await;
+    assert_eq!(vars[0]["key"], "token");
+    assert_eq!(vars[0]["value"], "fixture-http-secret");
+    let tree = ok(&store, &format!("{path}/tree"), Value::Null).await;
+    assert_eq!(tree["requests"][0]["name"], "orders");
+    // The Rust send path stores JSON null for the redacted request snapshot.
+    let result = store
+        .call(json!({
+            "op":"finish", "body":{"id":tree["requests"][0]["id"]},
+            "output":{"collectionWrites":{},"envWrites":{},"result":{
+                "status":200,"durationMs":1,"body":"fixture-http-secret",
+                "actualRequest":{"method":"GET","url":"https://example.invalid/orders"}
+            }}
+        }))
+        .await
+        .unwrap();
+    assert_eq!(result["response"]["success"], true);
+
+    ok(
+        &store,
+        "httpClient/collections",
+        json!({"name":"Rust 合集"}),
+    )
+    .await;
+    let exported = ok(
+        &store,
+        "dataShare/export",
+        json!({"categories":["http"],"shareKey":"portable-key","confirmShareKey":"portable-key"}),
+    )
+    .await;
+    assert_eq!(exported["innerVersion"], 2);
+    assert!(!exported.to_string().contains("fixture-http-secret"));
+    let target = tmp.path().join("rust.ntshare");
+    std::fs::write(&target, exported.to_string()).unwrap();
+    node("verify", &target);
+}

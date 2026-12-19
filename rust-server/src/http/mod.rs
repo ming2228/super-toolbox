@@ -90,7 +90,6 @@ pub fn routes(
         "mindMap",
         "git",
         "batchDownload",
-        "dataShare",
         "mysqlConn",
         "documentViewer",
         "json",
@@ -100,6 +99,12 @@ pub fn routes(
     }
     Ok(routes
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        // The HTTP history can contain 100 saved responses of 1 MiB each
+        // before JSON escaping and base64. Keep other routes at their usual limits.
+        .route(
+            "/dataShare/{*path}",
+            any(handle).layer(DefaultBodyLimit::max(192 * 1024 * 1024)),
+        )
         .route(
             "/appDownloads/{*path}",
             any(handle).layer(DefaultBodyLimit::disable()),

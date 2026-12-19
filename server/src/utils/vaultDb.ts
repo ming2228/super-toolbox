@@ -600,6 +600,13 @@ function migrateRedisAccountDropHasFlags(database: Database.Database): void {
 	}
 }
 
+/** The standalone legacy exporter must never initialize or migrate its source. */
+export function openLegacyBackupSource(filename: string): void {
+	if (db) throw new Error("数据库已经打开");
+	db = new Database(filename, {readonly: true, fileMustExist: true});
+	db.pragma("trusted_schema = OFF");
+}
+
 export function ensureVaultDb(): Database.Database {
 	if (db) {
 		return db;

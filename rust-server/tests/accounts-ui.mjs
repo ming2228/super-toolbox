@@ -43,6 +43,36 @@ try {
     // Both mounted tools must update only their connection list, including the hidden KeepAlive page.
     const {tsImport} = await import("tsx/esm/api");
     const {sealShareInner} = await tsImport("../../server/src/utils/dataShareEnvelope.ts", import.meta.url);
+    // Import a real Node HTTP backup while the HTTP client is mounted.
+    const {execFileSync} = await import("node:child_process");
+    const {readFileSync, mkdtempSync, rmSync} = await import("node:fs");
+    const {tmpdir} = await import("node:os");
+    const {join} = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(),"node-tools-http-ui-"));
+    let backup;
+    try {
+        const file = join(dir,"http.ntshare");
+        execFileSync(process.execPath,["--import","tsx","server/tests/fixtures/httpShareInterop.ts","export",file],
+            {cwd:"..",env:{...process.env,SQLITE_DIR:dir,CONFIG_STORE_DIR:dir}});
+        backup = readFileSync(file);
+    } finally { rmSync(dir,{recursive:true,force:true}); }
+    await menu("HTTP 客户端").click();
+    await page.getByText("环境变量",{exact:true}).first().waitFor();
+    const sidebar = page.locator(".app-sider-share");
+    await button("导入",sidebar).click();
+    await dialog.locator("input[type=file]").setInputFiles({name:"http.ntshare",mimeType:"application/json",buffer:backup});
+    await dialog.locator("input[type=password]").fill("portable-key");
+    await button("下一步",dialog).click();
+    await dialog.getByText(/1 个集合/).waitFor();
+    await button("提交",dialog).click();
+    await button("确认导入").click();
+    await dialog.first().waitFor({state:"hidden"});
+    await page.getByText("Node 合集",{exact:true}).first().waitFor();
+    await button("导出",sidebar).click();
+    await dialog.getByText("HTTP 客户端",{exact:true}).click();
+    await dialog.getByText(/认证凭据/).waitFor();
+    await button("取消",dialog).click();
+    await dialog.waitFor({state:"hidden"});
     const envelope = sealShareInner({
         exportedAt: new Date().toISOString(), categories:["redis","mysql"], jsonEdit:[], sqlProjects:[], cos:[],
         redis:[{id:"r",name:"red-import",host:"127.0.0.1",port:6379,db:0,username:"",password:"fixture",tls:false}],

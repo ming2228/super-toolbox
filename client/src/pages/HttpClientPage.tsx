@@ -1,3 +1,5 @@
+import {useDataImportSuccess} from "../utils/dataImport.ts";
+import {scheduleHttpSave, trackHttpSave} from "../components/httpClient/workspaceSave.ts";
 import {ActionButton} from "../components/PanelControls.tsx";
 import {saveDownload} from "../utils/saveDownload.ts";
 import {LoopExecutionModal} from "../components/httpClient/LoopExecutionModal.tsx";
@@ -420,6 +422,12 @@ function buildParentFolderOptions(folders: HttpFolder[], collectionName: string)
 }
 
 export default function HttpClientPage() {
+	const [revision, setRevision] = useState(0);
+	useDataImportSuccess("http", () => setRevision(previous => previous + 1));
+	return <HttpClientSession key={revision} />;
+}
+
+function HttpClientSession() {
 	const [collections, setCollections] = useState<HttpCollection[]>([]);
 	const [trees, setTrees] = useState<Record<string, CollectionTree>>({});
 	const [environments, setEnvironments] = useState<HttpEnvironment[]>([]);
@@ -455,6 +463,7 @@ export default function HttpClientPage() {
 	const [loopRunning, setLoopRunning] = useState(false);
 	useEffect(() => { setLoopOpen(false); setLoopRunning(false); }, [draft?.id, draft?.caseId]);
 	const sendAbortRef = useRef<AbortController | null>(null);
+	useEffect(() => () => sendAbortRef.current?.abort(), []);
 	const [responseEntry, setResponseEntry] = useState<{key: string; value: HttpSendResult} | null>(null);
 	const [responseTabsKey, setResponseTabsKey] = useState(0);
 	const [filesByTab, setFilesByTab] = useState<Record<string, Record<string, File>>>({});
@@ -762,7 +771,7 @@ export default function HttpClientPage() {
 	}, [treeCtx]);
 
 	const applyingRemote = useRef(false);
-	const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const saveTimer = useRef<(() => void) | null>(null);
 	const pendingDraftSave = useRef(Promise.resolve());
 	const lastSavedRef = useRef("");
 	const draftRef = useRef<EditorDraft | null>(null);
@@ -836,16 +845,16 @@ export default function HttpClientPage() {
 			.catch(() => {
 				message.error("保存失败");
 			});
-		return pendingDraftSave.current;
+		return trackHttpSave(pendingDraftSave.current);
 	}, [saveDraft]);
 
-	const scopeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const scopeTimer = useRef<(() => void) | null>(null);
 	const lastScopeKey = useRef("");
 	const scopeRef = useRef<ScopeDraft | null>(null);
 	scopeRef.current = scopeDraft;
 	const applyingScope = useRef(false);
 
-	const persistScope = useCallback(async (d: ScopeDraft) => {
+	const saveScope = useCallback(async (d: ScopeDraft) => {
 		const key = JSON.stringify(d);
 		if (key === lastScopeKey.current) return;
 		if (d.kind === "collection") {
@@ -888,9 +897,11 @@ export default function HttpClientPage() {
 		});
 	}, []);
 
+	const persistScope = useCallback((d: ScopeDraft) => trackHttpSave(saveScope(d)), [saveScope]);
+
 	const flushScope = useCallback(async () => {
 		if (scopeTimer.current) {
-			clearTimeout(scopeTimer.current);
+			scopeTimer.current();
 			scopeTimer.current = null;
 		}
 		const d = scopeRef.current;
@@ -900,7 +911,7 @@ export default function HttpClientPage() {
 
 	const flushDraft = useCallback(async () => {
 		if (saveTimer.current) {
-			clearTimeout(saveTimer.current);
+			saveTimer.current();
 			saveTimer.current = null;
 		}
 		const d = draftRef.current;
@@ -919,11 +930,11 @@ export default function HttpClientPage() {
 		}
 		if (!draft) return;
 		if (persistKey(draft) === lastSavedRef.current) return;
-		saveTimer.current = setTimeout(() => {
+		saveTimer.current = scheduleHttpSave(() => {
 			void persistDraft(draft);
 		}, 400);
 		return () => {
-			if (saveTimer.current) clearTimeout(saveTimer.current);
+			if (saveTimer.current) saveTimer.current();
 		};
 	}, [draft, persistDraft]);
 
@@ -934,11 +945,11 @@ export default function HttpClientPage() {
 		}
 		if (!scopeDraft) return;
 		if (JSON.stringify(scopeDraft) === lastScopeKey.current) return;
-		scopeTimer.current = setTimeout(() => {
+		scopeTimer.current = scheduleHttpSave(() => {
 			void persistScope(scopeDraft);
 		}, 400);
 		return () => {
-			if (scopeTimer.current) clearTimeout(scopeTimer.current);
+			if (scopeTimer.current) scopeTimer.current();
 		};
 	}, [scopeDraft, persistScope]);
 

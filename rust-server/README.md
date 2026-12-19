@@ -188,6 +188,14 @@ NODE_TOOLS_REMOTE=http://127.0.0.1:47864 "/Applications/Node Tools.app/Contents/
 
 未使用用户级加密的旧工作区不能直接打开。请保留旧目录，选择新数据目录初始化后导入 .ntshare 备份。独立端不再接受 NODE_TOOLS_IMPORT_SQLITE。
 
+### 从旧 Node.js 版恢复 HTTP 客户端
+
+1. 保留旧数据库及其同目录文件。在新版源码根目录运行 `pnpm run backup:http`，默认只读打开 `.sqlite/app-store.db`。旧库位于其他目录时运行 `pnpm run backup:http "/完整路径/app-store.db"`。无需启动旧服务。
+2. 若旧库启用了 Vault，按提示输入旧密钥。另设备份分享密钥，核对终端输出的数量。加密备份保存到 `~/Downloads/node-tools-http-*.ntshare`。文件包含认证、Cookie、环境变量和历史响应，请与密钥分开保管。
+3. 在支持 HTTP 备份的新版中保存编辑、停止运行中的任务，打开左下角「导入」，选择文件，输入分享密钥并核对预览。已有 HTTP 数据时默认跳过。选择「整体覆盖」会替换整个 HTTP 工作区，建议先单独导出目标工作区。恢复后 Mock 保持关闭。
+
+后续从「导出」手动勾选「HTTP 客户端」即可备份。未保存的编辑、运行状态和请求引用的本地附件文件不包含在备份内。
+
 ## 已接入功能与兼容范围
 
 - 密钥库、JSON 编辑器、脑图、字符串与代码转换、配置导入导出使用本地 Rust 服务。构建期复用原 TypeScript，运行期使用 QuickJS 和 Rust，保留原 Node.js 服务以便核对行为。

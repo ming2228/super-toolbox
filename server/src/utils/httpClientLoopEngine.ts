@@ -29,6 +29,7 @@ function fail(statusCode: number, message: string): never {
 }
 function message(err: unknown): string { return err instanceof Error ? err.message : String(err); }
 function running(run: Run): boolean { return run.snapshot.state === "running" || run.snapshot.state === "stopping"; }
+export function hasRunningLoop(): boolean { return [...runs.values()].some(running); }
 function stripTemplate(text: string): string { return text.trim().replace(/^\{\{\s*([\s\S]*?)\s*\}\}$/, "$1"); }
 
 function conditionMatches(expr: LoopConditionExpr, vars: Record<string, string>): boolean {

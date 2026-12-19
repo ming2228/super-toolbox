@@ -3,7 +3,7 @@ import {apiUrl} from "./apiBase.ts";
 
 const BASE = apiUrl("/dataShare");
 
-export const SHARE_CATEGORIES = ["json", "sql", "redis", "cos", "mysql"] as const;
+export const SHARE_CATEGORIES = ["json", "sql", "redis", "cos", "mysql", "http"] as const;
 export type ShareCategory = (typeof SHARE_CATEGORIES)[number];
 
 export type ShareEnvelope = {
@@ -26,6 +26,7 @@ export type SharePreviewItem = {
 	sourceId: string;
 	name: string;
 	conflict: boolean;
+	summary?: string;
 };
 
 function exportShare(body: {

@@ -143,6 +143,7 @@ fn attach(
         .call::<_, Promise>(())?
         .finish::<()>()
 }
+const STORAGE_MEMORY: usize = 192 * 1024 * 1024;
 struct Worker {
     clients: Rc<redis::Clients>,
     context: Context,
@@ -182,7 +183,7 @@ impl Worker {
         let clients = Rc::new(redis::Clients::default());
         let keys = Rc::new(crypto::Crypto::default());
         let rt = Runtime::new().map_err(|e| e.to_string())?;
-        rt.set_memory_limit(192 * 1024 * 1024);
+        rt.set_memory_limit(STORAGE_MEMORY);
         rt.set_max_stack_size(2 * 1024 * 1024);
         let context = Context::full(&rt).map_err(|e| e.to_string())?;
         db.execute_batch("BEGIN IMMEDIATE")
@@ -210,8 +211,17 @@ impl Worker {
         })
     }
     fn call(&self, job: Value) -> Result<Value, String> {
+        let backup = matches!(
+            job["path"].as_str(),
+            Some("dataShare/export" | "dataShare/preview" | "dataShare/commit")
+        );
         let raw = job.to_string();
         let tx = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        // A backup temporarily holds JSON, ciphertext and decoded history at once.
+        // Only the trusted storage VM processes this job, never request scripts.
+        if backup {
+            self.context.runtime().set_memory_limit(1024 * 1024 * 1024);
+        }
         let output = self.context.with(|ctx| {
             let run = || -> rquickjs::Result<String> {
                 ctx.globals()
@@ -221,6 +231,10 @@ impl Worker {
             };
             run().catch(&ctx).map_err(|e| e.to_string())
         });
+        if backup {
+            self.context.runtime().run_gc();
+            self.context.runtime().set_memory_limit(STORAGE_MEMORY);
+        }
         self.clients.clear();
         self.keys.clear();
         let result: Value = serde_json::from_str(&output?).map_err(|e| e.to_string())?;

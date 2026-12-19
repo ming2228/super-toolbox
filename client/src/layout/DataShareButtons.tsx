@@ -1,4 +1,5 @@
-import {emitDataImportSuccess} from "../utils/dataImport.ts";
+import {hasPendingHttpSave} from "../components/httpClient/workspaceSave.ts";
+import {applyBatchRename, canRename, emitDataImportSuccess, initialImportActions, rowKey} from "../utils/dataImport.ts";
 import {saveDownload} from "../utils/saveDownload.ts";
 import {useState} from "react";
 import {
@@ -30,6 +31,7 @@ const CATEGORY_OPTIONS: {label: string; value: ShareCategory}[] = [
 	{label: "Redis 连接", value: "redis"},
 	{label: "COS 连接", value: "cos"},
 	{label: "MySQL 连接", value: "mysql"},
+	{label: "HTTP 客户端", value: "http"},
 ];
 
 const CATEGORY_LABEL: Record<ShareCategory, string> = {
@@ -38,6 +40,7 @@ const CATEGORY_LABEL: Record<ShareCategory, string> = {
 	redis: "Redis 连接",
 	cos: "COS 连接",
 	mysql: "MySQL 连接",
+	http: "HTTP 客户端",
 };
 
 const CONFLICT_ACTIONS: {label: string; value: Exclude<ShareAction, "create">}[] = [
@@ -45,6 +48,17 @@ const CONFLICT_ACTIONS: {label: string; value: Exclude<ShareAction, "create">}[]
 	{label: "覆盖", value: "overwrite"},
 	{label: "改名", value: "rename"},
 ];
+
+const HTTP_CONFLICT_ACTIONS = [
+	{label: "跳过", value: "skip"},
+	{label: "整体覆盖", value: "overwrite"},
+];
+
+function httpSavePending() {
+	if (!hasPendingHttpSave()) return false;
+	message.warning("HTTP 客户端正在保存，请稍后重试");
+	return true;
+}
 
 const SHARE_KEY_MIN_LEN = 6;
 
@@ -58,16 +72,13 @@ type ExportForm = {
 	confirmShareKey: string;
 };
 
-function rowKey(item: SharePreviewItem) {
-	return `${item.kind}:${item.sourceId}`;
-}
-
 function downloadNtshare(envelope: ShareEnvelope) {
 	const blob = new Blob([JSON.stringify(envelope)], {type: "application/json;charset=utf-8"});
 	return saveDownload(blob, "node-tools.ntshare");
 }
 
 export function DataShareButtons({collapsed}: {collapsed: boolean}) {
+	const [modal, contextHolder] = Modal.useModal();
 	const [exportOpen, setExportOpen] = useState(false);
 	const [importOpen, setImportOpen] = useState(false);
 	const [exportSubmitting, setExportSubmitting] = useState(false);
@@ -104,6 +115,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 	const handleExport = async () => {
 		try {
 			const values = await exportForm.validateFields();
+			if (values.categories.includes("http") && httpSavePending()) return;
 			setExportSubmitting(true);
 			try {
 				const res = await dataShare.exportShare({
@@ -116,6 +128,8 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 					if (status === "failed") return;
 					if (status === "browser") message.success("已导出");
 					closeExport();
+				} else if (res.code === 200) {
+					message.info("所选类别暂无可导出的数据");
 				} else {
 					showShareError(res, "导出失败");
 				}
@@ -130,21 +144,30 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 	const handlePreview = async () => {
 		try {
 			const {shareKey} = await importForm.validateFields();
-			if (!envelope) {
+			const file = fileList[0]?.originFileObj;
+			if (!file) {
 				message.error("请选择分享文件");
 				return;
 			}
 			setImportSubmitting(true);
 			try {
-				const res = await dataShare.previewShare({envelope, shareKey});
+				let selected: ShareEnvelope;
+				try {
+					selected = JSON.parse(await file.text());
+				} catch {
+					message.error("无法读取或解析分享文件");
+					return;
+				}
+				const res = await dataShare.previewShare({envelope: selected, shareKey});
 				if (res.code === 200 && res.result) {
 					const items = res.result.items;
-					const next: Record<string, ShareAction> = {};
-					for (const item of items) {
-						next[rowKey(item)] = item.conflict ? "skip" : "create";
+					if (!items.length) {
+						message.info("分享文件中没有可导入的数据");
+						return;
 					}
+					setEnvelope(selected);
 					setPreviewItems(items);
-					setActions(next);
+					setActions(initialImportActions(items));
 					setImportShareKey(shareKey);
 					setImportStep(2);
 				} else {
@@ -159,13 +182,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 	};
 
 	const applySuffixToRenames = () => {
-		setActions((prev) => {
-			const next = {...prev};
-			for (const item of previewItems) {
-				if (item.conflict) next[rowKey(item)] = "rename";
-			}
-			return next;
-		});
+		setActions(prev => applyBatchRename(previewItems, prev));
 	};
 
 	const handleCommit = async () => {
@@ -183,8 +200,30 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 				decisions.push({kind: item.kind, sourceId: item.sourceId, action});
 			}
 		}
+		if (decisions.every(item => item.action === "skip")) {
+			message.info("已跳过所有项目");
+			closeImport();
+			return;
+		}
 		setImportSubmitting(true);
 		try {
+			const http = decisions.find(item => item.kind === "http" && item.action !== "skip");
+			if (http) {
+				const overwrite = http.action === "overwrite";
+				const confirmed = await modal.confirm({
+					title: overwrite ? "整体覆盖 HTTP 客户端工作区？" : "导入 HTTP 客户端工作区？",
+					content: (
+						<>
+							{overwrite && <p>现有集合、环境变量、Cookie、历史记录和压测数据将全部替换，无法撤销。</p>}
+							<p>所有 HTTP 标签页将关闭，未保存的编辑将丢失。请先停止正在运行的请求、循环和压测。</p>
+						</>
+					),
+					okText: overwrite ? "确认整体覆盖" : "确认导入",
+					okButtonProps: {danger: overwrite},
+					cancelText: "取消",
+				});
+				if (!confirmed || httpSavePending()) return;
+			}
 			const res = await dataShare.commitShare({
 				envelope,
 				shareKey: importShareKey,
@@ -234,6 +273,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 
 	return (
 		<>
+			{contextHolder}
 			{triggers}
 
 			<Modal
@@ -250,9 +290,16 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 					<Form.Item
 						name="categories"
 						label="类别"
-						extra={exportCategories?.includes("mysql")
-							? "备份会包含 MySQL 密码和已保存的 SSH 密码或私钥。请妥善保管文件和分享密钥。"
-							: undefined}
+						extra={
+							<>
+								{exportCategories?.includes("mysql") && (
+									<div>备份会包含 MySQL 密码和已保存的 SSH 密码或私钥。请妥善保管文件和分享密钥。</div>
+								)}
+								{exportCategories?.includes("http") && (
+									<div>HTTP 备份包含已保存的认证凭据、环境变量、Cookie 和历史响应等敏感数据。请妥善保管文件和分享密钥。</div>
+								)}
+							</>
+						}
 						rules={[{required: true, type: "array", min: 1, message: "请至少选择一个类别"}]}
 					>
 						<Checkbox.Group options={CATEGORY_OPTIONS} />
@@ -286,13 +333,13 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 			<Modal
 				title="导入"
 				open={importOpen}
-				onCancel={closeImport}
+				onCancel={() => { if (!importSubmitting) closeImport(); }}
 				width={importStep === 2 ? 800 : 520}
 				destroyOnHidden
 				footer={
 					importStep === 1
 						? [
-								<Button key="cancel" onClick={closeImport}>
+								<Button key="cancel" disabled={importSubmitting} onClick={closeImport}>
 									取消
 								</Button>,
 								<Button key="next" type="primary" loading={importSubmitting} onClick={() => void handlePreview()}>
@@ -300,10 +347,10 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 								</Button>,
 							]
 						: [
-								<Button key="back" onClick={() => setImportStep(1)}>
+								<Button key="back" disabled={importSubmitting} onClick={() => setImportStep(1)}>
 									上一步
 								</Button>,
-								<Button key="cancel" onClick={closeImport}>
+								<Button key="cancel" disabled={importSubmitting} onClick={closeImport}>
 									取消
 								</Button>,
 								<Button key="ok" type="primary" loading={importSubmitting} onClick={() => void handleCommit()}>
@@ -319,17 +366,10 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 								accept=".ntshare,application/json"
 								maxCount={1}
 								fileList={fileList}
+								disabled={importSubmitting}
 								beforeUpload={(file) => {
-									void file.text().then((text) => {
-										try {
-											setEnvelope(JSON.parse(text) as ShareEnvelope);
-											setFileList([file]);
-										} catch {
-											message.error("无法解析分享文件");
-											setEnvelope(null);
-											setFileList([]);
-										}
-									});
+									setEnvelope(null);
+									setFileList([{uid: file.uid, name: file.name, originFileObj: file}]);
 									return false;
 								}}
 								onRemove={() => {
@@ -350,14 +390,17 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 					</Form>
 				) : (
 					<Flex vertical gap={12}>
-						<Flex gap={8}>
-							<Input
-								placeholder="公共后缀"
-								value={commonSuffix}
-								onChange={(e) => setCommonSuffix(e.target.value)}
-							/>
-							<Button onClick={applySuffixToRenames}>应用到所有改名</Button>
-						</Flex>
+						{previewItems.some(canRename) && (
+							<Flex gap={8}>
+								<Input
+									disabled={importSubmitting}
+									placeholder="公共后缀"
+									value={commonSuffix}
+									onChange={(e) => setCommonSuffix(e.target.value)}
+								/>
+								<Button disabled={importSubmitting} onClick={applySuffixToRenames}>应用到所有改名</Button>
+							</Flex>
+						)}
 						<Table
 							size="small"
 							rowKey={rowKey}
@@ -365,7 +408,16 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 							scroll={{y: 360}}
 							dataSource={previewItems}
 							columns={[
-								{title: "名称", dataIndex: "name", ellipsis: true},
+								{
+									title: "名称",
+									dataIndex: "name",
+									render: (name: string, item: SharePreviewItem) => (
+										<div style={{overflowWrap: "anywhere"}}>
+											{name}
+											{item.summary && <div>{item.summary}</div>}
+										</div>
+									),
+								},
 								{
 									title: "类别",
 									dataIndex: "kind",
@@ -386,7 +438,8 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 											<Radio.Group
 												size="small"
 												value={actions[rowKey(item)]}
-												options={CONFLICT_ACTIONS}
+												disabled={importSubmitting}
+												options={item.kind === "http" ? HTTP_CONFLICT_ACTIONS : CONFLICT_ACTIONS}
 												onChange={(e) =>
 													setActions((prev) => ({...prev, [rowKey(item)]: e.target.value}))
 												}

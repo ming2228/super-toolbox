@@ -113,3 +113,44 @@ describe("dataShare routes", () => {
 		await app.close();
 	});
 });
+
+it("HTTP backups require explicit replacement, protect unrelated records and never preview secrets", async () => {
+	const app = await buildApp();
+	const {createCollection, putCollectionVar, listCollections, listCollectionVars} = await import("../src/utils/httpClientStore.js");
+	const {getVaultDb} = await import("../src/utils/vaultDb.js");
+	const {createJsonEditFile, listJsonEditFiles} = await import("../src/utils/jsonEditStore.js");
+	const shareKey = "backup-test";
+	const post = async (op: string, payload: object) => (await app.inject({
+		method: "POST", url: "/dataShare/" + op, payload: {...payload, shareKey}
+	})).json();
+	try {
+		const settings = {categories: ["http"], confirmShareKey: shareKey};
+		assert.equal((await post("export", settings)).code, 400);
+		const {id} = createCollection("saved");
+		putCollectionVar({collectionId: id, key:"test", value:"fixture-secret"});
+		const {result: envelope} = await post("export", settings);
+		assert.equal(envelope.innerVersion, 2);
+		assert.ok(!JSON.stringify(envelope).includes("fixture-secret"));
+		const {result: {items}} = await post("preview", {envelope});
+		assert.equal(items[0].conflict, true);
+		assert.match(items[0].summary, /1 个集合/);
+		assert.ok(!JSON.stringify(items).includes("fixture-secret"));
+		createCollection("other");
+		createJsonEditFile({id:"private",name:"notes",jsonText:"{}"});
+		const commit = (action: string) => post("commit", {envelope, decisions:[{kind:"http",sourceId:"workspace",action}]});
+		assert.equal((await commit("create")).code, 400);
+		assert.equal((await commit("rename")).code, 400);
+		assert.equal((await commit("skip")).success, true);
+		assert.equal(listCollections().length, 2);
+		getVaultDb().prepare("UPDATE http_collection SET mock_enabled=1").run();
+		assert.equal((await commit("overwrite")).code, 400);
+		assert.equal(listCollections().length, 2);
+		getVaultDb().prepare("UPDATE http_collection SET mock_enabled=0").run();
+		assert.equal((await commit("overwrite")).success, true);
+		assert.equal(listCollections().length, 1);
+		assert.equal(listCollectionVars(id)[0].value,"fixture-secret");
+		assert.equal(listJsonEditFiles()[0].name,"notes");
+	} finally {
+		await app.close();
+	}
+});

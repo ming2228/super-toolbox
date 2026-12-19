@@ -11,7 +11,7 @@ describe("dataShare constants", () => {
 	it("migrates only app-store.db and excludes lan-share and document dbs", () => {
 		assert.deepEqual([...MIGRATE_SQLITE_FILES], ["app-store.db"]);
 		assert.deepEqual([...EXCLUDED_SQLITE_FILES], ["media-meta.db", "reading-progress.db"]);
-		assert.deepEqual([...SHARE_CATEGORIES], ["json", "sql", "redis", "cos", "mysql"]);
+		assert.deepEqual([...SHARE_CATEGORIES], ["json", "sql", "redis", "cos", "mysql", "http"]);
 	});
 });
 

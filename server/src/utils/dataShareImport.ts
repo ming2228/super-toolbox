@@ -1,3 +1,4 @@
+import {hasHttpData, httpBackupSummary, restoreHttpBackup, type HttpClientBackup} from "./httpClientBackup.js";
 import {z} from "zod";
 import crypto from "crypto";
 import {createCosAccount, listCosAccounts, updateCosAccount, type CosCustomDomainMap} from "./cosAccountStore.js";
@@ -63,7 +64,11 @@ const mysqlBackup = z.object({
 
 type InnerMysql = ShareInner["mysql"][number];
 
+const HTTP_NAME = "HTTP 客户端工作区";
+const HTTP_ID = "workspace";
+
 type CatalogItem =
+	| {kind: "http"; sourceId: string; name: string; record: HttpClientBackup; summary: string}
 	| {kind: "json"; sourceId: string; name: string; record: InnerJson}
 	| {kind: "sql"; sourceId: string; name: string; record: InnerSql}
 	| {kind: "redis"; sourceId: string; name: string; record: InnerRedis}
@@ -95,6 +100,9 @@ function catalogInner(inner: ShareInner): CatalogItem[] {
 	for (const record of inner.mysql) {
 		items.push({kind: "mysql", sourceId: record.id, name: record.name, record});
 	}
+	if (inner.http !== undefined) {
+		items.push({kind: "http", sourceId: HTTP_ID, name: HTTP_NAME, record: inner.http, summary: httpBackupSummary(inner.http)});
+	}
 	return items;
 }
 
@@ -108,6 +116,8 @@ function localNameMap(kind: ShareCategory): Map<string, string> {
 		for (const row of listRedisAccounts()) map.set(row.name, row.id);
 	} else if (kind === "cos") {
 		for (const row of listCosAccounts()) map.set(row.name, row.id);
+	} else if (kind === "http") {
+		if (hasHttpData()) map.set(HTTP_NAME, HTTP_ID);
 	} else {
 		for (const row of listMysqlConns()) map.set(row.name, row.id);
 	}
@@ -119,19 +129,15 @@ function localIdByName(kind: ShareCategory, name: string): string | undefined {
 }
 
 export function previewShareInner(inner: ShareInner): SharePreviewItem[] {
-	const names = {
-		json: localNameMap("json"),
-		sql: localNameMap("sql"),
-		redis: localNameMap("redis"),
-		cos: localNameMap("cos"),
-		mysql: localNameMap("mysql"),
-	};
-	return catalogInner(inner).map((item) => ({
-		kind: item.kind,
-		sourceId: item.sourceId,
-		name: item.name,
-		conflict: names[item.kind].has(item.name),
-	}));
+	const names = new Map<ShareCategory, Map<string, string>>();
+	return catalogInner(inner).map(item => {
+		if (!names.has(item.kind)) names.set(item.kind, localNameMap(item.kind));
+		return {
+			kind: item.kind, sourceId: item.sourceId, name: item.name,
+			conflict: names.get(item.kind)!.has(item.name),
+			...(item.kind === "http" ? {summary: item.summary} : {}),
+		};
+	});
 }
 
 function parseSqlSchema(schemaJson: string): SqlSchema {
@@ -295,6 +301,13 @@ type ConnectionOverwrite = (kind: "mysql" | "redis", localId: string) => void;
 
 function applyItem(item: CatalogItem, action: ShareAction, writeName: string, onOverwrite?: ConnectionOverwrite): void {
 	if (action === "skip") return;
+	if (item.kind === "http") {
+		if (getVaultDb().prepare("SELECT 1 FROM http_collection WHERE mock_enabled = 1 LIMIT 1").get()) {
+			throw validationError("请先关闭当前 HTTP 客户端的 Mock 服务，再覆盖工作区");
+		}
+		restoreHttpBackup(item.record);
+		return;
+	}
 
 	if (item.kind === "json") {
 		if (action === "overwrite") {
@@ -422,29 +435,19 @@ function commitShareInnerTx(inner: ShareInner, decisions: ShareDecision[], onOve
 		}
 	}
 
-	const previewByKey = new Map(
-		previewShareInner(inner).map((p) => [decisionKey(p.kind, p.sourceId), p])
-	);
-	const claimedNames: Record<ShareCategory, Set<string>> = {
-		json: new Set(),
-		sql: new Set(),
-		redis: new Set(),
-		cos: new Set(),
-		mysql: new Set(),
-	};
-	const localNames: Record<ShareCategory, Set<string>> = {
-		json: new Set(localNameMap("json").keys()),
-		sql: new Set(localNameMap("sql").keys()),
-		redis: new Set(localNameMap("redis").keys()),
-		cos: new Set(localNameMap("cos").keys()),
-		mysql: new Set(localNameMap("mysql").keys()),
-	};
-
+	const occupied = new Map<ShareCategory, Set<string>>();
+	const claimed = new Map<ShareCategory, Set<string>>();
 	const resolved: {item: CatalogItem; decision: ShareDecision; writeName: string}[] = [];
 	for (const item of items) {
 		const decision = decisionMap.get(decisionKey(item.kind, item.sourceId))!;
-		const preview = previewByKey.get(decisionKey(item.kind, item.sourceId));
-		const conflict = preview?.conflict ?? localNames[item.kind].has(item.name);
+		if (!occupied.has(item.kind)) {
+			occupied.set(item.kind, new Set(localNameMap(item.kind).keys()));
+			claimed.set(item.kind, new Set());
+		}
+		const localNames = occupied.get(item.kind)!;
+		const claimedNames = claimed.get(item.kind)!;
+		const conflict = localNames.has(item.name);
+		if (item.kind === "http" && decision.action === "rename") throw validationError("HTTP 客户端工作区不支持改名");
 		if (!conflict) {
 			if (decision.action !== "create") {
 				throw validationError("无冲突项只能创建");
@@ -455,10 +458,10 @@ function commitShareInnerTx(inner: ShareInner, decisions: ShareDecision[], onOve
 
 		const writeName = writeNameFor(item, decision);
 		if (decision.action === "create" || decision.action === "rename") {
-			if (localNames[item.kind].has(writeName) || claimedNames[item.kind].has(writeName)) {
+			if (localNames.has(writeName) || claimedNames.has(writeName)) {
 				throw validationError("改名后的名称已存在");
 			}
-			claimedNames[item.kind].add(writeName);
+			claimedNames.add(writeName);
 		}
 		resolved.push({item, decision, writeName});
 	}
