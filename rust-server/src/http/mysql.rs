@@ -230,7 +230,7 @@ pub(crate) async fn run(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let can_key = !keys.is_empty() && key_indexes.iter().all(|&i| !binary[i]);
-    if matches!(action, "insert" | "update" | "delete") {
+    if action == "insert" {
         if readonly
             || kind != "table"
             || matches!(
@@ -240,64 +240,12 @@ pub(crate) async fn run(
         {
             return Err("禁止写入".into());
         }
-        let mut names = Vec::new();
-        let mut params = Vec::new();
-        if action != "delete" {
-            for field in body["values"].as_array().ok_or("缺少字段")? {
-                let col = columns
-                    .iter()
-                    .find(|c| c["name"] == field["column"] && c["writable"] == true)
-                    .ok_or("字段不可写")?;
-                let name = field["column"].as_str().ok_or("字段名错误")?;
-                let quoted = ident(name)?;
-                if names.contains(&quoted) || action == "update" && keys.iter().any(|k| k == name) {
-                    return Err("字段重复或尝试更新主键".into());
-                }
-                names.push(quoted);
-                params.push(match field.get("value") {
-                    Some(Value::String(v)) if v.len() <= 262144 => Some(v.as_str()),
-                    Some(Value::Null) if col["nullable"] == true => None,
-                    _ => return Err("无效的字段值".into()),
-                });
-            }
-        }
-        let sql = if action == "insert" {
-            format!(
-                "INSERT INTO {target} ({}) VALUES ({})",
-                names.join(","),
-                vec!["?"; names.len()].join(",")
-            )
-        } else {
-            let values = body["key"].as_array().ok_or("缺少主键")?;
-            if !can_key || values.len() != keys.len() {
-                return Err("主键不匹配".into());
-            }
-            let mut clauses = Vec::new();
-            for (k, v) in keys.iter().zip(values) {
-                let value = v.as_str().ok_or("无效的主键")?;
-                params.push(Some(value));
-                clauses.push(format!(
-                    "CAST({} AS CHAR CHARACTER SET utf8mb4) = BINARY ?",
-                    ident(k)?
-                ));
-            }
-            let predicate = clauses.join(" AND ");
-            if action == "delete" {
-                format!("DELETE FROM {target} WHERE {predicate} LIMIT 1")
-            } else {
-                if names.is_empty() {
-                    return Err("未选择更新字段".into());
-                }
-                format!(
-                    "UPDATE {target} SET {} WHERE {predicate} LIMIT 1",
-                    names
-                        .iter()
-                        .map(|s| format!("{s}=?"))
-                        .collect::<Vec<_>>()
-                        .join(",")
-                )
-            }
-        };
+        let (names, params) = write_fields(body, &columns, &[])?;
+        let sql = format!(
+            "INSERT INTO {target} ({}) VALUES ({})",
+            names.join(","),
+            vec!["?"; names.len()].join(",")
+        );
         let mut query = sqlx::query(&sql);
         for value in params {
             query = query.bind(value)
@@ -343,7 +291,18 @@ pub(crate) async fn run(
             let value = r.try_get_unchecked::<Option<Vec<u8>>, _>(i)?;
             cells.push(match value {
                 None => Value::Null,
-                Some(b) if *bin => json!({"kind":"binary","bytes":b.len().to_string()}),
+                Some(b) if *bin => {
+                    let mut cell = json!({"kind":"binary","bytes":b.len().to_string()});
+                    if action == "browse" {
+                        let hash = ring::digest::digest(&ring::digest::SHA256, &b);
+                        cell["digest"] = json!(hash
+                            .as_ref()
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect::<String>());
+                    }
+                    cell
+                }
                 Some(b) => json!(String::from_utf8_lossy(&b)),
             });
         }
@@ -354,4 +313,32 @@ pub(crate) async fn run(
         result.push(row);
     }
     Ok(json!({"rows":result,"hasNext":has_next,"readOnly":readonly||kind!="table"}))
+}
+
+pub(super) fn write_fields<'a>(
+    body: &'a Value,
+    columns: &[Value],
+    keys: &[Value],
+) -> Result<(Vec<String>, Vec<Option<&'a str>>), Error> {
+    let mut names = Vec::new();
+    let mut params = Vec::new();
+    for field in body["values"].as_array().ok_or("缺少字段")? {
+        let col = columns
+            .iter()
+            .find(|c| c["name"] == field["column"] && c["writable"] == true)
+            .ok_or("字段不可写")?;
+        let name = field["column"].as_str().ok_or("字段名错误")?;
+        let quoted = ident(name)?;
+        if names.contains(&quoted) || keys.iter().any(|k| k == name) {
+            return Err("字段重复或尝试更新主键".into());
+        }
+        names.push(quoted);
+        params.push(match field.get("value") {
+            Some(Value::String(v)) if v.len() <= 262144 => Some(v.as_str()),
+            Some(Value::Null) if col["nullable"] == true => None,
+            _ => return Err("无效的字段值".into()),
+        });
+    }
+
+    Ok((names, params))
 }

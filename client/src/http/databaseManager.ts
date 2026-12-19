@@ -101,7 +101,8 @@ export default {
 		...(query.filterColumn && query.filter ? {filterColumn: query.filterColumn, filter: query.filter} : {})
 	}),
 	insert: (target: DatabaseTarget, values: DatabaseFieldValue[], session?: string) => request.post<null>(rowUrl(target, "", session), {values}, changes),
-	edit: (target: DatabaseTarget, key: string[], values: DatabaseFieldValue[], session?: string) =>
-		request.patch<null>(rowUrl(target, "", session), {key, values}, changes),
-	delete: (target: DatabaseTarget, key: string[], session?: string) => request.post<null>(rowUrl(target, "/delete", session), {key}, changes)
+	edit: (target: DatabaseTarget, key: string[], values: DatabaseFieldValue[], session: string, editId?: string) =>
+		request.patch<null>(rowUrl(target, "", session), {key, values, editId}, changes),
+	delete: (target: DatabaseTarget, key: string[], session: string, editId?: string) =>
+		request.post<null>(rowUrl(target, "/delete", session), {key, editId}, changes)
 };

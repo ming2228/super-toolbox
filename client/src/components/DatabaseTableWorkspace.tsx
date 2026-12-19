@@ -111,8 +111,8 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 		}
 	};
 
-	const remove = async (key: string[]) => {
-		const response = await manager.delete(target, key, scopedSession);
+	const remove = async (row: DatabaseRow & {key: string[]}) => {
+		const response = await manager.delete(target, row.key, session, row.editId);
 		if (!response.success) {
 			void message.error(response.message);
 			throw new Error(response.message);
@@ -126,7 +126,7 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 
 	const save = async (row: DatabaseRow | null, fields: DatabaseFieldValue[]) => {
 		if (row && !row.key) return "缺少主键，请刷新记录";
-		const response = row?.key ? await manager.edit(target, row.key, fields, scopedSession) : await manager.insert(target, fields, scopedSession);
+		const response = row?.key ? await manager.edit(target, row.key, fields, session, row.editId) : await manager.insert(target, fields, scopedSession);
 		if (!response.success) return response.message;
 		setInserting(false);
 		markPending();
@@ -182,7 +182,7 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 					{rowsError && <Alert type="error" showIcon title={rowsError} />}
 					<DatabaseGrid<DatabaseRow & {index: number}> rowSource={{database, table, schema}}
 						rowActions={readOnly ? undefined : {
-							onSave: save, onDelete: (row) => remove(row.key), onBusyChange: setEditingCell
+							onSave: save, onDelete: remove, onBusyChange: setEditingCell
 						}}
 						page={currentPage} loadCellText={loadCellText}
 						refresh={{enabled: true, loading, onRefresh: refresh}}

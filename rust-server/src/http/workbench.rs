@@ -90,8 +90,7 @@ impl Workbench {
                 .map(String::as_str)
         });
         let Some(sid) = sid else {
-            if op == "query"
-                || op == "session"
+            if matches!(op, "query" | "session" | "delete" | "update")
                 || op.starts_with("query/")
                 || op.starts_with("cell-")
             {
@@ -174,7 +173,7 @@ impl Workbench {
             }
             s
         } else {
-            if matches!(op, "session" | "query/delete-row")
+            if matches!(op, "session" | "query/delete-row" | "delete" | "update")
                 || (op.starts_with("query/results/") && replay.is_none())
                 || op.starts_with("cell-")
             {
@@ -230,7 +229,9 @@ impl Workbench {
                 .await
             }
             "rows" => s.browse(&cfg, q, body).await,
-            "query/delete-row" => s.delete_result(&cfg, body, manual).await,
+            "query/delete-row" | "delete" | "update" => {
+                s.mutate_row(&cfg, body, manual, op, q).await
+            }
             "cell-edit" | "cell-edits" => {
                 s.edit_result(&cfg, body, op == "cell-edit", manual).await
             }

@@ -92,7 +92,7 @@ impl Session {
         q: &HashMap<String, String>,
         body: &Value,
     ) -> Result<Value, Error> {
-        let mut page = mysql::run(&mut self.conn, cfg, "rows", q, body).await?;
+        let mut page = mysql::run(&mut self.conn, cfg, "browse", q, body).await?;
         let schema = mysql::run(&mut self.conn, cfg, "schema", q, body).await?;
         self.edits = Edits {
             target: q.clone(),
@@ -114,6 +114,9 @@ impl Session {
                 row["editId"] = json!(key);
             }
             for cell in row["cells"].as_array_mut().unwrap() {
+                if let Some(object) = cell.as_object_mut() {
+                    object.remove("digest");
+                }
                 *cell = self.edits.preview(cell)
             }
         }
@@ -138,7 +141,7 @@ impl Session {
             .as_array()
             .filter(|v| !v.is_empty() && v.len() <= 500)
             .ok_or("无效行数")?;
-        let target = Self::validate_target(&mut self.conn, cfg, &self.edits).await?;
+        let target = Self::validate_target(&mut self.conn, cfg, &self.edits, true).await?;
         let schema = &self.edits.schema;
         let mut ids = HashSet::new();
         let mut checks = Vec::new();
@@ -280,6 +283,7 @@ impl Session {
         conn: &mut MySqlConnection,
         cfg: &Value,
         edits: &Edits,
+        require_transactional: bool,
     ) -> Result<String, Error> {
         let q = &edits.target;
         let db = q.get("database").ok_or("编辑会话已过期")?;
@@ -295,6 +299,9 @@ impl Session {
         let schema = mysql::run(&mut *conn, cfg, "schema", q, &Value::Null).await?;
         if schema != edits.schema {
             return Err("表结构已变化，请刷新".into());
+        }
+        if !require_transactional {
+            return Ok(target);
         }
         let engine: String = sqlx::query(
             "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",
@@ -328,33 +335,59 @@ impl Session {
             .find_map(|e| e.text(key).ok())
             .map_or_else(|| self.edits.text(key), Ok)
     }
-    // Only a snapshot created for this query session may identify a deletion.
-    // A single prepared DELETE preserves the caller's transaction and never
-    // starts (or implicitly commits) a transaction of its own.
-    pub(super) async fn delete_result(
+    // Keep validation and mutation atomic without starting a new transaction.
+    pub(super) async fn mutate_row(
         &mut self,
         cfg: &Value,
         b: &Value,
         manual: bool,
+        op: &str,
+        q: &HashMap<String, String>,
     ) -> Result<Value, Error> {
         if cfg["settings"]["readOnly"] == true {
             return Err("只读连接".into());
         }
         let id = b["editId"].as_str().ok_or("缺少编辑标识")?;
-        let edits = self
-            .result_edits
-            .values_mut()
-            .find(|e| e.rows.contains_key(id))
-            .ok_or("查询行已过期，请刷新")?;
-        let old = &edits.rows[id];
+        let table = op != "query/delete-row";
+        let edits = if table {
+            if ["database", "table"]
+                .iter()
+                .any(|k| self.edits.target.get(*k) != q.get(*k))
+            {
+                return Err("目标表已变化，请刷新".into());
+            }
+            &mut self.edits
+        } else {
+            self.result_edits
+                .values_mut()
+                .find(|e| e.rows.contains_key(id))
+                .ok_or("查询行已过期，请刷新")?
+        };
+        let old = edits.rows.get(id).ok_or("记录已过期，请刷新")?;
         let locator = old["locator"].as_array().ok_or("缺少行定位信息")?;
         let keys = edits.schema["primaryKey"]
             .as_array()
             .filter(|pk| !pk.is_empty() && pk.len() == locator.len())
-            .ok_or("删除需要完整主键")?;
+            .ok_or("操作需要完整主键")?;
         let mut filters = Vec::new();
-        let mut values = Vec::new();
-        for (key, field) in keys.iter().zip(locator) {
+        let (names, mut values) = if op == "update" {
+            let columns = edits.schema["columns"].as_array().ok_or("缺少字段")?;
+            let fields = mysql::write_fields(b, columns, keys)?;
+            if fields.0.is_empty() {
+                return Err("未选择更新字段".into());
+            }
+            fields
+        } else {
+            (vec![], vec![])
+        };
+        for (index, (key, field)) in keys.iter().zip(locator).enumerate() {
+            if table
+                && b["key"]
+                    .as_array()
+                    .is_none_or(|key| key.len() != keys.len() || key[index] != field["value"])
+            {
+                return Err("主键不匹配".into());
+            }
             if key != &field["name"] || !field["value"].is_string() {
                 return Err("主键不完整".into());
             }
@@ -369,31 +402,46 @@ impl Session {
         for (index, pos) in edits.projection.iter().enumerate() {
             let col = &edits.schema["columns"][*pos];
             let cell = &old["cells"][index];
-            if keys.contains(&col["name"]) || cell.is_object() {
+            if keys.contains(&col["name"]) || (cell.is_object() && !table) {
                 continue;
             }
             let name = ident(col["name"].as_str().ok_or("字段名无效")?)?;
+            if cell.is_object() {
+                values.push(Some(cell["digest"].as_str().ok_or("二进制快照已过期")?));
+                filters.push(format!("SHA2({name},256) = ?"));
+                continue;
+            }
             values.push(cell.as_str());
             filters.push(format!(
                 "BINARY CAST({name} AS CHAR CHARACTER SET utf8mb4) <=> BINARY ?"
             ));
         }
-        let target = Self::validate_target(&mut self.conn, cfg, edits).await?;
+        let target = Self::validate_target(&mut self.conn, cfg, edits, !table || manual).await?;
         let autocommit = Self::writable_autocommit(&mut self.conn).await?;
-        let sql = format!(
-            "DELETE FROM {target} WHERE {} LIMIT 1",
-            filters.join(" AND ")
-        );
-        let mut delete = sqlx::query(&sql).persistent(false);
+        let statement = if op == "update" {
+            let assignments = names
+                .iter()
+                .map(|n| format!("{n}=?"))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("UPDATE {target} SET {assignments}")
+        } else {
+            format!("DELETE FROM {target}")
+        };
+        let sql = format!("{statement} WHERE {} LIMIT 1", filters.join(" AND "));
+        let mut query = sqlx::query(&sql).persistent(false);
         for value in values {
-            delete = delete.bind(value);
+            query = query.bind(value);
         }
-        let result = delete.execute(&mut self.conn).await?;
+        let result = query.execute(&mut self.conn).await?;
         if result.rows_affected() != 1 {
             return Err("原记录已变化，请刷新".into());
         }
         edits.rows.remove(id);
         self.pending |= manual || !autocommit;
+        if table {
+            return Ok(Value::Null);
+        }
         Ok(json!({"pendingTransaction":self.pending}))
     }
     pub(super) async fn edit_result(

@@ -249,7 +249,10 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     await api(conn+"cell-edits",{...valid,apply:true},"POST",400);
     await query("UPDATE items SET title=IF(id=1,'sample',NULL)");
     await api(conn+"rows"+target,{values:[{column:"id",value:"3"},{column:"title",value:"原始值"}]});
-    await api(conn+"rows"+target,{key:["3"],values:[{column:"title",value:"it's ?"}]},"PATCH");
+    const tableSession=randomUUID().replaceAll("-","");
+    const browsed=async(index=3)=> (await api(conn+"rows"+target+"&previewSession="+tableSession)).rows[index];
+    const editBrowsed=({key,editId},value,expected=200)=>api(conn+"rows"+target+"&session="+tableSession,{key,editId,values:[{column:"title",value}]},"PATCH",expected);
+    await editBrowsed(await browsed(2),"it's ?");
     assert.deepEqual((await api(conn+"rows"+target)).rows[2].key,["3"]);
     assert.equal((await query("START TRANSACTION; UPDATE items SET title='rollback' WHERE id=3")).pendingTransaction,true);
     await api(conn+"session",{session,action:"rollback"});
@@ -258,7 +261,17 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     await api(conn+"session",{session,action:"commit"});
     assert.equal((await api(conn+"rows"+target)).rows[2].cells[1],"committed");
     await api(conn+"rows"+target,{values:[{column:"id",value:"4"},{column:"title",value:"discard"}]});
-    await api(conn+"rows/delete"+target,{key:["4"]});
+    const deleteBrowsed=({key,editId},expected=200)=>api(conn+"rows/delete"+target+"&session="+tableSession,{key,editId},"POST",expected);
+    const original=await browsed();
+    await query("DELETE FROM items WHERE id=4; INSERT INTO items VALUES (4,'replacement')");
+    await api(conn+"rows/delete"+target,{key:["4"]},"POST",400);
+    await editBrowsed(original,"overwrite",400);
+    await deleteBrowsed(original,400);
+    const replacement=await browsed();
+    assert.equal(replacement.cells[1],"replacement");
+    await deleteBrowsed({...replacement,key:["3"]},400);
+    await deleteBrowsed(replacement);
+    await deleteBrowsed(replacement,400);
     for (const command of ["COMMIT AND CHAIN", "ROLLBACK AND CHAIN"]) {
         const chained=await query("BEGIN; "+command+"; UPDATE items SET title='chained' WHERE id=3");
         assert.equal(chained.results.length,3);
@@ -293,9 +306,13 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     const noTx=(await query("SELECT title,id FROM no_tx")).results[0];
     await remove(noTx.editIds[0],400);
     assert.deepEqual((await query("SELECT title FROM no_tx")).results[0].rows,[["sample"]]);
+    const nonTxTarget="?database=fixture&table=no_tx&session="+tableSession;
+    const nonTxRow=(await api(conn+"rows"+nonTxTarget)).rows[0];
+    await api(conn+"rows/delete"+nonTxTarget,{key:nonTxRow.key,editId:nonTxRow.editId});
+    assert.equal((await api(conn+"rows"+nonTxTarget)).rows.length,0);
     await query("DROP TABLE no_tx");
     const stale=(await query("SELECT title,id FROM items WHERE id=3")).results[0].editIds[0];
-    await api(conn+"rows"+target,{key:["3"],values:[{column:"title",value:"changed"}]},"PATCH");
+    await editBrowsed(await browsed(2),"changed");
     await remove(stale,400);
     await query("START TRANSACTION");
     const inTransaction=(await query("SELECT title,id FROM items WHERE id=3")).results[0];
