@@ -48,10 +48,11 @@ pub(super) async fn run(
     headers: HashMap<String, String>,
     query: HashMap<String, String>,
     body: Value,
+    shares: Vec<Value>,
 ) -> Result<Value, String> {
     let store = &state.store;
     let mut packet = store
-        .call(json!({"op":"credentials","action":op,"area":area,"id":id,"headers":headers,"body":body}))
+        .call(json!({"shares":shares,"op":"credentials","action":op,"area":area,"id":id,"headers":headers,"body":body}))
         .await?;
     if packet["response"]["code"] != 200 {
         return Ok(packet);
@@ -69,7 +70,7 @@ pub(super) async fn run(
         if input["session"].is_string() {
             return tokio::time::timeout(
                 Duration::from_secs(12),
-                state.sessions.metadata(store, &cfg, op, &input),
+                state.sessions.metadata(store, &cfg, op, &input, &shares),
             )
             .await
             .map_err(|_| "查询超时")?
@@ -77,7 +78,9 @@ pub(super) async fn run(
         }
         if op != "ddl/definition" {
             return store
-                .call(json!({"op":"editorFallback","id":id,"action":op,"body":input}))
+                .call(
+                    json!({"shares":shares,"op":"editorFallback","id":id,"action":op,"body":input}),
+                )
                 .await;
         }
     }

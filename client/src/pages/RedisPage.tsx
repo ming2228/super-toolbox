@@ -1,3 +1,4 @@
+import {isReceived, useRefreshOnReturn} from "./connectionSharing";
 import {useCallback, useEffect, useMemo, useRef, useState, type Key} from "react";
 import {
 	Alert,
@@ -402,9 +403,10 @@ export default function RedisPage() {
 		}
 	}, [invalidateConnections, loadOverview]);
 
+	useRefreshOnReturn(refreshConnections);
 	useDataImportSuccess("redis", detail => {
 		const names = detail.overwritten.redis ?? [];
-		invalidateConnections(connections.filter(item => names.includes(item.name)).map(item => item.id));
+		invalidateConnections(connections.filter(item => !isReceived(item) && names.includes(item.name)).map(item => item.id));
 		void refreshConnections();
 	});
 

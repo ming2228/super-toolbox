@@ -13,7 +13,13 @@ export type Account = {
 export type RoleItem = {feature: string; delegate: boolean};
 export type Role = {id: string; name: string; ownerId: string; items: RoleItem[]};
 export type Grant = {activeFeatures?: string[]; id: string; by: string; to: string | null; roleId?: string; feature?: string; delegate?: boolean};
-export type Snapshot = {names?: Record<string,string>; me: string; users: Account[]; roles: Role[]; grants: Grant[]};
+export type ResourceKind = "mysql" | "redis" | "cos";
+export type ResourceShare = {
+ id: string; kind: ResourceKind; resourceId: string; by: string; to: string;
+ byName: string; toName: string; delegate: boolean; active: boolean;
+ roleId?: string; roleName?: string; reason?: string;
+};
+export type Snapshot = {shares?: ResourceShare[]; names?: Record<string,string>; me: string; users: Account[]; roles: Role[]; grants: Grant[]};
 export type Session = {id: string; username: string; features: string[]; hasPassword: boolean; hasRecoveryKey: boolean};
 
 function unwrap<T>(res: AppClient.Result<T>): T {

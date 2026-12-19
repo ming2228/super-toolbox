@@ -1,3 +1,4 @@
+import {useConnectionSharing, sharedName, useRefreshOnReturn} from "./connectionSharing";
 import {ActionButton, ConnectionPanel, PanelSearch} from "../components/PanelControls.tsx";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {userStorage} from "../utils/userStorage.ts";
@@ -54,9 +55,13 @@ function readActiveTabKey(): string | null {
 }
 
 export default function DatabaseManagerPage() {
+	const share = useConnectionSharing("mysql");
 	const active = useKeepAliveActive();
 	const {message, modal, notification} = App.useApp();
 	const [profiles, setProfiles] = useState<MysqlProfile[]>([]);
+	const [profilesLoaded, setProfilesLoaded] = useState(false);
+	const [shareRevision, setShareRevision] = useState(0);
+	const sharedVersions = useRef(new Map<string, number>());
 	const [listError, setListError] = useState("");
 	const [revision, setRevision] = useState(0);
 	const [opened, setOpened] = useState<React.Key[]>([]);
@@ -112,12 +117,14 @@ export default function DatabaseManagerPage() {
 				return previous && JSON.stringify(previous) === JSON.stringify(item) ? previous : item;
 			});
 		});
+		setProfilesLoaded(true);
 		setListError("");
 	}, []);
 	useEffect(() => {
 		void refreshConnections();
 		return () => {listRequest.current++;};
 	}, [refreshConnections, revision]);
+	useRefreshOnReturn(refreshConnections);
 
 	useEffect(() => {
 		if (!active || workspaceLoaded.current) return;
@@ -191,7 +198,7 @@ export default function DatabaseManagerPage() {
 		}, 300);
 		cancelSearch.current = () => {valid = false; clearTimeout(timer);};
 		return cancelSearch.current;
-	}, [active, query, revision]);
+	}, [active, query, revision, shareRevision]);
 
 	const locateSelected = () => {
 		if (!selected?.database) return;
@@ -205,15 +212,54 @@ export default function DatabaseManagerPage() {
 		setOpened((keys) => [...new Set([...keys, connectionKey, databaseKey])]);
 	};
 
-	const forget = (id: string) => {
+	const forget = useCallback((id: string) => {
 		const isProfileNode = (key: string) => (JSON.parse(key) as Path)[0] === id;
 		for (const key of pending.current.keys()) if (isProfileNode(key)) pending.current.delete(key);
 		setNodes((current) => new Map([...current].filter(([key]) => !isProfileNode(key))));
 		setOpened((current) => current.filter((key) => !isProfileNode(String(key))));
-	};
+	}, []);
+
+	useLayoutEffect(() => {
+		if (!profilesLoaded) return;
+		const versions = new Map(profiles.filter(share.received).map(item => [item.id, item.updateAt]));
+		const previous = sharedVersions.current;
+		const affected = new Set([...previous.keys()].filter(id => previous.get(id) !== versions.get(id)));
+		sharedVersions.current = versions;
+		if (affected.size || versions.size !== previous.size) {
+			cancelSearch.current();
+			setSearch(undefined);
+			setSearchOpened(undefined);
+			setShareRevision(value => value + 1);
+			for (const id of affected) forget(id);
+			setDdl(current => current && affected.has(current.connectionId) ? undefined : current);
+			setNameEntry(current => current && affected.has(current.console.connectionId) ? undefined : current);
+		}
+
+		// Late workspace responses can still contain tabs from a revoked share.
+		const removed = new Set<string>();
+		const replacements = new Map<string, SourceTab>();
+		for (const tab of tabs) {
+			const id = tab.connectionId;
+			if (id.startsWith("share-") && !versions.has(id)) {
+				removed.add(tab.id);
+			} else if (affected.has(id)) {
+				if (tab.definition) removed.add(tab.id);
+				else {
+					const draft = latestDraft.current.get(tab.id);
+					replacements.set(tab.id, {...tab, session: sessionId(), previousProfile: undefined,
+						console: tab.console && draft ? {...tab.console, ...draft} : tab.console,
+						database: draft ? draft.database ?? undefined : tab.database});
+				}
+			}
+		}
+		if (!removed.size && !replacements.size) return;
+		for (const key of [...removed, ...replacements.keys()]) dirtyTabs.current.delete(key);
+		setTabs(current => current.filter(tab => !removed.has(tab.id)).map(tab => replacements.get(tab.id) ?? tab));
+		if (removed.size) setActiveKey(key => nextRequestTabAfterClose(tabs.map(tab => tab.id), removed, key));
+	}, [profilesLoaded, profiles, tabs, forget]);
 
 	useDataImportSuccess("mysql", ({overwritten}) => {
-		const affected = new Map(profiles.filter(item => overwritten.mysql?.includes(item.name)).map(item => [item.id, item]));
+		const affected = new Map(profiles.filter(item => !share.received(item) && overwritten.mysql?.includes(item.name)).map(item => [item.id, item]));
 		if (affected.size) {
 			cancelSearch.current();
 			setSearching(false);
@@ -507,8 +553,9 @@ export default function DatabaseManagerPage() {
 			title: <Dropdown trigger={["contextMenu"]} menu={{onClick: ({domEvent}) => domEvent.stopPropagation(), items: [
 				{key: "query", label: "新建查询", onClick: () => onNewQuery(profile)},
 				{key: "reload", label: "刷新数据库", icon: <ReloadOutlined />, onClick: () => refresh([profile.id])},
-				{key: "edit", label: "编辑连接", icon: <EditOutlined />, onClick: () => setEditor({profile})},
-				{key: "remove", label: "移除连接", icon: <DeleteOutlined />, danger: true, onClick: () => setRemovingId(profile.id)}
+				share.menuItem(profile),
+				share.received(profile) ? null : {key: "edit", label: "编辑连接", icon: <EditOutlined />, onClick: () => setEditor({profile})},
+				share.received(profile) ? null : {key: "remove", label: "移除连接", icon: <DeleteOutlined />, danger: true, onClick: () => setRemovingId(profile.id)}
 			]}}>
 				<span className="database-tree-title database-tree-connection">
 					<span className="database-tree-connection-icon" aria-hidden="true">
@@ -521,7 +568,7 @@ export default function DatabaseManagerPage() {
 						onOpenChange={(open) => {
 							if (!open) setRemovingId((current) => current === profile.id ? undefined : current);
 						}}>
-						<span className="database-tree-label" title={`${profile.host}:${profile.port}`}>{profile.name}</span>
+						<span className="database-tree-label" title={`${profile.host}:${profile.port}`}>{sharedName(profile)}</span>
 					</Popconfirm>
 					{discovery?.version && <Tag>{discovery.version.split(/[ -]/)[0]}</Tag>}
 				</span>

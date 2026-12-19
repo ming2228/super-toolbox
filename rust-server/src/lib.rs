@@ -244,7 +244,7 @@ fn build_with_web(
             })
             .transpose()?,
         desktop.as_ref().and_then(|d| d.download_dir.clone()),
-        store,
+        store.clone(),
         data.clone(),
         service.clone(),
     )?);
@@ -260,7 +260,8 @@ fn build_with_web(
         .layer(middleware::from_fn_with_state(
             service.clone(),
             accounts::gate,
-        ));
+        ))
+        .layer(axum::Extension(store));
     if let Some(local) = &desktop {
         let control = web_access::Control::new(&data, service, local.host.clone());
         let browser = transport(app.clone(), &web, None, true, &data)?.layer(axum::Extension(

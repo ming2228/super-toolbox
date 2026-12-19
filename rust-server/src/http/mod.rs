@@ -9,6 +9,8 @@ pub(crate) mod mysql;
 mod network;
 mod redis_client;
 mod shared;
+mod shares;
+pub(crate) use shares::validate_resources;
 pub(crate) fn private_addresses() -> Vec<std::net::Ipv4Addr> {
     shared::lan::addresses()
 }
@@ -37,6 +39,12 @@ pub(crate) struct HttpState {
     slots: Arc<Semaphore>,
     client: reqwest::Client,
     desktop: bool,
+}
+impl HttpState {
+    pub(crate) fn clear_connection(&self, id: &str) {
+        self.sessions.clear(Some(id));
+        redis_client::clear_account(id);
+    }
 }
 pub fn routes(
     listener: Option<(std::path::PathBuf, u16)>,
@@ -208,6 +216,13 @@ async fn handle(
         }
         return mcp(state.store, req, &state.shared, lan, accounts).await;
     }
+    let access = shares::Access {
+        root: state.store.clone(),
+        access: req
+            .extensions()
+            .get::<crate::accounts::ShareAccess>()
+            .cloned(),
+    };
     if let Some(workspace) = req.extensions().get::<Workspace>() {
         state = match scoped_state(workspace, state.desktop, state.exports.directory().ok()).await {
             Ok(s) => s,
@@ -254,7 +269,7 @@ async fn handle(
     }
     if let Some(action) = path.strip_prefix("tencentCos/") {
         if req.method() == "POST" && action != "connections" {
-            return cos::handle(&state, action, req)
+            return cos::handle(&state, action, req, access)
                 .await
                 .unwrap_or_else(|e| error(400, &e).into_response());
         }
@@ -269,7 +284,7 @@ async fn handle(
             .await
             .unwrap_or_else(|e| error(400, &e).into_response());
     }
-    let mut packet = match dispatch(state, path, query, req).await {
+    let mut packet = match dispatch(state, path, query, req, access).await {
         Ok(v) => v,
         Err(e) => return error(400, &e).into_response(),
     };
@@ -383,6 +398,7 @@ async fn dispatch(
     path: String,
     query: HashMap<String, String>,
     req: Request,
+    access: shares::Access,
 ) -> Result<Value, String> {
     let mcp_host = req
         .extensions()
@@ -489,6 +505,7 @@ async fn dispatch(
     if let Some(route) = path.strip_prefix("batchDownload/") {
         return downloads::handle(&state, route, method.as_str(), body).await;
     }
+    let shares = access.resolve(&path, method.as_str(), &body).await?;
     if let Some(action) = connections::action(method.as_str(), &path) {
         if action.0 == "databaseManager"
             && method != "GET"
@@ -498,7 +515,7 @@ async fn dispatch(
         {
             return Err("请求来源未授权".into());
         }
-        return connections::run(&state, action, headers, query, body).await;
+        return connections::run(&state, action, headers, query, body, shares).await;
     }
     if method != "POST" || !matches!(path.as_str(), "httpClient/send" | "httpClient/sendSnapshot") {
         if path.starts_with("vault/") && method != "GET" {
@@ -518,7 +535,7 @@ async fn dispatch(
                 state.sessions.clear(Some(id));
             }
         }
-        let packet = state.store.call(serde_json::json!({"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body})).await?;
+        let packet = state.store.call(serde_json::json!({"shares":shares,"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body})).await?;
         if let Some(overwritten) = packet["overwritten"].as_array() {
             for entry in overwritten {
                 match (entry["kind"].as_str(), entry["id"].as_str()) {

@@ -1,3 +1,5 @@
+import {ReloadOutlined, ShareAltOutlined} from "@ant-design/icons";
+import {useConnectionSharing, sharedName, useRefreshOnReturn} from "./connectionSharing";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {userStorage} from "../utils/userStorage.ts";
 import {useState, useRef, useEffect, useCallback, useMemo} from "react";
@@ -79,19 +81,10 @@ function parseCustomDomainJson(text: string): TencentCos.CosCustomDomainMap {
 
 export default function TencentCosPage() {
 	const [pageLoading, setPageLoading] = useState(true);
+	const share = useConnectionSharing("cos");
 	const [connections, setConnections] = useState<TencentCos.CosConnection[]>([]);
 	const [activeId, setActiveId] = useState("");
-	const [connModalOpen, setConnModalOpen] = useState(false);
-	const [editingConn, setEditingConn] = useState<TencentCos.CosConnection | null>(null);
-	const [connForm] = Form.useForm<{
-		name: string;
-		secretId?: string;
-		secretKey?: string;
-		customDomainJson?: string;
-	}>();
-
 	const connectionSeq = useRef(0);
-	const browseSeq = useRef(0);
 	const refreshConnections = useCallback(async () => {
 		const seq = ++connectionSeq.current;
 		const res = await tencentCos.listConnections();
@@ -105,6 +98,40 @@ export default function TencentCosPage() {
 		}
 	}, []);
 
+	useRefreshOnReturn(refreshConnections);
+	useEffect(() => {
+		refreshConnections().finally(() => setPageLoading(false));
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
+	}, []);
+
+	if (pageLoading) {
+		return <Flex justify="center" style={{padding: 48}}><Spin size="large" /></Flex>;
+	}
+
+	const active = connections.find(item => item.id === activeId);
+	// Pending actions and async callbacks belong to one connection version only.
+	const key = active && share.received(active) ? [active.id, active.updateAt] : [activeId];
+	return <CosWorkspace key={JSON.stringify(key)} connections={connections} activeId={activeId}
+		setActiveId={setActiveId} refreshConnections={refreshConnections} />;
+}
+
+function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: {
+	connections: TencentCos.CosConnection[];
+	activeId: string;
+	setActiveId: (id: string) => void;
+	refreshConnections: () => Promise<void>;
+}) {
+	const share = useConnectionSharing("cos");
+	const browseSeq = useRef(0);
+	const [connModalOpen, setConnModalOpen] = useState(false);
+	const [editingConn, setEditingConn] = useState<TencentCos.CosConnection | null>(null);
+	const [connForm] = Form.useForm<{
+		name: string;
+		secretId?: string;
+		secretKey?: string;
+		customDomainJson?: string;
+	}>();
+
 	const resetCosBrowseState = useCallback(() => {
 		browseSeq.current++;
 		setLoadingMore(false);
@@ -117,11 +144,6 @@ export default function TencentCosPage() {
 		setFiles([]);
 		setNextMarker("");
 		setHasMore(false);
-	}, []);
-
-	useEffect(() => {
-		refreshConnections().finally(() => setPageLoading(false));
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
 	}, []);
 
 	const openConnModal = (conn?: TencentCos.CosConnection) => {
@@ -249,6 +271,20 @@ export default function TencentCosPage() {
 	const [convertPreviewUrl, setConvertPreviewUrl] = useState<string | null>(null);
 	const [convertPreviewingId, setConvertPreviewingId] = useState<string | null>(null);
 
+	const mounted = useRef(true);
+	const previews = useRef<string[]>([]);
+	useEffect(() => {
+		previews.current = [...uploadFiles.map(item => item.preview), convertPreviewUrl ?? ""].filter(Boolean);
+	}, [uploadFiles, convertPreviewUrl]);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+			browseSeq.current++;
+			previews.current.forEach(url => URL.revokeObjectURL(url));
+		};
+	}, []);
+
 	interface UploadFileItem {
 		id: string;
 		file: File;
@@ -350,20 +386,20 @@ export default function TencentCosPage() {
 	}, [clearBreadcrumbCache]);
 
 	useEffect(() => {
-		if (!activeId) return;
 		resetCosBrowseState();
+		if (!activeId) return;
 		void loadBuckets(activeId);
 	}, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps -- reload on connection switch only
 
 	useDataImportSuccess("cos", ({overwritten}) => {
 		for (const connection of connections) {
-			if (!overwritten.cos?.includes(connection.name)) continue;
+			if (share.received(connection) || !overwritten.cos?.includes(connection.name)) continue;
 			userStorage.removeItem(deleteLockedStorageKey(connection.id));
 			userStorage.removeItem(breadcrumbCacheKey(connection.id));
 		}
 		void refreshConnections();
 		const active = connections.find(c => c.id === activeId);
-		if (active && overwritten.cos?.includes(active.name)) {
+		if (active && !share.received(active) && overwritten.cos?.includes(active.name)) {
 			resetCosBrowseState();
 			setDeleteLocked(true);
 			void loadBuckets(active.id);
@@ -615,6 +651,7 @@ export default function TencentCosPage() {
 		if (fileMatchesConvertFormat(item.file, item.convert.format)) return;
 		setConvertPreviewingId(item.id);
 		const res = await tencentCos.previewConvert(item.file, item.convert);
+		if (!mounted.current && res.ok) return URL.revokeObjectURL(res.url);
 		setConvertPreviewingId(null);
 		if (!res.ok) {
 			notification.error({title: "预览失败", description: res.message});
@@ -707,6 +744,10 @@ export default function TencentCosPage() {
 				convertCustomized: false
 			};
 		}));
+		if (!mounted.current) {
+			newFiles.forEach(item => { if (item.preview) URL.revokeObjectURL(item.preview); });
+			return;
+		}
 		setUploadFiles(prev => [...prev, ...newFiles]);
 	};
 
@@ -758,6 +799,7 @@ export default function TencentCosPage() {
 		setUploading(true);
 
 		for (const item of pendingFiles) {
+			if (!mounted.current) return;
 			// 更新状态为上传中
 			setUploadFiles(prev => prev.map(f =>
 				f.id === item.id ? {...f, status: "uploading", progress: 0} : f
@@ -776,12 +818,14 @@ export default function TencentCosPage() {
 					convert: item.convert
 				};
 				let res = await tencentCos.uploadFile(uploadParams);
+				if (!mounted.current) return;
 				if (!randomName && res.code === 409 && res.result?.conflict) {
 					const overwrite = await uploadConfirm.confirm({
 						title: "目标目录中已存在同名文件",
 						content: <div><p>{res.result.conflict.key}</p><p>是否覆盖该文件？取消将跳过此文件，继续上传其他文件。</p></div>,
 						okText: "覆盖上传", cancelText: "跳过此文件", okButtonProps: {danger: true}, mask: {closable: false}
 					});
+					if (!mounted.current) return;
 					if (!overwrite) {
 						setUploadFiles(prev => prev.map(f => f.id === item.id ? {...f, status: "pending", progress: 0} : f));
 						continue;
@@ -821,6 +865,7 @@ export default function TencentCosPage() {
 			}
 		}
 
+		if (!mounted.current) return;
 		setUploading(false);
 		await loadFiles(activeId, currentBucket, currentRegion, prefix, true, undefined, searchKeyword);
 	};
@@ -1130,10 +1175,6 @@ export default function TencentCosPage() {
 		userStorage.setItem(getSelectedDomainStorageKey(), value);
 	};
 
-	if (pageLoading) {
-		return <Flex justify="center" style={{padding: 48}}><Spin size="large" /></Flex>;
-	}
-
 	const cosBrowseContent = activeId ? (
 		<>
 			{/* 面包屑导航 */}
@@ -1266,6 +1307,7 @@ export default function TencentCosPage() {
 			<Flex gap={12} className="redis-page-body">
 				<Card
 					title="连接"
+					extra={<Button type="text" title="刷新连接" icon={<ReloadOutlined />} onClick={() => void refreshConnections()} />}
 					size="small"
 					className="redis-panel-card redis-conn-card"
 					styles={{body: {display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden"}}}
@@ -1291,12 +1333,16 @@ export default function TencentCosPage() {
 								>
 									<div className="redis-conn-item-body">
 										<div className="redis-conn-item-head">
-											<Typography.Text strong ellipsis className="redis-conn-item-name">{item.name}</Typography.Text>
+											<Typography.Text strong ellipsis className="redis-conn-item-name">{sharedName(item)}</Typography.Text>
 											<Space size={0} onClick={(e) => e.stopPropagation()}>
-												<Button type="text" size="small" icon={<EditOutlined />} onClick={() => openConnModal(item)} />
-												<Popconfirm title="删除连接?" onConfirm={() => removeConnection(item.id)}>
-													<Button type="text" size="small" danger icon={<DeleteOutlined />} />
-												</Popconfirm>
+												{share.canShare(item) && <Button type="text" size="small" icon={<ShareAltOutlined />}
+													title={share.label(item)} onClick={() => share.open(item)} />}
+												{!share.received(item) && <>
+													<Button type="text" size="small" icon={<EditOutlined />} onClick={() => openConnModal(item)} />
+													<Popconfirm title="删除连接?" onConfirm={() => removeConnection(item.id)}>
+														<Button type="text" size="small" danger icon={<DeleteOutlined />} />
+													</Popconfirm>
+												</>}
 											</Space>
 										</div>
 										<Typography.Text type="secondary" className="redis-conn-item-addr">

@@ -1,3 +1,4 @@
+import {useConnectionSharing, sharedName} from "../../pages/connectionSharing";
 import {useCallback, useEffect, useRef, useState, type Key} from "react";
 import {Button, Dropdown, Empty, Popconfirm, Tree, type TreeDataNode} from "antd";
 import {DatabaseOutlined, DeleteOutlined, EditOutlined, InfoCircleOutlined, LoadingOutlined} from "@ant-design/icons";
@@ -57,6 +58,7 @@ export default function RedisConnections({
 	connections, activeId, selectedDb, preferences, entries, busy, refreshing, loadOverview,
 	onSelect, onInfo, onEdit, onDelete, onBatch, onRefresh
 }: Props) {
+	const share = useConnectionSharing("redis");
 	const [filter, setFilter] = useState("");
 	const [opened, setOpened] = useState<Key[]>([]);
 	const [removing, setRemoving] = useState<RedisTool.Connection>();
@@ -88,15 +90,16 @@ export default function RedisConnections({
 			key: id, isLeaf: false, selectable: false, children,
 			title: <Dropdown trigger={["contextMenu"]} menu={{onClick: ({domEvent}) => domEvent.stopPropagation(), items: [
 				{key: "info", label: "服务信息", icon: <InfoCircleOutlined />, onClick: () => onInfo(id)},
-				{key: "edit", label: "编辑连接", icon: <EditOutlined />, onClick: () => onEdit(item)},
-				{key: "delete", label: "删除连接", icon: <DeleteOutlined />, danger: true, onClick: () => setRemoving(item)}
+				share.menuItem(item),
+				share.received(item) ? null : {key: "edit", label: "编辑连接", icon: <EditOutlined />, onClick: () => onEdit(item)},
+				share.received(item) ? null : {key: "delete", label: "删除连接", icon: <DeleteOutlined />, danger: true, onClick: () => setRemoving(item)}
 			]}}>
 				<span className="redis-connection-name" title={address}>
 					{entry?.loading ? <LoadingOutlined /> : <DatabaseOutlined />}
 					<Popconfirm title={`删除连接「${name}」？`} trigger={[]} open={removing === item}
 						okButtonProps={{danger: true}} onPopupClick={event => event.stopPropagation()}
 						onOpenChange={open => {if (!open) setRemoving(undefined);}} onConfirm={() => onDelete(id)}>
-						<span>{name}</span>
+						<span>{sharedName(item)}</span>
 					</Popconfirm>
 				</span>
 			</Dropdown>

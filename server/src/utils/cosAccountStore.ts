@@ -1,3 +1,4 @@
+import {sharedCredentials} from "./connectionShares.js";
 import {nextSnowflakeId} from "./snowflake.js";
 import {vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {getVaultDb, unixNow} from "./vaultDb.js";
@@ -209,6 +210,8 @@ export function getCosAccountSecrets(id: string): {
 	customDomain: CosCustomDomainMap;
 } {
 	requireVaultUnlocked();
+	const shared = sharedCredentials("cos", id);
+	if (shared) return shared;
 	const row = getRow(id);
 	if (!row) {
 		throw Object.assign(new Error("连接不存在"), {statusCode: 404});

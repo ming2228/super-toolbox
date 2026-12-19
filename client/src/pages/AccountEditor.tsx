@@ -1,8 +1,10 @@
+import {ChangeSummary, ShareResourceTree, useConnections} from "./ShareResourceTree";
+import {roleChanges, type Change} from "./shareChanges";
 import {newPasswordRule} from "../utils/accountPassword.ts";
 import {usesLocalService} from "../http/serviceContext.ts";
 import {useState} from "react";
-import {Alert, Checkbox, Flex, Form, Input, Modal, Radio, Select, Typography} from "antd";
-import type {Account, Role, RoleItem} from "../http/accounts";
+import {Alert, Checkbox, Flex, Form, Input, Modal, Radio, Select, Tabs, Typography} from "antd";
+import type {Account, Role, RoleItem, Snapshot, ResourceShare} from "../http/accounts";
 import {grantOptions, grantRequest, initialGrant, type GrantFields, userOptions} from "./accountOptions";
 import {TOOL_MENU_ITEMS} from "../layout/toolMenu";
 
@@ -56,7 +58,16 @@ type Fields = GrantFields & {
 	name: string;
 };
 
-export default function AccountEditor({editor, me, accounts, roles, busy, onSave, onClose}: {
+function RoleTree({me, roleId, sent, features, changes, onChange}: {
+	me: Account; roleId?: string; sent: ResourceShare[]; features: string[]; changes: Change[]; onChange: (next: Change[]) => void;
+}) {
+	const lists = useConnections(me.features);
+	return <ShareResourceTree {...lists} sent={sent} recipients={[{roleId, features}]}
+		changes={changes} onChange={onChange} />;
+}
+
+export default function AccountEditor({snapshot, editor, me, accounts, roles, busy, onSave, onClose}: {
+	snapshot: Snapshot;
 	editor: Editor;
 	me: Account;
 	accounts: Map<string, Account>;
@@ -74,6 +85,15 @@ export default function AccountEditor({editor, me, accounts, roles, busy, onSave
 	const target = "user" in editor ? editor.user : undefined;
 	const defaults = initialGrant(target?.id, role?.id);
 	const kind = Form.useWatch("kind", form) ?? defaults.kind;
+	const [changes, setChanges] = useState<Change[]>([]);
+	const [tab, setTab] = useState("features");
+	const items = Form.useWatch("items", form) ?? role?.items ?? [];
+	const features = items.map(i => i.feature);
+	const sent = (snapshot.shares ?? []).filter(s => role && s.by === me.id && s.roleId === role.id);
+	const delta = roleChanges(sent, features, changes);
+	const picker = <Form.Item name="items" label="选择功能" rules={[{required: true, type: "array", min: 1, message: "至少选择一项功能"}]}>
+		<FeaturePicker available={grantOptions(me.delegable)} />
+	</Form.Item>;
 	const choices = userOptions(accounts, me.id, action === "move" ? editor.user : undefined);
 
 	function submit(values: Fields) {
@@ -83,14 +103,14 @@ export default function AccountEditor({editor, me, accounts, roles, busy, onSave
 			case "resetPassword": return onSave({action, id: editor.user.id, password});
 			case "create": return onSave({action, username, password});
 			case "move": return onSave({action, id: editor.user.id, parentId});
-			case "saveRole": return onSave({action, id: role?.id, name, items});
+			case "saveRole": return onSave({action, id: role?.id, name, items, changes: delta});
 			case "grant": return onSave(grantRequest(values));
 		}
 	}
 
-	return <Modal open title={action === "resetPassword" ? `重置「${editor.user.username}」的密码` : titles[action]} onCancel={onClose} onOk={() => form.submit()}
+	return <Modal open width={action === "saveRole" ? 680 : undefined} title={action === "resetPassword" ? `重置「${editor.user.username}」的密码` : titles[action]} onCancel={onClose} onOk={() => form.submit()}
 		confirmLoading={busy} okText={clear ? "清空密码" : "确认"} okButtonProps={{danger: clear}} cancelText="取消">
-		<Form form={form} layout="vertical" onFinish={submit} initialValues={action === "grant" ? defaults : {name: role?.name, items: role?.items}}>
+		<Form form={form} layout="vertical" onFinish={submit} onFinishFailed={() => setTab("features")} initialValues={action === "grant" ? defaults : {name: role?.name, items: role?.items}}>
 			{action === "create" && <Form.Item name="username" label="用户名"
 				rules={[{required: true, pattern: /^\S{1,48}$/u, message: "请输入 1 至 48 个字符，不能包含空白"}]}>
 				<Input autoComplete="off" />
@@ -140,10 +160,16 @@ export default function AccountEditor({editor, me, accounts, roles, busy, onSave
 					<Select mode="multiple" showSearch={{optionFilterProp: "label"}} options={roles.map(r => ({value: r.id, label: r.name}))} placeholder="选择我的角色模板" />
 				</Form.Item>}
 			</>}
-			{(action === "saveRole" || (action === "grant" && kind !== "role")) &&
-				<Form.Item name="items" label="选择功能" rules={[{required: true, type: "array", min: 1, message: "至少选择一项功能"}]}>
-					<FeaturePicker available={grantOptions(me.delegable)} />
-				</Form.Item>}
+			{action === "grant" && kind !== "role" && picker}
+			{action === "saveRole" && <>
+				<Tabs activeKey={tab} onChange={setTab} items={[
+					{key: "features", label: "功能权限", forceRender: true, children: picker},
+					{key: "shares", label: "数据共享", children:
+						<RoleTree me={me} roleId={role?.id} sent={sent} features={features} changes={changes} onChange={setChanges} />}
+				]} />
+				<Typography.Paragraph type="secondary">取消功能权限会同时撤销该类连接共享。</Typography.Paragraph>
+				<ChangeSummary changes={delta.map(c => ({...c, roleId: role?.id}))} sent={sent} />
+			</>}
 			{action === "grant" && scope === "all" && <Alert type="warning" showIcon title="授权将覆盖所有层级的当前及未来下级。" />}
 		</Form>
 	</Modal>;

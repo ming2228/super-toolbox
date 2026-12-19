@@ -59,6 +59,7 @@ export function credentials({area,id,body,headers}){
     }
     if(id)return {...db.getDatabaseCredentials(id),id};
     if(headers["x-node-tools-database"]!=="1")fail("请求来源未授权",403);
+    if(body.id?.startsWith("share-"))fail("共享连接不允许借用凭据测试",403);
     const saved=body.id?db.getDatabaseCredentials(body.id):null;
     if(saved && body.password===undefined && (saved.host!==body.host||saved.port!==body.port||saved.user!==body.user))fail("更改目标后请重新输入密码");
     const ssh=body.transport?.ssh,old=saved?.transport?.ssh;

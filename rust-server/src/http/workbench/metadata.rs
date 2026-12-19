@@ -8,6 +8,7 @@ impl Workbench {
         cfg: &Value,
         action: &str,
         input: &Value,
+        shares: &[Value],
     ) -> Result<Value, Error> {
         let sid = input["session"].as_str().ok_or("缺少会话")?;
         let key = (
@@ -20,7 +21,7 @@ impl Workbench {
                 return Err("临时表会话已过期".into());
             }
             return Ok(store
-                .call(json!({"op":"editorFallback","id":key.0,"action":action,"body":input}))
+                .call(json!({"shares":shares,"op":"editorFallback","id":key.0,"action":action,"body":input}))
                 .await?);
         };
         let mut guard = slot.try_lock().map_err(|_| "会话忙碌中")?;

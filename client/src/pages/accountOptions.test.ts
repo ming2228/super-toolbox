@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {it} from "node:test";
 import type {Account} from "../http/accounts.ts";
-import {grantedItems, grantOptions, grantRequest, initialGrant, userOptions} from "./accountOptions.ts";
+import {grantedItems, grantOptions, grantRequest, initialGrant, shareRecipients, userOptions} from "./accountOptions.ts";
 
 function account(id: string, parentId: string | null, status: Account["status"] = "active"): Account {
 	return {id, username: id, parentId, status, custodianId: status === "orphan" ? "root" : null,
@@ -55,4 +55,15 @@ it("shows only active role features when supplied", () => {
 	assert.deepEqual(grantedItems(items), items);
 	assert.deepEqual(grantedItems(items, []), []);
 	assert.deepEqual(grantedItems(items, ["redis"]), [items[1]]);
+});
+
+it("includes all active descendants for editing, including recipients of existing grants", () => {
+	const users = [account("a", "root"), account("b", "a"), account("c", "b"), account("d", "a", "disabled"),
+		account("e", "a", "frozen"), account("f", "root"), account("g", "a")];
+	for (const user of users.slice(0, -1)) user.features = ["redis"];
+	const snapshot = {me: "a", users, roles: [], grants: [], shares: [
+		{id: "1", kind: "redis" as const, by: "a", to: "b", byName: "a", toName: "b",
+			resourceId: "share-2", active: true, delegate: false}
+	]};
+	assert.deepEqual(shareRecipients(snapshot).map(u => u.id), ["b", "c", "g"]);
 });

@@ -2,6 +2,7 @@ import {useEffect, useMemo, useState} from "react";
 import {Button, Flex, Layout, Menu} from "antd";
 import {MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ControlOutlined} from "@ant-design/icons";
 import {Navigate, useLocation, useNavigate} from "react-router-dom";
+import {CanReceiveSharesContext} from "./keepAliveActive";
 import {KeepAliveOutlet} from "./KeepAliveOutlet";
 import {LastRouteRedirect} from "./LastRouteRedirect";
 import {
@@ -123,7 +124,9 @@ export default function AppLayout({account}: {account?: Session}) {
 				</Flex>
 			</Sider>
 			<Content className="app-shell-content">
-				<KeepAliveOutlet matched={matched} allowed={allowed} />
+				<CanReceiveSharesContext.Provider value={!!account && account.id !== "root"}>
+					<KeepAliveOutlet matched={matched} allowed={allowed} />
+				</CanReceiveSharesContext.Provider>
 				{accountsOpen && <AccountsPage />}
 				{serverOpen && <ServerSettingsPage />}
 				{pathname === "/" ? <LastRouteRedirect allowed={allowed} /> : null}

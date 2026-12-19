@@ -1,3 +1,5 @@
+import {useLocation} from "react-router-dom";
+import ConnectionShares from "./ConnectionShares";
 import RecoveryKeyButton from "./RecoveryKeyButton";
 import {useEffect, useState} from "react";
 import {Alert, App, Button, Drawer, Flex, Input, Popconfirm, Spin, Table, Tabs, Tag, Typography} from "antd";
@@ -36,6 +38,7 @@ function permissions(items: RoleItem[]) {
 }
 
 export default function AccountsPage() {
+	const target = useLocation().state?.share;
 	const {message, modal} = App.useApp();
 	const [snapshot, setSnapshot] = useState<Snapshot>();
 	const [error, setError] = useState("");
@@ -184,7 +187,7 @@ export default function AccountsPage() {
 			</Flex>
 		</Flex>
 		<Spin spinning={busy}>
-			<Tabs items={[
+			<Tabs defaultActiveKey={target ? "shares" : "users"} items={[
 				{key: "users", label: `用户层级 (${live.length})`, children: <Flex vertical gap={12}>
 					<Input allowClear style={{maxWidth: 320}} placeholder="搜索用户名" value={search}
 						onChange={e => setSearch(e.target.value)} />
@@ -195,11 +198,13 @@ export default function AccountsPage() {
 					{userTable(pending)}
 				</Flex>},
 				{key: "roles", label: "角色模板", children: roleList},
+				{key: "shares", label: "数据共享", children: <ConnectionShares snapshot={snapshot} initial={target}
+					busy={busy} run={run} />},
 				{key: "grants", label: "授权记录", children: grantTable(grants)},
 				{key: "trash", label: `回收站 (${trash.length})`, children: userTable(trash)}
 			]} />
 		</Spin>
-		{editor && <AccountEditor editor={editor} me={me} accounts={accounts} roles={myRoles}
+		{editor && <AccountEditor snapshot={snapshot} editor={editor} me={me} accounts={accounts} roles={myRoles}
 			busy={busy} onSave={run} onClose={() => !busy && setEditor(undefined)} />}
 		{selected && <Drawer open size={760} title={`${selected.username} · 权限详情`} onClose={() => setDetail(undefined)}>
 			<Flex vertical gap={12}>

@@ -1,3 +1,5 @@
+import {installShares,shareResources,appendShares} from "./shares.js";
+import {setConnectionShares} from "../../../server/src/utils/connectionShares.ts";
 import {mcpKeyFromAuthorization,listMcpKeys} from "../../../server/src/utils/mcpSettingsStore.ts";
 import {normalizeStaticSitePlan,resolveStaticSiteHeaders} from "../../../server/src/shared/cosStaticSite.ts";
 import {createCosAccount,deleteCosAccount,getCosAccountSecrets,listCosAccounts,updateCosAccount} from "../../../server/src/utils/cosAccountStore.ts";
@@ -75,6 +77,7 @@ export function fail(message,statusCode=400){throw Object.assign(Error(message),
 const waiting=new Map();
 async function dispatch(req){
     const {method,path,body,headers}=req;
+    if(req.op==="shareResources")return ok(shareResources(body));
     if(req.op==="sessionReference")return ok(sessionReference(body));
     if(req.op==="sessionDefinition")return ok(sessionDefinition(body));
     if(req.op==="editorFallback")return ok(await editor(req.id,req.action,body));
@@ -219,11 +222,13 @@ globalThis.dispatch=async raw=>{
     const req=JSON.parse(raw);
     useDocs(req.docs);
     try{
+        installShares(req);
         const response=await dispatch(req);
+        appendShares(req,response);
         const overwritten=response?.success?req.overwritten:undefined;
         return JSON.stringify({response,cookie:req.cookie,overwritten});
     }catch(e){
         if(e.fetchDoc)return JSON.stringify({fetchDoc:e.fetchDoc});
         return JSON.stringify({response:{code:e.statusCode??400,message:e.message,success:false,result:null,vaultLocked:e.vaultLocked}});
-    }finally{releaseRedis();useDocs();}
+    }finally{setConnectionShares();releaseRedis();useDocs();}
 };

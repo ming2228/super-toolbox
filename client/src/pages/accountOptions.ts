@@ -1,4 +1,4 @@
-import type {Account, RoleItem} from "../http/accounts";
+import type {Account, RoleItem, Snapshot} from "../http/accounts";
 
 export function isBelow(user: Account, id: string, accounts: Map<string, Account>) {
 	let parent = user.parentId ?? user.custodianId;
@@ -47,4 +47,9 @@ export function grantRequest(values: GrantFields) {
 
 export function grantedItems(items: RoleItem[], activeFeatures?: string[]) {
 	return activeFeatures ? items.filter(item => activeFeatures.includes(item.feature)) : items;
+}
+
+export function shareRecipients({users, me}: Snapshot) {
+	const accounts = new Map(users.map(user => [user.id, user]));
+	return users.filter(user => user.status === "active" && isBelow(user, me, accounts));
 }

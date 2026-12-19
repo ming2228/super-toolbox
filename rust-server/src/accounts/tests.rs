@@ -1,3 +1,4 @@
+mod connection_sharing;
 use super::*;
 use axum::{
     body::{to_bytes, Body},
@@ -34,6 +35,7 @@ async fn request(router: &Router, token: &str, path: &str, method: &str, body: V
         .uri(path)
         .method(method)
         .header("x-node-tools-mcp-settings", "1")
+        .header("x-node-tools-database", "1")
         .header("host", "127.0.0.1:1234")
         .header("content-type", "application/json")
         .header("x-node-tools-desktop", "desktop")

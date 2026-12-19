@@ -206,6 +206,14 @@ function initSchema(database: Database.Database): void {
 			opened_at INTEGER NOT NULL,
 			UNIQUE (connection_id, database_name, table_name)
 		);
+		CREATE TABLE IF NOT EXISTS database_shared_table_tab (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			connection_id TEXT NOT NULL,
+			database_name TEXT NOT NULL,
+			table_name TEXT NOT NULL,
+			opened_at INTEGER NOT NULL,
+			UNIQUE (connection_id, database_name, table_name)
+		);
 		CREATE TABLE IF NOT EXISTS database_console (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			generation INTEGER NOT NULL DEFAULT 1,

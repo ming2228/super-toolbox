@@ -32,6 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{OnceCell, RwLock};
+pub(crate) use tree::SharedResource;
 use tree::Tree;
 use uuid::Uuid;
 
@@ -486,9 +487,10 @@ impl Accounts {
                         } else {
                             json!({"action":"grant","to":to,"feature":entry["feature"],"delegate":entry["delegate"]})
                         };
-                        tree.apply(&actor, &grant)?;
+                        tree.grant(&actor, &grant)?;
                     }
                 }
+                tree.sync_shares();
             }
             _ => tree.apply(&actor, &body)?,
         }
@@ -525,6 +527,13 @@ impl Accounts {
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
+        if let Ok(pool) = self.workspaces.get_mut() {
+            for (user, id) in self.tree.lost_connections(&tree) {
+                if let Some(state) = pool.get(user).and_then(|(ws, _)| ws.state.get()) {
+                    state.clear_connection(&id);
+                }
+            }
+        }
         self.tree = tree;
         let valid = |login: &Login| {
             self.tree.active(&login.id)
@@ -575,7 +584,70 @@ async fn endpoint(service: Service, req: Request, token: String) -> Result<Value
         return Err("无效操作".into());
     }
     let listener = req.extensions().get::<Browser>().cloned();
+    let root = req.extensions().get::<crate::storage::Storage>().cloned();
     let Json(body) = Json::<Value>::from_request(req, &()).await.map_err(err)?;
+    if path == "/accounts/change"
+        && (body["action"] == "shareResource"
+            || body["action"] == "batchShares"
+            || (body["action"] == "saveRole" && body.get("changes").is_some()))
+    {
+        let state = service.read().await;
+        let login = state.authenticate(state.channel(browser), &token)?;
+        let mut tree = state.tree.clone();
+        tree.apply(&login.id, &body)?;
+        let changes = if body["action"] == "shareResource" {
+            std::slice::from_ref(&body)
+        } else {
+            body["changes"]
+                .as_array()
+                .ok_or("共享变更格式错误")?
+                .as_slice()
+        };
+        let mut checks = std::collections::BTreeMap::new();
+        for change in changes.iter().filter(|c| !c["delegate"].is_null()) {
+            let kind = change["kind"].as_str().ok_or("请选择连接类型")?;
+            let id = change["resourceId"].as_str().ok_or("请选择连接")?;
+            checks
+                .entry(kind)
+                .or_insert_with(std::collections::BTreeSet::new)
+                .insert(id);
+        }
+        for (kind, ids) in checks {
+            let root = root.as_ref().ok_or("连接存储不可用")?;
+            let mut local = Vec::new();
+            let mut incoming = Vec::new();
+            for id in ids {
+                if id.starts_with("share-") {
+                    incoming.push(id);
+                } else {
+                    local.push(id);
+                }
+            }
+            if !local.is_empty() {
+                crate::http::validate_resources(root, login.workspace.as_ref(), kind, &local)
+                    .await?;
+            }
+            if !incoming.is_empty() {
+                let sources = state.shared_resources(&login.id, kind)?;
+                let mut groups = HashMap::new();
+                for id in incoming {
+                    let source = sources
+                        .iter()
+                        .find(|r| r.id == id && r.can_delegate)
+                        .ok_or("共享连接不可用")?;
+                    let ws = source.workspace.as_ref();
+                    groups
+                        .entry(ws.map(|w| &w.dir))
+                        .or_insert_with(|| (ws, Vec::new()))
+                        .1
+                        .push(source.resource_id.as_str());
+                }
+                for (workspace, group) in groups.into_values() {
+                    crate::http::validate_resources(root, workspace, kind, &group).await?;
+                }
+            }
+        }
+    }
     // Password derivation and SQLite commits must not run on an async worker.
     tokio::task::spawn_blocking(move || {
         let mut state = service.blocking_write();
@@ -643,6 +715,27 @@ pub(crate) struct DesktopMedia;
 #[derive(Clone)]
 pub(crate) struct Authenticated;
 
+// Desktop requests retain the account read lock. Web requests release it
+// before reading potentially large uploads, so authorize again at dispatch.
+#[derive(Clone)]
+pub(crate) enum ShareAccess {
+    Desktop(Vec<SharedResource>),
+    Web(Service, String),
+}
+
+impl ShareAccess {
+    pub async fn resolve(self, kind: &str) -> Result<Vec<SharedResource>, String> {
+        match self {
+            Self::Desktop(rows) => Ok(rows),
+            Self::Web(service, token) => {
+                let accounts = service.read().await;
+                let login = accounts.authenticate(Channel::Web, &token)?;
+                accounts.shared_resources(&login.id, kind)
+            }
+        }
+    }
+}
+
 pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path();
     if path == "/mcp" || path == "/healthz" {
@@ -677,7 +770,7 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
         }
         return reply(endpoint(service, req, token).await);
     }
-    let state = service.read_owned().await;
+    let state = service.clone().read_owned().await;
     // Audio/video elements cannot supply custom account headers. Only accept
     // the desktop media ticket already validated by the outer middleware.
     let channel = state.channel(browser);
@@ -705,6 +798,20 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
         }
     }
     let server_settings = path == "/serverSettings" || path.starts_with("/serverSettings/");
+    let kind = match path.trim_start_matches('/').split('/').next() {
+        Some("databaseManager") => Some("mysql"),
+        Some("redis") => Some("redis"),
+        Some("tencentCos") => Some("cos"),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        let shares = if channel == Channel::Web {
+            ShareAccess::Web(service, token.to_owned())
+        } else {
+            ShareAccess::Desktop(state.shared_resources(&login.id, kind).unwrap_or_default())
+        };
+        req.extensions_mut().insert(shares);
+    }
     req.extensions_mut().insert(Authenticated);
     if let Some(workspace) = login.workspace.clone() {
         req.extensions_mut().insert(workspace);

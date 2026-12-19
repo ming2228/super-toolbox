@@ -1,3 +1,4 @@
+import {sharedCredentials} from "./connectionShares.js";
 import {nextSnowflakeId} from "./snowflake.js";
 import {vaultDecrypt, vaultEncrypt} from "./vaultCrypto.js";
 import {deleteAllMysqlConns as deleteAllMysqlConnRows, getVaultDb, unixNow} from "./vaultDb.js";
@@ -208,6 +209,11 @@ export function getOrBuildName(host: string, port: number): string {
 }
 
 export function getDatabaseCredentials(id: string): Omit<MysqlConnInput, "name"> {
+	const shared = sharedCredentials("mysql", id);
+	if (shared) {
+		requireVaultUnlocked();
+		return shared;
+	}
 	const login = getMysqlConnSecrets(id);
 	const row = getRow(id)!;
 	return {

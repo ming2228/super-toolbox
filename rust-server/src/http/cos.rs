@@ -347,13 +347,24 @@ async fn form(req: Request) -> Res<(Value, Vec<File>)> {
     Ok((fields, files))
 }
 async fn internal(state: &HttpState, op: &str, b: &Value) -> Res<Value> {
-    let mut p = state.store.call(json!({"op":op,"body":b})).await?;
+    internal_shared(state, op, b, vec![]).await
+}
+async fn internal_shared(state: &HttpState, op: &str, b: &Value, shares: Vec<Value>) -> Res<Value> {
+    let mut p = state
+        .store
+        .call(json!({"op":op,"body":b,"shares":shares}))
+        .await?;
     if p["response"]["success"] != true {
         return Err(s(&p["response"], "message").into());
     }
     Ok(p["response"]["result"].take())
 }
-pub(super) async fn handle(state: &HttpState, action: &str, req: Request) -> Res<Response> {
+pub(super) async fn handle(
+    state: &HttpState,
+    action: &str,
+    req: Request,
+    access: super::shares::Access,
+) -> Res<Response> {
     let (mut b, mut files) = if matches!(action, "upload" | "previewConvert" | "staticSite/upload")
     {
         form(req).await?
@@ -417,7 +428,15 @@ pub(super) async fn handle(state: &HttpState, action: &str, req: Request) -> Res
         }
     }
     let cos = Cos::new(
-        internal(state, "cos", &b).await?,
+        internal_shared(
+            state,
+            "cos",
+            &b,
+            access
+                .resolve(&format!("tencentCos/{action}"), "POST", &b)
+                .await?,
+        )
+        .await?,
         &b,
         action == "getService",
     )?;
