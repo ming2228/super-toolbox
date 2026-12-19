@@ -1,13 +1,13 @@
-import {spawn} from "node:child_process";
+import {startStandalone} from "./standalone.mjs";
 import {once} from "node:events";
 import {createServer} from "node:http";
-import {mkdtemp,rm,writeFile} from "node:fs/promises";
+import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createHash} from "node:crypto";
 import {test,before,after} from "node:test";
 import assert from "node:assert/strict";
-let service, dir, base, url, calls=0;
+let request, service, dir, base, url, calls=0;
 const echo=createServer(async(req,res)=>{
     calls++;
     if(req.url==="/echo/set")res.setHeader("set-cookie",["a=1; Path=/","b=2; Path=/"]);
@@ -18,16 +18,11 @@ const echo=createServer(async(req,res)=>{
 });
 before(async()=>{
     dir=await mkdtemp(join(tmpdir(),"rust-http-"));
-    await writeFile(join(dir,"index.html"),"test");
     echo.listen(0,"127.0.0.1");
     await once(echo,"listening");
     url="http://127.0.0.1:"+echo.address().port+"/echo";
-    service=spawn(process.env.NODE_TOOLS_TEST_BIN || "rust-server/target/debug/node-tools-server",[],{
-        stdio:["ignore","pipe","inherit"],
-        env:{...process.env,NODE_TOOLS_IMPORT_SQLITE:undefined,NODE_TOOLS_WEB:dir,NODE_TOOLS_DATA:dir,NODE_TOOLS_BIND:"127.0.0.1:0"}
-    });
-    const [line]=await once(service.stdout,"data");
-    base=String(line).trim().split(" ").at(-1)+"/httpClient/";
+    ({service,base,request}=await startStandalone(dir));
+    base+="/httpClient/";
 });
 after(async()=>{
     service?.kill();
@@ -36,7 +31,7 @@ after(async()=>{
 });
 async function call(path,body,method=body?"POST":"GET"){
     const form=body instanceof FormData;
-    const r=await fetch(base+path,{method,body:form?body:JSON.stringify(body),
+    const r=await request(base+path,{method,body:form?body:JSON.stringify(body),
         headers:form?{}:{"content-type":"application/json"},signal:AbortSignal.timeout(8000)});
     return r.json();
 }
@@ -126,10 +121,9 @@ test("same script and assertions on Node and Rust",async()=>{
     } finally {closeVaultDb();}
 });
 test("disallowed origin and missing IDs are rejected",async()=>{
-    const res=await fetch(base+"collections",{headers:{origin:"https://example.org"}});
+    const res=await request(base+"collections",{headers:{origin:"https://example.org"}});
     assert.equal((await res.json()).code,403);
-    const vault=await fetch(new URL("/vault/status",base));
-    assert.equal((await vault.json()).code,200);
+    assert.equal((await (await fetch(base+"collections")).json()).code,401);
     assert.equal((await call("send",{id:"missing",url})).code,400);
     assert.ok((await api("collections")).every(c=>c.id));
 });
@@ -209,7 +203,7 @@ test("loop with typed variables, interval, pagination and stop",async()=>{
     const form=new FormData();
     form.append("payload",JSON.stringify({config:multipart}));
     form.append("__file_f",new Blob(["loop-file-contents"]),"example.txt");
-    const started=await (await fetch(base+"loop/start",{method:"POST",body:form})).json();
+    const started=await (await request(base+"loop/start",{method:"POST",body:form})).json();
     assert.equal(started.code,200,started.message);
     const upload="loop/runs/"+started.result.id;
     for(let i=0;i<80;i++){

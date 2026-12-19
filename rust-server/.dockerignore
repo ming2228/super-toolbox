@@ -13,3 +13,5 @@ target/package/*
 !build.rs
 !target/package/http.js
 !target/package/storage.js
+!target/package/fonts.js
+!target/package/images.js

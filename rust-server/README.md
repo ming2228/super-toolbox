@@ -13,7 +13,9 @@
 
 macOS 关闭窗口后可从状态栏恢复，Windows 可从任务托盘恢复。选择「启动界面」会显示原窗口。菜单「退出」直接退出整个应用。macOS 的 ⌘Q 会询问要在后台运行、取消还是退出 App。
 
-「启用 MCP」默认勾选，和 MCP 设置页同步。关闭后本机和局域网的 MCP 请求都被拒绝，既有密钥与局域网偏好保留，其他桌面功能继续运行。已交给外部系统执行的操作不会被撤回。
+「启用 MCP」默认勾选，和「服务端设置」同步。关闭后本机和局域网的 MCP 请求都被拒绝，既有密钥与局域网偏好保留，其他桌面功能继续运行。已交给外部系统执行的操作不会被撤回。
+
+App 的 Web 服务默认关闭。root 可在「服务端设置」中开启，默认地址为 `http://127.0.0.1:47865`。端口被占用时，App 会自动分配可用端口，请使用页面实际显示的地址。局域网访问需要另外开启。关闭 Web 会注销浏览器会话，保留局域网开关偏好，不影响桌面会话及 MCP。浏览器与 App 使用同一份账号和工作区，浏览器必须使用密码登录，包括本机的 root。免密 root 请先在 App 内设置密码。Web 服务随 App 退出而停止。
 
 「开机启动」默认关闭，勾选后在当前用户登录时以 `--background` 启动。macOS 使用用户 LaunchAgent，Windows 使用当前用户的 Run 注册表项。请先将应用安装到固定位置，移动应用后需在新位置重新勾选。系统的登录项权限也需要允许应用启动。
 
@@ -33,36 +35,157 @@ macOS 关闭窗口后可从状态栏恢复，Windows 可从任务托盘恢复。
 
 ## 独立部署
 
-把 rust-server/target/package 里的 node-tools-server 和 web 目录一起部署到相同操作系统和架构的机器，运行 ./node-tools-server。默认监听 127.0.0.1:3000，可通过 NODE_TOOLS_BIND 改端口，NODE_TOOLS_WEB 和 NODE_TOOLS_DATA 可设置静态目录和可写数据目录。GET /healthz 供探活。不要把未鉴权的服务直接暴露到公网。
+把 rust-server/target/package 中的 node-tools-server（Windows 为 node-tools-server.exe）和 web 目录部署到相同系统和架构的机器。运行 ./node-tools-server，默认访问 http://127.0.0.1:47864 。GET /healthz 可用于探活。
+
+首次运行会在程序旁生成带注释的 config.toml。若程序目录只读，请预先放置配置文件。更新时仅替换程序及 web，保留配置与完整数据目录。
+
+```toml
+[server]
+host = "127.0.0.1"
+port = 47864
+data_dir = "./data"
+web_enabled = true
+web_dir = "./web"
+web_origins = []
+```
+
+- 修改后重启生效。NODE_TOOLS_BIND（主机:端口）、NODE_TOOLS_DATA、NODE_TOOLS_WEB 优先于配置文件，其次使用内置默认值。相对路径从程序所在目录解析。Windows 可写 D:/node-tools/data。数据目录要可写且不能放在公开的 web 下。
+- 端口范围 1 到 65535。端口占用或配置错误会终止启动，不会换端口。桌面内置模式保持原端口策略，不读取该文件。
+- 首次运行先在服务器终端设置 root 密码。选 1 随机生成，保存成功后仅在当前终端显示一次。选 2 手动输入并确认，输入不回显。取消后退出，下一次启动继续初始化。完成后浏览器提供账号密码登录和密钥找回，重启不会再次提示或显示密码。
+- 桌面与独立服务端统一要求新密码为 8 至 128 个 Unicode 码点，区分大小写，禁止空格、制表符、换行等空白字符。已有密码仍可用于登录或验证当前密码。仅桌面内置服务的 root 可免密。
+- 使用“用户与权限”创建下属、分配功能和角色。会话按浏览器标签页保存，最长 12 小时，重启服务后需重新登录。重置密码、禁用和删除会使对应会话失效。桌面局域网分享监听与系统下载管理不在独立服务中启用。MCP 使用独立的个人密钥。独立服务按 TCP 对端地址判断是否为本机，局域网访问还需监听对应网卡并启用局域网开关。反向代理经回环地址转发时会被视为本机，请在代理端单独限制 /mcp 的访问来源。
+
+### Web 登录时指定其他服务
+
+Web 登录页优先使用网址中的 `?server=` 参数预填服务地址，例如 `https://web.example.com/?server=https%3A%2F%2Fapi.example.com`。仅在缺少该参数时读取前端构建变量 `VITE_API_ORIGIN`。参数无效时输入框留空。留空时需手动填写服务地址，同源部署可填写当前网页的 `location.origin`。登录前请核对服务地址。
+
+若网页位于 `https://web.example.com`，登录时填写 `https://api.example.com`，请在 **API 所在独立服务** 的 config.toml 中配置并重启。
+
+```toml
+[server]
+web_origins = ["https://web.example.com"]
+```
+
+已有 `[server]` 时只添加配置项。每项填写前端页面的 `location.origin`，包含协议和非默认端口，不带路径或通配符。缺省或空数组仅允许同源。只添加可信前端，远程访问请使用 HTTPS。反向代理需透传 Origin、OPTIONS 预检和响应中的跨域头。账号权限仍然生效，跨域授权不包含桌面服务连接、系统下载或 /mcp。
+
+### 前后端分开部署
+
+1. 在独立服务的 `config.toml` 的 `[server]` 下设置 `web_enabled = false`，重启后只提供 API，无需部署 web 目录。旧配置未写此项时仍提供页面。以下示例让 Rust 监听同机的 `127.0.0.1:47864`。
+2. 将 `rust-server/target/package/web/` 的内容复制到 Nginx 的 `/srv/node-tools/web/`，确保该目录直接包含 `index.html` 和 `bundled/`。配置、程序和数据都放在该目录之外。
+3. 将以下内容放进 Nginx 的 `http` 块，替换域名和证书路径，确认已加载 `mime.types`。用 `nginx -t` 检查后重载。浏览器只访问 `https://tools.example.com/`，前端直接使用同源接口路径，不加 `/api` 前缀。
+
+```nginx
+map "$request_method:$http_accept" $node_tools_page {
+    default 0;
+    ~*^GET:.*text/html 1;
+}
+
+server {
+    listen 443 ssl;
+    server_name tools.example.com;
+    ssl_certificate /etc/nginx/tls/tools.fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/tools.key;
+    root /srv/node-tools/web;
+    client_max_body_size 128m;
+    proxy_read_timeout 180s;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    location = /mcp {
+        # 按需增加可信客户端地址。代理通过回环连接后端，须在此限制来源。
+        allow 127.0.0.1;
+        allow ::1;
+        deny all;
+        proxy_pass http://127.0.0.1:47864;
+    }
+    location = /healthz {
+        proxy_pass http://127.0.0.1:47864;
+    }
+    location /localFiles/ {
+        proxy_pass http://127.0.0.1:47864;
+    }
+    location = /index.html {
+        add_header Cache-Control no-store;
+    }
+    location /bundled/ {
+        try_files $uri =404;
+    }
+    location / {
+        # GET /accounts、/redis 等页面导航与同名接口共用路径。
+        if ($node_tools_page) { rewrite ^ /index.html last; }
+        try_files $uri @node_tools_api;
+    }
+    location @node_tools_api {
+        proxy_pass http://127.0.0.1:47864;
+    }
+}
+```
+
+验证时访问 `/healthz` 应得到 JSON，在浏览器直接刷新 `/accounts` 应能加载页面。登录请求和 `/mcpSettings` 等接口应返回后端响应。请保留外部 Host 及非默认端口，否则同源校验可能拒绝请求。
+
+### 服务端设置与 MCP 权限
+
+- App 和独立服务中只有 root 可以使用「服务端设置」，管理 MCP 服务、局域网访问和「授权访问目录」。托盘开关要求本地 root 处于登录状态。退出登录不改变全局开关，已启用的密钥仍可用于后台服务。
+- 可通过直接授权、角色或全体下级授权分配「MCP 设置」。用户只能管理自己的密钥。每次调用使用密钥所属账号的工作区，工具权限取密钥配置与账号当前功能权限的交集。「授权访问目录」涉及服务所在设备的文件，仅对 root 开放。
+- 账号或上级被冻结、删除，或者账号失去「MCP 设置」时，密钥暂停使用。恢复有效授权后自动恢复，手动停用的密钥保持停用。单项业务权限丢失只暂停对应工具。永久删除账号同时删除密钥和归属索引。
+- 远程部署应通过可信 HTTPS 反向代理并保留外部 Host（含非默认端口）。建议同源提供网页和 API，跨域时按上文配置可信前端。仅向可信成员开放，Git、下载、文件浏览等功能使用服务进程的主机权限，账号数据隔离不能代替系统文件和网络隔离。请使用专用系统用户和受限挂载。
+
+在「MCP 设置」创建个人密钥，按需选择工具权限。客户端使用 Streamable HTTP，地址为服务根地址加 `/mcp`，请求头为 `Authorization: Bearer <个人密钥>`。以下示例从环境变量读取密钥，查询独立服务允许使用的工具。请把 `NODE_TOOLS_MCP_KEY` 设为刚创建的密钥，避免将明文写入脚本或提交到仓库。
+
+```sh
+curl -sS http://127.0.0.1:47864/mcp \
+  -H "Authorization: Bearer ${NODE_TOOLS_MCP_KEY:?请先设置个人密钥}" \
+  -H 'Content-Type: application/json' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+### 恢复密钥与找回密码
+
+App 和网页均可在“用户与权限 → 我的恢复密钥”生成、重新生成或撤销自己的密钥。已有登录密码时需要验证当前密码。密钥只显示一次，可复制或下载为明文 TXT，请妥善保存。重新生成或撤销会立即作废上一把密钥，普通修改密码不作废。服务端只保存与账号绑定的摘要，业务备份不包含密钥。
+
+在登录或切换账号时选择“忘记密码”，输入用户名、恢复密钥和新密码，确认后重新登录。成功后该密钥失效，目标账号的旧会话全部注销，业务数据和权限保留。请重新生成并备份新密钥。被冻结或停用的账号须先恢复正常状态。
+
+下级用户同时丢失密码与密钥时，可联系上级重置密码。root 无上级，也没有命令行强制重置功能。若 root 无法登录且无可用密钥，只能停止服务，移走实际配置的整个数据目录，重新初始化，按需导入之前单独导出的业务备份。不要只删除账号库。
+
+### 首次无交互启动
+
+systemd、Docker 等可用 NODE_TOOLS_ROOT_PASSWORD_FILE 指定密码文件路径，或用 NODE_TOOLS_ROOT_PASSWORD 提供密码。只设置其中一个，优先使用受权限保护的文件。文件内容须为 UTF-8 纯密码，不能有 BOM、引号包裹或末尾换行。写入时可用 printf '%s' "$password"，不要用自动追加换行的 echo。未提供密码且没有交互终端时，未设密的独立服务会报错退出。
+
+已设置 root 密码的工作区会忽略这两个变量。初始化成功后请移除临时配置，后续通过“用户与权限”修改密码。
+
+### Docker
 
 也可在生成独立服务包后运行以下命令。镜像在 Linux 内重新编译二进制，复用 web 资源和构建好的 HTTP、存储、图片和字体 QuickJS 脚本包。
 
 ```sh
 docker build -t node-tools-rust ./rust-server
-docker run --rm -p 127.0.0.1:3000:3000 -v node-tools-data:/opt/node-tools/data node-tools-rust
+docker run --rm -it -p 127.0.0.1:47864:47864 -v node-tools-data:/opt/node-tools/data node-tools-rust
 ```
 
 ## 桌面运行
 
-并行启动隔离测试实例时，设置 NODE_TOOLS_DATA 并将 NODE_TOOLS_CEF_CACHE 指向独立的绝对路径，避免与已运行实例争用浏览器缓存。内置服务优先监听 `127.0.0.1:47863`。启动时若端口已被占用，系统自动分配空闲端口，本次运行期间保持不变。下次启动重新尝试 47863。MCP 默认地址为 `http://127.0.0.1:47863/mcp`，请以「MCP 设置 → MCP 地址」显示的地址为准。局域网 MCP 默认关闭。在可信网络中打开「允许局域网访问」后，下拉列表会显示已监听的私网 IPv4 地址。局域网使用明文 HTTP，需要提供 MCP 密钥。文件共享开关独立控制。发生切换时，外部 MCP 客户端需要同步更新地址，局域网分享链接需重新复制。应用使用独立数据目录和每次启动生成的会话令牌。可设置 NODE_TOOLS_REMOTE 为可信 HTTPS 服务根地址或 HTTP 回环地址。这种模式直接加载远程网页，不启动本地服务。需对方同时提供页面和 API。例如已在本机启动原 Node Web 服务时，macOS 可运行：
+并行启动隔离测试实例时，设置 NODE_TOOLS_DATA 并将 NODE_TOOLS_CEF_CACHE 指向独立的绝对路径，避免与已运行实例争用浏览器缓存。内置服务优先监听 `127.0.0.1:47863`。启动时若端口已被占用，系统自动分配空闲端口，本次运行期间保持不变。下次启动重新尝试 47863。MCP 默认地址为 `http://127.0.0.1:47863/mcp`，请以界面显示的 MCP 地址为准。局域网 MCP 默认关闭。root 可在可信网络中通过「服务端设置」打开「允许局域网访问」后，下拉列表会显示已监听的私网 IPv4 地址。局域网使用明文 HTTP，需要提供 MCP 密钥。文件共享开关独立控制。发生切换时，外部 MCP 客户端需要同步更新地址，局域网分享链接需重新复制。应用使用独立数据目录和每次启动生成的会话令牌。
+
+### App 服务连接
+
+在登录页或侧栏下方打开「服务连接」，添加服务名称和地址，测试后保存。切换前请保存正在编辑的内容。切换将重载工具，其他服务在本次 App 会话中的登录状态保留到退出登录或服务端会话过期。连接名称和地址保存在本机数据目录的 service-connections.json。此文件不含密码或登录令牌。最后选择的服务保存在本机 WebView 的本地存储，App 重启后远程账号需重新登录。
+
+- 连接其他 App 时，请让对方的 root 开启 Web 和局域网访问，填写对方「服务端设置」中的 Web 局域网地址，不能填桌面内部地址或 MCP 地址。独立服务可使用纯 API 模式。支持 HTTPS 根地址，回环及私网 IPv4 可使用 HTTP。明文 HTTP 只适合可信网络。
+- App 始终运行内置服务并加载随附的前端。切换后 MCP 设置和服务端设置属于选中的服务，系统托盘控制本机服务。本地 MCP、Web 和文件共享继续运行。
+- 桌面导出文件保存到当前设备下载目录，记录按服务及用户隔离。指定服务端目录的批量任务仍在对应服务端执行。修改连接地址或删除连接会清除该连接在本机的登录状态和偏好，不会删除远端账号及业务数据。
+- 环境变量 NODE_TOOLS_REMOTE 兼容旧启动方式，启动时添加或选择对应连接。例如：
 
 ```sh
-NODE_TOOLS_REMOTE=http://127.0.0.1:3000 "/Applications/Node Tools.app/Contents/MacOS/node-tools"
+NODE_TOOLS_REMOTE=http://127.0.0.1:47864 "/Applications/Node Tools.app/Contents/MacOS/node-tools"
 ```
 
 ## SQLite 数据
 
 桌面端默认使用应用数据目录下的 data，macOS 上为 ~/Library/Application Support/local.nodetools.rust/data。独立服务默认使用可执行文件旁的 data。两者均支持 NODE_TOOLS_DATA。请勿让多个进程同时管理同一份密钥库。远程模式使用远端数据。
 
-已有 app-store.db 时直接使用，不需要导入参数。要在空目录导入旧库，首次启动可以执行以下命令。
+账号库 accounts.db、隐藏的主密钥记录和 root 工作区在数据目录下，下属的工作区位于 user-data/<UUID>/。请停止服务后整体备份，保留隐藏文件。macOS 和 Windows 还依赖原系统账号的钥匙串或 DPAPI。Linux 应限制数据目录为服务用户独占，保留主密钥文件权限。跨机器迁移业务数据请用导出和导入。
 
-```sh
-NODE_TOOLS_DATA="$HOME/node-tools-copy" NODE_TOOLS_IMPORT_SQLITE="$PWD/.sqlite/app-store.db" rust-server/target/package/node-tools-server
-```
-
-再次启动保留 NODE_TOOLS_DATA，去掉 NODE_TOOLS_IMPORT_SQLITE。导入使用 SQLite 在线备份，包含已提交的 WAL 数据，检查完整性和关键表，拒绝覆盖同名目标。源库以只读方式打开，结构升级在副本执行。原用户密钥继续使用。设备密钥绑定原机，换机前建议在原系统设置用户密钥。导入参数可指向 .sqlite 目录或其中的 app-store.db。程序同时备份同目录中存在的 cache.db、media-meta.db、reading-progress.db，原始密文无需解密。SQLite 会从 WAL 读取已提交记录，不要单独拷贝正在写入的 db 文件，也不用手工迁移 shm 和 wal。导入不会合并已有库。每个库单独建立快照，如需跨库一致，先停止原服务。
-
-旧 cache.db 用于数据库元数据缓存，rust-cache.db 保存 Rust 自身派生缓存。媒体索引和阅读进度沿用旧表。共享配置 configs.json、共享文件、封面等位于 SQLite 外，导入不会复制这些文件。切换前请保留原数据目录备份，并检查共享路径。
+未使用用户级加密的旧工作区不能直接打开。请保留旧目录，选择新数据目录初始化后导入 .ntshare 备份。独立端不再接受 NODE_TOOLS_IMPORT_SQLITE。
 
 ## 已接入功能与兼容范围
 
@@ -75,7 +198,7 @@ NODE_TOOLS_DATA="$HOME/node-tools-copy" NODE_TOOLS_IMPORT_SQLITE="$PWD/.sqlite/a
 
 ## HTTP 客户端与 QuickJS
 
-本机浏览器访问 `/http-client` 或使用桌面内嵌服务。独立服务的 HTTP 工作区仅允许回环连接和本机同源页面，暂不支持远程或容器端口转发访问。只运行可信脚本，脚本可以向网络发出请求，也可以访问工作区变量和已保存的关联请求。
+本机浏览器访问 `/http-client` 或使用桌面内嵌服务。独立服务的 HTTP 工作区要求登录并持有 HTTP 客户端权限。只运行可信脚本，脚本可以向网络发出请求，也可以访问工作区变量和已保存的关联请求。
 
 集合、文件夹、请求、用例、环境变量、Cookie 和已保存请求的最近响应写入 app-store.db。关联请求限同一集合，自动 Cookie 在请求链结束后写回。新日志不保留明文请求快照。本地 Mock、Swagger 导入同步、ZIP 导入导出、循环执行、压测和统计已接入。压测复用原版调度计算、变量池、内存 Cookie 和报告存储。虚拟用户数可以超过 16，最多同时调度 24 个隔离执行任务，超出部分排队。高并发吞吐与原服务可能不同。
 

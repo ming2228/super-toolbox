@@ -14,8 +14,9 @@ FROM debian:bookworm-slim
 WORKDIR /opt/node-tools
 COPY --from=build /src/target/release/node-tools-server ./
 COPY target/package/web ./web
-RUN mkdir data && chown 10001:10001 data
+RUN mkdir data && chown 10001:10001 data && \
+    printf '%s\n' '[server]' 'host = "0.0.0.0"' 'port = 47864' > config.toml
+VOLUME ["/opt/node-tools/data"]
 USER 10001:10001
-ENV NODE_TOOLS_BIND=0.0.0.0:3000
-EXPOSE 3000
+EXPOSE 47864
 ENTRYPOINT ["/opt/node-tools/node-tools-server"]

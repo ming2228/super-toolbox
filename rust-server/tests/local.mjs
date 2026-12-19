@@ -1,6 +1,7 @@
+import {startStandalone} from "./standalone.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {spawn,execFileSync} from "node:child_process";
+import {execFileSync} from "node:child_process";
 import {once} from "node:events";
 import {symlink,mkdtemp,mkdir,readFile,writeFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -12,20 +13,16 @@ test("batch downloads preserve existing files and Git uses isolated repository",
     const dir=await mkdtemp(join(tmpdir(),"node-tools-local-"));
     const repo=join(dir,"repo");
     await mkdir(repo);
-    await writeFile(join(dir,"index.html"),"ok");
-    const env={...process.env,NODE_TOOLS_WEB:dir,NODE_TOOLS_DATA:dir,NODE_TOOLS_BIND:"127.0.0.1:0",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1"};
-    delete env.NODE_TOOLS_IMPORT_SQLITE;
-    const service=spawn(process.env.NODE_TOOLS_TEST_BIN||"rust-server/target/debug/node-tools-server",[],{env,stdio:["ignore","pipe","inherit"]});
+    const env={...process.env,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1"};
+    const {service,base,request}=await startStandalone(dir,{env});
     const echo=createServer((req,res)=>{res.setHeader("Content-Disposition",'attachment; filename="../example.txt"');res.end("ok");});
     t.after(async()=>{
         echo.close();
         if(service.exitCode===null){const done=once(service,"exit");service.kill();await done;}
         await rm(dir,{recursive:true,force:true});
     });
-    const [line]=await Promise.race([once(service.stdout,"data"),once(service,"exit").then(()=>{throw Error("startup failed")})]);
-    const base=String(line).trim().split(" ").at(-1);
     async function api(path,body){
-        const r=await fetch(base+path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+        const r=await request(base+path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
         const packet=await r.json();assert.equal(packet.code,200,path+" "+packet.message);return packet.result;
     }
     const sharp=(await import("sharp")).default;
@@ -33,7 +30,7 @@ test("batch downloads preserve existing files and Git uses isolated repository",
     const form=new FormData();
     form.append("file",new Blob([sample],{type:"image/png"}),"test.png");
     const send=async path=>{
-        const v=await (await fetch(base+path,{method:"POST",body:form})).json();
+        const v=await (await request(base+path,{method:"POST",body:form})).json();
         assert.equal(v.code,200,v.message);return v.result;
     };
     const palette=await send("/imageTools/colors/preview");
@@ -52,11 +49,11 @@ test("batch downloads preserve existing files and Git uses isolated repository",
     const addr=await api("/tencentCos/url",{connectionId:account.id,Bucket:"demo-1250000000",Region:"ap-shanghai",Key:"中文 a.txt",Sign:true});
     assert.match(addr.Url,/q-signature=[0-9a-f]{40}/);
     form.append("convert",JSON.stringify({format:"webp"}));
-    const preview=await fetch(base+"/tencentCos/previewConvert",{method:"POST",body:form});
+    const preview=await request(base+"/tencentCos/previewConvert",{method:"POST",body:form});
     assert.equal(preview.headers.get("content-type"),"image/webp");
     const svg=new FormData();
     svg.append("file",new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>']),"box.svg");
-    const icons=async path=>fetch(base+"/iconfont/"+path,{method:"POST",body:svg});
+    const icons=async path=>request(base+"/iconfont/"+path,{method:"POST",body:svg});
     const info=await (await icons("preview")).json();
     assert.equal(info.result?.codepoints.box,"e600",info.message);
     const archive=await icons("build");
@@ -64,19 +61,19 @@ test("batch downloads preserve existing files and Git uses isolated repository",
     await writeFile(join(dir,"icons.zip"),Buffer.from(await archive.arrayBuffer()));
     const ttf=execFileSync("unzip",["-p",join(dir,"icons.zip"),"iconfont.ttf"]);
     const text=new FormData();text.append("font",new Blob([ttf]),"box.ttf");text.append("text",String.fromCharCode(0xe600));
-    const rendered=await (await fetch(base+"/iconfont/text-to-svg",{method:"POST",body:text})).json();
+    const rendered=await (await request(base+"/iconfont/text-to-svg",{method:"POST",body:text})).json();
     assert.match(rendered.result?.svg??"",/<path/,rendered.message);
     const root=join(dir,"shared"),inbox=join(dir,"inbox");
     await mkdir(root);await mkdir(inbox);
     await writeFile(join(root,"clip.mp4"),"fixture");
-    await symlink(dir,join(root,"outside"));
+    await symlink(join(dir,"web"),join(root,"outside"));
     const local="/localFiles/";
     const p=await api(local+"projects",{name:"local",route:"fixture",folders:[{alias:"root",name:"folder",rootPath:root}]});
     assert.equal(p.enabled,false);
     await api(local+"projects/"+p.id+"/enabled",{enabled:true});
     assert.equal((await api(local+"fixture/root")).entries.length,1);
-    assert.equal((await (await fetch(base+local+"fixture/root/outside/index.html")).json()).success,false);
-    const range=await fetch(base+local+"download/fixture/root/clip.mp4",{headers:{Range:"bytes=1-3"}});
+    assert.equal((await (await request(base+local+"fixture/root/outside/index.html")).json()).success,false);
+    const range=await request(base+local+"download/fixture/root/clip.mp4",{headers:{Range:"bytes=1-3"}});
     assert.equal(range.status,206);assert.equal(await range.text(),"ixt");
     const media={projectId:p.id,path:"root/clip.mp4"};
     const mediaItem=await api(local+"meta/resolve",media);
@@ -87,10 +84,10 @@ test("batch downloads preserve existing files and Git uses isolated repository",
         execFileSync(env.NODE_TOOLS_FFMPEG,["-v","error","-f","lavfi","-i","color=red:s=160x96:r=10:d=3","-c:v","libx264",file]);
         const [cover]=await api(local+"meta/ensure-covers",{projectId:p.id,paths:["root/actual.mp4"]});
         assert.ok(cover?.hasCover);
-        const image=await fetch(base+cover.coverUrl);
+        const image=await request(base+cover.coverUrl);
         assert.equal((await sharp(Buffer.from(await image.arrayBuffer())).metadata()).format,"jpeg");
         for(const transcode of [0,1]){
-            const stream=await fetch(base+local+"remux/fixture/root/actual.mp4?t=0.25&transcode="+transcode);
+            const stream=await request(base+local+"remux/fixture/root/actual.mp4?t=0.25&transcode="+transcode);
             assert.equal(stream.headers.get("content-type"),"video/mp4");
             const bytes=Buffer.from(await stream.arrayBuffer());
             assert.equal(bytes.toString("ascii",4,8),"ftyp");
@@ -102,18 +99,18 @@ test("batch downloads preserve existing files and Git uses isolated repository",
     let current=zip;
     for(let i=0;i<50&&current.status==="running";i++){await delay(30);current=await api(zipPath);}
     assert.equal(current.status,"ready");
-    assert.equal((await fetch(base+zipPath+"/file")).headers.get("content-type"),"application/zip");
+    assert.equal((await request(base+zipPath+"/file")).headers.get("content-type"),"application/zip");
     await api(local+"inbox/settings",{storagePath:inbox,password:"temporary-only"});
     await api(local+"inbox/enable",{});
     const login=await api(local+"inbox/login",{password:"temporary-only"});
-    const upload=async token=>(await (await fetch(base+local+"inbox/upload",{method:"POST",headers:{authorization:"Bearer "+token},body:form})).json());
+    const upload=async token=>(await (await request(base+local+"inbox/upload",{method:"POST",headers:{authorization:"Bearer "+token},body:form})).json());
     assert.equal((await upload("bad")).code,401);
     assert.equal((await upload(login.token)).code,200);
     assert.equal((await api(local+"inbox/list"))[0].name,"test.png");
     const ticket=await api(local+"inbox/qr-ticket",{});
     assert.ok(ticket.expiresAt>Date.now() && ticket.expiresAt<=Date.now()+120000);
     assert.equal((await upload(ticket.token)).code,401);
-    const redeem=async ticket=>(await fetch(base+local+"inbox/login",{
+    const redeem=async ticket=>(await request(base+local+"inbox/login",{
         method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({ticket})
     })).json();
     const attempts=await Promise.all([redeem(ticket.token),redeem(ticket.token)]);
@@ -156,22 +153,17 @@ test("batch downloads preserve existing files and Git uses isolated repository",
 
 test("macOS binary Word preview matches Node and preserves the uploaded file name", {skip:process.platform!=="darwin"},async t=>{
     const dir=await mkdtemp(join(tmpdir(),"nt-word-"));
-    await writeFile(join(dir,"index.html"),"ok");
-    const env={...process.env,NODE_TOOLS_WEB:dir,NODE_TOOLS_DATA:dir,NODE_TOOLS_BIND:"127.0.0.1:0"};
-    delete env.NODE_TOOLS_IMPORT_SQLITE;
-    const service=spawn(process.env.NODE_TOOLS_TEST_BIN||"rust-server/target/debug/node-tools-server",[],{env,stdio:["ignore","pipe","inherit"]});
+    const {service,base,request}=await startStandalone(dir);
     t.after(async()=>{
         if(service.exitCode===null){const closed=once(service,"exit");service.kill();await closed;}
         await rm(dir,{recursive:true,force:true});
     });
-    const [line]=await Promise.race([once(service.stdout,"data"),once(service,"exit").then(()=>{throw Error("startup failed")})]);
-    const base=String(line).trim().split(" ").at(-1);
     const WordExtractor=(await import("word-extractor")).default;
     const input="中文文档 & <Test>\n换行\n\n下一段";
     const bytes=execFileSync("textutil",["-convert","doc","-stdin","-stdout","-format","txt"],{input});
     assert.equal((await new WordExtractor().extract(bytes)).getBody().trim(),input);
     const form=new FormData();
     form.append("file",new Blob([bytes]),"文档.doc");
-    const result=await (await fetch(base+"/documentViewer/doc-to-html",{method:"POST",body:form})).json();
+    const result=await (await request(base+"/documentViewer/doc-to-html",{method:"POST",body:form})).json();
     assert.deepEqual(result.result,{html:"<p>中文文档 &amp; &lt;Test&gt;<br/>换行</p>\n<p>下一段</p>",filename:"文档.doc"});
 });

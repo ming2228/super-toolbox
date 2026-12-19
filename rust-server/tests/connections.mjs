@@ -1,3 +1,4 @@
+import {startStandalone} from "./standalone.mjs";
 import {test} from "node:test";
 import {spawn,execFileSync} from "node:child_process";
 import {once} from "node:events";
@@ -29,7 +30,6 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
         }
         await rm(dir,{recursive:true,force:true});
     });
-    await writeFile(join(dir,"index.html"),"fixture");
     const mysql=await port(),redis=await port(),socket=join(dir,"mysql.sock");
     const data="--datadir="+join(dir,"db");
     const password=randomUUID();
@@ -43,14 +43,11 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     ].join("\n"),{mode:0o600});
     const mysqld=launch("mysqld",["--no-defaults",data,"--bind-address=127.0.0.1","--mysqlx=OFF","--port="+mysql,"--socket="+socket,"--pid-file="+join(dir,"sql.pid"),"--init-file="+init]);
     const cache=launch("redis-server",["--bind","127.0.0.1","--port",redis,"--save","","--appendonly","no"]);
-    const env={...process.env,NODE_TOOLS_IMPORT_SQLITE:undefined,NODE_TOOLS_WEB:dir,NODE_TOOLS_DATA:dir,NODE_TOOLS_BIND:"127.0.0.1:0"};
-    delete env.NODE_TOOLS_IMPORT_SQLITE;
-    const service=launch(join(process.cwd(),process.env.NODE_TOOLS_TEST_BIN||"rust-server/target/debug/node-tools-server"),[],env);
-    const [line]=await once(service.stdout,"data");
-    const base=String(line).trim().split(" ").at(-1);
+    const {service,base,request}=await startStandalone(dir);
+    children.push(service);
     let cookie="";
     async function api(path,body,method=body?"POST":"GET",expected=200){
-        const res=await fetch(base+path,{method,body:JSON.stringify(body),headers:{cookie,"content-type":"application/json","x-node-tools-database":"1","x-node-tools-mcp-settings":"1"}});
+        const res=await request(base+path,{method,body:JSON.stringify(body),headers:{cookie,"content-type":"application/json","x-node-tools-database":"1","x-node-tools-mcp-settings":"1"}});
         if(res.headers.has("set-cookie"))cookie=res.headers.get("set-cookie").split(";")[0];
         const r=await res.json();assert.equal(r.code,expected,path+" "+r.message);return r.result;
     }
@@ -134,7 +131,6 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     assert.deepEqual((await api(conn+"rows"+target)).rows.map(r=>r.cells),[["1","sample"],["2",null]]);
     assert.match((await api(conn+"ddl",{database:"fixture",table:"items",change:{kind:"comment",comment:"hello"},apply:false})).sql,/hello/);
     await api("/databaseManager/query/diagnostics",{sql:"SELECT 1"});
-    await api("/vault/set-key",{idleTimeout:10,idleUnit:"minutes",key:password,confirmKey:password,hint:"test"});
     await api("/databaseManager/clipboard",{cells:["a","b"]},"PUT");
     assert.deepEqual(await api("/databaseManager/clipboard/resolve",{text:"a\nb"}),["a","b"]);
     const ref={database:"fixture",sql:"SELECT title FROM items",position:20};
@@ -320,7 +316,7 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     const ddl=await api("/quickSql/projects",{name:"ddl",source:"custom",dialect:"mysql"});
     const parsed=await api("/quickSql/projects/"+ddl.id+"/parse-ddl",{ddl:"CREATE TABLE sample (id INT PRIMARY KEY, name VARCHAR(64));"});
     assert.equal(parsed.schema.tables[0].name,"sample");
-    const sqlite=await api("/quickSql/projects",{name:"progress",source:"connection",dialect:"sqlite",sqlitePath:join(dir,"reading-progress.db")});
+    const sqlite=await api("/quickSql/projects",{name:"progress",source:"connection",dialect:"sqlite",sqlitePath:join(dir,"data","reading-progress.db")});
     assert.equal(sqlite.schema.tables[0].name,"document_progress");
     assert.ok((await api("/dbMigrate/databases",{connection})).includes("fixture"));
     const selection={tables:[{name:"items",migrateSchema:true,migrateData:true}],views:[],procedures:[],functions:[],triggers:[],events:[]};
@@ -383,7 +379,6 @@ test("Quick SQL introspects PostgreSQL public tables and references",{skip:!proc
         await rm(dir,{recursive:true,force:true});
     });
     await writeFile(pw,password,{mode:0o600});
-    await writeFile(join(dir,"index.html"),"ok");
     pg("initdb",["-D",data,"-U","fixture","--auth=scram-sha-256","--pwfile="+pw,"--locale=C","--encoding=UTF8"]);
     pg("pg_ctl",["-D",data,"-l",join(dir,"pg.log"),"-o","-k "+dir+" -h 127.0.0.1 -p "+pgPort,"-w","start"]);
     started=true;
@@ -393,12 +388,10 @@ test("Quick SQL introspects PostgreSQL public tables and references",{skip:!proc
     try{
         await client.query("CREATE TABLE parent(id INT PRIMARY KEY);CREATE TABLE child(id INT PRIMARY KEY,parent_id INT REFERENCES parent(id))");
     }finally{await client.end();}
-    const env={...process.env,NODE_TOOLS_WEB:dir,NODE_TOOLS_DATA:dir,NODE_TOOLS_BIND:"127.0.0.1:0"};
-    delete env.NODE_TOOLS_IMPORT_SQLITE;
-    svc=spawn(process.env.NODE_TOOLS_TEST_BIN||"rust-server/target/debug/node-tools-server",[],{env,stdio:["ignore","pipe","inherit"]});
-    const [line]=await Promise.race([once(svc.stdout,"data"),once(svc,"exit").then(()=>{throw Error("startup failed")})]);
+    const {service,base,request}=await startStandalone(dir);
+    svc=service;
     const body={name:"sample",source:"connection",dialect:"pgsql",host:"127.0.0.1",port:+pgPort,username:"fixture",password,dbName:"postgres"};
-    const packet=await (await fetch(String(line).trim().split(" ").at(-1)+"/quickSql/projects",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)})).json();
+    const packet=await (await request(base+"/quickSql/projects",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)})).json();
     assert.equal(packet.code,200,packet.message);
     const tables=packet.result.schema.tables;
     assert.deepEqual(tables.map(t=>t.name).sort(),["child","parent"]);

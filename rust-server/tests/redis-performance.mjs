@@ -1,11 +1,12 @@
+import {startStandalone} from "./standalone.mjs";
 // Run from the project root after building the release binary.
 // NODE_TOOLS_TEST_BIN can point to another build for comparison.
 import assert from "node:assert/strict";
 import {spawn, execFileSync} from "node:child_process";
 import {once} from "node:events";
-import {mkdtemp, rm, writeFile} from "node:fs/promises";
+import {mkdtemp, rm} from "node:fs/promises";
 import {connect, createServer} from "node:net";
-import {join, resolve} from "node:path";
+import {join} from "node:path";
 import {test} from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 
@@ -65,16 +66,11 @@ test("Redis Keys reuses warm connections and batches lookups", {timeout:30000}, 
     assert.equal(cli("MSET",...keys.flatMap(key=>[key,"value"])),"OK");
     proxy.listen(0,host);
     await once(proxy,"listening");
-    await writeFile(join(dir,"index.html"),"fixture");
-    const env={...process.env,NODE_TOOLS_DATA:dir,NODE_TOOLS_WEB:dir,NODE_TOOLS_BIND:host+":0"};
-    delete env.NODE_TOOLS_IMPORT_SQLITE;
-    const service=launch(resolve(process.env.NODE_TOOLS_TEST_BIN||"rust-server/target/release/node-tools-server"),[],env);
-    await once(service,"spawn");
-    const [line]=await once(service.stdout,"data");
-    const base=String(line).trim().split(" ").at(-1);
+    const {service,base,request}=await startStandalone(dir,{profile:"release"});
+    children.push(service);
     let cookie="";
     async function api(path,body){
-        const res=await fetch(base+path,{
+        const res=await request(base+path,{
             method:"POST",body:JSON.stringify(body),signal:t.signal,
             headers:{cookie,"content-type":"application/json","x-node-tools-database":"1"}
         });
