@@ -68,7 +68,10 @@ export default function BatchDownloadPage() {
   if (result.success && result.result) {
    setJob(result.result);
    if (result.result.status === 'completed' || result.result.status === 'cancelled') setCancelling(false);
-  } else {setError(result.message); setCancelling(false);}
+  } else {
+   if (result.code === 404) setJob(null);
+   setError(result.message); setCancelling(false);
+  }
  };
  const currentFiles = job?.files.filter(file => file.status === 'running') ?? [];
  const percent = job ? Math.round(job.processed / job.total * 100) : 0;

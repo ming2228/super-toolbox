@@ -80,6 +80,28 @@ async fn start(mode: Mode) -> Service {
 }
 
 #[tokio::test]
+async fn expired_download_returns_terminal_code_for_poll_and_cancel() {
+    let local = start(Mode::Desktop).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("{}/batchDownload/jobs/{}", local.origin, Uuid::new_v4());
+    for request in [
+        client.get(&url),
+        client.post(format!("{url}/cancel")).json(&json!({})),
+    ] {
+        let response: Value = request
+            .header("x-node-tools-desktop", &local.desktop_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(response["success"], false, "{response}");
+        assert_eq!(response["code"], 404, "{response}");
+    }
+}
+
+#[tokio::test]
 async fn desktop_proxy_requires_desktop_auth_and_isolates_sessions() {
     let local = start(Mode::Desktop).await;
     let remote = start(Mode::Remote("remote-123")).await;

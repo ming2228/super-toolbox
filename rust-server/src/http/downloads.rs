@@ -177,10 +177,12 @@ pub(super) async fn handle(
         }
         ("GET", ["jobs", _]) | ("POST", ["jobs", _, "cancel"]) => {
             let jobs = manager.jobs.lock().unwrap();
-            let job = jobs
+            let Some(job) = jobs
                 .iter()
                 .find(|j| j.view.lock().unwrap()["id"] == parts[1])
-                .ok_or("下载任务不存在或已过期")?;
+            else {
+                return Ok(json!({"response":crate::error(404, "下载任务不存在或已过期").0}));
+            };
             let mut data = job.view.lock().unwrap();
             if method == "POST"
                 && !matches!(data["status"].as_str(), Some("completed" | "cancelled"))
