@@ -28,14 +28,18 @@ tokio = { version = "1", features = ["macros","rt-multi-thread","net","process",
 tower-http = {version="0.6", features=["fs"]}
 serde_json = {version="1", features=["preserve_order"]}
 serde = {version="1",features=["derive"]}
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 base64 = "0.22"
 uuid = {version="1",features=["v4"]}
 rusqlite = { version="0.37", features=["bundled","backup"] }
 lru = "0.16"
 rquickjs = {version="0.11", features=["futures"]}
 sha1 = "0.10"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "stream"] }
 ring = "0.17"
+zeroize = "1"
+# Preserve whitespace for validation. Later key-by-key readers drop tabs.
+rpassword = "=7.3.1"
 scrypt = "0.11"
 subtle = "2"
 redis = { version = "0.32", default-features = false, features = ["tokio-rustls-comp"] }
@@ -44,3 +48,9 @@ sqlx-mysql={version="0.8",features=["time"]}
 
 [dev-dependencies]
 tower = {version="0.5", features=["util"]}
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

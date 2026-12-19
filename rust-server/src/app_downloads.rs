@@ -28,6 +28,12 @@ impl AppDownloads {
             db: Default::default(),
         }
     }
+    pub fn without_directory(&self) -> Self {
+        Self {
+            directory: None,
+            ..self.clone()
+        }
+    }
     pub fn directory(&self) -> Result<PathBuf, String> {
         self.directory
             .clone()

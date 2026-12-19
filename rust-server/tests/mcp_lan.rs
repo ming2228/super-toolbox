@@ -35,7 +35,6 @@ async fn desktop_lan_mcp_round_trip() {
         client
             .request(method, format!("http://{addr}/{path}"))
             .header("x-node-tools-desktop", &token)
-            .header("x-node-tools-mcp-settings", "1")
     };
     let lan = "mcpSettings/lan";
     let enable = json!({"enabled":true});
@@ -48,15 +47,7 @@ async fn desktop_lan_mcp_round_trip() {
         .await
         .unwrap();
     assert_eq!(locked["code"], 403);
-    let key = uuid::Uuid::new_v4().to_string();
-    let setup=local(Method::POST,"vault/set-key").json(&json!({"idleTimeout":10,"idleUnit":"minutes","key":key,"confirmKey":key,"hint":"test"})).send().await.unwrap();
-    let cookie = setup.headers()["set-cookie"]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap();
-    let admin = |method, path: &str| local(method, path).header("cookie", cookie);
+    let admin = |method, path: &str| local(method, path).header("x-node-tools-mcp-settings", "1");
     let before: Value = admin(Method::GET, lan)
         .send()
         .await
@@ -200,27 +191,10 @@ async fn desktop_switch_blocks_local_mcp_only() {
             .body(Body::from(body.to_string()))
             .unwrap()
     };
-    let key = uuid::Uuid::new_v4().to_string();
-    let setup = app
-        .clone()
-        .oneshot(manage(
-            "/vault/set-key",
-            json!({
-                "idleTimeout":10,"idleUnit":"minutes","key":key,"confirmKey":key,"hint":"test"
-            }),
-        ))
-        .await
-        .unwrap();
-    let cookie = setup.headers()["set-cookie"]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap();
     let changes = subscribe_mcp_changes();
     let mut off = manage("/mcpSettings/lan", json!({"serviceEnabled":false}));
     *off.method_mut() = Method::PUT;
-    off.headers_mut().insert("cookie", cookie.parse().unwrap());
+
     off.headers_mut()
         .insert("x-node-tools-mcp-settings", "1".parse().unwrap());
     let result = app.clone().oneshot(off).await.unwrap();

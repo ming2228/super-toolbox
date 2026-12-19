@@ -21,9 +21,10 @@ function registry(scopes,keyId){
     return tools;
 }
 
-export async function mcp(body,authorization){
+export async function mcp(body,authorization,allowedPermissions){
     const key=mcpKeyFromAuthorization(authorization);
     if(!key)throw Object.assign(Error("无效的 MCP 密钥"),{statusCode:401});
+    if(allowedPermissions) key.permissions=key.permissions.filter(p=>allowedPermissions.includes(p));
     const {method,id,params}=body??{};
     const validId=typeof id==="string"||Number.isSafeInteger(id);
     const reply={jsonrpc:"2.0",id:validId?id:null};

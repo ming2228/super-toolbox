@@ -9,8 +9,12 @@ pub(crate) mod mysql;
 mod network;
 mod redis_client;
 mod shared;
+pub(crate) fn private_addresses() -> Vec<std::net::Ipv4Addr> {
+    shared::lan::addresses()
+}
 mod workbench;
 use super::error;
+use crate::accounts::{Service, Settings, Workspace};
 use crate::storage::Storage;
 use axum::response::{IntoResponse, Response};
 use axum::{
@@ -39,12 +43,13 @@ pub fn routes(
     directory: Option<std::path::PathBuf>,
     store: Storage,
     data: std::path::PathBuf,
+    accounts: Service,
 ) -> Result<Router, reqwest::Error> {
     let exports = crate::AppDownloads::new(&data, directory);
     let shared = shared::State::new(data);
     let desktop = listener.is_some();
     if let Some((web, port)) = listener {
-        shared::lan::watch(shared.clone(), store.clone(), web, port)
+        shared::lan::watch(shared.clone(), store.clone(), web, port, accounts.clone())
     }
     let state = HttpState {
         exports,
@@ -103,6 +108,7 @@ pub fn routes(
             "/imageTools/{*path}",
             any(handle).layer(DefaultBodyLimit::max(65 * 1024 * 1024)),
         )
+        .layer(axum::Extension(accounts))
         .with_state(state))
 }
 fn local(req: &Request) -> bool {
@@ -126,54 +132,109 @@ fn local(req: &Request) -> bool {
             .get("sec-fetch-site")
             .is_none_or(|v| v == "same-origin" || v == "none")
 }
+async fn workspace_store(workspace: &Workspace) -> Result<Storage, String> {
+    workspace
+        .store
+        .get_or_try_init(|| async {
+            let dir = workspace.dir.clone();
+            let key = workspace.key.clone();
+            tokio::task::spawn_blocking(move || {
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                if dir.is_symlink() {
+                    return Err("账号目录无效".to_string());
+                }
+                Storage::start(dir, false, Some(key))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        })
+        .await
+        .cloned()
+}
+
+async fn scoped_state(
+    workspace: &Workspace,
+    desktop: bool,
+    directory: Option<std::path::PathBuf>,
+) -> Result<HttpState, String> {
+    let dir = workspace.dir.clone();
+    let store = workspace_store(workspace).await?;
+    let scoped = workspace
+        .state
+        .get_or_try_init(|| async {
+            tokio::task::spawn_blocking(move || {
+                Ok(HttpState {
+                    store,
+                    exports: crate::AppDownloads::new(&dir, directory),
+                    shared: shared::State::new(dir),
+                    images: Default::default(),
+                    downloads: Default::default(),
+                    sessions: workbench::Workbench::new(),
+                    slots: Arc::new(Semaphore::new(4)),
+                    client: reqwest::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .map_err(|e| e.to_string())?,
+                    desktop,
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        })
+        .await;
+    scoped.cloned()
+}
 async fn handle(
     State(mut state): State<HttpState>,
+    axum::Extension(accounts): axum::Extension<Service>,
 
     Query(query): Query<HashMap<String, String>>,
     req: Request,
 ) -> Response {
-    if let Some(workspace) = req.extensions().get::<crate::accounts::Workspace>() {
-        let dir = workspace.dir.clone();
-        let directory = state.exports.directory().ok();
-        let scoped = workspace
-            .state
-            .get_or_try_init(|| async {
-                tokio::task::spawn_blocking(move || {
-                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                    if dir.is_symlink() {
-                        return Err("账号目录无效".to_string());
-                    }
-                    Ok(HttpState {
-                        store: Storage::start(dir.clone(), false)?,
-                        exports: crate::AppDownloads::new(&dir, directory),
-                        shared: shared::State::new(dir),
-                        images: Default::default(),
-                        downloads: Default::default(),
-                        sessions: workbench::Workbench::new(),
-                        slots: Arc::new(Semaphore::new(4)),
-                        client: reqwest::Client::builder()
-                            .redirect(reqwest::redirect::Policy::limited(5))
-                            .build()
-                            .map_err(|e| e.to_string())?,
-                        desktop: true,
-                    })
-                })
-                .await
-                .map_err(|e| e.to_string())?
-            })
-            .await;
-        match scoped {
-            Ok(s) => state = s.clone(),
-            Err(msg) => return error(500, &msg).into_response(),
+    let browser = req.extensions().get::<crate::accounts::Browser>().is_some();
+    if req.uri().path() == "/mcpSettings/lan" {
+        return shared::lan::settings(&state.shared, &state.store, req)
+            .await
+            .unwrap_or_else(|e| error(400, &e).into_response());
+    }
+    if req.uri().path() == "/mcp" {
+        let lan = !state.desktop
+            && !req
+                .extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .is_some_and(|p| p.0.ip().to_canonical().is_loopback());
+        if !state.desktop && !shared::lan::allows_mcp(&state.shared, &req) {
+            return axum::http::StatusCode::FORBIDDEN.into_response();
         }
+        return mcp(state.store, req, &state.shared, lan, accounts).await;
+    }
+    if let Some(workspace) = req.extensions().get::<Workspace>() {
+        state = match scoped_state(workspace, state.desktop, state.exports.directory().ok()).await {
+            Ok(s) => s,
+            Err(e) => return error(500, &e).into_response(),
+        };
+    }
+    if browser {
+        state.desktop = false;
+        state.exports = state.exports.without_directory();
     }
     if req.uri().path().starts_with("/localFiles/") {
-        let admin = state.desktop || local(&req);
+        let admin = state.desktop
+            || req
+                .extensions()
+                .get::<crate::accounts::Authenticated>()
+                .is_some();
         return shared::handle(state.shared, admin, query, req)
             .await
             .unwrap_or_else(|e| error(400, &e).into_response());
     }
-    if !state.desktop && !local(&req) {
+    if !state.desktop
+        && !local(&req)
+        && req
+            .extensions()
+            .get::<crate::accounts::Authenticated>()
+            .is_none()
+    {
         return error(403, "仅限本机同源访问").into_response();
     }
     let path = req.uri().path().trim_start_matches('/').to_owned();
@@ -208,18 +269,6 @@ async fn handle(
             .await
             .unwrap_or_else(|e| error(400, &e).into_response());
     }
-    if path == "mcpSettings/lan" {
-        // Desktop requests already passed the session and origin checks in router().
-        if !state.desktop {
-            return error(403, "仅限本机桌面应用").into_response();
-        }
-        return shared::lan::settings(&state.shared, &state.store, req)
-            .await
-            .unwrap_or_else(|e| error(400, &e).into_response());
-    }
-    if path == "mcp" {
-        return mcp(state.store, req, &state.shared, false).await;
-    }
     let mut packet = match dispatch(state, path, query, req).await {
         Ok(v) => v,
         Err(e) => return error(400, &e).into_response(),
@@ -233,7 +282,13 @@ async fn handle(
     }
     response
 }
-async fn mcp(store: Storage, req: Request, state: &shared::State, lan: bool) -> Response {
+async fn mcp(
+    store: Storage,
+    req: Request,
+    state: &shared::State,
+    lan: bool,
+    accounts: Service,
+) -> Response {
     use axum::http::StatusCode;
     let allowed = || state.mcp_enabled() && (!lan || shared::lan::mcp_enabled(state));
     if !allowed() {
@@ -254,8 +309,18 @@ async fn mcp(store: Storage, req: Request, state: &shared::State, lan: bool) -> 
     if !allowed() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let Ok((policy, workspace)) = accounts.read().await.mcp_access(&authorization) else {
+        return (StatusCode::UNAUTHORIZED, [("www-authenticate", "Bearer")]).into_response();
+    };
+    let store = match &workspace {
+        Some(ws) => match workspace_store(ws).await {
+            Ok(store) => store,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        },
+        None => store,
+    };
     let Ok(mut packet) = store
-        .call(serde_json::json!({"op":"mcp","authorization":authorization,"body":body}))
+        .call(serde_json::json!({"op":"mcp","allowedPermissions":policy.permissions,"authorization":authorization,"body":body}))
         .await
     else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -270,11 +335,11 @@ async fn mcp(store: Storage, req: Request, state: &shared::State, lan: bool) -> 
                 return StatusCode::GATEWAY_TIMEOUT.into_response();
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            if !state.mcp_enabled() {
+            if !allowed() {
                 return StatusCode::FORBIDDEN.into_response();
             }
             let Ok(mut poll) = store
-                .call(serde_json::json!({"op":"mcpPoll","id":ticket}))
+                .call(serde_json::json!({"op":"mcpPoll","id":ticket,"authorization":authorization}))
                 .await
             else {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -294,7 +359,13 @@ async fn mcp(store: Storage, req: Request, state: &shared::State, lan: bool) -> 
     if !allowed() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if !accounts.read().await.still_authorized(&policy) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let response = &mut packet["response"];
+    if response["code"] == 403 {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if response["code"] == 401 {
         return (StatusCode::UNAUTHORIZED, [("www-authenticate", "Bearer")]).into_response();
     }
@@ -313,6 +384,11 @@ async fn dispatch(
     query: HashMap<String, String>,
     req: Request,
 ) -> Result<Value, String> {
+    let mcp_host = req
+        .extensions()
+        .get::<crate::web_access::McpHost>()
+        .cloned();
+    let settings = req.extensions().get::<Settings>().cloned();
     let method = req.method().clone();
     let headers: HashMap<_, _> = req
         .headers()
@@ -379,6 +455,32 @@ async fn dispatch(
             .map_err(|e| e.to_string())?
             .0
     };
+    if let Some(Settings { policy, accounts }) = settings {
+        let mut packet=state.store.call(serde_json::json!({"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body,"allowedPermissions":policy.permissions})).await?;
+        if packet["response"]["success"] == true {
+            let result = &mut packet["response"]["result"];
+            let root = policy.owner == "root";
+            if method == "GET" && path.trim_end_matches('/') == "mcpSettings" {
+                result["allowedPermissions"] = serde_json::json!(policy.permissions);
+                result["isRoot"] = Value::Bool(root);
+                if let Some(host) = mcp_host {
+                    result["addresses"] = serde_json::json!([format!("http://{}/mcp", host.0)]);
+                }
+                if !root {
+                    result["logDirectories"] = serde_json::json!([]);
+                }
+            } else if !root && method == "POST" && path == "mcpSettings/keys" {
+                let id = result["key"]["id"].as_str().ok_or("缺少密钥标识")?;
+                let token = result["token"].as_str().ok_or("缺少密钥")?;
+                accounts.index_key(&policy.owner, id, Some(token))?;
+            } else if !root && method == "DELETE" {
+                if let Some(id) = path.strip_prefix("mcpSettings/keys/") {
+                    accounts.index_key(&policy.owner, id, None)?;
+                }
+            }
+        }
+        return Ok(packet);
+    }
     if path == "httpClient/loop/start" && method == "POST" {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let uploads:Vec<_>=files.into_iter().map(|(id,(filename,mime,data))|serde_json::json!({"formItemId":id,"filename":filename,"contentType":mime,"bytes":STANDARD.encode(data)})).collect();
@@ -416,7 +518,17 @@ async fn dispatch(
                 state.sessions.clear(Some(id));
             }
         }
-        return state.store.call(serde_json::json!({"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body})).await;
+        let packet = state.store.call(serde_json::json!({"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body})).await?;
+        if let Some(overwritten) = packet["overwritten"].as_array() {
+            for entry in overwritten {
+                match (entry["kind"].as_str(), entry["id"].as_str()) {
+                    (Some("mysql"), Some(id)) => state.sessions.clear(Some(id)),
+                    (Some("redis"), Some(id)) => redis_client::clear_account(id),
+                    _ => {}
+                }
+            }
+        }
+        return Ok(packet);
     }
     if path == "httpClient/sendSnapshot" {
         let mut snap = body["snapshot"].clone();

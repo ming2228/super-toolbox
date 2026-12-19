@@ -9,7 +9,7 @@ import {
 	createMcpKey, deleteMcpKey, listMcpKeys, listMcpLogDirectories, saveMcpLogDirectories, updateMcpKey
 } from "../utils/mcpSettingsStore.js";
 import {isUserKeyEnabled} from "../utils/vaultDb.js";
-import {getVaultBrowserSessionExpiry} from "../utils/vaultSession.js";
+import {getVaultBrowserSessionExpiry, hasWorkspaceSession} from "../utils/vaultSession.js";
 
 const permissions = z.array(z.enum(MCP_PERMISSIONS.map((permission) => permission.value))).min(1).max(MCP_PERMISSIONS.length);
 const newKey = z.object({
@@ -44,19 +44,19 @@ export async function mcpSettingsRoutes(fastify: FastifyInstance, options: {desk
 			(writes && request.headers["x-node-tools-mcp-settings"] !== "1")) {
 			return reply.send(Result.error(403, "请求来源未授权"));
 		}
-		if (!isUserKeyEnabled() || !getVaultBrowserSessionExpiry(request.headers.cookie, writes)) {
+		if (!isUserKeyEnabled() || (!hasWorkspaceSession() && !getVaultBrowserSessionExpiry(request.headers.cookie, writes))) {
 			return reply.send(Result.error(403, "请先解锁 Vault"));
 		}
 	});
 
 	fastify.get("/", async (request) => {
 		const vaultExpiresAt = getVaultBrowserSessionExpiry(request.headers.cookie);
-		if (!vaultExpiresAt) return Result.error(403, "请先解锁 Vault");
+		if (!hasWorkspaceSession() && !vaultExpiresAt) return Result.error(403, "请先解锁 Vault");
 		return Result.ok({
 			addresses: options.desktop ? [`http://${request.headers.host}/mcp`] : mcpAddresses(request),
 			keys: listMcpKeys(),
 			logDirectories: listMcpLogDirectories(),
-			vaultRemainingMs: Math.max(0, vaultExpiresAt - Date.now())
+			...(vaultExpiresAt ? {vaultRemainingMs: Math.max(0, vaultExpiresAt - Date.now())} : {})
 		});
 	});
 

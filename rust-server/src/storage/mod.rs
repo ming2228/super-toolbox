@@ -1,3 +1,4 @@
+use crate::accounts::Key;
 mod crypto;
 mod databases;
 mod git;
@@ -9,6 +10,7 @@ mod redis;
 mod sql;
 use rquickjs::{prelude::*, Context, Function, Object, Promise, Runtime};
 use serde_json::{json, Value};
+pub(crate) use sql::check_workspace;
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
@@ -36,8 +38,18 @@ fn attach(
     clients: Rc<redis::Clients>,
     mocks: mock::Listeners,
     jobs: jobs::Jobs,
+    user_key: Option<Key>,
 ) -> rquickjs::Result<()> {
     let host = Object::new(ctx.clone())?;
+    host.set(
+        "userDataKey",
+        Func::from(move || -> String {
+            user_key
+                .as_ref()
+                .map(|k| k.iter().map(|b| format!("{b:02x}")).collect())
+                .unwrap_or_default()
+        }),
+    )?;
     let databases = databases::Databases::default();
     host.set(
         "database",
@@ -138,8 +150,16 @@ struct Worker {
     keys: Rc<crypto::Crypto>,
 }
 impl Worker {
-    fn new(dir: &Path, sender: mpsc::WeakSender<Job>, allow_import: bool) -> Result<Self, String> {
-        let db = Rc::new(sql::open(dir, allow_import)?);
+    fn new(
+        dir: &Path,
+        sender: mpsc::WeakSender<Job>,
+        allow_import: bool,
+        user_key: Option<Key>,
+    ) -> Result<Self, String> {
+        if user_key.is_some() {
+            check_workspace(dir)?;
+        }
+        let db = Rc::new(sql::open(dir, allow_import && user_key.is_none())?);
         db.execute(
             "ATTACH DATABASE ? AS reading",
             [dir.join("reading-progress.db").to_string_lossy().as_ref()],
@@ -175,10 +195,12 @@ impl Worker {
                 clients.clone(),
                 mock::Listeners::new(sender.clone()),
                 jobs::Jobs::new(sender),
+                user_key,
             )
             .catch(&ctx)
             .map_err(|e| e.to_string())
         })?;
+        keys.clear();
         db.execute_batch("COMMIT").map_err(|e| e.to_string())?;
         Ok(Self {
             context,
@@ -204,15 +226,33 @@ impl Worker {
         let result: Value = serde_json::from_str(&output?).map_err(|e| e.to_string())?;
         if result["response"]["success"] == true {
             tx.commit().map_err(|e| e.to_string())?;
+            // The JS import savepoint alone does not guarantee a committed change.
+            if let Some(entries) = result["overwritten"].as_array() {
+                self.context.with(|ctx| {
+                    let expire = || -> rquickjs::Result<()> {
+                        let release: Function = ctx.globals().get("expireMysqlSessions")?;
+                        for entry in entries {
+                            if let (Some("mysql"), Some(id)) =
+                                (entry["kind"].as_str(), entry["id"].as_str())
+                            {
+                                release.call::<_, ()>((id,))?;
+                            }
+                        }
+                        Ok(())
+                    };
+                    expire().catch(&ctx).map_err(|e| e.to_string())
+                })?;
+            }
         }
         Ok(result)
     }
 }
 impl Storage {
+    #[cfg(test)]
     pub fn open(dir: PathBuf) -> Result<Self, String> {
-        Self::start(dir, true)
+        Self::start(dir, true, None)
     }
-    pub fn start(dir: PathBuf, allow_import: bool) -> Result<Self, String> {
+    pub fn start(dir: PathBuf, allow_import: bool, user_key: Option<Key>) -> Result<Self, String> {
         let (tx, mut rx) = mpsc::channel::<Job>(32);
         let (ready, result) = std::sync::mpsc::sync_channel(1);
         let runtime = tokio::runtime::Handle::current();
@@ -222,7 +262,7 @@ impl Storage {
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let _guard = runtime.enter();
-                match Worker::new(&dir, weak, allow_import) {
+                match Worker::new(&dir, weak, allow_import, user_key) {
                     Ok(worker) => {
                         let _ = ready.send(Ok(()));
                         // Promise::finish stops at the route result. Continue the remaining
@@ -286,3 +326,6 @@ impl Storage {
         rx.await.map_err(|_| "存储不可用")?
     }
 }
+
+#[cfg(test)]
+mod workspace_tests;

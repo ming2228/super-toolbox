@@ -35,7 +35,7 @@ fn key(cfg: &Value, info: &ConnectionInfo) -> Key {
 }
 
 struct Pool {
-    entries: LruCache<Key, (Instant, Slot)>,
+    entries: LruCache<Key, (Instant, Slot, String)>,
     cleanup: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -48,7 +48,7 @@ static POOL: LazyLock<Mutex<Pool>> = LazyLock::new(|| {
 
 impl Pool {
     fn expire(&mut self, now: Instant) -> Option<Instant> {
-        while let Some((_, (deadline, _))) = self.entries.peek_lru() {
+        while let Some((_, (deadline, _, _))) = self.entries.peek_lru() {
             if *deadline > now {
                 return Some(*deadline);
             }
@@ -57,7 +57,7 @@ impl Pool {
         None
     }
 
-    fn slot(&mut self, key: Key) -> Slot {
+    fn slot(&mut self, key: Key, id: &str) -> Slot {
         let now = Instant::now();
         self.expire(now);
         if self.cleanup.as_ref().is_none_or(|task| task.is_finished()) {
@@ -75,9 +75,9 @@ impl Pool {
                 }
             }));
         }
-        let (deadline, slot) = self
+        let (deadline, slot, _) = self
             .entries
-            .get_or_insert_mut(key, || (now, Slot::default()));
+            .get_or_insert_mut(key, || (now, Slot::default(), id.to_owned()));
         *deadline = now + IDLE;
         slot.clone()
     }
@@ -85,6 +85,18 @@ impl Pool {
 
 pub(crate) fn clear() {
     POOL.lock().unwrap().entries.clear();
+}
+
+pub(crate) fn clear_account(id: &str) {
+    let mut pool = POOL.lock().unwrap();
+    let keys: Vec<_> = pool
+        .entries
+        .iter()
+        .filter_map(|(key, (_, _, account))| (account == id).then_some(*key))
+        .collect();
+    for key in keys {
+        pool.entries.pop(&key);
+    }
 }
 
 pub(super) struct Lease(Option<(Key, Slot)>);
@@ -103,7 +115,7 @@ impl Lease {
             if pool
                 .entries
                 .peek(key)
-                .is_some_and(|(_, current)| Arc::ptr_eq(slot, current))
+                .is_some_and(|(_, current, _)| Arc::ptr_eq(slot, current))
             {
                 pool.entries.pop(key);
             }
@@ -123,11 +135,12 @@ pub(super) async fn acquire(
     info: ConnectionInfo,
     action: &str,
 ) -> Result<(MultiplexedConnection, Lease), Error> {
-    if action == "test" || cfg["id"].as_str().is_none_or(str::is_empty) {
+    let id = cfg["id"].as_str().unwrap_or_default();
+    if action == "test" || id.is_empty() {
         return Ok((connect(info).await?, Lease(None)));
     }
     let key = key(cfg, &info);
-    let slot = POOL.lock().unwrap().slot(key);
+    let slot = POOL.lock().unwrap().slot(key, id);
     let conn = slot.get_or_try_init(|| connect(info)).await?.clone();
     Ok((conn, Lease(Some((key, slot)))))
 }
@@ -158,23 +171,27 @@ mod tests {
         let key = [0; 32];
         let lease = {
             let mut pool = POOL.lock().unwrap();
-            let old = pool.slot(key);
+            let old = pool.slot(key, "a");
             for i in 1..CAPACITY {
-                pool.slot([i as u8; 32]);
+                pool.slot([i as u8; 32], "b");
             }
-            assert!(Arc::ptr_eq(&old, &pool.slot(key)));
-            pool.slot([255; 32]);
+            assert!(Arc::ptr_eq(&old, &pool.slot(key, "a")));
+            pool.slot([255; 32], "a");
             assert!(!pool.entries.contains(&[1; 32]));
             assert!(pool.entries.contains(&key));
             pool.entries.pop(&key);
-            pool.slot(key);
+            pool.slot(key, "a");
             Lease(Some((key, old)))
         };
         let dropped: Error =
             redis::RedisError::from(std::io::Error::from(std::io::ErrorKind::BrokenPipe)).into();
         assert!(lease.on_error(&dropped));
+        assert!(POOL.lock().unwrap().entries.contains(&key));
+        clear_account("a");
         let mut pool = POOL.lock().unwrap();
-        assert!(pool.entries.contains(&key));
+        assert!(!pool.entries.contains(&key));
+        assert!(!pool.entries.contains(&[255; 32]));
+        assert!(pool.entries.contains(&[2; 32]));
         pool.expire(Instant::now() + IDLE);
         assert!(pool.entries.is_empty());
     }

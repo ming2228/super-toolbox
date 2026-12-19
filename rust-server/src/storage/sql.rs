@@ -55,6 +55,15 @@ fn import(data: &Path, source: &Path) -> Result<(), Box<dyn std::error::Error>> 
         if name == "app-store.db" {
             copy.prepare("SELECT id,content FROM app_config")?;
             copy.prepare("SELECT id,ciphertext FROM cipher_store")?;
+            if copy.query_row(
+                "SELECT EXISTS(SELECT 1 FROM app_config WHERE id='user_data_key_version')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(
+                    "已采用账号加密的工作区不能单独导入 SQLite，请使用 .ntshare 分享文件".into(),
+                );
+            }
         }
         drop(copy);
         staged.push((tmp, data.join(name)));
@@ -95,6 +104,19 @@ fn import_four_live_databases() {
         assert_eq!(bytes, [0, 1, 255]);
     }
     assert!(import(dst.path(), src.path()).is_err());
+    let empty = tempfile::tempdir().unwrap();
+    live[0]
+        .2
+        .execute(
+            "INSERT INTO app_config VALUES('user_data_key_version','1')",
+            [],
+        )
+        .unwrap();
+    assert!(import(empty.path(), src.path())
+        .unwrap_err()
+        .to_string()
+        .contains(".ntshare"));
+    assert!(std::fs::read_dir(empty.path()).unwrap().next().is_none());
 }
 
 // Use SQLite backup so committed WAL frames are included. Never apply migrations to the source.
@@ -162,4 +184,29 @@ pub fn execute(db: &Connection, op: &str, sql: &str, args: &str) -> Result<Value
     } else {
         Value::Array(result)
     })
+}
+
+// An unversioned workspace must never be initialized with a new account key.
+pub(crate) fn check_workspace(dir: &Path) -> Result<(), String> {
+    let path = dir.join("app-store.db");
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    if db
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
+    if !db.table_exists(None, "app_config").map_err(|e|e.to_string())? ||
+        !db.query_row("SELECT EXISTS(SELECT 1 FROM app_config WHERE id='user_data_key_version' AND content='1')", [], |r|r.get::<_,bool>(0)).map_err(|e|e.to_string())? {
+        return Err("该目录不是用户级加密工作区。请保留原目录，在全新工作区中导入 .ntshare 备份。".into());
+    }
+    Ok(())
 }

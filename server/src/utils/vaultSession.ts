@@ -4,18 +4,29 @@ let sessionKeyMaterial: string | null = null;
 let sessionExpiresAt = 0;
 let sessionIdleTimeoutMs = 0;
 let unlockFailCount = 0;
+let workspaceSession = false;
 let browserToken: string | null = null;
 
 const VAULT_COOKIE_NAME = "node_tools_vault_session";
 
 export function clearVaultSession(): void {
+	workspaceSession = false;
 	sessionKeyMaterial = null;
 	sessionExpiresAt = 0;
 	sessionIdleTimeoutMs = 0;
 	browserToken = null;
 }
 
+// The trusted desktop worker is already scoped to one authenticated account.
+// Its lifetime is controlled by the Rust account service, without a second cookie.
+export function setWorkspaceSession(keyMaterial: string): void {
+	clearVaultSession();
+	workspaceSession = true;
+	sessionKeyMaterial = keyMaterial;
+}
+
 export function setVaultSession(keyMaterial: string, idleTimeoutMs: number): void {
+	workspaceSession = false;
 	sessionKeyMaterial = keyMaterial;
 	sessionIdleTimeoutMs = idleTimeoutMs;
 	sessionExpiresAt = Date.now() + idleTimeoutMs;
@@ -26,6 +37,10 @@ export function vaultBrowserCookie(secure: boolean): string {
 	const token = browserToken ?? "";
 	const expires = token ? "" : "; Max-Age=0";
 	return `${VAULT_COOKIE_NAME}=${token}; Path=/mcpSettings; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}${expires}`;
+}
+
+export function hasWorkspaceSession(): boolean {
+	return workspaceSession && sessionKeyMaterial !== null;
 }
 
 export function getVaultBrowserSessionExpiry(cookies: string | undefined, touch = false): number | null {
@@ -49,7 +64,7 @@ export function getVaultSessionKey(): string | null {
 }
 
 export function hasVaultSession(): boolean {
-	return sessionKeyMaterial !== null && Date.now() < sessionExpiresAt;
+	return sessionKeyMaterial !== null && (workspaceSession || Date.now() < sessionExpiresAt);
 }
 
 export function getVaultSessionIdleTimeoutMs(): number {

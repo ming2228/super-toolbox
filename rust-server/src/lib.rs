@@ -4,17 +4,22 @@ use app_downloads::AppDownloads;
 pub mod cache;
 mod http;
 mod mcp_switch;
-pub use mcp_switch::{mcp_enabled, set_mcp_enabled, subscribe_mcp_changes};
+pub use mcp_switch::{mcp_enabled, set_mcp_enabled, subscribe_mcp_changes, McpTray};
+mod cors;
+mod desktop_services;
+mod service_connections;
 mod storage;
+mod web_access;
 use axum::{
     extract::Request,
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+pub use desktop_services::bootstrap_service_connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Duration};
@@ -117,15 +122,99 @@ fn allowed(headers: &HeaderMap, desktop: &Desktop) -> bool {
             .get("sec-fetch-site")
             .is_none_or(|v| v == "same-origin" || v == "none")
 }
+pub fn router_with_tray(
+    web: PathBuf,
+    data: PathBuf,
+    desktop: Desktop,
+) -> Result<(Router, McpTray), Box<dyn std::error::Error>> {
+    build_router(web, data, Some(desktop), || unreachable!())
+}
+
 pub fn router(
     web: PathBuf,
     data: PathBuf,
     desktop: Option<Desktop>,
 ) -> Result<Router, Box<dyn std::error::Error>> {
-    if !web.join("index.html").is_file() {
+    build_router(web, data, desktop, || {
+        accounts::bootstrap::read(
+            std::env::var_os("NODE_TOOLS_ROOT_PASSWORD"),
+            std::env::var_os("NODE_TOOLS_ROOT_PASSWORD_FILE"),
+        )
+    })
+    .map(|(app, _)| app)
+}
+
+pub fn standalone_router(
+    web: PathBuf,
+    data: PathBuf,
+    initial: Option<std::ffi::OsString>,
+    file: Option<std::ffi::OsString>,
+) -> Result<Router, Box<dyn std::error::Error>> {
+    standalone_router_with_web(web, data, initial, file, true)
+}
+
+pub fn standalone_router_with_web(
+    web: PathBuf,
+    data: PathBuf,
+    initial: Option<std::ffi::OsString>,
+    file: Option<std::ffi::OsString>,
+    web_enabled: bool,
+) -> Result<Router, Box<dyn std::error::Error>> {
+    build_with_web(web, data, None, web_enabled, || {
+        accounts::bootstrap::read(initial, file)
+    })
+    .map(|(app, _)| app)
+}
+
+pub fn standalone_router_with_origins(
+    web: PathBuf,
+    data: PathBuf,
+    initial: Option<std::ffi::OsString>,
+    file: Option<std::ffi::OsString>,
+    web_enabled: bool,
+    origins: Vec<String>,
+) -> Result<Router, Box<dyn std::error::Error>> {
+    let origins = cors::Origins::parse(origins)?;
+    let app = standalone_router_with_web(web, data, initial, file, web_enabled)?;
+    Ok(origins.apply(app))
+}
+
+fn build_router(
+    web: PathBuf,
+    data: PathBuf,
+    desktop: Option<Desktop>,
+    initial: impl FnOnce() -> Result<accounts::bootstrap::InitialPassword, String>,
+) -> Result<(Router, McpTray), Box<dyn std::error::Error>> {
+    build_with_web(web, data, desktop, true, initial)
+}
+fn build_with_web(
+    web: PathBuf,
+    data: PathBuf,
+    desktop: Option<Desktop>,
+    web_enabled: bool,
+    initial: impl FnOnce() -> Result<accounts::bootstrap::InitialPassword, String>,
+) -> Result<(Router, McpTray), Box<dyn std::error::Error>> {
+    if web_enabled && !web.join("index.html").is_file() {
         return Err(format!("Missing web/index.html in {}", web.display()).into());
     }
     std::fs::create_dir_all(&data)?;
+    if desktop.is_none() {
+        if web_enabled && data.canonicalize()?.starts_with(web.canonicalize()?) {
+            return Err("数据目录不能位于静态资源目录内".into());
+        }
+        if std::env::var_os("NODE_TOOLS_IMPORT_SQLITE").is_some() {
+            return Err("用户工作区不支持直接导入旧 SQLite，请使用 .ntshare 备份".into());
+        }
+    }
+    storage::check_workspace(&data)?;
+    if !data.join("accounts.db").try_exists()?
+        && (data.join(".accounts-master-v1").try_exists()?
+            || data.join("user-data").try_exists()?)
+    {
+        return Err("账号库缺失，请恢复原工作区".into());
+    }
+    let (service, key) = accounts::Accounts::open(&data, desktop.is_some(), initial)?;
+    let store = storage::Storage::start(data.clone(), false, Some(key))?;
     let mut cache = cache::Cache::open(&data.join("rust-cache.db"))?;
     tokio::spawn(async move {
         loop {
@@ -143,12 +232,8 @@ pub fn router(
             cache = next;
         }
     });
-    let files = ServeDir::new(&web);
-    let index = ServeFile::new(web.join("index.html"));
-    let accounts = desktop
-        .as_ref()
-        .map(|_| accounts::Accounts::open(&data))
-        .transpose()?;
+    accounts::Accounts::start_cleanup(&service);
+    let tray = McpTray::new(data.clone(), &service);
     let mut app = api().merge(http::routes(
         desktop
             .as_ref()
@@ -159,22 +244,69 @@ pub fn router(
             })
             .transpose()?,
         desktop.as_ref().and_then(|d| d.download_dir.clone()),
-        storage::Storage::open(data.clone())?,
-        data,
+        store,
+        data.clone(),
+        service.clone(),
     )?);
-    if let Some(service) = accounts {
+    app = app
+        .route(
+            "/serverSettings",
+            get(web_access::settings).put(web_access::settings),
+        )
+        .route(
+            "/accounts/{*path}",
+            axum::routing::any(|| async { StatusCode::NOT_FOUND }),
+        )
+        .layer(middleware::from_fn_with_state(
+            service.clone(),
+            accounts::gate,
+        ));
+    if let Some(local) = &desktop {
+        let control = web_access::Control::new(&data, service, local.host.clone());
+        let browser = transport(app.clone(), &web, None, true, &data)?.layer(axum::Extension(
+            web_access::Mode::App(std::sync::Arc::downgrade(&control)),
+        ));
+        control.start(
+            browser,
+            data.canonicalize()?.starts_with(web.canonicalize()?),
+        );
         app = app
-            .route(
-                "/accounts/{*path}",
-                axum::routing::any(|| async { StatusCode::NOT_FOUND }),
-            )
-            .layer(middleware::from_fn_with_state(service, accounts::gate));
+            .layer(axum::Extension(web_access::Mode::App(
+                std::sync::Arc::downgrade(&control),
+            )))
+            .layer(axum::Extension(control));
+    } else {
+        app = app.layer(axum::Extension(web_access::Mode::Server(web_enabled)));
     }
-    app = app.fallback_service(files);
+    Ok((transport(app, &web, desktop, web_enabled, &data)?, tray))
+}
+
+fn transport(
+    mut app: Router,
+    web: &std::path::Path,
+    desktop: Option<Desktop>,
+    web_enabled: bool,
+    data: &std::path::Path,
+) -> Result<Router, regex::Error> {
+    let fingerprinted = regex::Regex::new(r"^/bundled/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css)$")?;
+    let index = ServeFile::new(web.join("index.html"));
+    if web_enabled {
+        app = app.fallback_service(ServeDir::new(web));
+    } else {
+        app = app.fallback(async || StatusCode::NOT_FOUND);
+    }
+    if let Some(local) = desktop.as_ref() {
+        let services = std::sync::Arc::new(desktop_services::Services::new(data, local));
+        app = app.layer(middleware::from_fn(move |req: Request, next: Next| {
+            let services = services.clone();
+            async move { services.dispatch(req, next).await }
+        }));
+    }
     app = app.layer(middleware::from_fn(move |mut req: Request, next: Next| {
         let desktop = desktop.as_ref();
         let media = desktop.is_some_and(|d| media_access(&req, d));
-        let html = !media
+        let html = web_enabled
+            && !media
             && !req.uri().path().starts_with("/localFiles/")
             && req.method() == "GET"
             && req
@@ -182,6 +314,23 @@ pub fn router(
                 .get("accept")
                 .is_some_and(|v| v.to_str().unwrap_or("").contains("text/html"));
         let mcp = req.uri().path() == "/mcp";
+        let cross_origin = desktop.is_none()
+            && req.extensions().get::<cors::Allowed>().is_none()
+            && !mcp
+            && !html
+            && (req
+                .headers()
+                .get("sec-fetch-site")
+                .is_some_and(|v| v != "same-origin" && v != "none")
+                || req.headers().get(header::ORIGIN).is_some_and(|origin| {
+                    !req.headers()
+                        .get(header::HOST)
+                        .and_then(|h| h.to_str().ok())
+                        .is_some_and(|host| {
+                            origin == format!("https://{host}").as_str()
+                                || origin == format!("http://{host}").as_str()
+                        })
+                }));
         let denied = (!mcp
             && req
                 .headers()
@@ -200,29 +349,57 @@ pub fn router(
                             .get("x-node-tools-desktop")
                             .is_some_and(|v| v == d.token.as_str()))
             });
+        let immutable = !html && fingerprinted.is_match(req.uri().path());
         let mut index = index.clone();
         async move {
+            if cross_origin {
+                return error(403, "仅允许同源访问").into_response();
+            }
             if denied {
                 return StatusCode::FORBIDDEN.into_response();
             }
             if html {
-                return index
+                // An older CEF profile can still send validators from the previous build.
+                req.headers_mut().remove(header::IF_MODIFIED_SINCE);
+                req.headers_mut().remove(header::IF_NONE_MATCH);
+                let mut response = index
                     .try_call(req)
                     .await
                     .map(IntoResponse::into_response)
                     .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return response;
             }
             if media {
                 req.extensions_mut().insert(accounts::DesktopMedia);
             }
-            let res: Response = next.run(req).await;
-            if matches!(
-                res.status(),
-                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
-            ) {
+            let mut res: Response = next.run(req).await;
+            if res.status().is_success() {
+                if res
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .is_some_and(|v| v.as_bytes().starts_with(b"text/html"))
+                {
+                    res.headers_mut()
+                        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                } else if immutable {
+                    res.headers_mut().insert(
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_static("public, max-age=31536000, immutable"),
+                    );
+                }
+            }
+            if web_enabled
+                && matches!(
+                    res.status(),
+                    StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+                )
+            {
                 return (
                     StatusCode::NOT_IMPLEMENTED,
-                    error(501, "此接口尚未迁移，请使用 Node.js 服务"),
+                    error(501, "接口不存在或未实现"),
                 )
                     .into_response();
             }
@@ -244,6 +421,10 @@ mod tests {
         let web = root.join("web");
         std::fs::create_dir_all(&web).unwrap();
         std::fs::write(web.join("index.html"), "React").unwrap();
+        std::fs::create_dir(web.join("bundled")).unwrap();
+        for name in ["index-Bm6_1a-Z.js", "theme-AbCdEfg1.css", "plain.js"] {
+            std::fs::write(web.join("bundled").join(name), "fixture").unwrap();
+        }
         let app = router(
             web,
             root.join("data"),
@@ -283,14 +464,38 @@ mod tests {
                 .unwrap();
             assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 403);
         }
-        let req = Request::builder()
-            .uri("/json")
-            .header("host", "127.0.0.1:1234")
-            .header("accept", "text/html")
-            .body(Body::empty())
-            .unwrap();
-        let res = app.oneshot(req).await.unwrap();
-        assert_eq!(to_bytes(res.into_body(), 1024).await.unwrap(), "React");
+        for route in [
+            "/?build=0.1.11-abc",
+            "/index.html",
+            "/json",
+            "/database-manager",
+        ] {
+            let req = Request::builder()
+                .uri(route)
+                .header("host", "127.0.0.1:1234")
+                .header("accept", "text/html")
+                .header("if-modified-since", "Thu, 01 Jan 2099 00:00:00 GMT")
+                .body(Body::empty())
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(to_bytes(res.into_body(), 1024).await.unwrap(), "React");
+        }
+        for name in ["index-Bm6_1a-Z.js", "theme-AbCdEfg1.css", "plain.js"] {
+            let req = Request::builder()
+                .uri(format!("/bundled/{name}"))
+                .header("host", "127.0.0.1:1234")
+                .body(Body::empty())
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(
+                res.headers()
+                    .get(header::CACHE_CONTROL)
+                    .map(|v| v.to_str().unwrap()),
+                (name != "plain.js").then_some("public, max-age=31536000, immutable")
+            );
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

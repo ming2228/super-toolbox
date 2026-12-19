@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 mod keys;
 mod pool;
-pub(super) use pool::clear;
+pub(super) use pool::{clear, clear_account};
 type Error = Box<dyn std::error::Error + Send + Sync>;
 pub async fn run(
     cfg: Value,

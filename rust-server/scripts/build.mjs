@@ -34,7 +34,9 @@ await build({
         // Retain the original MCP schemas and directory authorization. The
         // filesystem scan runs in Rust instead of spawning a Node Worker.
         b.onLoad({filter:/[/\\]mcp[/\\]logTools\.ts$/},async({path})=>{
-            const source=await readFile(path,"utf8");
+            const source=(await readFile(path,"utf8"))
+                .replace("日志目录未授权，请先在 MCP 设置中添加目录","目录未授权，请由 root 在服务端设置中添加授权访问目录")
+                .replace("列出 MCP 设置中授权的日志目录 ID 和名称。","列出服务端设置中的授权访问目录 ID 和名称。");
             const start=source.indexOf("if (activeWorkers >=");
             const end=source.indexOf("function timeWindow(");
             if(start<0||end<start)throw Error("logTools adapter needs updating");

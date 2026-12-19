@@ -1,3 +1,4 @@
+import {mcpKeyFromAuthorization,listMcpKeys} from "../../../server/src/utils/mcpSettingsStore.ts";
 import {normalizeStaticSitePlan,resolveStaticSiteHeaders} from "../../../server/src/shared/cosStaticSite.ts";
 import {createCosAccount,deleteCosAccount,getCosAccountSecrets,listCosAccounts,updateCosAccount} from "../../../server/src/utils/cosAccountStore.ts";
 import {getImageConvertConfig,saveImageConvertConfig,normalizeImageConvertConfig} from "../../../server/src/utils/imageConvertConfig.ts";
@@ -29,8 +30,11 @@ import {requireVaultUnlocked} from "../../../server/src/utils/vaultService.ts";
 import {http,prepare,finish,mock} from "./http.js";
 import {tools,credentials} from "./tools.js";
 
+import {initializeWorkspace} from "./workspace.js";
+
+let workspace=false;
 const routes=[];
-async function register(prefix,install){
+async function register(prefix,install,options={}){
     const hooks=[];
     const app={
         addHook(name,fn){if(name==="onRequest") hooks.push(fn);},
@@ -42,15 +46,21 @@ async function register(prefix,install){
             routes.push({method,pattern,hooks,handler:handlers.at(-1),app});
         };
     }
-    await install(app,{desktop:true});
+    await install(app,{desktop:true,...options});
 }
 globalThis.initialize=async()=>{
     ensureVaultDb();
+    workspace=initializeWorkspace();
     await register("mysqlConn",mysqlConnRoutes);
     await register("dbMigrate",dbMigrateRoutes);
     await register("quickSql",quickSqlRoutes);
     await register("git",gitRoutes);
-    await register("dataShare",dataShareRoutes);
+    await register("dataShare",dataShareRoutes,{
+        onOverwrite(req,kind,id){
+            if(kind==="mysql")invalidateDdl(id);
+            (req.overwritten??=[]).push({kind,id});
+        }
+    });
     await register("json",formatRoutes);
     await register("codeConvert",codeConvertRoutes);
     await register("httpClient",registerHttpClientLoadtestRoutes);
@@ -90,7 +100,12 @@ async function dispatch(req){
     if(req.op==="mock")return ok(mock(req));
     if(req.op==="mcpPoll"){
         const value=waiting.get(req.id);
-        if(value)waiting.delete(req.id);
+        if(value){
+            waiting.delete(req.id);
+            const key=mcpKeyFromAuthorization(req.authorization);
+            if(!key)return ok({status:401});
+            if(value.result?.result && !key.permissions.includes("http.execute"))return ok({status:403});
+        }
         return ok(value);
     }
     if(req.op==="mcp"&&body?.method==="tools/call"&&body.params?.name==="http_send_saved"){
@@ -99,10 +114,10 @@ async function dispatch(req){
             waiting.set(id,value);
             while(waiting.size>32)waiting.delete(waiting.keys().next().value);
         };
-        mcp(body,req.authorization).then(result=>done({result}),e=>done({status:e.statusCode??400}));
+        mcp(body,req.authorization,req.allowedPermissions).then(result=>done({result}),e=>done({status:e.statusCode??400}));
         return ok({pending:id});
     }
-    if(req.op==="mcp")return ok(await mcp(body,req.authorization));
+    if(req.op==="mcp")return ok(await mcp(body,req.authorization,req.allowedPermissions));
     if(req.op==="credentials"){
         const cfg=credentials(req);
         const replay=req.action?.startsWith("query/results/") && body!=null;
@@ -152,6 +167,12 @@ async function dispatch(req){
     if(req.op==="finish") return ok(finish(body,req.output));
     const parts=path.replace(/\/$/,"").split("/").map(decodeURIComponent);
     const [area,...rest]=parts;
+    if(area==="mcpSettings" && Array.isArray(body?.permissions)){
+        const saved=method==="PATCH" && rest[0]==="keys"
+            ? listMcpKeys().find(key=>key.id===rest[1])?.permissions??[] : [];
+        if(body.permissions.some(p=>!req.allowedPermissions?.includes(p)&&!saved.includes(p)))
+            fail("不能授予未持有的 MCP 权限",403);
+    }
     if(area==="documentViewer"&&rest[0]==="progress")return ok(progress(method,rest[1],body));
     if(area==="httpClient"&&rest[0]!=="loadtests")return ok(await http(method,rest,body,req.query,req.uploads));
     if(area==="databaseManager"){
@@ -171,6 +192,8 @@ async function dispatch(req){
             if(method==="GET"&&rest[2]==="collations")return ok(await editor(rest[1],"collations",req.query));
         }
     }
+    if(workspace && area==="vault" && !(rest.length===1 && ["redis-key-filter","redis-selected-dbs"].includes(rest[0])))
+        fail("接口不存在",404);
     if(["vault","mysqlConn","databaseManager","mcpSettings"].includes(area)&&method!=="GET"&&
         (area!=="databaseManager"||rest[0]==="connections"&&rest.length===2))expireSessions();
     if(area==="vault" && ["set-key","unlock"].includes(rest[0])){
@@ -191,12 +214,14 @@ async function dispatch(req){
     }
     return ok(await tools(area,method,rest,body,req.query));
 }
+globalThis.expireMysqlSessions=expireSessions;
 globalThis.dispatch=async raw=>{
     const req=JSON.parse(raw);
     useDocs(req.docs);
     try{
         const response=await dispatch(req);
-        return JSON.stringify({response,cookie:req.cookie});
+        const overwritten=response?.success?req.overwritten:undefined;
+        return JSON.stringify({response,cookie:req.cookie,overwritten});
     }catch(e){
         if(e.fetchDoc)return JSON.stringify({fetchDoc:e.fetchDoc});
         return JSON.stringify({response:{code:e.statusCode??400,message:e.message,success:false,result:null,vaultLocked:e.vaultLocked}});

@@ -1,5 +1,17 @@
-// Desktop identity lives on the embedded server. Neither an account ID in a
+// Identity lives on the server. Neither an account ID in a
 // request nor a missing session header can select a different workspace.
+pub(crate) mod bootstrap;
+mod keys;
+mod master;
+mod mcp;
+use mcp::Policy;
+#[derive(Clone)]
+pub(crate) struct Settings {
+    pub policy: Policy,
+    pub accounts: Arc<tokio::sync::OwnedRwLockReadGuard<Accounts>>,
+}
+mod prompt;
+mod recovery;
 mod tree;
 use crate::http::HttpState;
 use axum::{
@@ -8,10 +20,12 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+pub(crate) use keys::Key;
 use ring::pbkdf2;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -38,29 +52,61 @@ const FEATURES: &[&str] = &[
     "quick-sql",
     "http-client",
     "git",
+    "mcp-settings",
 ];
-const DEVICE_FEATURES: &[&str] = &["mcp-settings", "lan-share"];
+/// Set by the App's web listener, never by a client header.
+#[derive(Clone)]
+pub(crate) struct Browser(pub tokio::sync::watch::Receiver<()>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Channel {
+    Desktop,
+    Web,
+}
+impl Channel {
+    fn root_features(self) -> &'static [&'static str] {
+        match self {
+            Self::Desktop => &["lan-share", "server-settings"],
+            Self::Web => &["server-settings"],
+        }
+    }
+}
 const ITERATIONS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 
 #[derive(Clone)]
 pub(crate) struct Workspace {
     pub dir: PathBuf,
+    pub key: Key,
     pub state: Arc<OnceCell<HttpState>>,
+    pub store: Arc<OnceCell<crate::storage::Storage>>,
 }
 struct Login {
     id: String,
     token: String,
     workspace: Option<Workspace>,
 }
+#[derive(Default)]
+struct ServerSessions {
+    sessions: HashMap<String, (Login, Instant)>,
+}
+impl ServerSessions {
+    fn prune(&mut self) {
+        let now = Instant::now();
+        self.sessions.retain(|_, (_, until)| *until > now);
+    }
+}
 pub(crate) struct Accounts {
     db: Mutex<Connection>,
+    master: Key,
     tree: Tree,
     data: PathBuf,
     login: Option<Login>,
-    failures: u32,
-    retry: Option<Instant>,
+    desktop: bool,
+    server: ServerSessions,
+    workspaces: Mutex<HashMap<String, (Workspace, Option<Instant>)>>,
+    failures: HashMap<String, (u32, Instant)>,
 }
-type Service = Arc<RwLock<Accounts>>;
+pub(crate) type Service = Arc<RwLock<Accounts>>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -86,15 +132,24 @@ fn check(db: &Connection, id: &str, value: &str) -> Result<bool, String> {
     )
     .is_ok())
 }
-fn set_password(db: &Connection, id: &str, value: &str) -> Result<(), String> {
+fn validate_password(value: &str) -> Result<(), String> {
+    if !(8..=128).contains(&value.chars().count())
+        || value.chars().any(|c| c.is_whitespace() || c == '\u{feff}')
+    {
+        return Err("密码需为 8 至 128 个字符，不能包含空格、换行或其他空白字符".into());
+    }
+    Ok(())
+}
+
+fn set_password(db: &Connection, master: &Key, id: &str, value: &str) -> Result<(), String> {
     if value.is_empty() && id == "root" {
+        keys::rewrap(db, master, id, value)?;
         db.execute("DELETE FROM credentials WHERE id='root'", [])
             .map_err(err)?;
         return Ok(());
     }
-    if !(8..=128).contains(&value.chars().count()) || value.trim().is_empty() {
-        return Err("密码需要 8 至 128 个字符".into());
-    }
+    validate_password(value)?;
+    keys::rewrap(db, master, id, value)?;
     let salt = Uuid::new_v4();
     let mut digest = [0u8; 32];
     pbkdf2::derive(
@@ -133,11 +188,17 @@ fn cleanup(data: &Path, db: &Connection) -> Result<(), String> {
 }
 
 impl Accounts {
-    pub(crate) fn open(data: &Path) -> Result<Service, String> {
-        let db = Connection::open(data.join("accounts.db")).map_err(err)?;
+    pub(crate) fn open(
+        data: &Path,
+        desktop: bool,
+        initial: impl FnOnce() -> Result<bootstrap::InitialPassword, String>,
+    ) -> Result<(Service, Key), String> {
+        let mut db = Connection::open(data.join("accounts.db")).map_err(err)?;
         db.execute_batch("PRAGMA secure_delete=ON;
+        CREATE TABLE IF NOT EXISTS mcp_owners(hash BLOB PRIMARY KEY, owner TEXT NOT NULL, key_id TEXT NOT NULL, UNIQUE(owner,key_id));
         CREATE TABLE IF NOT EXISTS directory (id INTEGER PRIMARY KEY CHECK(id=1),tree TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS credentials(id TEXT PRIMARY KEY,salt BLOB NOT NULL,digest BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS recovery_codes(id TEXT PRIMARY KEY,digest BLOB NOT NULL CHECK(length(digest)=32));
         CREATE TABLE IF NOT EXISTS pending_removal(id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS account_events(at INTEGER DEFAULT(unixepoch()),actor TEXT,action TEXT,target TEXT);").map_err(err)?;
         let raw = db
@@ -150,6 +211,7 @@ impl Accounts {
             Some(raw) => serde_json::from_str(&raw).map_err(err)?,
             None => Tree::default(),
         };
+        let (master, root) = keys::initialize(&mut db, data)?;
         let data = data.join("user-data");
         std::fs::create_dir_all(&data).map_err(err)?;
         if data.is_symlink() {
@@ -158,23 +220,70 @@ impl Accounts {
         if let Err(e) = cleanup(&data, &db) {
             eprintln!("{e}")
         }
-        // Existing single-user installations retain their original files and desktop access.
-        let login = password(&db, "root")?.is_none().then(|| Login {
+        let unconfigured = password(&db, "root")?.is_none();
+        if !desktop && unconfigured {
+            bootstrap::initialize(&mut db, &master, initial)?;
+        }
+        let login = (desktop && unconfigured).then(|| Login {
             id: "root".into(),
             token: String::new(),
             workspace: None,
         });
-        Ok(Arc::new(RwLock::new(Self {
+        let service = Arc::new(RwLock::new(Self {
+            master,
             db: Mutex::new(db),
             tree,
             data,
             login,
-            failures: 0,
-            retry: None,
-        })))
+            desktop,
+            server: ServerSessions::default(),
+            workspaces: Mutex::default(),
+            failures: HashMap::new(),
+        }));
+        Ok((service, root))
     }
-    fn session(&self) -> Result<Value, String> {
-        let Some(login) = &self.login else {
+
+    pub(crate) fn start_cleanup(service: &Service) {
+        let weak = Arc::downgrade(service);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let Some(state) = weak.upgrade() else { break };
+                let mut accounts = state.write().await;
+                if let Ok(pool) = accounts.workspaces.get_mut() {
+                    pool.retain(|_, (ws, last)| {
+                        Arc::strong_count(&ws.state) > 1
+                            || last.is_some_and(|t| t.elapsed() < Duration::from_secs(600))
+                    });
+                }
+                accounts.server.prune();
+            }
+        });
+    }
+    fn channel(&self, browser: bool) -> Channel {
+        if self.desktop && !browser {
+            Channel::Desktop
+        } else {
+            Channel::Web
+        }
+    }
+
+    pub(crate) fn clear_browser_sessions(&mut self) {
+        self.server.sessions.clear();
+    }
+
+    pub(crate) fn is_root_session(&self, token: &str, browser: bool) -> bool {
+        self.authenticate(self.channel(browser), token)
+            .is_ok_and(|login| login.id == "root")
+    }
+
+    fn session(&self, channel: Channel, token: &str) -> Result<Value, String> {
+        let login = if channel == Channel::Web {
+            self.authenticate(channel, token).ok()
+        } else {
+            self.login.as_ref()
+        };
+        let Some(login) = login else {
             return Ok(Value::Null);
         };
         let id = &login.id;
@@ -184,22 +293,73 @@ impl Accounts {
             .copied()
             .collect::<Vec<_>>();
         if id == "root" {
-            features.extend(DEVICE_FEATURES.iter().copied())
+            features.extend_from_slice(channel.root_features());
         }
-        let has_password = password(&*self.db.lock().map_err(err)?, id)?.is_some();
+        let db = self.db.lock().map_err(err)?;
+        let has_password = password(&db, id)?.is_some();
+        let has_recovery: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM recovery_codes WHERE id=?1)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
         Ok(
-            json!({"id":id,"username":self.tree.username(id),"token":login.token,"features":features,"hasPassword":has_password}),
+            json!({"id":id,"username":self.tree.username(id),"token":login.token,"features":features,"hasPassword":has_password,"hasRecoveryKey":has_recovery}),
         )
     }
-    fn authenticate(&self, token: &str) -> Result<&Login, String> {
-        self.login
-            .as_ref()
+    fn authenticate(&self, channel: Channel, token: &str) -> Result<&Login, String> {
+        let login = match channel {
+            Channel::Web => self
+                .server
+                .sessions
+                .get(token)
+                .filter(|(_, until)| *until > Instant::now())
+                .map(|(login, _)| login),
+            Channel::Desktop => self.login.as_ref(),
+        };
+        login
             .filter(|v| v.token == token && self.tree.active(&v.id))
             .ok_or_else(|| "请重新登录".into())
     }
-    fn change_session(&mut self, token: &str, body: Option<Value>) -> Result<Value, String> {
+    fn start_session(
+        &mut self,
+        channel: Channel,
+        old_token: &str,
+        id: String,
+        key: Option<Key>,
+    ) -> Result<Value, String> {
+        // Multiple sessions of one account share one storage worker and one pool.
+        let workspace = key.map(|key| self.workspace(&id, key, false)).transpose()?;
+        let token = Uuid::new_v4().to_string();
+        let login = Login {
+            id,
+            token: token.clone(),
+            workspace,
+        };
+        if channel == Channel::Web {
+            let server = &mut self.server;
+            server.prune();
+            server.sessions.remove(old_token);
+            server.sessions.insert(
+                token.clone(),
+                (login, Instant::now() + Duration::from_secs(12 * 3600)),
+            );
+            self.session(channel, &token)
+        } else {
+            self.login = Some(login);
+            crate::mcp_switch::identity_changed();
+            Ok(Value::Null)
+        }
+    }
+    fn change_session(
+        &mut self,
+        channel: Channel,
+        token: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
         let db = self.db.get_mut().map_err(err)?;
-        if let Some(old) = &self.login {
+        if let Some(old) = self.login.as_ref().filter(|_| channel == Channel::Desktop) {
             if old.token != token {
                 return Err("会话已变更".into());
             }
@@ -208,40 +368,42 @@ impl Accounts {
             }
         }
         if let Some(body) = body {
-            if self.retry.is_some_and(|t| Instant::now() < t) {
-                return Err("登录尝试过于频繁，请稍后重试".into());
-            }
             let id = self
                 .tree
                 .id_by_name(body["username"].as_str().unwrap_or_default().trim())
                 .unwrap_or_default();
+            let now = Instant::now();
+            self.failures.retain(|_, (_, until)| *until > now);
+            if self.failures.get(&id).is_some_and(|(count, _)| *count >= 5) {
+                return Err("登录尝试过于频繁，请稍后重试".into());
+            }
             if !self.tree.active(&id)
                 || !check(db, &id, body["password"].as_str().unwrap_or_default())?
             {
-                self.failures += 1;
-                if self.failures >= 5 {
-                    self.retry = Some(Instant::now() + Duration::from_secs(30));
-                }
+                self.failures
+                    .entry(id)
+                    .or_insert((0, now + Duration::from_secs(30)))
+                    .0 += 1;
                 return Err("账号或密码错误，或账号已被冻结".into());
             }
-            self.failures = 0;
-            self.retry = None;
-            let workspace = (id != "root").then(|| Workspace {
-                dir: self.data.join(&id),
-                state: Default::default(),
-            });
-            self.login = Some(Login {
-                id,
-                token: Uuid::new_v4().to_string(),
-                workspace,
-            });
+            let key = keys::login(
+                db,
+                &self.master,
+                &id,
+                body["password"].as_str().unwrap_or_default(),
+            )?;
+            self.failures.remove(&id);
+            return self.start_session(channel, token, id.clone(), (id != "root").then_some(key));
+        } else if channel == Channel::Web {
+            self.server.sessions.remove(token);
         } else {
             self.login = None;
+            crate::mcp_switch::identity_changed();
         }
         Ok(Value::Null)
     }
-    fn change(&mut self, token: &str, mut body: Value) -> Result<Value, String> {
-        let actor = self.authenticate(token)?.id.clone();
+    fn change(&mut self, channel: Channel, token: &str, mut body: Value) -> Result<Value, String> {
+        let actor = self.authenticate(channel, token)?.id.clone();
         let action = body["action"].as_str().ok_or("请选择操作")?.to_owned();
         let mut tree = self.tree.clone();
         let db = self.db.get_mut().map_err(err)?;
@@ -258,9 +420,30 @@ impl Accounts {
                 let id = Uuid::new_v4().to_string();
                 body["id"] = json!(id);
                 tree.apply(&actor, &body)?;
-                set_password(&tx, &id, body["password"].as_str().ok_or("请输入密码")?)?;
+                keys::provision(&tx, &self.master, &id)?;
+                set_password(
+                    &tx,
+                    &self.master,
+                    &id,
+                    body["password"].as_str().ok_or("请输入密码")?,
+                )?;
+            }
+            "resetPassword" => {
+                let id = body["id"].as_str().ok_or("请选择用户")?;
+                if !tree.below(id, &actor) || !tree.active(id) {
+                    return Err("只能重置正常下属账号的密码".into());
+                }
+                set_password(
+                    &tx,
+                    &self.master,
+                    id,
+                    body["password"].as_str().ok_or("请输入新密码")?,
+                )?;
             }
             "password" => {
+                if channel == Channel::Web && body["password"].as_str() == Some("") {
+                    return Err("Web 端不允许空密码".into());
+                }
                 if password(&tx, &actor)?.is_some()
                     && !check(
                         &tx,
@@ -272,6 +455,7 @@ impl Accounts {
                 }
                 set_password(
                     &tx,
+                    &self.master,
                     &actor,
                     body["password"].as_str().ok_or("请输入新密码")?,
                 )?;
@@ -311,6 +495,20 @@ impl Accounts {
         if action == "purge" {
             let id = body["id"].as_str().ok_or("请选择用户")?;
             Uuid::parse_str(id).map_err(err)?;
+            let pool = self.workspaces.get_mut().map_err(err)?;
+            if pool
+                .get(id)
+                .is_some_and(|(w, _)| Arc::strong_count(&w.state) > 1)
+            {
+                return Err("该用户仍有请求在执行，请稍后重试".into());
+            }
+            pool.remove(id);
+            tx.execute("DELETE FROM mcp_owners WHERE owner=?1", [id])
+                .map_err(err)?;
+            tx.execute("DELETE FROM recovery_codes WHERE id=?1", [id])
+                .map_err(err)?;
+            tx.execute("DELETE FROM account_keys WHERE id=?1", [id])
+                .map_err(err)?;
             tx.execute("DELETE FROM credentials WHERE id=?1", [id])
                 .map_err(err)?;
             tx.execute("INSERT INTO pending_removal VALUES(?1)", [id])
@@ -328,10 +526,23 @@ impl Accounts {
         .map_err(err)?;
         tx.commit().map_err(err)?;
         self.tree = tree;
+        let valid = |login: &Login| {
+            self.tree.active(&login.id)
+                && match action.as_str() {
+                    "resetPassword" => body["id"] != login.id,
+                    "password" => login.id != actor || login.token == token,
+                    _ => true,
+                }
+        };
+        self.server.sessions.retain(|_, (login, _)| valid(login));
+        if self.login.as_ref().is_some_and(|login| !valid(login)) {
+            self.login = None;
+            crate::mcp_switch::identity_changed();
+        }
         if action == "purge" {
             cleanup(&self.data, db)?;
         }
-        Ok(self.tree.snapshot(&actor))
+        Ok(self.tree.snapshot(&actor, channel))
     }
 }
 
@@ -347,26 +558,40 @@ fn reply(result: Result<Value, String>) -> Response {
 }
 
 async fn endpoint(service: Service, req: Request, token: String) -> Result<Value, String> {
+    let browser = req.extensions().get::<Browser>().is_some();
     let path = req.uri().path().to_owned();
     if req.method() == "GET" {
         let state = service.read().await;
+        let channel = state.channel(browser);
         return match path.as_str() {
-            "/accounts/session" => state.session(),
-            "/accounts/tree" => Ok(state.tree.snapshot(&state.authenticate(&token)?.id)),
+            "/accounts/session" => state.session(channel, &token),
+            "/accounts/tree" => Ok(state
+                .tree
+                .snapshot(&state.authenticate(channel, &token)?.id, channel)),
             _ => Err("无效操作".into()),
         };
     }
     if req.method() != "POST" {
         return Err("无效操作".into());
     }
+    let listener = req.extensions().get::<Browser>().cloned();
     let Json(body) = Json::<Value>::from_request(req, &()).await.map_err(err)?;
     // Password derivation and SQLite commits must not run on an async worker.
     tokio::task::spawn_blocking(move || {
         let mut state = service.blocking_write();
+        // Closing Web drops the listener sender and clears sessions under
+        // this lock. A slow login must not create a session after that.
+        if listener.is_some_and(|browser| browser.0.has_changed().is_err()) {
+            return Err("Web 服务已关闭".into());
+        }
+        let channel = state.channel(browser);
         match path.as_str() {
-            "/accounts/login" => state.change_session(&token, Some(body)),
-            "/accounts/logout" => state.change_session(&token, None),
-            "/accounts/change" => state.change(&token, body),
+            "/accounts/recover" => state.recover_password(body),
+            "/accounts/recovery/generate" => state.manage_recovery(channel, &token, body, false),
+            "/accounts/recovery/revoke" => state.manage_recovery(channel, &token, body, true),
+            "/accounts/login" => state.change_session(channel, &token, Some(body)),
+            "/accounts/logout" => state.change_session(channel, &token, None),
+            "/accounts/change" => state.change(channel, &token, body),
             _ => Err("无效操作".into()),
         }
     })
@@ -400,6 +625,7 @@ fn permitted(tree: &Tree, id: &str, path: &str) -> bool {
         "quickSql" => "quick-sql",
         "httpClient" => "http-client",
         "git" => "git",
+        "mcpSettings" => "mcp-settings",
         "vault" | "appDownloads" => return true,
         "localFiles" if path == "/localFiles/fs/browse" => {
             return tree.allows(id, "batch-download")
@@ -414,11 +640,25 @@ fn permitted(tree: &Tree, id: &str, path: &str) -> bool {
 #[derive(Clone)]
 pub(crate) struct DesktopMedia;
 
+#[derive(Clone)]
+pub(crate) struct Authenticated;
+
 pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path();
     if path == "/mcp" || path == "/healthz" {
         return next.run(req).await;
     }
+    // Read bounded settings writes before taking the authorization lock.
+    let settings = path == "/mcpSettings" || path.starts_with("/mcpSettings/");
+    if settings && matches!(req.method().as_str(), "PUT" | "PATCH" | "POST") {
+        let body = std::mem::take(req.body_mut());
+        let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
+            return crate::error(400, "无法读取 MCP 设置").into_response();
+        };
+        *req.body_mut() = bytes.into();
+    }
+    let path = req.uri().path();
+    let browser = req.extensions().get::<Browser>().is_some();
     let token = req
         .headers()
         .get("x-node-tools-account")
@@ -426,26 +666,64 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
         .unwrap_or("");
     if path.starts_with("/accounts/") {
         let token = token.to_owned();
+        if !matches!(
+            path,
+            "/accounts/session" | "/accounts/login" | "/accounts/logout" | "/accounts/recover"
+        ) {
+            let state = service.read().await;
+            if state.authenticate(state.channel(browser), &token).is_err() {
+                return crate::error(401, "会话已失效，请重新登录").into_response();
+            }
+        }
         return reply(endpoint(service, req, token).await);
     }
-    let state = service.read().await;
+    let state = service.read_owned().await;
     // Audio/video elements cannot supply custom account headers. Only accept
     // the desktop media ticket already validated by the outer middleware.
-    if req.extensions().get::<DesktopMedia>().is_some()
+    let channel = state.channel(browser);
+    if channel == Channel::Desktop
+        && req.extensions().get::<DesktopMedia>().is_some()
         && state.login.as_ref().is_some_and(|login| login.id == "root")
     {
         return next.run(req).await;
     }
-    let Ok(login) = state.authenticate(token) else {
+    let Ok(login) = state.authenticate(channel, token) else {
         return crate::error(401, "会话已失效，请重新登录").into_response();
     };
     if !permitted(&state.tree, &login.id, path) {
         return crate::error(403, "没有该功能的使用权限").into_response();
     }
+    if settings {
+        if login.id != "root"
+            && !(matches!(path, "/mcpSettings" | "/mcpSettings/" | "/mcpSettings/lan")
+                && req.method() == "GET"
+                || path == "/mcpSettings/keys" && req.method() == "POST"
+                || path.starts_with("/mcpSettings/keys/")
+                    && matches!(req.method().as_str(), "DELETE" | "PATCH"))
+        {
+            return crate::error(403, "仅 root 可修改全局 MCP 设置").into_response();
+        }
+    }
+    let server_settings = path == "/serverSettings" || path.starts_with("/serverSettings/");
+    req.extensions_mut().insert(Authenticated);
     if let Some(workspace) = login.workspace.clone() {
         req.extensions_mut().insert(workspace);
     }
-    // Keep the selected account stable until this request has finished.
+    if settings {
+        let policy = state.settings_policy(&login.id);
+        req.extensions_mut().insert(Settings {
+            policy,
+            accounts: Arc::new(state),
+        });
+        return next.run(req).await;
+    }
+    if channel == Channel::Web || server_settings {
+        // Hold only this user's workspace until completion. A long query must
+        // not block logins, cancellation or session expiry for the whole team.
+        let _workspace = login.workspace.clone();
+        drop(state);
+        return next.run(req).await;
+    }
     next.run(req).await
 }
 

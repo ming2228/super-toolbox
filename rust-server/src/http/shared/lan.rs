@@ -1,4 +1,5 @@
 use super::*;
+use crate::accounts::Service;
 use crate::storage::Storage;
 use axum::http::StatusCode;
 use axum::{
@@ -6,17 +7,28 @@ use axum::{
     routing::any,
     Router,
 };
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tower_http::services::{ServeDir, ServeFile};
 
 // A VPN can own the default route without being the Wi-Fi/Ethernet interface.
-pub(super) fn addresses() -> Vec<Ipv4Addr> {
+pub(in crate::http) fn addresses() -> Vec<Ipv4Addr> {
+    interface_addresses(false)
+        .into_iter()
+        .filter_map(|ip| match ip {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
+        })
+        .collect()
+}
+
+fn interface_addresses(ipv6: bool) -> Vec<IpAddr> {
     let mut found = Vec::new();
     #[cfg(unix)]
     {
+        let family = if ipv6 { libc::AF_INET6 } else { libc::AF_INET };
         let mut head = std::ptr::null_mut();
         // SAFETY: getifaddrs owns the linked list until freeifaddrs below. Only
-        // read non-null IPv4 addresses, copying the four octets before freeing it.
+        // read non-null addresses of the requested family and copy before freeing.
         unsafe {
             if libc::getifaddrs(&mut head) == 0 {
                 let mut cursor = head;
@@ -26,13 +38,18 @@ pub(super) fn addresses() -> Vec<Ipv4Addr> {
                         || entry.ifa_flags & (libc::IFF_LOOPBACK | libc::IFF_POINTOPOINT) as u32
                             != 0
                         || entry.ifa_addr.is_null()
-                        || (*entry.ifa_addr).sa_family as i32 != libc::AF_INET
+                        || (*entry.ifa_addr).sa_family as i32 != family
                     {
                         continue;
                     }
-                    let a = entry.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned();
-                    let ip = Ipv4Addr::from(a.sin_addr.s_addr.to_ne_bytes());
-                    if ip.is_private() {
+                    let ip = if ipv6 {
+                        let a = entry.ifa_addr.cast::<libc::sockaddr_in6>().read_unaligned();
+                        IpAddr::from(a.sin6_addr.s6_addr)
+                    } else {
+                        let a = entry.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned();
+                        IpAddr::from(a.sin_addr.s_addr.to_ne_bytes())
+                    };
+                    if private_ip(ip) {
                         found.push(ip)
                     }
                 }
@@ -41,12 +58,18 @@ pub(super) fn addresses() -> Vec<Ipv4Addr> {
         }
     }
     #[cfg(not(unix))]
-    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
-        if socket.connect("192.0.2.1:9").is_ok() {
-            if let Ok(SocketAddr::V4(addr)) = socket.local_addr() {
-                if addr.ip().is_private() {
-                    found.push(*addr.ip())
-                }
+    {
+        let (bind, target) = if ipv6 {
+            ("[::]:0", "[2001:db8::1]:9")
+        } else {
+            ("0.0.0.0:0", "192.0.2.1:9")
+        };
+        if let Ok(addr) = std::net::UdpSocket::bind(bind).and_then(|socket| {
+            socket.connect(target)?;
+            socket.local_addr()
+        }) {
+            if private_ip(addr.ip()) {
+                found.push(addr.ip())
             }
         }
     }
@@ -68,6 +91,35 @@ pub(in crate::http) fn mcp_enabled(state: &State) -> bool {
         .is_ok_and(|v| v["localFiles"]["mcpLanEnabled"] == true)
 }
 
+fn private_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_private(),
+        IpAddr::V6(ip) => ip.is_unique_local(),
+    }
+}
+
+pub(in crate::http) fn allows_mcp(state: &State, req: &Request) -> bool {
+    // Only the transport peer is trusted, never a client-supplied forwarding header.
+    let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>() else {
+        return false;
+    };
+    let ip = peer.ip().to_canonical();
+    ip.is_loopback() || (private_ip(ip) && mcp_enabled(state))
+}
+
+fn standalone_addresses(listener: SocketAddr) -> Vec<SocketAddr> {
+    if private_ip(listener.ip()) {
+        vec![listener]
+    } else if listener.ip().is_unspecified() {
+        interface_addresses(listener.is_ipv6())
+            .into_iter()
+            .map(|ip| SocketAddr::from((ip, listener.port())))
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
 enum Change {
@@ -80,6 +132,7 @@ pub(in crate::http) async fn settings(
     store: &Storage,
     req: Request,
 ) -> Res<Response> {
+    let listener = req.extensions().get::<SocketAddr>().copied();
     let mut headers = Fields::new();
     for name in ["cookie", "host", "sec-fetch-site"] {
         if let Some(value) = req.headers().get(name) {
@@ -101,12 +154,18 @@ pub(in crate::http) async fn settings(
         }
         _ => return Err("方法无效".into()),
     };
-    // Reuse the Vault browser-session check immediately before reading or writing.
+    // Apply the same authorization checks as the MCP settings page.
     let packet = store
         .call(json!({"path":"mcpSettings/","method":"GET","headers":headers,"query":{},"body":{}}))
         .await?;
     if packet["response"]["success"] != true {
-        return Ok(crate::error(403, "请先解锁 Vault").into_response());
+        return Ok(crate::error(
+            403,
+            packet["response"]["message"]
+                .as_str()
+                .unwrap_or("无法访问 MCP 设置"),
+        )
+        .into_response());
     }
     match change {
         Some(Change::Service { service_enabled }) => {
@@ -124,14 +183,11 @@ pub(in crate::http) async fn settings(
     let enabled = state.load()?["localFiles"]["mcpLanEnabled"] == true;
     let mut addresses = Vec::new();
     if enabled && service_enabled {
-        addresses.extend(
-            state
-                .bound
-                .lock()
-                .map_err(err)?
-                .iter()
-                .map(|a| format!("http://{a}/mcp")),
-        );
+        let bound = match listener {
+            Some(addr) => standalone_addresses(addr),
+            None => state.bound.lock().map_err(err)?.clone(),
+        };
+        addresses.extend(bound.iter().map(|a| format!("http://{a}/mcp")));
         addresses.sort();
     }
     let mut response =
@@ -152,7 +208,13 @@ async fn guest(
         .unwrap_or_else(|e| crate::error(400, &e).into_response())
 }
 
-fn public_routes(state: State, store: Storage, web: &Path, addr: SocketAddr) -> Router {
+fn public_routes(
+    state: State,
+    store: Storage,
+    web: &Path,
+    addr: SocketAddr,
+    accounts: Service,
+) -> Router {
     let access = state.clone();
     let index = ServeFile::new(web.join("index.html"));
     Router::new()
@@ -167,7 +229,7 @@ fn public_routes(state: State, store: Storage, web: &Path, addr: SocketAddr) -> 
             "/mcp",
             axum::routing::post(
                 move |AppState(state): AppState<State>, req: Request| async move {
-                    crate::http::mcp(store, req, &state, true).await
+                    crate::http::mcp(store, req, &state, true, accounts).await
                 },
             )
             .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
@@ -215,7 +277,13 @@ fn public_routes(state: State, store: Storage, web: &Path, addr: SocketAddr) -> 
         .with_state(state)
 }
 
-pub(in crate::http) fn watch(state: State, store: Storage, web: PathBuf, port: u16) {
+pub(in crate::http) fn watch(
+    state: State,
+    store: Storage,
+    web: PathBuf,
+    port: u16,
+    accounts: Service,
+) {
     tokio::spawn(async move {
         let mut changes = crate::subscribe_mcp_changes();
         let mut active: HashMap<SocketAddr, tokio::task::JoinHandle<()>> = HashMap::new();
@@ -242,7 +310,13 @@ pub(in crate::http) fn watch(state: State, store: Storage, web: PathBuf, port: u
                 }
                 match tokio::net::TcpListener::bind(addr).await {
                     Ok(listener) => {
-                        let app = public_routes(state.clone(), store.clone(), &web, addr);
+                        let app = public_routes(
+                            state.clone(),
+                            store.clone(),
+                            &web,
+                            addr,
+                            accounts.clone(),
+                        );
                         active.insert(
                             addr,
                             tokio::spawn(async move {
@@ -289,12 +363,92 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn standalone_mcp_uses_socket_peer_and_live_lan_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::new(dir.path().into());
+        let allows = |peer| allows_mcp(&state, &request("/mcp", HOST, peer));
+        for peer in ["127.0.0.1:1234", "[::1]:1234", "[::ffff:127.0.0.1]:1234"] {
+            assert!(allows(peer));
+        }
+        let peers = [
+            "192.168.1.20:1234",
+            "[::ffff:10.0.0.1]:1234",
+            "[fd00::1]:1234",
+        ];
+        assert!(peers.into_iter().all(|peer| !allows(peer)));
+        state
+            .update(|v| {
+                v["mcpLanEnabled"] = json!(true);
+                Ok(Value::Null)
+            })
+            .unwrap();
+        assert!(peers.into_iter().all(allows));
+        assert!(!allows("[2001:db8::1]:1234"));
+        let mut foreign = request("/mcp", HOST, "203.0.113.1:1234");
+        foreign
+            .headers_mut()
+            .insert("x-forwarded-for", "127.0.0.1".parse().unwrap());
+        assert!(!allows_mcp(&state, &foreign));
+        foreign.extensions_mut().remove::<ConnectInfo<SocketAddr>>();
+        assert!(!allows_mcp(&state, &foreign));
+    }
+
+    #[tokio::test]
+    async fn standalone_settings_report_only_bound_lan_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::new(dir.path().into());
+        let (_, key) =
+            crate::accounts::Accounts::open(dir.path(), true, || unreachable!()).unwrap();
+        let store = Storage::start(dir.path().into(), false, Some(key)).unwrap();
+        for (listener, req, expected) in [
+            (
+                HOST,
+                Request::put("/mcpSettings/lan"),
+                json!([format!("http://{HOST}/mcp")]),
+            ),
+            (
+                "[fd00::1]:47864",
+                Request::get("/mcpSettings/lan"),
+                json!(["http://[fd00::1]:47864/mcp"]),
+            ),
+            (
+                "127.0.0.1:47864",
+                Request::get("/mcpSettings/lan"),
+                json!([]),
+            ),
+        ] {
+            let req = req
+                .extension(listener.parse::<SocketAddr>().unwrap())
+                .header("host", HOST)
+                .header("content-type", "application/json")
+                .header("x-node-tools-mcp-settings", "1")
+                .body(Body::from(r#"{"enabled":true}"#))
+                .unwrap();
+            let response = settings(&state, &store, req).await.unwrap();
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["result"]["enabled"], true, "{body}");
+            assert_eq!(body["result"]["addresses"], expected);
+        }
+    }
+
     #[tokio::test]
     async fn lan_mcp_requires_private_same_origin_and_key_on_every_request() {
         let dir = tempfile::tempdir().unwrap();
         let state = State::new(dir.path().into());
         let store = Storage::open(dir.path().into()).unwrap();
-        let app = public_routes(state.clone(), store, dir.path(), HOST.parse().unwrap());
+        let accounts = crate::accounts::Accounts::open(dir.path(), true, || unreachable!())
+            .unwrap()
+            .0;
+        let app = public_routes(
+            state.clone(),
+            store,
+            dir.path(),
+            HOST.parse().unwrap(),
+            accounts,
+        );
         let peer = "192.168.1.20:1234";
         let post = || request("/mcp", HOST, peer);
         let status = |req: Request| {

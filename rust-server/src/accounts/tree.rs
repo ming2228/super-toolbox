@@ -95,7 +95,7 @@ impl Tree {
         .take(self.users.len())
     }
 
-    fn below(&self, id: &str, ancestor: &str) -> bool {
+    pub(super) fn below(&self, id: &str, ancestor: &str) -> bool {
         self.ancestors(id).any(|p| p == ancestor)
     }
 
@@ -355,7 +355,7 @@ impl Tree {
         Ok(())
     }
 
-    fn user_snapshot(&self, id: &str, user: &User) -> Value {
+    fn user_snapshot(&self, channel: super::Channel, id: &str, user: &User) -> Value {
         let status = if user.deleted {
             "deleted"
         } else if user.custodian_id.is_some() {
@@ -372,7 +372,7 @@ impl Tree {
         if id == ROOT {
             features.extend(FEATURES.iter().copied());
             delegable.clone_from(&features);
-            features.extend(super::DEVICE_FEATURES.iter().copied());
+            features.extend(channel.root_features().iter().copied());
         } else if status == "active" {
             for grant in self.grants.iter().filter(|g| self.covers(g, id)) {
                 for item in self.items(grant) {
@@ -394,13 +394,13 @@ impl Tree {
         data
     }
 
-    pub fn snapshot(&self, actor: &str) -> Value {
+    pub fn snapshot(&self, actor: &str, channel: super::Channel) -> Value {
         let visible = |id: &str| id == actor || self.below(id, actor);
         let users: Vec<_> = self
             .users
             .iter()
             .filter(|(id, _)| visible(id))
-            .map(|(id, u)| self.user_snapshot(id, u))
+            .map(|(id, u)| self.user_snapshot(channel, id, u))
             .collect();
         let mut role_ids = BTreeSet::new();
         let mut names = BTreeMap::new();
@@ -480,7 +480,13 @@ mod tests {
         ] {
             assert!(t.apply("a", &body).is_err());
         }
-        assert_eq!(t.snapshot("a")["users"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            t.snapshot("a", crate::accounts::Channel::Desktop)["users"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
         t.apply("a", &json!({"action":"move","id":"c","parentId":"a"}))
             .unwrap();
         assert!(!t.below("c", "b"));
@@ -561,7 +567,10 @@ mod tests {
             .unwrap();
         create(&mut t, "c", "e");
         assert!(t.allows("e", x));
-        assert_eq!(t.snapshot("d")["grants"], json!([]));
+        assert_eq!(
+            t.snapshot("d", crate::accounts::Channel::Desktop)["grants"],
+            json!([])
+        );
         t.apply(ROOT, &json!({"action":"move","id":"b","parentId":"d"}))
             .unwrap();
         assert!(!t.allows("e", x));
