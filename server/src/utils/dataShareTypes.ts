@@ -1,3 +1,5 @@
+import type {MysqlConnInput} from "./mysqlConnStore.js";
+
 export const MIGRATE_SQLITE_FILES = ["app-store.db"] as const;
 export const EXCLUDED_SQLITE_FILES = ["media-meta.db", "reading-progress.db"] as const;
 export const SHARE_CATEGORIES = ["json", "sql", "redis", "cos", "mysql"] as const;
@@ -59,5 +61,5 @@ export type ShareInner = {
 		password: string;
 	}[];
 	cos: {id: string; name: string; secretId: string; secretKey: string; customDomain: string}[];
-	mysql: {id: string; name: string; host: string; port: number; user: string; password: string}[];
+	mysql: (MysqlConnInput & {id: string})[];
 };

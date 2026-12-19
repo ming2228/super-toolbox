@@ -82,6 +82,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 	const [importShareKey, setImportShareKey] = useState("");
 
 	const [exportForm] = Form.useForm<ExportForm>();
+	const exportCategories = Form.useWatch("categories", exportForm);
 	const [importForm] = Form.useForm<{shareKey: string}>();
 
 	const closeExport = () => {
@@ -249,6 +250,9 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 					<Form.Item
 						name="categories"
 						label="类别"
+						extra={exportCategories?.includes("mysql")
+							? "备份会包含 MySQL 密码和已保存的 SSH 密码或私钥。请妥善保管文件和分享密钥。"
+							: undefined}
 						rules={[{required: true, type: "array", min: 1, message: "请至少选择一个类别"}]}
 					>
 						<Checkbox.Group options={CATEGORY_OPTIONS} />

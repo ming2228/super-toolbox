@@ -1,4 +1,4 @@
-import type {FastifyInstance} from "fastify";
+import type {FastifyInstance, FastifyRequest} from "fastify";
 import {Result} from "../entity/Result.js";
 import {assertShareKey, openShareInner, sealShareInner} from "../utils/dataShareEnvelope.js";
 import {buildShareInner} from "../utils/dataShareExport.js";
@@ -14,7 +14,13 @@ function handleError(err: unknown) {
 	return Result.errorMsg(e.message || "操作失败");
 }
 
-export async function dataShareRoutes(fastify: FastifyInstance) {
+type ShareOptions = {
+	prefix?: string;
+	// Runs inside the import transaction. Defer in-memory eviction until success.
+	onOverwrite?: (request: FastifyRequest, kind: "mysql" | "redis", localId: string) => void;
+};
+
+export async function dataShareRoutes(fastify: FastifyInstance, options: ShareOptions = {}) {
 	fastify.post("/export", async (request) => {
 		try {
 			const {categories, shareKey, confirmShareKey} = request.body as {
@@ -51,7 +57,7 @@ export async function dataShareRoutes(fastify: FastifyInstance) {
 				decisions: ShareDecision[];
 			};
 			const inner = openShareInner(envelope, shareKey) as ShareInner;
-			commitShareInner(inner, decisions);
+			commitShareInner(inner, decisions, (kind, id) => options.onOverwrite?.(request, kind, id));
 			return Result.ok(null);
 		} catch (e) {
 			return handleError(e);

@@ -1,7 +1,7 @@
 import {listCosAccounts, getCosAccountSecrets} from "./cosAccountStore.js";
 import {SHARE_CATEGORIES, type ShareCategory, type ShareInner} from "./dataShareTypes.js";
 import {listJsonEditFiles, getJsonEditFile} from "./jsonEditStore.js";
-import {listMysqlConns, getMysqlConnSecrets} from "./mysqlConnStore.js";
+import {listMysqlConns, getDatabaseCredentials} from "./mysqlConnStore.js";
 import {listRedisAccounts, getRedisAccountForConnect} from "./redisAccountStore.js";
 import {listProjects, getProject, getConnectionSecrets} from "./sqlProjectStore.js";
 import {listTree, getSnippet} from "./sqlTreeStore.js";
@@ -103,7 +103,7 @@ function exportCos(): ShareInner["cos"] {
 
 function exportMysql(): ShareInner["mysql"] {
 	return listMysqlConns().map((conn) => {
-		const secrets = getMysqlConnSecrets(conn.id);
+		const secrets = getDatabaseCredentials(conn.id);
 		return {
 			id: conn.id,
 			name: conn.name,
@@ -111,6 +111,10 @@ function exportMysql(): ShareInner["mysql"] {
 			port: secrets.port,
 			user: secrets.user,
 			password: secrets.password,
+			// 明确写入空配置，覆盖时可清除旧连接的隧道和设置。
+			transport: secrets.transport ?? {},
+			settings: secrets.settings ?? {},
+			...(secrets.transport?.ssh ? {sshSecret: secrets.sshSecret} : {}),
 		};
 	});
 }

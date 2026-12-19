@@ -1,3 +1,4 @@
+import {z} from "zod";
 import crypto from "crypto";
 import {createCosAccount, listCosAccounts, updateCosAccount, type CosCustomDomainMap} from "./cosAccountStore.js";
 import {applyRenameSuffix} from "./dataShareRename.js";
@@ -32,6 +33,34 @@ type InnerJson = ShareInner["jsonEdit"][number];
 type InnerSql = ShareInner["sqlProjects"][number];
 type InnerRedis = ShareInner["redis"][number];
 type InnerCos = ShareInner["cos"][number];
+const mysqlEndpoint = {
+	host: z.string().trim().min(1).max(255),
+	port: z.number().int().min(1).max(65535),
+	user: z.string().trim().min(1).max(128),
+};
+
+const mysqlBackup = z.object({
+	...mysqlEndpoint,
+	password: z.string(),
+	transport: z.object({
+		tls: z.boolean().optional(),
+		ca: z.string().max(24000).optional(),
+		serverPublicKey: z.string().max(8000).optional(),
+		ssh: z.object({
+			...mysqlEndpoint,
+			fingerprint: z.string().regex(/^SHA256:[a-zA-Z0-9+/]{43}$/),
+			auth: z.enum(["password", "key"]),
+		}).strict().optional(),
+	}).strict().optional(),
+	settings: z.object({
+		readOnly: z.boolean().optional(),
+		transaction: z.enum(["auto", "manual"]).optional(),
+		switchSchema: z.enum(["auto", "manual", "disabled"]).optional(),
+		databases: z.array(z.string()).nullable().optional(),
+	}).strict().optional(),
+	sshSecret: z.string().min(1).max(48000).optional(),
+});
+
 type InnerMysql = ShareInner["mysql"][number];
 
 type CatalogItem =
@@ -262,7 +291,9 @@ function requireLocalId(kind: ShareCategory, name: string): string {
 	return id;
 }
 
-function applyItem(item: CatalogItem, action: ShareAction, writeName: string): void {
+type ConnectionOverwrite = (kind: "mysql" | "redis", localId: string) => void;
+
+function applyItem(item: CatalogItem, action: ShareAction, writeName: string, onOverwrite?: ConnectionOverwrite): void {
 	if (action === "skip") return;
 
 	if (item.kind === "json") {
@@ -312,6 +343,7 @@ function applyItem(item: CatalogItem, action: ShareAction, writeName: string): v
 					vaultEncrypt(item.record.password ?? "", keyMaterial),
 					localId
 				);
+			onOverwrite?.("redis", localId);
 			return;
 		}
 		createRedisAccount(input);
@@ -342,15 +374,18 @@ function applyItem(item: CatalogItem, action: ShareAction, writeName: string): v
 		return;
 	}
 
-	const input = {
-		name: writeName,
-		host: item.record.host,
-		port: item.record.port,
-		user: item.record.user,
-		password: item.record.password,
-	};
+	// 旧版 v1 不含高级配置，覆盖时保持字段缺省，沿用本地设置。
+	const parsed = mysqlBackup.safeParse(item.record);
+	if (!parsed.success) throw validationError("MySQL 连接配置无效");
+	const {transport, settings, sshSecret} = parsed.data;
+	if ((transport === undefined) !== (settings === undefined) || Boolean(transport?.ssh) !== Boolean(sshSecret)) {
+		throw validationError("MySQL 连接配置或 SSH 凭据不完整");
+	}
+	const input = {name: writeName, ...parsed.data};
 	if (action === "overwrite") {
-		updateMysqlConn(requireLocalId("mysql", item.name), input);
+		const localId = requireLocalId("mysql", item.name);
+		updateMysqlConn(localId, input);
+		onOverwrite?.("mysql", localId);
 		return;
 	}
 	createMysqlConn(input);
@@ -363,7 +398,7 @@ function writeNameFor(item: CatalogItem, decision: ShareDecision): string {
 	return item.name;
 }
 
-function commitShareInnerTx(inner: ShareInner, decisions: ShareDecision[]): void {
+function commitShareInnerTx(inner: ShareInner, decisions: ShareDecision[], onOverwrite?: ConnectionOverwrite): void {
 	const items = catalogInner(inner);
 	const itemKeys = new Set<string>();
 	for (const item of items) {
@@ -429,13 +464,13 @@ function commitShareInnerTx(inner: ShareInner, decisions: ShareDecision[]): void
 	}
 
 	for (const {item, decision, writeName} of resolved) {
-		applyItem(item, decision.action, writeName);
+		applyItem(item, decision.action, writeName, onOverwrite);
 	}
 }
 
-export function commitShareInner(inner: ShareInner, decisions: ShareDecision[]): void {
+export function commitShareInner(inner: ShareInner, decisions: ShareDecision[], onOverwrite?: ConnectionOverwrite): void {
 	requireVaultUnlocked();
 	getVaultDb().transaction(() => {
-		commitShareInnerTx(inner, decisions);
+		commitShareInnerTx(inner, decisions, onOverwrite);
 	})();
 }
