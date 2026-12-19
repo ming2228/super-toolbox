@@ -350,7 +350,8 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     const sqlite=await api("/quickSql/projects",{name:"progress",source:"connection",dialect:"sqlite",sqlitePath:join(dir,"data","reading-progress.db")});
     assert.equal(sqlite.schema.tables[0].name,"document_progress");
     assert.ok((await api("/dbMigrate/databases",{connection})).includes("fixture"));
-    const selection={tables:[{name:"items",migrateSchema:true,migrateData:true}],views:[],procedures:[],functions:[],triggers:[],events:[]};
+    await query("CREATE TABLE hidden_data (id INT PRIMARY KEY, secret VARCHAR(30) DEFAULT 'fallback' INVISIBLE); INSERT INTO hidden_data (id,secret) VALUES (1,'preserved')");
+    const selection={tables:["items","hidden_data"].map(name=>({name,migrateSchema:true,migrateData:true})),views:[],procedures:[],functions:[],triggers:[],events:[]};
     const job=await api("/dbMigrate/jobs",{source:connection,target:connection,mappings:[{sourceDatabase:"fixture",targetDatabase:"copied",selection}]});
     let progress;
     for(let n=0;n<100;n++){
@@ -359,6 +360,7 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     }
     assert.equal(progress.status,"completed",JSON.stringify(progress.logs?.slice(-3)));
     assert.deepEqual((await api(conn+"rows?database=copied&table=items")).rows.map(row=>row.cells),[["1","sample"],["2",null]]);
+    assert.deepEqual((await query("SELECT id,secret FROM copied.hidden_data")).results[0].rows,[["1","preserved"]]);
     assert.equal(cache.exitCode,null);
     execFileSync("redis-cli",["-h",host,"-p",redis,"SET","sample:key","ready"]);
     const redisId=(await api("/redis/connections",{name:"redis",host,port:+redis})).id;

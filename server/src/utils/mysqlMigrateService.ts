@@ -771,18 +771,20 @@ async function countTableRows(conn: Connection, table: string): Promise<number> 
 
 async function fetchDataBatch(
 	sourceConn: Connection,
-	sourceDb: string,
+	columns: string[],
 	table: string,
 	pkCols: string[],
 	state: {offset: number; lastKey: unknown[] | null},
 	limit: number
 ): Promise<RowDataPacket[]> {
+	// SELECT * omits INVISIBLE columns, including potential pagination keys.
+	const projection = columns.map(quoteIdent).join(",");
 	const q = quoteIdent(table);
 	if (pkCols.length > 0) {
 		const order = pkCols.map(quoteIdent).join(",");
 		if (!state.lastKey) {
 			const [batch] = await sourceConn.query<RowDataPacket[]>(
-				`SELECT * FROM ${q} ORDER BY ${order} LIMIT ?`,
+				`SELECT ${projection} FROM ${q} ORDER BY ${order} LIMIT ?`,
 				[limit]
 			);
 			return batch;
@@ -790,15 +792,14 @@ async function fetchDataBatch(
 		const tupleCols = `(${order})`;
 		const tuplePlaceholders = `(${pkCols.map(() => "?").join(",")})`;
 		const [batch] = await sourceConn.query<RowDataPacket[]>(
-			`SELECT * FROM ${q} WHERE ${tupleCols} > ${tuplePlaceholders} ORDER BY ${order} LIMIT ?`,
+			`SELECT ${projection} FROM ${q} WHERE ${tupleCols} > ${tuplePlaceholders} ORDER BY ${order} LIMIT ?`,
 			[...state.lastKey, limit]
 		);
 		return batch;
 	}
-	// No PK: OFFSET capped by caller via snapshot count. Prefer sourceDb for clarity in logs only.
-	void sourceDb;
+	// No PK: OFFSET capped by caller via snapshot count.
 	const [batch] = await sourceConn.query<RowDataPacket[]>(
-		`SELECT * FROM ${q} LIMIT ? OFFSET ?`,
+		`SELECT ${projection} FROM ${q} LIMIT ? OFFSET ?`,
 		[limit, state.offset]
 	);
 	return batch;
@@ -972,7 +973,7 @@ async function migrateTableData(
 				while (read < snapshotCount) {
 					if (cancelled(jobId)) return "cancelled";
 					const limit = Math.min(DATA_BATCH_SIZE, snapshotCount - read);
-					const batch = await fetchDataBatch(sourceConn, sourceDb, name, pkCols, state, limit);
+					const batch = await fetchDataBatch(sourceConn, sourceKeysForMap, name, pkCols, state, limit);
 					if (batch.length === 0) break;
 
 					if ((await processBatch(batch)) === "fail") {
