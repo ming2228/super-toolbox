@@ -111,6 +111,9 @@ impl AppDownloads {
     }
     async fn save(&self, req: Request, kind: &str) -> Result<Value, String> {
         let directory = self.directory()?;
+        // Remote service exports enter here before the desktop route's body-limit layer.
+        let mut req = req;
+        axum::extract::DefaultBodyLimit::disable().apply(&mut req);
         let mut form = Multipart::from_request(req, &()).await.map_err(err)?;
         let mut file = form.next_field().await.map_err(err)?.ok_or("缺少文件")?;
         if file.name() != Some("file") {

@@ -164,7 +164,9 @@ async fn desktop_proxy_requires_desktop_auth_and_isolates_sessions() {
     assert_eq!(authenticated["result"]["id"], "root");
     assert_eq!(authenticated["result"]["hasPassword"], true);
     let history = format!("{}/appDownloads", local.origin);
-    let file = reqwest::multipart::Part::bytes(b"remote export".to_vec()).file_name("remote.txt");
+    // An export larger than Axum's default multipart limit must still save locally.
+    let payload = vec![0x41; 3 * 1024 * 1024];
+    let file = reqwest::multipart::Part::bytes(payload.clone()).file_name("remote.txt");
     let saved: Value = client
         .post(format!("{history}/save"))
         .header(desktop, &local.desktop_token)
@@ -178,10 +180,7 @@ async fn desktop_proxy_requires_desktop_auth_and_isolates_sessions() {
         .await
         .unwrap();
     assert_eq!(saved["success"], true, "{saved}");
-    assert_eq!(
-        std::fs::read(local._profile.path().join("downloads/remote.txt")).unwrap(),
-        b"remote export"
-    );
+    assert!(std::fs::read(local._profile.path().join("downloads/remote.txt")).unwrap() == payload);
     let records = || client.get(&history).header(desktop, &local.desktop_token);
     let own: Value = records()
         .header(service, id)
