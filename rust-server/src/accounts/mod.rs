@@ -60,7 +60,7 @@ const FEATURES: &[&str] = &[
 pub(crate) struct Browser(pub tokio::sync::watch::Receiver<()>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Channel {
+pub(crate) enum Channel {
     Desktop,
     Web,
 }
@@ -723,21 +723,47 @@ pub(crate) struct DesktopMedia;
 #[derive(Clone)]
 pub(crate) struct Authenticated;
 
-// Desktop requests retain the account read lock. Web requests release it
-// before reading potentially large uploads, so authorize again at dispatch.
+// Desktop connection requests retain the account read lock. Web requests
+// and HTTP client uploads release it, so authorize again at dispatch.
 #[derive(Clone)]
 pub(crate) enum ShareAccess {
     Desktop(Vec<SharedResource>),
-    Web(Service, String),
+    Deferred(Service, Channel, String),
+}
+
+pub(crate) struct HttpGrants {
+    pub actor: String,
+    pub actor_name: String,
+    pub rows: Vec<SharedResource>,
+    // Serialize account changes with the short worker operations. Drop
+    // before executing an outbound HTTP request (possibly to this server).
+    _guard: tokio::sync::OwnedRwLockReadGuard<Accounts>,
 }
 
 impl ShareAccess {
+    pub async fn http_grants(self) -> Result<HttpGrants, String> {
+        let Self::Deferred(service, channel, token) = self else {
+            return Err("缺少 HTTP 账号信息".into());
+        };
+        let state = service.read_owned().await;
+        let actor = state.authenticate(channel, &token)?.id.clone();
+        if !state.tree.allows(&actor, "http-client") {
+            return Err("没有 HTTP 客户端使用权限".into());
+        }
+        Ok(HttpGrants {
+            rows: state.shared_resources(&actor, "http")?,
+            actor_name: state.tree.username(&actor).unwrap_or_default(),
+            actor,
+            _guard: state,
+        })
+    }
+
     pub async fn resolve(self, kind: &str) -> Result<Vec<SharedResource>, String> {
         match self {
             Self::Desktop(rows) => Ok(rows),
-            Self::Web(service, token) => {
+            Self::Deferred(service, channel, token) => {
                 let accounts = service.read().await;
-                let login = accounts.authenticate(Channel::Web, &token)?;
+                let login = accounts.authenticate(channel, &token)?;
                 accounts.shared_resources(&login.id, kind)
             }
         }
@@ -807,14 +833,15 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
     }
     let server_settings = path == "/serverSettings" || path.starts_with("/serverSettings/");
     let kind = match path.trim_start_matches('/').split('/').next() {
+        Some("httpClient") => Some("http"),
         Some("databaseManager") => Some("mysql"),
         Some("redis") => Some("redis"),
         Some("tencentCos") => Some("cos"),
         _ => None,
     };
     if let Some(kind) = kind {
-        let shares = if channel == Channel::Web {
-            ShareAccess::Web(service, token.to_owned())
+        let shares = if channel == Channel::Web || kind == "http" {
+            ShareAccess::Deferred(service, channel, token.to_owned())
         } else {
             ShareAccess::Desktop(state.shared_resources(&login.id, kind).unwrap_or_default())
         };
@@ -832,7 +859,7 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
         });
         return next.run(req).await;
     }
-    if channel == Channel::Web || server_settings {
+    if channel == Channel::Web || server_settings || kind == Some("http") {
         // Hold only this user's workspace until completion. A long query must
         // not block logins, cancellation or session expiry for the whole team.
         let _workspace = login.workspace.clone();

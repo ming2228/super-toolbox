@@ -636,6 +636,42 @@ mod tests {
     }
 
     #[test]
+    fn http_editor_can_delegate_usage_without_escalation() {
+        let mut t = family();
+        for id in ["a", "b", "c"] {
+            give(&mut t, ROOT, id, "http-client", false);
+        }
+        let issue = |kind: &str, id: &Value, to: &str, delegate: bool| json!({"action":"shareResource","kind":kind,"resourceId":id,"to":to,"delegate":delegate});
+        let resource = json!("c:example");
+        t.apply(ROOT, &issue("httpEditor", &resource, "a", true))
+            .unwrap();
+        let editor = t.share_snapshot("a")[0].clone();
+        let parent = &editor["resourceId"];
+        t.apply("a", &issue("http", parent, "b", true)).unwrap();
+        let user = t.share_snapshot("b")[0]["resourceId"].clone();
+        assert!(t
+            .apply("b", &issue("httpEditor", &user, "c", false))
+            .is_err());
+        t.apply("b", &issue("http", &user, "c", false)).unwrap();
+        t.apply("a", &issue("httpEditor", parent, "b", false))
+            .unwrap();
+        let limited = t.share_snapshot("b")[2]["resourceId"].clone();
+        assert!(t
+            .apply("b", &issue("httpEditor", &limited, "c", false))
+            .is_err());
+        assert!(t.apply("b", &issue("http", &limited, "c", false)).is_err());
+        t.apply(ROOT, &issue("http", &resource, "c", false))
+            .unwrap();
+        assert_eq!(t.active_shares("httpEditor").len(), 2);
+        assert_eq!(t.share_snapshot("c").len(), 2);
+        t.apply(ROOT, &json!({"action":"revokeShare","id":editor["id"]}))
+            .unwrap();
+        assert!(t.active_shares("httpEditor").is_empty());
+        assert_eq!(t.active_shares("http").len(), 1);
+        assert_eq!(t.share_snapshot("c")[0]["by"], ROOT);
+    }
+
+    #[test]
     fn shares_require_the_actual_grant_and_protect_origin_ids() {
         let mut t = family();
         assert!(t.apply(ROOT, &share("private", "a", true)).is_err());

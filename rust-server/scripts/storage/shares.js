@@ -1,3 +1,4 @@
+import {resources} from "./httpCollab.js";
 import {listMysqlConns,getDatabaseCredentials} from "../../../server/src/utils/mysqlConnStore.ts";
 import {listRedisAccounts,getRedisAccountForConnect} from "../../../server/src/utils/redisAccountStore.ts";
 import {listCosAccounts,getCosAccountSecrets} from "../../../server/src/utils/cosAccountStore.ts";
@@ -12,6 +13,7 @@ const stores=new Map([
 // Internal packets go only to Rust. Resolve from local rows, never from an
 // incoming grant, and decrypt only explicitly requested records.
 export function shareResources({kind,ids,secrets}){
+    if(kind==="http"||kind==="httpEditor")return resources().filter(row=>ids.includes(row.id));
     const [list,read]=stores.get(kind);
     const selected=new Set(ids);
     return list().filter(p=>selected.has(p.id)).map(profile=>({

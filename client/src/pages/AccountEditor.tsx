@@ -167,7 +167,7 @@ export default function AccountEditor({snapshot, editor, me, accounts, roles, bu
 					{key: "shares", label: "数据共享", children:
 						<RoleTree me={me} roleId={role?.id} sent={sent} features={features} changes={changes} onChange={setChanges} />}
 				]} />
-				<Typography.Paragraph type="secondary">取消功能权限会同时撤销该类连接共享。</Typography.Paragraph>
+				<Typography.Paragraph type="secondary">取消功能权限会同时撤销该类资源共享。</Typography.Paragraph>
 				<ChangeSummary changes={delta.map(c => ({...c, roleId: role?.id}))} sent={sent} />
 			</>}
 			{action === "grant" && scope === "all" && <Alert type="warning" showIcon title="授权将覆盖所有层级的当前及未来下级。" />}

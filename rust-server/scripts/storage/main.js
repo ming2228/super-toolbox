@@ -1,3 +1,5 @@
+import {storage} from "./httpVersions.js";
+import {beforeHttp,publicCall} from "./httpCollab.js";
 import {installShares,shareResources,appendShares} from "./shares.js";
 import {setConnectionShares} from "../../../server/src/utils/connectionShares.ts";
 import {mcpKeyFromAuthorization,listMcpKeys} from "../../../server/src/utils/mcpSettingsStore.ts";
@@ -77,6 +79,12 @@ export function fail(message,statusCode=400){throw Object.assign(Error(message),
 const waiting=new Map();
 async function dispatch(req){
     const {method,path,body,headers}=req;
+    if(path?.replace(/\/$/,"")==="dataShare/commit"&&body?.decisions?.some?.(d=>d.kind==="http"&&d.action!=="skip")){
+        const store=storage();
+        if(Object.values(store.read("index",{})).some(v=>v.name)||Object.keys(store.read("trash",{})).length)
+            fail("当前 HTTP 工作区存在已发布或回收站资源，不能整体覆盖，请先备份并使用独立工作区");
+    }
+    if(req.op==="httpPublic")return ok(publicCall(req));
     if(req.op==="shareResources")return ok(shareResources(body));
     if(req.op==="sessionReference")return ok(sessionReference(body));
     if(req.op==="sessionDefinition")return ok(sessionDefinition(body));
@@ -166,7 +174,7 @@ async function dispatch(req){
         const overview=parseRedisOverview(info,parseDatabasesConfig(body.config));
         return ok({...overview,keyspaceAvailable:overview.keyspace.length>0 || /^# Keyspace\s*$/mi.test(info)});
     }
-    if(req.op==="prepare") return ok(prepare(body));
+    if(req.op==="prepare") return ok(prepare(body,true,req));
     if(req.op==="finish") return ok(finish(body,req.output));
     const parts=path.replace(/\/$/,"").split("/").map(decodeURIComponent);
     const [area,...rest]=parts;
@@ -177,6 +185,10 @@ async function dispatch(req){
             fail("不能授予未持有的 MCP 权限",403);
     }
     if(area==="documentViewer"&&rest[0]==="progress")return ok(progress(method,rest[1],body));
+    if(area==="httpClient"){
+        const response=beforeHttp(req,rest);
+        if(response!==undefined)return ok(response);
+    }
     if(area==="httpClient"&&rest[0]!=="loadtests")return ok(await http(method,rest,body,req.query,req.uploads));
     if(area==="databaseManager"){
         if(method!=="GET" && headers["x-node-tools-database"]!=="1")fail("请求来源未授权",403);

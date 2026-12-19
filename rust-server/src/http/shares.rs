@@ -39,7 +39,18 @@ pub(crate) async fn validate_resources(
     kind: &str,
     ids: &[&str],
 ) -> Result<(), String> {
-    if matches!(kind, "mysql" | "redis" | "cos")
+    let kind = match kind {
+        "http" | "httpEditor" => {
+            if !ids.iter().all(
+                |id| matches!(id.split_once(':'), Some(("c" | "f" | "r", key)) if !key.is_empty()),
+            ) {
+                return Err("请选择有效的 HTTP 资源".into());
+            }
+            "http"
+        }
+        other => other,
+    };
+    if matches!(kind, "mysql" | "redis" | "cos" | "http")
         && ids
             .iter()
             .all(|id| !id.is_empty() && !id.starts_with("share-"))
@@ -49,6 +60,9 @@ pub(crate) async fn validate_resources(
         if ids.iter().all(|id| present.contains(id)) {
             return Ok(());
         }
+    }
+    if kind == "http" {
+        return Err("HTTP 资源不存在或未发布".into());
     }
     Err("请选择自己的有效连接".into())
 }

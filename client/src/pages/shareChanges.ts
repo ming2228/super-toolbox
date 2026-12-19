@@ -1,6 +1,7 @@
-import type {ResourceShare} from "../http/accounts";
+import type {HttpResource, ResourceShare} from "../http/accounts";
 
-export const featureByKind = {mysql: "database-manager", redis: "redis", cos: "tencent-cos"};
+export const featureByKind = {mysql: "database-manager", redis: "redis", cos: "tencent-cos",
+	http: "http-client", httpEditor: "http-client"};
 export type Resource = Pick<ResourceShare, "kind" | "resourceId">;
 export type Recipient = {to?: string; roleId?: string; features: string[]};
 export type Change = Resource & {to?: string; roleId?: string; delegate: boolean | null};
@@ -50,4 +51,43 @@ export function roleChanges(sent: ResourceShare[], features: string[], changes: 
 	const allowed = (item: Resource) => features.includes(featureByKind[item.kind]);
 	return [...changes.filter(allowed), ...sent.filter(s => !allowed(s)).map(revoke)]
 		.map(({kind, resourceId, delegate}) => ({kind, resourceId, delegate}));
+}
+
+export function canShareHttp(item: HttpResource) {
+	return !item.id.startsWith("share-") || item.delegate;
+}
+
+export function httpGrants(resource: HttpResource, cellsFor: ReturnType<typeof shareMatrix>, covered: Set<number>) {
+	const users = cellsFor({kind: "http", resourceId: resource.id});
+	const editors = cellsFor({kind: "httpEditor", resourceId: resource.id});
+	const inherited = new Set(covered);
+	const active: Cell[] = [];
+	const eligible: Cell[] = [];
+	const editable: Cell[] = [];
+	const pairs: [Cell, Cell][] = [];
+	users.forEach((user, i) => {
+		const editor = editors[i];
+		const current = editor.value !== null ? editor : user;
+		if (current.value === null && covered.has(i) && user.original === null && editor.original === null) return;
+		eligible.push(current);
+		if (current.value !== null) {
+			inherited.add(i);
+			active.push(current);
+			if (resource.editor) {
+				editable.push(editor);
+				pairs.push([user, editor]);
+			}
+		}
+	});
+	function switchEditor(changes: Change[], checked: boolean) {
+		const remove: Cell[] = [], add: Cell[] = [];
+		for (const [user, editor] of pairs) {
+			const [from, to] = checked ? [user, editor] : [editor, user];
+			if (from.value === null) continue;
+			remove.push(from);
+			add.push({...to, value: to.value ?? from.value});
+		}
+		return update(update(changes, remove, false), add, true);
+	}
+	return {eligible, active, editable, inherited, switchEditor};
 }

@@ -225,3 +225,13 @@ pnpm --filter app-client run server
 NODE_TOOLS_TEST_BIN=rust-server/target/package/node-tools-server node --import tsx --test --test-concurrency=1 rust-server/tests/*.mjs
 node --import tsx --test server/tests/httpClientScript.test.ts server/tests/cosStaticSite.test.ts server/tests/imageBatchProcess.test.ts server/tests/imageBatchJobs.test.ts
 ```
+
+## HTTP 客户端协作
+
+1. 在 HTTP 客户端打开「协作」，从「待发布」选择要公开的内容，核对请求体、脚本和地址中是否包含私人凭据，再点「发布所选变更」。
+2. 在「用户与权限 → 数据共享」勾选合集、文件夹或单条请求，指定下级或角色模板。接收人须有 HTTP 客户端功能权限。使用者可以保存个人改动、新增示例，编辑者还可在获授权的目录内新增请求。允许转共享时，下游权限受原授权链限制。
+3. 接收人可提交合并申请。原持有人按字段合入工作区，核对后另行发版。接收人自行接受更新，也可以恢复至个人基准。个人环境变量和 Cookie 不随授权传递。
+4. 删除与恢复立即变更公共状态，仅涉及目标已发布内容。软删除按同合集规范化地址限制重建，忽略方法、查询串和片段。永久删除后释放限制。下架不撤回已经发出的请求。
+5. 普通 HTTP 备份不包含协作历史和授权。存在已发布资源或回收站内容时，避免用覆盖式导入替换工作区。
+
+隔离验收脚本为 `rust-server/tests/http-collaboration-ui.mjs`。只在全新测试目录使用，以独立服务提供 Web 页面，设置 NT_URL 和 NT_PASSWORD，准备 Playwright 和 Chrome 后运行。测试会创建账号及测试合集。

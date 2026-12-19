@@ -1,3 +1,4 @@
+import {addresses} from "./httpAddress.js";
 import {markJsonVariables} from "../../shared/httpClientLoopValues.ts";
 import {resolveMergedVars} from "../../server/src/utils/httpClientVars.ts";
 import {runOps, runAssertions, resolveOps} from "../../server/src/utils/httpClientOps.ts";
@@ -68,6 +69,11 @@ async function execute(input, data) {
             if (!row?.value) throw Error("路径参数未填写 " + key);
             return encodeURIComponent(render(row.value));
         });
+        if(data.blocked?.length){
+            const target=addresses(url);
+            if(target&&data.blocked.some(a=>a===target||addresses(String(a).replace(/\{\{\s*([^{}]+?)\s*\}\}/g,(m,k)=>vars[k]??m))===target))
+                throw Error("该接口已下架，无法使用");
+        }
         runtime.body = method === "HEAD" ? {mode:"none"} : runtime.body ?? prepareScriptBody(q,vars);
         const {bodyMode,bodyText,formItems} = applyScriptBody(q,runtime.body);
         const result = JSON.parse(await send(JSON.stringify({

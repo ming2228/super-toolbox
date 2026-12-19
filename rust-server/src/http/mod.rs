@@ -1,3 +1,4 @@
+mod collab;
 mod connections;
 mod cos;
 mod doc;
@@ -505,24 +506,29 @@ async fn dispatch(
     if path == "httpClient/loop/start" && method == "POST" {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let uploads:Vec<_>=files.into_iter().map(|(id,(filename,mime,data))|serde_json::json!({"formItemId":id,"filename":filename,"contentType":mime,"bytes":STANDARD.encode(data)})).collect();
-        return state.store.call(serde_json::json!({"path":path,"method":"POST","headers":headers,"query":query,"body":body,"uploads":uploads})).await;
+        return collab::call(access, &state.store, serde_json::json!({"path":path,"method":"POST","headers":headers,"query":query,"body":body,"uploads":uploads})).await;
     }
     if let Some(route) = path.strip_prefix("batchDownload/") {
         return downloads::handle(&state, route, method.as_str(), body).await;
     }
-    let shares = access.resolve(&path, method.as_str(), &body).await?;
-    if let Some(action) = connections::action(method.as_str(), &path) {
-        if action.0 == "databaseManager"
-            && method != "GET"
-            && headers
-                .get("x-node-tools-database")
-                .is_none_or(|v| v != "1")
-        {
-            return Err("请求来源未授权".into());
+    let sending =
+        method == "POST" && matches!(path.as_str(), "httpClient/send" | "httpClient/sendSnapshot");
+    if !sending {
+        if path.starts_with("httpClient/") {
+            return collab::call(access, &state.store, serde_json::json!({"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body})).await;
         }
-        return connections::run(&state, action, headers, query, body, shares).await;
-    }
-    if method != "POST" || !matches!(path.as_str(), "httpClient/send" | "httpClient/sendSnapshot") {
+        let shares = access.resolve(&path, method.as_str(), &body).await?;
+        if let Some(action) = connections::action(method.as_str(), &path) {
+            if action.0 == "databaseManager"
+                && method != "GET"
+                && headers
+                    .get("x-node-tools-database")
+                    .is_none_or(|v| v != "1")
+            {
+                return Err("请求来源未授权".into());
+            }
+            return connections::run(&state, action, headers, query, body, shares).await;
+        }
         if path.starts_with("vault/") && method != "GET" {
             state.sessions.clear(None);
             redis_client::clear();
@@ -565,10 +571,12 @@ async fn dispatch(
         .slots
         .try_acquire_owned()
         .map_err(|_| "正在执行的请求过多")?;
-    let mut job = state
-        .store
-        .call(serde_json::json!({"op":"prepare","body":body}))
-        .await?;
+    let mut job = collab::call(
+        access,
+        &state.store,
+        serde_json::json!({"op":"prepare","body":body}),
+    )
+    .await?;
     if job["response"]["success"] != true {
         return Ok(job);
     }

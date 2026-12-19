@@ -69,9 +69,9 @@ export default function ConnectionShares({snapshot, initial, busy, run}: Props) 
 		});
 	}
 	const data = tree(roots);
-	const changedResources = new Set(changes.map(c => c.kind + ":" + c.resourceId));
+	const changedResources = new Set(changes.map(c => (c.kind === "httpEditor" ? "http" : c.kind) + ":" + c.resourceId));
 	const manage = <Flex vertical gap={12}>
-		<Alert showIcon type="info" title="接收人可使用连接操作数据，无法查看密码、私钥或修改连接配置。"
+		<Alert showIcon type="info" title="连接共享允许接收人操作数据，无法查看密码、私钥或修改连接配置。"
 			description={role ? "角色共享随绑定生效，包含绑定到所有下级时的未来成员。" :
 				"父子账号独立勾选。账号、权限或层级不符合条件时，共享冻结，条件恢复后自动生效。"} />
 		<Flex gap={20} wrap>
@@ -96,14 +96,14 @@ export default function ConnectionShares({snapshot, initial, busy, run}: Props) 
 				</div> : <Typography.Text type="secondary">{role ? "暂无匹配角色" : "暂无匹配的可用下级"}</Typography.Text>}
 			</Flex>
 			<Flex vertical gap={8} style={{flex: "3 1 450px", minWidth: 0}}>
-				<Typography.Text strong>{recipients.length ? "共享连接" : "请先选择左侧的用户或角色"}</Typography.Text>
+				<Typography.Text strong>{recipients.length ? "共享资源" : "请先选择左侧的用户或角色"}</Typography.Text>
 				<ShareResourceTree key={JSON.stringify(focus)} initial={focus} {...lists} sent={sent}
 					recipients={recipients} changes={changes} onChange={setChanges} />
 			</Flex>
 		</Flex>
 		<Flex gap={12} wrap align="center" justify="end">
 			{changes.length > 0 && <Typography.Text type="secondary">取消选择对象将放弃该对象的修改</Typography.Text>}
-			<Typography.Text>涉及 {changedResources.size} 个连接</Typography.Text>
+			<Typography.Text>涉及 {changedResources.size} 个资源</Typography.Text>
 			<ChangeSummary changes={changes} sent={sent} />
 			<Button disabled={!changes.length} onClick={() => setChanges([])}>重置修改</Button>
 			<Button type="primary" disabled={busy || lists.loading || !changes.length}
@@ -117,6 +117,19 @@ export default function ConnectionShares({snapshot, initial, busy, run}: Props) 
 			<Button danger type={label === "撤销" ? "link" : "default"} size="small" disabled={busy || !rows.length}>{label}</Button>
 		</Popconfirm>;
 	}
+	function lookup({kind, resourceId}: ResourceShare) {
+		if (kind === "http" || kind === "httpEditor") {
+			const item = lists.resources.find(r => r.id === resourceId);
+			return {
+				type: kind === "http" ? "HTTP · 使用者" : "HTTP · 编辑者",
+				name: item?.name ?? resourceId, canForward: item?.delegate, missing: false
+			};
+		}
+		const list = lists.connections[kind];
+		const item = list?.find(c => c.id === resourceId);
+		return {type: tools[kind].name, name: item?.name ?? resourceId,
+			canForward: item && canShare(item), missing: !!list && !item};
+	}
 	function records(out: boolean) {
 		return <Flex vertical gap={8}>
 			{out && <Flex>{remove(sent.filter(s => checked.includes(s.id)), "批量撤销 (" + checked.length + ")")}</Flex>}
@@ -125,16 +138,16 @@ export default function ConnectionShares({snapshot, initial, busy, run}: Props) 
 				dataSource={out ? sent : shares.filter(s => s.to === me)}
 				locale={{emptyText: out ? "还没有发出共享" : "还没有收到共享"}}
 				columns={[
-					{title: "类型", render: (_, s) => tools[s.kind].name},
-					{title: "连接", render: (_, s) => lists.connections[s.kind]?.find(c => c.id === s.resourceId)?.name ?? s.resourceId},
+					{title: "类型", render: (_, s) => lookup(s).type},
+					{title: "资源", render: (_, s) => lookup(s).name},
 					{title: out ? "接收对象" : "共享人", render: (_, s) => out ? s.toName : s.byName},
 					{title: "来源", render: (_, s) => s.roleId ? "角色 · " + (s.roleName ?? s.roleId) : "直接共享"},
 					{title: "转共享", render: (_, s) => s.delegate ? "允许" : "不允许"},
 					{title: "状态", render: (_, s) => !s.active ? <><Tag>已冻结</Tag>{s.reason ?? "账号、权限或共享链失效"}</> :
-						lists.connections[s.kind] && !lists.connections[s.kind]?.some(c => c.id === s.resourceId)
+						lookup(s).missing
 							? <Tag color="warning">连接不可用</Tag> : <Tag color="success">生效中</Tag>},
 					{title: "操作", render: (_, s) => out ? remove([s], "撤销") :
-						s.active && s.delegate && lists.connections[s.kind]?.some(c => c.id === s.resourceId && canShare(c)) &&
+						s.active && s.delegate && lookup(s).canForward &&
 						<Button type="link" size="small" onClick={() => { setFocus(s); setTab("manage"); }}>转共享</Button>}
 				]} />
 		</Flex>;

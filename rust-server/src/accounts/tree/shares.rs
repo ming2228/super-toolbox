@@ -45,17 +45,26 @@ pub(crate) struct SharedResource {
     pub id: String,
     pub resource_id: String,
     pub shared_by: String,
+    pub owner: String,
+    pub editor: bool,
     pub can_delegate: bool,
     pub workspace: Option<Workspace>,
 }
 
 pub(super) fn feature(kind: &str) -> Option<&'static str> {
     match kind {
+        "http" | "httpEditor" => Some("http-client"),
         "mysql" => Some("database-manager"),
         "redis" => Some("redis"),
         "cos" => Some("tencent-cos"),
         _ => None,
     }
+}
+
+// An editor can issue a usage grant. A usage grant can only issue usage
+// grants, even if its original owner issued an editor grant upstream.
+fn supports(source: &str, requested: &str) -> bool {
+    source == requested || (source == "httpEditor" && requested == "http")
 }
 
 impl Tree {
@@ -67,7 +76,7 @@ impl Tree {
             return active;
         };
         let mut delegable = HashMap::new();
-        for share in self.shares.iter().filter(|s| s.kind == kind) {
+        for share in self.shares.iter().filter(|s| supports(&s.kind, kind)) {
             if !self.below(&share.to, &share.by)
                 || !self.allows(&share.by, feature)
                 || !self.allows(&share.to, feature)
@@ -77,15 +86,22 @@ impl Tree {
             let origin = match share.resource_id.strip_prefix("share-") {
                 None => share,
                 Some(id) => {
-                    let Some(&source) = delegable.get(&(id, share.by.as_str())) else {
+                    let Some(&(source, parent_kind)) = delegable.get(&(id, share.by.as_str()))
+                    else {
                         continue;
                     };
+                    if !supports(parent_kind, &share.kind) {
+                        continue;
+                    }
                     source
                 }
             };
             active.insert(share.id.as_str(), origin);
             if share.can_delegate() {
-                delegable.insert((share.id.as_str(), share.to.as_str()), origin);
+                delegable.insert(
+                    (share.id.as_str(), share.to.as_str()),
+                    (origin, share.kind.as_str()),
+                );
             }
         }
         active
@@ -233,7 +249,7 @@ impl Accounts {
             .tree
             .shares
             .iter()
-            .filter(|s| s.to == actor && s.kind == kind)
+            .filter(|s| s.to == actor && supports(&s.kind, kind))
             .peekable();
         if incoming.peek().is_none() {
             return Ok(Vec::new());
@@ -266,6 +282,8 @@ impl Accounts {
                 id: format!("share-{}", s.id),
                 resource_id: origin.resource_id.clone(),
                 shared_by: self.tree.username(&s.by).unwrap_or_default(),
+                owner: origin.by.clone(),
+                editor: s.kind == "httpEditor",
                 can_delegate: s.can_delegate(),
                 workspace,
             });

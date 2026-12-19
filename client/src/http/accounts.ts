@@ -13,7 +13,15 @@ export type Account = {
 export type RoleItem = {feature: string; delegate: boolean};
 export type Role = {id: string; name: string; ownerId: string; items: RoleItem[]};
 export type Grant = {activeFeatures?: string[]; id: string; by: string; to: string | null; roleId?: string; feature?: string; delegate?: boolean};
-export type ResourceKind = "mysql" | "redis" | "cos";
+export type ResourceKind = "mysql" | "redis" | "cos" | "http" | "httpEditor";
+export type HttpResource = {
+ id: string; name: string; parentId: string | null; editor: boolean; delegate: boolean; by?: string;
+};
+
+export async function getHttpResources() {
+ return unwrap(await http.post<{resources: HttpResource[]}>("/httpClient/collab", {action: "resources"})).resources;
+}
+
 export type ResourceShare = {
  id: string; kind: ResourceKind; resourceId: string; by: string; to: string;
  byName: string; toName: string; delegate: boolean; active: boolean;

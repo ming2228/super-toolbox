@@ -1,3 +1,5 @@
+import {storage,addresses,blocked} from "./httpVersions.js";
+import {prepareShared,shared,checkSend} from "./httpCollab.js";
 import * as runs from "../../../server/src/utils/httpClientLoopEngine.ts";
 import {getVaultDb} from "../../../server/src/utils/vaultDb.ts";
 import * as io from "../../../server/src/utils/httpClientIo.ts";
@@ -96,7 +98,7 @@ export async function http(method,parts,b,q,files){
     }
 }
 const vars=rows=>Object.fromEntries(rows.map(r=>[r.key,h.decryptStoredVar(r)]));
-export function prepare(input,save=true){
+export function prepare(input,save=true,req){
     const {id,caseId,environmentId,...patch}=input;
     const data={collections:{},folders:{},requests:{},cases:{},vars:{},defaults:h.readEnvVarDefaults()};
     if(environmentId){
@@ -105,12 +107,21 @@ export function prepare(input,save=true){
         data.vars[environmentId]=vars(h.readEnvVarRecords(environmentId));
         if(env.cookieAuto)data.cookies=c.listCookies(environmentId);
     }
+    if(shared(id))return prepareShared(req,input,data);
+    let denied;
+    try {
+        denied=checkSend(input)??[];
+    } catch(e) {
+        if(e.statusCode===404)fail("请求不存在");
+        throw e;
+    }
+    data.blocked=denied;
     if(id){
         if(caseId){
             if(h.getRequestCase(caseId).requestId!==id)fail("用例不属于该请求");
             if(save)h.updateRequestCase(caseId,patch);
         }else {
-            try{if(save)h.updateRequest(id,patch);}catch(e){if(e.statusCode===404)fail("请求不存在");throw e;}
+            if(save)h.updateRequest(id,patch);
         }
         const col=h.getRequest(id).collectionId;
         data.vars[col]=vars(h.readCollectionVarRecords(col));
@@ -118,6 +129,7 @@ export function prepare(input,save=true){
         data.collections[col]={id:col,name,headers,preOps,postOps};
         for(const folder of h.listFolders(col))data.folders[folder.id]=folder;
         for(const r of h.listRequestSummaries(col)){
+            if(denied.includes(addresses(r.url)))continue;
             data.requests[r.id]=h.getRequest(r.id);
             for(const item of r.cases)data.cases[item.id]=h.getRequestCase(item.id);
         }
@@ -127,7 +139,7 @@ export function prepare(input,save=true){
 export function finish(input,output){
     const {id,caseId,environmentId}=input;
     const {result,envWrites,collectionWrites}=output;
-    const collectionId=id?h.getRequest(id).collectionId:input.collectionId;
+    const collectionId=shared(id)?null:id?h.getRequest(id).collectionId:input.collectionId;
     if(environmentId){
         for(const [key,value] of Object.entries(envWrites))h.putEnvVar({environmentId,key,value,isSecret:true});
         for(const entry of output.cookies??[])c.storeSetCookie(environmentId,entry.url,entry.values);
@@ -144,7 +156,9 @@ export function mock({id,method,url}){
     const env=h.getActiveEnvironmentId();
     const values=env?{...vars(h.readCollectionVarRecords(id)),...vars(h.readEnvVarRecords(env))}:{};
     const rows=getVaultDb().prepare("SELECT method,url,example_status,example_headers,example_body FROM http_request WHERE collection_id=? ORDER BY id").all(id);
+    const denied=blocked(storage(),id);
     for(const row of rows){
+        if(denied.includes(addresses(row.url)))continue;
         if(row.method.toUpperCase()!==method)continue;
         const resolved=row.url.replace(/\{\{\s*([^{}]+?)\s*\}\}/g,(match,key)=>values[key]??match);
         let path;

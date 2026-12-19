@@ -18,7 +18,47 @@ export type HttpFormItem = {
 };
 export type HttpAuth = {scheme?: string; token?: string; username?: string; password?: string};
 
-export type HttpCollection = {
+export type HttpAccess = {shared?: boolean; editor?: boolean; personal?: boolean; pathOnly?: boolean};
+export type HttpChange = {
+	key: string;
+	id: string;
+	parentId?: string | null;
+	path: string[];
+	pathIds?: string[];
+	field: string;
+	parameter?: string;
+	before?: unknown;
+	after?: unknown;
+	conflict?: boolean;
+	base?: unknown;
+};
+export type HttpOverview = {
+	collections: {id: string; name: string; owner?: string; ownerName?: string; version: number; base?: number; mixed?: boolean}[];
+	trash: {id: string; name: string; path: string | string[]; deletedAt: number}[];
+	events: {by: string; version: number; title: string; at: number}[];
+	merges: {id: string; by: string; title: string; status: string}[];
+	stamp: string;
+};
+export type HttpDiff = {
+	version: number;
+	changes: HttpChange[];
+	updates: HttpChange[];
+	history: {version: number; at: number; title: string}[];
+};
+type HttpCollaborationRequest =
+	| {action: "overview" | "stamp"}
+	| {action: "diff"; collectionId: string; owner?: string}
+	| {action: "history" | "restoreFields"; collectionId: string; version: number; target: number; keys?: string[]}
+	| {action: "review"; mergeId: string}
+	| {action: "restore" | "purge"; id: string}
+	| {action: "publish" | "reset" | "submit" | "update"; collectionId: string; owner?: string; keys: string[]; title: string; version: number}
+	| {action: "accept" | "reject"; mergeId: string; keys: string[]; title: string};
+
+function collab<T = unknown>(body: HttpCollaborationRequest) {
+	return defaultInstance.post<T>(BASE + "/collab", body);
+}
+
+export type HttpCollection = HttpAccess & {
 	id: string;
 	name: string;
 	mockEnabled: boolean;
@@ -32,7 +72,7 @@ export type HttpCollection = {
 	swaggerBasicPassword: string | null;
 };
 
-export type HttpFolder = {
+export type HttpFolder = HttpAccess & {
 	id: string;
 	collectionId: string;
 	parentId: string | null;
@@ -47,7 +87,7 @@ export type HttpFolder = {
 	skipInheritHeaders: string[];
 };
 
-export type HttpRequestSummary = {
+export type HttpRequestSummary = HttpAccess & {
 	id: string;
 	name: string;
 	method: string;
@@ -151,7 +191,7 @@ export type HttpAssertion =
 	| {type: "var"; key: string; op: HttpCompareOp; value?: string}
 	| {type: "script"; code: string};
 
-export type HttpRequestCaseSummary = {id: string; name: string};
+export type HttpRequestCaseSummary = HttpAccess & {id: string; name: string};
 
 export type HttpRequestCase = {
 	id: string;
@@ -826,6 +866,7 @@ function getLoopResults(id: string, page = 1, pageSize = 20) {
 }
 
 export default {
+	collab,
  getLoopConfig, saveLoopConfig, startLoop, currentLoop, getLoopRun, stopLoop, getLoopResult, getLoopResults,
 	listCollections,
 	createCollection,
