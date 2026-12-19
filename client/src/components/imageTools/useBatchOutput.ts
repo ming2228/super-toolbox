@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {isDesktopApp} from '../../http/apiBase.ts';
+import {usesLocalService} from '../../http/serviceContext.ts';
 import appDownloads from '../../http/appDownloads.ts';
 
 type BatchResult = {
@@ -11,14 +11,14 @@ type BatchResult = {
 };
 
 export function reportBatchError(detail: string) {
- if (isDesktopApp()) window.dispatchEvent(new CustomEvent('node-tools-download-error', {detail}));
+ if (usesLocalService()) window.dispatchEvent(new CustomEvent('node-tools-download-error', {detail}));
 }
 
 export function useBatchOutput(job: BatchResult | null, label: string) {
  const [directory, setDirectory] = useState('');
  const notified = useRef('');
  useEffect(() => {
-  if (!isDesktopApp()) return;
+  if (!usesLocalService()) return;
   let disposed = false;
   void appDownloads.directory().then(({success, result, message}) => {
    if (disposed) return;

@@ -1,3 +1,4 @@
+import RecoveryKeyButton from "./RecoveryKeyButton";
 import {useEffect, useState} from "react";
 import {Alert, App, Button, Drawer, Flex, Input, Popconfirm, Spin, Table, Tabs, Tag, Typography} from "antd";
 import {LockOutlined, PlusOutlined, ReloadOutlined, UserAddOutlined} from "@ant-design/icons";
@@ -122,6 +123,8 @@ export default function AccountsPage() {
 		return <Flex wrap>
 			{status === "active" && <Button type="link" size="small"
 				onClick={() => setEditor({action: "grant", user})}>授权</Button>}
+			{status === "active" && isBelow(user, me.id, accounts) && <Button type="link" size="small"
+				onClick={() => setEditor({action: "resetPassword", user})}>重置密码</Button>}
 			<Button type="link" size="small" onClick={() => setEditor({action: "move", user})}>调整上级</Button>
 			<Popconfirm title={`确认${toggle}「${name}」？`} okText={toggle} cancelText="取消"
 				onConfirm={() => run({action: disabled ? "enable" : "disable", id})}>
@@ -175,6 +178,7 @@ export default function AccountsPage() {
 			<Flex gap={8} wrap>
 				<Button icon={<ReloadOutlined />} loading={busy} onClick={() => run()}>刷新</Button>
 				<Button icon={<LockOutlined />} onClick={() => setEditor({action: "password"})}>我的密码</Button>
+				<RecoveryKeyButton />
 				<Button onClick={() => setEditor({action: "grant"})}>功能授权</Button>
 				<Button type="primary" icon={<UserAddOutlined />} onClick={() => setEditor({action: "create"})}>创建下级</Button>
 			</Flex>

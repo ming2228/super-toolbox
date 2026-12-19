@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import {it} from "node:test";
+import axios from "axios";
+
+it("pins requests to their original service, even if navigation is cancelled", async t => {
+	const first = "00000000-0000-4000-8000-000000000001";
+	const second = "00000000-0000-4000-8000-000000000002";
+	const current = "node-tools:service";
+	const key = "node-tools:account-session:";
+	const entries = new Map([[current, first], [key + first, "a"], [key + second, "b"]]);
+	const storage = {
+		getItem: (k: string) => entries.get(k) ?? null,
+		setItem: (k: string, value: string) => entries.set(k, value),
+		removeItem: (k: string) => entries.delete(k),
+	};
+	let navigation = "";
+	Object.assign(globalThis, {window: {
+		nodeToolsDesktop: true, nodeToolsSession: "device",
+		localStorage: storage, sessionStorage: storage,
+		location: Object.assign(new URL("http://localhost/"), {replace: (p: string) => navigation = p}),
+	}});
+	t.after(() => Reflect.deleteProperty(globalThis,"window"));
+	const context = await import("./serviceContext.ts");
+	const {attachAccountSession, restoreAccountSession, setAccountSession} = await import("./accountSession.ts");
+	restoreAccountSession();
+	const client = axios.create({adapter: async config => ({
+		config, data: config.headers, headers: {}, status: 200, statusText: "OK",
+	})});
+	attachAccountSession(client);
+	context.switchService(second);
+	assert.equal(navigation, "/?service=" + second);
+	assert.equal(entries.get(current), first);
+	const request = (await client.get("/accounts/tree")).data;
+	assert.equal(request.get("X-Node-Tools-Account"), "a");
+	assert.equal(request.get("X-Node-Tools-Service"), first);
+	const settings = (await client.get("/serviceConnections")).data;
+	assert.equal(settings.get("X-Node-Tools-Desktop"), "device");
+	assert.equal(settings.get("X-Node-Tools-Service"), undefined);
+	assert.equal(settings.get("X-Node-Tools-Account"), undefined);
+	setAccountSession("");
+	assert.equal(entries.has(key + first), false);
+	assert.equal(entries.get(key + second), "b");
+});

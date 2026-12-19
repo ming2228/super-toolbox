@@ -2,50 +2,114 @@ import {useEffect, useState} from "react";
 import {Alert, App, Button, Card, Dropdown, Flex, Form, Input, Modal, Typography} from "antd";
 import {LogoutOutlined, SwapOutlined, UserOutlined} from "@ant-design/icons";
 import {useNavigate} from "react-router-dom";
-import {login, logout, type Session} from "../http/accounts.ts";
+import {isDesktopApp} from "../http/apiBase.ts";
+import {defaultServer, normalizeServer} from "../http/webServer.ts";
+import {usesLocalService} from "../http/serviceContext.ts";
+import {newPasswordRule, sameAccountName} from "../utils/accountPassword.ts";
+import {userStorage} from "../utils/userStorage.ts";
+import {login, logout, recoverAccount, type Session} from "../http/accounts.ts";
 
-function LoginForm({switching = false}: {switching?: boolean}) {
+function LoginForm({currentUser}: {currentUser?: string}) {
+	const switching = !!currentUser;
+	const editableServer = !switching && !isDesktopApp();
+	const initialServer = editableServer ? defaultServer(window.location.search, import.meta.env.VITE_API_ORIGIN) : "";
+	const [recovering, setRecovering] = useState(false);
+	const [success, setSuccess] = useState("");
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState("");
-	const submit = async ({username, password}: {username: string; password: string}) => {
+	const [form] = Form.useForm();
+
+	function switchMode(recover: boolean) {
+		const {username, server} = form.getFieldsValue();
+		form.resetFields();
+		form.setFieldsValue({username, server});
+		setRecovering(recover);
+		setSuccess("");
+		setError("");
+	}
+	const submit = async ({server, username, password, newPassword, recoveryKey}: {
+		server?: string;
+		username: string; password: string; newPassword: string; recoveryKey: string;
+	}) => {
 		if (pending) return;
 		setPending(true);
+		setSuccess("");
 		setError("");
 		try {
-			await login(username.trim(), password);
+			if (recovering) {
+				await recoverAccount(username, recoveryKey, newPassword, editableServer ? server : undefined);
+				if (currentUser && sameAccountName(username, currentUser)) {
+					window.location.replace("/");
+					return;
+				}
+				switchMode(false);
+				setSuccess("密码已重置，恢复密钥已失效。请使用新密码登录并重新生成密钥。");
+				setPending(false);
+				return;
+			}
+			await login(username.trim(), password, editableServer ? server : undefined);
 			window.location.replace("/");
 		} catch (reason) {
-			setError(reason instanceof Error ? reason.message : "登录失败，请重试");
+			setError(reason instanceof Error ? reason.message : "操作失败，请重试");
 			setPending(false);
 		}
 	};
 	return (
-		<Form layout="vertical" onFinish={submit} disabled={pending} autoComplete="off">
-			<Form.Item label="用户名" name="username" rules={[{required: true, whitespace: true, message: "请输入用户名"}]}>
-				<Input autoFocus autoCapitalize="none" spellCheck={false} />
+		<Form form={form} initialValues={{server: initialServer}} layout="vertical" onFinish={submit} disabled={pending} autoComplete="off" preserve={false}>
+			{recovering && <Alert style={{marginBottom: 12}} showIcon type="info" title="使用恢复密钥重置密码"
+				description="重置后，该账号在所有设备上都会退出登录，恢复密钥随即失效。请先保存工作。" />}
+			{success && <Alert style={{marginBottom: 12}} showIcon type="success" title={success} />}
+			{editableServer && <Form.Item name="server" label="服务地址" rules={[
+				{required: true, message: "请输入服务地址"},
+				{validator: (_, value) => !value || normalizeServer(value) ? Promise.resolve()
+					: Promise.reject(new Error("请输入有效的 HTTP 或 HTTPS 服务地址，仅含主机和可选端口"))},
+			]} extra="请确认服务地址可信，再输入密码或恢复密钥。">
+				<Input autoFocus={!initialServer} allowClear placeholder="https://tools.example.com" autoCapitalize="none"
+					spellCheck={false} autoComplete="off" />
+			</Form.Item>}
+			<Form.Item label={editableServer ? "账号" : "用户名"} name="username" rules={[{required: true, whitespace: true, message: "请输入用户名"}]}>
+				<Input autoFocus={!editableServer || !!initialServer} autoCapitalize="none" spellCheck={false} />
 			</Form.Item>
-			<Form.Item label="密码" name="password" rules={[{required: true, message: "请输入密码"}]}>
-				<Input.Password autoComplete="off" />
-			</Form.Item>
+			{recovering ? <>
+				<Form.Item name="recoveryKey" label="恢复密钥" rules={[{required: true, whitespace: true, message: "请输入恢复密钥"}]}>
+					<Input.Password placeholder="NTK-…" autoComplete="off" spellCheck={false} />
+				</Form.Item>
+				<Form.Item name="newPassword" label="新密码" rules={[newPasswordRule]}>
+					<Input.Password autoComplete="new-password" />
+				</Form.Item>
+				<Form.Item name="confirmPassword" label="确认新密码" dependencies={["newPassword"]}
+					rules={[({getFieldValue}) => ({
+						validator: (_, value) => value && value === getFieldValue("newPassword")
+							? Promise.resolve() : Promise.reject(new Error("请重复输入相同的密码")),
+					})]}>
+					<Input.Password autoComplete="new-password" />
+				</Form.Item>
+			</> : <Form.Item label="密码" name="password" rules={[{required: true, message: "请输入密码"}]}>
+				<Input.Password autoComplete="current-password" />
+			</Form.Item>}
 			<Flex vertical gap={12}>
 				{error && <Alert type="error" showIcon title={error} />}
-				{switching && <Typography.Text type="secondary">切换后将重新加载所有工具，请先保存当前工作。</Typography.Text>}
-				<Button type="primary" htmlType="submit" loading={pending}>{switching ? "切换账号" : "登录"}</Button>
+				{switching && !recovering && <Typography.Text type="secondary">切换后将重新加载所有工具，请先保存当前工作。</Typography.Text>}
+				<Button type="primary" htmlType="submit" loading={pending}>{recovering ? "重置密码" : switching ? "切换账号" : "登录"}</Button>
+				<Button type="link" onClick={() => switchMode(!recovering)}>{recovering ? "返回登录" : "忘记密码"}</Button>
 			</Flex>
 		</Form>
 	);
 }
 
-export function LoginPage() {
+export function LoginPage({connectionFailed = false}: {connectionFailed?: boolean}) {
 	return (
-		<Flex align="center" justify="center" style={{minHeight: "100vh"}}>
-			<Card title="登录 Node Tools" style={{width: 360, maxWidth: "95vw"}}><LoginForm /></Card>
+		<Flex align="center" justify="center" style={{height: "100dvh", overflow: "auto"}}>
+			<Card title="登录 Node Tools" style={{width: 360, maxWidth: "95vw", marginBlock: "auto"}}>
+				{connectionFailed && <Alert style={{marginBottom: 12}} type="warning" showIcon title="原服务连接失败，请检查或修改服务地址" />}
+				<LoginForm />
+			</Card>
 		</Flex>
 	);
 }
 
 export function AccountButton({account, collapsed}: {account: Session; collapsed: boolean}) {
-	const {modal, message} = App.useApp();
+	const {modal, message, notification} = App.useApp();
 	const navigate = useNavigate();
 	const [switching, setSwitching] = useState(false);
 	const [hasPassword, setHasPassword] = useState(account.hasPassword);
@@ -54,6 +118,22 @@ export function AccountButton({account, collapsed}: {account: Session; collapsed
 		window.addEventListener("accounts-password-changed", update);
 		return () => window.removeEventListener("accounts-password-changed", update);
 	}, []);
+
+	useEffect(() => {
+		if (account.hasRecoveryKey) return;
+		const key = "node-tools:recovery-reminder";
+		try {
+			if (userStorage.getItem(key)) return;
+			userStorage.setItem(key, "1");
+		} catch {
+			// The reminder is optional when browser storage is unavailable.
+			return;
+		}
+		notification.info({
+			key, title: "建议备份恢复密钥", placement: "bottomRight", duration: 7,
+			description: "请在「用户与权限」中生成并保存恢复密钥，以便忘记密码时找回账号。",
+		});
+	}, [account, notification]);
 
 	const select = ({key}: {key: string}) => {
 		if (key === "profile") return navigate("/accounts");
@@ -76,7 +156,8 @@ export function AccountButton({account, collapsed}: {account: Session; collapsed
 					await logout();
 					window.location.replace("/");
 				} catch (reason) {
-					message.error(reason instanceof Error ? reason.message : "退出登录失败");
+					if (!usesLocalService()) window.location.replace("/");
+					else message.error(reason instanceof Error ? reason.message : "退出登录失败");
 				}
 			},
 		});
@@ -97,7 +178,7 @@ export function AccountButton({account, collapsed}: {account: Session; collapsed
 				</Button>
 			</Dropdown>
 			<Modal title="切换账号" open={switching} onCancel={() => setSwitching(false)} footer={null} destroyOnHidden width={380}>
-				<LoginForm switching />
+				<LoginForm currentUser={account.username} />
 			</Modal>
 		</>
 	);

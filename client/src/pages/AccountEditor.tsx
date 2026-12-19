@@ -1,3 +1,5 @@
+import {newPasswordRule} from "../utils/accountPassword.ts";
+import {usesLocalService} from "../http/serviceContext.ts";
 import {useState} from "react";
 import {Alert, Checkbox, Flex, Form, Input, Modal, Radio, Select, Typography} from "antd";
 import type {Account, Role, RoleItem} from "../http/accounts";
@@ -6,15 +8,16 @@ import {TOOL_MENU_ITEMS} from "../layout/toolMenu";
 
 export type Editor =
 	| {action: "create" | "password"}
-	| {action: "move"; user: Account}
+	| {action: "move" | "resetPassword"; user: Account}
 	| {action: "saveRole"; role?: Role}
 	| {action: "grant"; user?: Account; role?: Role};
 
 const titles = {
-	create: "创建直属下级", password: "设置我的密码", move: "调整上级",
+	create: "创建直属下级", password: "设置我的密码", move: "调整上级", resetPassword: "重置密码",
 	saveRole: "角色模板", grant: "功能授权"
 };
 const featureNames = new Map(TOOL_MENU_ITEMS.map(item => [item.path.slice(1), item.title]));
+featureNames.set("server-settings", "服务端设置");
 export const featureTitle = (feature: string) => featureNames.get(feature) ?? feature;
 
 function FeaturePicker({available, value = [], onChange}: {
@@ -66,7 +69,7 @@ export default function AccountEditor({editor, me, accounts, roles, busy, onSave
 	const [form] = Form.useForm<Fields>();
 	const scope = Form.useWatch("scope", form);
 	const [clear, setClear] = useState(false);
-	const root = me.id === "root";
+	const root = usesLocalService() && me.id === "root";
 	const role = "role" in editor ? editor.role : undefined;
 	const target = "user" in editor ? editor.user : undefined;
 	const defaults = initialGrant(target?.id, role?.id);
@@ -77,6 +80,7 @@ export default function AccountEditor({editor, me, accounts, roles, busy, onSave
 		const {username, password, currentPassword, parentId, name, items} = values;
 		switch (editor.action) {
 			case "password": return onSave({action, currentPassword: currentPassword ?? "", password: clear ? "" : password});
+			case "resetPassword": return onSave({action, id: editor.user.id, password});
 			case "create": return onSave({action, username, password});
 			case "move": return onSave({action, id: editor.user.id, parentId});
 			case "saveRole": return onSave({action, id: role?.id, name, items});
@@ -84,7 +88,7 @@ export default function AccountEditor({editor, me, accounts, roles, busy, onSave
 		}
 	}
 
-	return <Modal open title={titles[action]} onCancel={onClose} onOk={() => form.submit()}
+	return <Modal open title={action === "resetPassword" ? `重置「${editor.user.username}」的密码` : titles[action]} onCancel={onClose} onOk={() => form.submit()}
 		confirmLoading={busy} okText={clear ? "清空密码" : "确认"} okButtonProps={{danger: clear}} cancelText="取消">
 		<Form form={form} layout="vertical" onFinish={submit} initialValues={action === "grant" ? defaults : {name: role?.name, items: role?.items}}>
 			{action === "create" && <Form.Item name="username" label="用户名"
@@ -100,9 +104,9 @@ export default function AccountEditor({editor, me, accounts, roles, busy, onSave
 					清空 root 密码，允许免密登录
 				</Checkbox></Form.Item>}
 			</>}
-			{(action === "create" || action === "password") && !clear && <>
+			{(action === "create" || action === "password" || action === "resetPassword") && !clear && <>
 				<Form.Item name="password" label={action === "create" ? "初始密码" : "新密码"}
-					rules={[{required: true, pattern: /^.{8,128}$/u, message: "请输入 8 至 128 个字符"}]}>
+					rules={[newPasswordRule]}>
 					<Input.Password autoComplete="new-password" />
 				</Form.Item>
 				<Form.Item name="confirm" label="确认密码" dependencies={["password"]}

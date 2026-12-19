@@ -1,9 +1,5 @@
-import {accountSession} from "./accountSession.ts";
+import {attachAccountSession} from "./accountSession.ts";
 import axios, {type AxiosInstance, type AxiosRequestConfig, type AxiosResponse} from "axios";
-import {
-	retryAfterVaultUnlock,
-	shouldSkipVaultLockedRetry
-} from "../utils/vaultLockedRetry.ts";
 
 const instance: AxiosInstance = axios.create({
 	timeout: 60 * 1000,
@@ -12,18 +8,8 @@ const instance: AxiosInstance = axios.create({
 	}
 });
 
-let vaultUnlockHandler: (() => void) | null = null;
-
-export function setVaultUnlockHandler(handler: () => void) {
-	vaultUnlockHandler = handler;
-}
-
+attachAccountSession(instance);
 instance.interceptors.request.use(function (config) {
-	const token = typeof window !== "undefined" && window.nodeToolsSession;
-	if (token && config.url && new URL(config.url, window.location.href).origin === window.location.origin) {
-		config.headers.set("X-Node-Tools-Desktop", token);
-		if (accountSession) config.headers.set("X-Node-Tools-Account", accountSession);
-	}
 	// FormData 时删除 Content-Type，让浏览器自动设置 boundary
 	if (config.data instanceof FormData) {
 		config.headers.set("Content-Type", void 0);
@@ -61,14 +47,6 @@ async function execute<T>(run: () => Promise<AxiosResponse<T>>): Promise<AppClie
 	}
 }
 
-function request<T>(uri: string, run: () => Promise<AxiosResponse<T>>): Promise<AppClient.Result<T>> {
-	const once = () => execute(run);
-	return once().then((result) => {
-		if (shouldSkipVaultLockedRetry(uri)) return result;
-		return retryAfterVaultUnlock(result, once, vaultUnlockHandler);
-	});
-}
-
 function formatUri(uri: string, data: any) {
 	if (data === null || data === void 0) {
 		return uri;
@@ -91,23 +69,23 @@ function formatUri(uri: string, data: any) {
 
 function get<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
 	const url = formatUri(uri, data);
-	return request(url, () => instance.get<T>(url, config));
+	return execute(() => instance.get<T>(url, config));
 }
 
 function post<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
-	return request(uri, () => instance.post<T>(uri, data, config));
+	return execute(() => instance.post<T>(uri, data, config));
 }
 
 function put<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
-	return request(uri, () => instance.put<T>(uri, data, config));
+	return execute(() => instance.put<T>(uri, data, config));
 }
 
 function del<T = any>(uri: string, config?: AxiosRequestConfig) {
-	return request(uri, () => instance.delete<T>(uri, config));
+	return execute(() => instance.delete<T>(uri, config));
 }
 
 function patch<T = any>(uri: string, data?: any, config?: AxiosRequestConfig) {
-	return request(uri, () => instance.patch<T>(uri, data, config));
+	return execute(() => instance.patch<T>(uri, data, config));
 }
 
 export default {

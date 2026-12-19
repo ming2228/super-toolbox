@@ -1,3 +1,4 @@
+import {usesLocalService} from "../http/serviceContext.ts";
 import {useEffect, useRef, useState} from "react";
 import {Alert, App, Button, Drawer, Empty, Flex, Popconfirm, Tooltip, Typography} from "antd";
 import {DownloadOutlined} from "@ant-design/icons";
@@ -99,7 +100,7 @@ export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 					setError(res.message || "读取下载记录失败");
 				}
 			}
-			timer = window.setTimeout(poll, 2000);
+			if (usesLocalService()) timer = window.setTimeout(poll, 2000);
 		}
 
 		const completed = (event: Event) => receive([(event as CustomEvent<DownloadRecord>).detail]);

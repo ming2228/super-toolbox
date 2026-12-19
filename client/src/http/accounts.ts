@@ -1,5 +1,9 @@
+import {normalizeServer} from "./webServer.ts";
+import {isDesktopApp} from "./apiBase.ts";
 import http from "./defaultInstance.ts";
-import {setAccountSession} from "./accountSession.ts";
+import {usesLocalService, rememberUser, activeServiceId} from "./serviceContext.ts";
+import {userPrefix} from "../utils/userStorage.ts";
+import {restoreAccountSession, saveNextSession, setAccountSession} from "./accountSession.ts";
 
 export type Account = {
  id: string; username: string; parentId: string | null; custodianId: string | null;
@@ -10,23 +14,64 @@ export type RoleItem = {feature: string; delegate: boolean};
 export type Role = {id: string; name: string; ownerId: string; items: RoleItem[]};
 export type Grant = {activeFeatures?: string[]; id: string; by: string; to: string | null; roleId?: string; feature?: string; delegate?: boolean};
 export type Snapshot = {names?: Record<string,string>; me: string; users: Account[]; roles: Role[]; grants: Grant[]};
-export type Session = {id: string; username: string; features: string[]; hasPassword: boolean};
+export type Session = {id: string; username: string; features: string[]; hasPassword: boolean; hasRecoveryKey: boolean};
 
 function unwrap<T>(res: AppClient.Result<T>): T {
  if (!res.success) throw new Error(res.message || "账户服务不可用");
  return res.result;
 }
 
+type Authenticated = Session & {token: string};
 export async function session(): Promise<Session | null> {
- const data = unwrap(await http.get<(Session & {token: string}) | null>("/accounts/session"));
- setAccountSession(data?.token ?? "");
+ restoreAccountSession();
+ const data = unwrap(await http.get<Authenticated | null>("/accounts/session"));
+ if (!data) {
+  setAccountSession("");
+  return data;
+ }
+ if (!data.id || (!data.token && !(usesLocalService() && data.id === "root" && data.token === ""))) throw new Error("登录凭证无效");
+ setAccountSession(data.token);
+ rememberUser(data.username);
  return data;
 }
-export async function login(username: string, password: string) {
- unwrap(await http.post("/accounts/login", {username, password}));
+// The editable login target must never inherit a previous service's headers.
+async function webAuth<T>(server: string, path: string, body: object): Promise<T> {
+ const url = normalizeServer(server);
+ if (!url || isDesktopApp()) throw new Error("服务地址无效");
+ try {
+  const response = await fetch(url + path, {
+   method: "POST", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+   headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+   signal: AbortSignal.timeout(15000),
+  });
+  const data = await response.json();
+  if (typeof data?.success !== "boolean") throw new Error("无效的服务响应");
+  if (!response.ok && data.success) throw new Error("服务请求失败");
+  return unwrap<T>(data);
+ } catch (error) {
+  if (error instanceof TypeError || error instanceof SyntaxError || error instanceof DOMException) {
+   throw new Error("无法连接 Node Tools，请检查服务地址、网络和跨域设置");
+  }
+  throw error;
+ }
+}
+
+export async function login(username: string, password: string, server?: string) {
+ if (server !== undefined) {
+  const data = await webAuth<Authenticated>(server, "/accounts/login", {username, password});
+  if (!data?.id || typeof data.token !== "string") throw new Error("登录凭证无效");
+  return saveNextSession(data.token, normalizeServer(server));
+ }
+ const data = unwrap(await http.post<Authenticated>("/accounts/login", {username, password}));
+ if (!usesLocalService()) saveNextSession(data.token);
 }
 export async function logout() {
- unwrap(await http.post("/accounts/logout", {}));
+ try {
+  unwrap(await http.post("/accounts/logout", {}));
+ } finally {
+  if (!usesLocalService()) setAccountSession("");
+  else rememberUser();
+ }
 }
 export async function getAccounts(): Promise<Snapshot> {
  return unwrap(await http.get<Snapshot>("/accounts/tree"));
@@ -34,10 +79,37 @@ export async function getAccounts(): Promise<Snapshot> {
 export async function changeAccount(body: Record<string, unknown>): Promise<Snapshot> {
  const snapshot = unwrap(await http.post<Snapshot>("/accounts/change", body));
  if (body.action === "purge" && typeof body.id === "string") {
-  const prefix = "node-tools:user:" + encodeURIComponent(body.id) + ":";
+  const prefix = userPrefix(body.id,activeServiceId());
   try {
    for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key);
   } catch { /* Storage may be disabled by the device. */ }
  }
  return snapshot;
+}
+
+// Read through the current document's credentials without rotating or restoring them.
+export async function currentFeatures(id: string) {
+ const account = unwrap(await http.get<Session | null>("/accounts/session"));
+ return account?.id === id ? account.features : null;
+}
+
+export async function recoveryStatus() {
+ const account = unwrap(await http.get<Session | null>("/accounts/session"));
+ if (!account) throw new Error("请重新登录");
+ return {
+  root: account.id === "root",
+  hasRecoveryKey: account.hasRecoveryKey,
+  needsPassword: !(usesLocalService() && account.id === "root" && !account.hasPassword),
+ };
+}
+export async function generateRecoveryKey(currentPassword: string) {
+ return unwrap(await http.post<{recoveryKey: string}>("/accounts/recovery/generate", {currentPassword}));
+}
+export async function revokeRecoveryKey(currentPassword: string) {
+ return unwrap(await http.post<null>("/accounts/recovery/revoke", {currentPassword}));
+}
+export async function recoverAccount(username: string, recoveryKey: string, password: string, server?: string) {
+ const body = {username: username.trim(), recoveryKey: recoveryKey.trim(), password};
+ if (server !== undefined) return webAuth<null>(server, "/accounts/recover", body);
+ return unwrap(await http.post<null>("/accounts/recover", body));
 }
