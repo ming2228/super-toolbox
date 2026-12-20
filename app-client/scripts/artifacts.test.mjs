@@ -3,7 +3,14 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {test} from "node:test";
-import {cleanBuild, publishMac, snapshotMac} from "./artifacts.mjs";
+import {cleanBuild, defaultBundles, publishMac, snapshotMac} from "./artifacts.mjs";
+import {removalList} from "./windows.mjs";
+
+test("default desktop installer formats", () => {
+    assert.deepEqual(defaultBundles("win32"), ["--no-bundle"]);
+    assert.deepEqual(defaultBundles("darwin"), ["--bundles", "dmg"]);
+    assert.deepEqual(defaultBundles("linux"), []);
+});
 
 const name = "Node Tools_0.1.0_aarch64.dmg";
 function fixture(t) {
@@ -80,4 +87,15 @@ test("Trash failure retains the old installer and never falls back to deletion",
     file("release/bundle/dmg/"+name.replace("0.1.0","0.1.2"),"new");
     assert.throws(() => publishMac(target,dest,false,{...ops,trash(){throw Error("denied");}}), /denied/);
     assert.equal(readFileSync(old,"utf8"),"previous");
+});
+
+test("Windows uninstall only removes packaged paths, children before directories", t => {
+    const {target, file} = fixture(t);
+    file("stage/web/中文 $asset.js", "test");
+    const {commands, size} = removalList(path.join(target, "stage"));
+    assert.equal(size, 4);
+    assert.deepEqual(commands, [
+        'Delete "$INSTDIR\\web\\中文 $$asset.js"',
+        'RMDir "$INSTDIR\\web"'
+    ]);
 });

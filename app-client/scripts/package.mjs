@@ -2,7 +2,8 @@ import {execFileSync} from "node:child_process";
 import {cpSync, existsSync, mkdirSync, readFileSync, rmSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import path from "node:path";
-import {cleanBuild, publishMac, snapshotMac} from "./artifacts.mjs";
+import {cleanBuild, defaultBundles, publishMac, snapshotMac} from "./artifacts.mjs";
+import {buildWindowsInstaller} from "./windows.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const desktop = path.join(root, "app-client");
@@ -43,12 +44,14 @@ if (!process.argv.includes("--server")) {
     // Cargo links the same service library into the CEF executable.
     const options=process.argv.slice(2);
     const standard = options.length === 0;
+    if (standard) options.push(...defaultBundles(process.platform));
     if(existsSync(media)){
         const resource=path.resolve(media);
         options.push("--config",JSON.stringify({bundle:{resources:{[resource]:"media/"+mediaName}}}));
     }else console.warn("No FFmpeg resource. Media conversion will require a system installation.");
     const before = process.platform === "darwin" ? snapshotMac(target) : null;
     pnpm(desktop,"exec","tauri","build", ...options);
+    if (standard && process.platform === "win32") buildWindowsInstaller(desktop, target, media);
     if (before) {
         publishMac(target, path.join(desktop,"release"), keepCache, {before, custom:!standard});
     } else if (standard && !keepCache) cleanBuild(target);

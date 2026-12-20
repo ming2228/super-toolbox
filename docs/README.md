@@ -28,16 +28,12 @@ npm start
 
 ### 桌面 App
 
-`app-client` 是 macOS 和 Windows 共用的 Electron 项目。React 源码仍在 `client`。在根目录执行 `pnpm build`，会同时生成 `server/src/assets/html/dist` 和 `app-client/dist`。
+`app-client` 是 macOS 和 Windows 共用的 Tauri 桌面项目，React 源码位于 `client`。默认交付格式如下。
 
-```bash
-pnpm install
-pnpm build
-pnpm --filter app-client start
+- Windows 交付可双击安装的 `.exe` 安装包，支持从系统设置卸载。
+- macOS 交付 `.dmg` 磁盘映像，用户可将其中的应用拖入「应用程序」。
 
-# 在对应的操作系统上生成安装包，输出到 app-client/release
-pnpm --filter app-client package
-```
+仅在明确要求时提供免安装 ZIP、独立程序或其他格式。构建步骤见[桌面端打包说明](../rust-server/README.md)。
 
 App 启动后会在本机运行 HTTP 发送、循环、压测等功能，SQLite 和本地配置存放在 App 用户数据目录。外部 MCP 客户端可连接 `http://127.0.0.1:31987/mcp`，使用 App 内生成的 MCP 密钥。部署版继续使用各自的服务地址。桌面端口重复时可设置 `NODE_TOOLS_DESKTOP_PORT`。
 

@@ -3,6 +3,12 @@ import {randomUUID} from "node:crypto";
 import {linkSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync} from "node:fs";
 import path from "node:path";
 
+export function defaultBundles(platform) {
+    if (platform === "win32") return ["--no-bundle"];
+    if (platform === "darwin") return ["--bundles", "dmg"];
+    return [];
+}
+
 // Only touch our own Cargo output. The standalone package can contain live SQLite data.
 function ownedDirectory(root, ...parts) {
     let dir = root;

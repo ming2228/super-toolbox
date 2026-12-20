@@ -5,7 +5,12 @@
 - 安装项目依赖：`pnpm install --frozen-lockfile`
 - 测试：`cargo test --locked --manifest-path rust-server/Cargo.toml`
 - 独立服务包：`pnpm --filter app-client run server`
-- 完整打包：`pnpm --filter app-client run package`
+- Windows 桌面端默认交付 NSIS 安装包（`*-setup.exe`）。在 Windows 上执行 `pnpm --filter app-client run package`，在 `rust-server/target/release/bundle/nsis/` 查找安装程序。交付前验证安装、启动和卸载。
+- macOS 桌面端默认交付 `.dmg`。在 macOS 上执行 `pnpm --filter app-client run package`，在 `app-client/release/` 查找磁盘映像。
+
+Windows 默认先用 Tauri 编译桌面程序，再由 `app-client/scripts/windows.nsi` 生成当前用户安装包。需要 NSIS 3，可用 `MAKENSIS` 指定 makensis.exe，或使用 Tauri 本地 NSIS 缓存、系统 PATH。建议在 Visual Studio 开发者终端运行，脚本会从 `VCINSTALLDIR` 查找 VC143 运行库，也可用 `NODE_TOOLS_VC_CRT` 指定对应架构的 CRT 目录。
+
+仅在明确要求时交付其他格式。Windows 的独立主程序和免安装 ZIP、macOS 的独立 `.app` 均不能替代默认安装包。
 
 完整打包先生成宿主平台服务端和 React 静态资源，再由 Tauri 将同一 Rust 库链接进桌面程序。macOS 默认打包将 DMG 保存到 app-client/release/，新包通过 hdiutil 校验并就位后，将发布目录、previous 子目录和默认构建目录里的旧版 Node Tools DMG 移到废纸篓。同版本重打包也保留旧包到废纸篓。桌面应用不启动独立服务端子进程，不携带 Node 运行时。打包时优先使用 NODE_TOOLS_FFMPEG 指定的目标平台可执行文件，其次使用项目 ffmpeg-static 二进制。若两者均缺失，运行时需另行提供 FFmpeg。
 
