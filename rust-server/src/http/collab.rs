@@ -45,9 +45,12 @@ pub(super) async fn call(access: Access, store: &Storage, mut req: Value) -> Res
             .as_str()
             .is_some_and(|p| p.trim_end_matches('/') == "httpClient/collab");
     let hydrate = (req["method"] == "GET"
-        && req["path"]
-            .as_str()
-            .is_some_and(|p| p.trim_end_matches('/') == "httpClient/collections"))
+        && req["path"].as_str().is_some_and(|p| {
+            matches!(
+                p.trim_end_matches('/'),
+                "httpClient/collections" | "httpClient/environments" | "httpClient/envVarMatrix"
+            )
+        }))
         || (collab
             && matches!(
                 req["body"]["action"].as_str(),

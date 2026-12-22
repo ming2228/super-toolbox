@@ -1,7 +1,7 @@
 import {guardDraft} from "../utils/draftGuard.ts";
 import {randomId} from "../utils/randomId.ts";
 import {Collaboration} from "../components/httpClient/Collaboration.tsx";
-import {canAddHttpChild} from "../components/httpClient/httpChanges.ts";
+import {canAddHttpChild, sharedPatch} from "../components/httpClient/httpChanges.ts";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {hasPendingHttpSave, scheduleHttpSave, trackHttpSave} from "../components/httpClient/workspaceSave.ts";
 import {ActionButton} from "../components/PanelControls.tsx";
@@ -152,6 +152,7 @@ type EditorDraft = HttpRequest & {
 };
 
 type ScopeDraft = {
+	shared?: boolean;
 	kind: "collection" | "folder";
 	id: string;
 	collectionId: string;
@@ -434,7 +435,7 @@ export default function HttpClientPage() {
 }
 
 function HttpClientSession({refresh}: {refresh: () => void}) {
-	const [collabOpen, setCollabOpen] = useState(false);
+	const [collab, setCollab] = useState<{resource?: string}>();
 	const [newVersion, setNewVersion] = useState(false);
 	useEffect(() => {
 		let stamp: {stamp: string; latest: string} | undefined;
@@ -840,9 +841,10 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 						skipInheritHeaders: d.skipInheritHeaders ?? []
 					})
 		};
+		const changes = d.shared ? sharedPatch(patch, lastSavedRef.current) : patch;
 		const res = d.caseId
-			? await httpClient.updateCase(d.caseId, patch)
-			: await httpClient.updateRequest(d.id, patch);
+			? await httpClient.updateCase(d.caseId, changes)
+			: await httpClient.updateRequest(d.id, changes);
 		if (res.code !== 200) {
 			showError(res, "保存失败");
 			return;
@@ -897,12 +899,9 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 	const saveScope = useCallback(async (d: ScopeDraft) => {
 		const key = JSON.stringify(d);
 		if (key === lastScopeKey.current) return;
+		const patch = {preOps: d.preOps, postOps: d.postOps, headers: d.headers};
 		if (d.kind === "collection") {
-			const res = await httpClient.patchCollection(d.id, {
-				preOps: d.preOps,
-				postOps: d.postOps,
-				headers: d.headers
-			});
+			const res = await httpClient.patchCollection(d.id, d.shared ? sharedPatch(patch, lastScopeKey.current) : patch);
 			if (res.code !== 200 || !res.result) {
 				showError(res, "保存失败");
 				return;
@@ -911,14 +910,13 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 			setCollections((prev) => prev.map((c) => (c.id === d.id ? res.result! : c)));
 			return;
 		}
-		const res = await httpClient.patchFolder(d.id, {
-			preOps: d.preOps,
-			postOps: d.postOps,
-			headers: d.headers,
+		const folder = {
+			...patch,
 			skipInheritPre: d.skipInheritPre ?? [],
 			skipInheritPost: d.skipInheritPost ?? [],
 			skipInheritHeaders: d.skipInheritHeaders ?? []
-		});
+		};
+		const res = await httpClient.patchFolder(d.id, d.shared ? sharedPatch(folder, lastScopeKey.current) : folder);
 		if (res.code !== 200 || !res.result) {
 			showError(res, "保存失败");
 			return;
@@ -1216,6 +1214,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 			applyingScope.current = true;
 			const next: ScopeDraft = {
 				kind: "collection",
+				shared: col?.shared,
 				id,
 				collectionId: id,
 				name: col?.name ?? "",
@@ -1245,6 +1244,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 				applyingScope.current = true;
 				const next: ScopeDraft = {
 					kind: "folder",
+					shared: folder.shared,
 					id: folder.id,
 					collectionId: folder.collectionId,
 					name: folder.name,
@@ -1537,7 +1537,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 				const row = (draft.path ?? []).find((p) => p.key === key);
 				return !row?.value.trim();
 			});
-			if (emptyPathKey) {
+			if (emptyPathKey && !draft.shared) {
 				message.error(`路径参数 ${emptyPathKey} 未填写`);
 				return;
 			}
@@ -1567,7 +1567,14 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 					return;
 				}
 			}
-			const res = await httpClient.send(payload, files, ac.signal);
+			// Shared sends resolve the saved values on the server, including hidden fields.
+			if (draft.shared && (draftRef.current !== draft || hasUnsavedEditor())) {
+				message.error("共享请求尚未保存，请检查后再发送");
+				return;
+			}
+			const res = await httpClient.send(draft.shared
+				? {id: payload.id, caseId: payload.caseId, environmentId: payload.environmentId}
+				: payload, files, ac.signal);
 			if (ac.signal.aborted) {
 				message.info("已终止请求");
 				return;
@@ -2432,6 +2439,20 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 		});
 	};
 
+	async function openCollaboration(resource?: string) {
+		if (!await flushBeforeTabSwitch(++editorNavigationRef.current)) return;
+		if (hasUnsavedEditor()) return;
+		setCollab({resource});
+		setNewVersion(false);
+	}
+
+	const editorId = draft?.caseId ?? draft?.id ?? scopeDraft?.id;
+	const fieldSettings = editorId && !draft?.historyScratch && !access.get(editorId)?.personal && (
+		<Button type="link" size="small" onClick={() => void openCollaboration(editorId)}>
+			{sharedCollection ? "共享值与个人覆盖" : "字段可见性"}
+		</Button>
+	);
+
 	const docsTab = draft ? (
 		<div>
 			<Title level={5}>{draft.name}</Title>
@@ -2467,7 +2488,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 
 	return (
 		<div className="http-client-page">
-			{collabOpen && <Collaboration initialId={activeCollectionId} close={() => setCollabOpen(false)} refresh={refresh} />}
+			{collab && <Collaboration initialId={activeCollectionId} initialResource={collab.resource} close={() => setCollab(undefined)} refresh={refresh} />}
 			<Flex className="http-client-page-body" gap={12}>
 				<div className="http-client-tree">
 					<div className="http-client-tree-header">
@@ -2502,7 +2523,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 									)
 								}
 								options={[
-									...environments.map((e) => ({value: e.id, label: e.name})),
+									...environments.map((e) => ({value: e.id, label: e.shared ? "共享 · " + e.name : e.name})),
 									{value: ADD_ENVIRONMENT_VALUE, label: "添加环境"}
 								]}
 							/>
@@ -2558,12 +2579,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 								<ActionButton action="add" />
 							</Dropdown>
 							<Button size="small" type={newVersion ? "primary" : "text"} title={newVersion ? "有新版本，点击查看" : "版本、合并与回收站"}
-								onClick={async () => {
-									if (!await flushBeforeTabSwitch(++editorNavigationRef.current)) return;
-									if (scopeRef.current && JSON.stringify(scopeRef.current) !== lastScopeKey.current) return;
-									setCollabOpen(true);
-									setNewVersion(false);
-								}}>协作{newVersion ? " •" : ""}</Button>
+								onClick={() => void openCollaboration()}>协作{newVersion ? " •" : ""}</Button>
 							<ActionButton action="collapse" disabled={expandedKeys.length === 0}
 								onClick={() => setExpandedKeys([])}
 							/>
@@ -2797,7 +2813,9 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 										? "历史快照，未保存到集合。再次发送只用方法、URL、Headers 和 Body；Params / Auth / 前置后置不会带上。"
 										: draft.caseId
 											? `正在编辑用例「${draft.name}」。方法和 URL 跟随请求，不可修改。Query、Body 等可单独覆盖。`
-											: "正在编辑请求定义（共享）。发送时使用此处的 URL 与步骤；用例可单独覆盖 Query、Body 等，不能覆盖方法和 URL。"}
+											: sharedCollection ? "修改仅在个人工作区生效。隐藏的共享值可在此设置个人覆盖。"
+												: "正在编辑请求定义。用例可单独覆盖 Query、Body 等，不能覆盖方法和 URL。"}
+									{fieldSettings}
 								</Text>
 								<Tabs
 									size="small"
@@ -3062,6 +3080,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 									{scopeDraft.kind === "collection"
 										? `合集「${scopeDraft.name}」的前置、后置和 Headers，子文件夹和请求默认可继承。`
 										: `文件夹「${scopeDraft.name}」的前置、后置和 Headers。`}
+									{fieldSettings}
 								</Text>
 								<Tabs
 									size="small"
@@ -3195,7 +3214,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 
    {draft && !sharedCollection && !draft.historyScratch && <LoopExecutionModal
     key={`${draft.id}:${draft.caseId ?? ""}`} open={loopOpen} source={draft}
-    environments={environments} environmentId={activeEnvId} onClose={() => setLoopOpen(false)}
+    environments={environments.filter(e => !e.shared)} environmentId={environments.some(e => e.shared && e.id === activeEnvId) ? null : activeEnvId} onClose={() => setLoopOpen(false)}
     beforeStart={async () => {
      await flushDraft();
      await flushScope();
@@ -3276,7 +3295,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 					if (open) {
 						exportForm.setFieldsValue({
 							collectionIds: selectedCollectionId && !sharedCollection ? [selectedCollectionId] : [],
-							environmentIds: activeEnvId ? [activeEnvId] : []
+							environmentIds: activeEnvId && environments.some(e => e.id === activeEnvId && !e.shared) ? [activeEnvId] : []
 						});
 					}
 				}}
@@ -3306,7 +3325,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 						<Form.Item name="environmentIds" label="环境">
 							<Select
 								mode="multiple"
-								options={environments.map((e) => ({value: e.id, label: e.name}))}
+								options={environments.filter(e => !e.shared).map((e) => ({value: e.id, label: e.name}))}
 							/>
 						</Form.Item>
 					)}

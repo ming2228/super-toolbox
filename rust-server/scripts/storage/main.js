@@ -192,7 +192,7 @@ async function dispatch(req){
         const response=beforeHttp(req,rest);
         if(response!==undefined)return ok(response);
     }
-    if(area==="httpClient"&&rest[0]!=="loadtests")return ok(await http(method,rest,body,req.query,req.uploads));
+    if(area==="httpClient"&&rest[0]!=="loadtests")return ok(await http(method,rest,body,req.query,req.uploads,req));
     if(area==="databaseManager"){
         if(method!=="GET" && headers["x-node-tools-database"]!=="1")fail("请求来源未授权",403);
         requireVaultUnlocked();

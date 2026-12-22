@@ -16,6 +16,11 @@ async function workspace(t,source){
     const context={host:{
         userDataKey:()=>"1".repeat(64),
         uuid:randomUUID,
+        bytes:s=>Buffer.byteLength(s),
+        url(input){
+            const {hostname,pathname}=new URL(input);
+            return JSON.stringify({value:{hostname,pathname}});
+        },
         crypto:(op,value)=>JSON.stringify({value:op==="hash"?createHash("sha256").update(value).digest("hex"):value}),
         redis(_,command,params){
             if(command==="connect"){
@@ -267,4 +272,181 @@ test("HTTP collaboration keeps case routing, credentials and linked request iden
         assert.equal(caller.preOps[0].requestId,permanent.id);
         assert.equal(caller.preOps[0].caseId,permanent.cases[0].id);
     });
+});
+
+test("published environments have independent grants, privacy and deletion protection",async t=>{
+    const {owner,guest,run,call}=await httpTeam(t);
+    const env=await call("environments",{name:"QA",vars:[{key:"host",value:"example.org"},{key:"key",value:"owner-value"}]});
+    const collectionId="env-"+env.id;
+    const action=(action,body)=>call("collab",{collectionId,action,...body});
+    await call("envVarMatrix",{rows:[
+        {key:"host",values:{[env.id]:"example.org"}},
+        {key:"key",values:{[env.id]:"owner-value"},hidden:{[env.id]:true}}
+    ]},"PUT");
+    const {changes,version}=await action("diff");
+    await action("publish",{keys:changes.map(c=>c.key),version});
+    await assert.rejects(call("environments/"+env.id,null,"DELETE"));
+    const httpAccess=[{owner:"root",resourceId:"c:"+collectionId,editor:false}];
+    const status=hydrate=>run(owner,{actor:"guest",httpAccess,op:"httpPublic",body:{owner:"root",action:"status",hydrate}});
+    const access={actor:"guest",httpAccess,httpStatus:{root:await status(true)}};
+    const client=(path,body,method=body?"POST":"GET")=>run(guest,{...access,path:"httpClient/"+path,method,body});
+    assert.deepEqual(await client("collections"),[]);
+    const [received]=(await client("environments")).environments;
+    assert.equal(received.name,"QA");
+    assert.doesNotMatch(JSON.stringify(await client("envVarMatrix")),/owner-value/);
+    const path="environments/"+received.id;
+    await client(path+"/cookies",{name:"sid",value:"guest",domain:"example.org",path:"/"});
+    assert.deepEqual((await call("environments/"+env.id+"/cookies")).cookies,[]);
+    await call("envVarMatrix",{rows:[
+        {key:"host",values:{[env.id]:"changed"},hidden:{[env.id]:true}},
+        {key:"key",values:{[env.id]:"draft"},hidden:{[env.id]:false}}
+    ]},"PUT");
+    access.httpStatus.root=await status(false);
+    const current=await client(path+"/vars");
+    assert.equal(current.find(r=>r.key==="key").value,"owner-value");
+    assert.doesNotMatch(JSON.stringify(current),/example.org|changed|draft/);
+    await client(path+"/vars",[{key:"host",value:"guest"}],"PUT");
+    const own=await call("environments/"+env.id+"/vars");
+    assert.equal(own.find(r=>r.key==="host").value,"changed");
+});
+
+test("a pinned environment isolates cookie and variable writes after hydration",async t=>{
+    const {guest,run}=await httpTeam(t);
+    const ref="c:env-123";
+    const row={name:"QA",id:"env-123",variables:[{key:"key",value:"owner-value",hidden:true}]};
+    const p={version:1,modes:{[ref]:"use"},rows:{[ref]:row},removed:[],names:{[ref]:row.name}};
+    const access={actor:"guest",httpAccess:[{owner:"root",resourceId:ref}],httpStatus:{root:{collections:{"env-123":p}}}};
+    const client=(path,body,method=body?"POST":"GET")=>run(guest,{...access,path:"httpClient/"+path,method,body});
+    const [received]=(await client("environments")).environments;
+    const id=received.id,base="environments/"+id;
+    await client("environments/active",{id},"PUT");
+    assert.equal((await client("environments")).activeId,id);
+    assert.doesNotMatch(JSON.stringify(await client("envVarMatrix")),/owner-value/);
+    assert.doesNotMatch(JSON.stringify(await client(base+"/vars")),/owner-value/);
+    const prepare=()=>run(guest,{...access,op:"prepare",body:{environmentId:id}});
+    const {data}=await prepare();
+    assert.equal(data.vars[id].key,"owner-value");
+    assert.ok(data.maskedValues.includes("owner-value"));
+    const visibilityKey=JSON.stringify([ref,"variables","key"]);
+    p.rows={};
+    p.visibility={[visibilityKey]:false};
+    assert.equal((await client(base+"/vars"))[0].value,"owner-value");
+    assert.equal((await prepare()).data.maskedValues,undefined);
+    p.visibility[visibilityKey]=true;
+    const save=(value,override)=>client("envVarMatrix",{rows:[
+        {key:"key",values:{[id]:value},overridden:{[id]:override}}
+    ]},"PUT");
+    const overridden=await save("my-value",true);
+    assert.deepEqual(overridden.environments[0].overrideKeys,["key"]);
+    assert.doesNotMatch(JSON.stringify(overridden),/owner-value/);
+    assert.equal((await prepare()).data.vars[id].key,"my-value");
+    assert.equal((await prepare()).data.maskedValues,undefined);
+    await save("",true);
+    assert.equal((await prepare()).data.vars[id].key,"");
+    await save("",false);
+    assert.equal((await prepare()).data.vars[id].key,"owner-value");
+    assert.ok((await prepare()).data.maskedValues.includes("owner-value"));
+    await client(base+"/vars",[{key:"key",value:"guest-value"}],"PUT");
+    assert.equal((await prepare()).data.vars[id].key,"guest-value");
+    assert.equal(row.variables[0].value,"owner-value");
+    await client(base+"/cookies",{name:"sid",value:"guest",domain:"example.org",path:"/"});
+    assert.equal((await prepare()).data.cookies[0].value,"guest");
+    assert.equal((await run(guest,{path:"httpClient/environments"})).environments.length,0);
+    await run(guest,{op:"finish",body:{environmentId:id},output:{
+        envWrites:{session:"guest-only"},collectionWrites:{},cookies:[{url:"https://example.org",values:["sid=changed"]}],
+        result:{actualRequest:{url:"https://example.org",method:"GET"},durationMs:1,status:200}
+    }});
+    const after=(await prepare()).data;
+    assert.equal(after.vars[id].session,"guest-only");
+    assert.equal(after.cookies[0].value,"changed");
+    await client(base+"/cookies",{cookieAuto:false},"PATCH");
+    assert.equal((await prepare()).data.cookies,undefined);
+    assert.equal((await run(guest,{path:"httpClient/environments"})).activeId,null);
+    await assert.rejects(run(guest,{op:"prepare",body:{environmentId:id}}));
+    await assert.rejects(run(guest,{path:"httpClient/"+base+"/cookies"}));
+});
+
+test("editing an unrelated matrix cell keeps extracted environment values private",async t=>{
+    const {owner,run,call}=await httpTeam(t);
+    const {id}=await call("environments",{name:"Dev",vars:[{key:"token",value:"draft"}]});
+    await run(owner,{op:"finish",body:{environmentId:id},output:{
+        envWrites:{token:"session-only"},collectionWrites:{},
+        result:{actualRequest:{url:"https://example.org",method:"GET"},durationMs:1,status:200}
+    }});
+    const rows=[
+        {key:"token",values:{[id]:"session-only"},overridden:{[id]:true}},
+        {key:"host",values:{[id]:"updated"}}
+    ];
+    await call("envVarMatrix",{rows},"PUT");
+    const {data}=await run(owner,{op:"prepare",body:{environmentId:id}});
+    assert.equal(data.vars[id].token,"session-only");
+    const diff=await call("collab",{action:"diff",collectionId:"env-"+id});
+    assert.doesNotMatch(JSON.stringify(diff),/session-only/);
+});
+
+test("HTTP hidden fields execute on the server, update selectively and stay out of previews",async t=>{
+    const {owner,guest,run,call,collectionId,action}=await httpTeam(t);
+    const path="collections/"+collectionId+"/vars";
+    await call(path,[{key:"account",value:"shared-account"}],"PUT");
+    const headers=[{key:"X-Custom",value:"private-header"},{key:"Other",value:"old"},{key:"Cookie",value:"personal-cookie"}];
+    const r=await call("requests",{collectionId,name:"Demo",method:"GET",url:"https://example.org/",
+        headers,authMode:"bearer",auth:{token:"private-token"},skipDefaultCase:true});
+    const rid="r:"+r.id, key=(field,param)=>JSON.stringify([rid,field,param]);
+    const visibility=(hidden,version)=>action("visibility",{version,key:key("headers","X-Custom"),hidden});
+    await visibility(true,0);
+    async function publish(){
+        const {changes,version}=await action("diff");
+        await action("publish",{version,keys:changes.map(c=>c.key)});
+    }
+    await publish();
+    const httpAccess=[{owner:"root",resourceId:"c:"+collectionId,editor:true}];
+    const read=body=>run(owner,{actor:"guest",httpAccess,op:"httpPublic",body:{owner:"root",...body}});
+    const client=async(path,body,method="GET",extra={})=>run(guest,{
+        actor:"guest",httpAccess,httpStatus:{root:await read({action:"status",hydrate:!body})},
+        method,path:"httpClient/"+path,body,...extra
+    });
+    const [{id:cid}]=await client("collections");
+    const remote=async(action,extra={})=>{
+        const body={owner:"root",collectionId:cid,action,...extra};
+        return client("collab",body,"POST",{publicData:await read(body)});
+    };
+    const {id}=(await client("collections/"+cid+"/tree")).requests[0];
+    const get=()=>client("requests/"+id);
+    const prepare=async()=> (await client("",{id},"POST",{op:"prepare"})).data;
+    const initial=await get();
+    assert.doesNotMatch(JSON.stringify(initial),/private-|personal-cookie/);
+    assert.equal(initial.auth.token,"加密数据");
+    const job=await prepare();
+    assert.equal(job.requests[id].auth.token,"private-token");
+    assert.equal(job.requests[id].headers[0].value,"private-header");
+    assert.equal(job.vars[cid].account,"shared-account");
+    assert.ok(job.maskedValues.includes("private-token"));
+    assert.doesNotMatch(JSON.stringify(job),/personal-cookie/);
+    await visibility(false,1);
+    assert.equal((await get()).headers[0].value,"private-header");
+    await visibility(true,1);
+    await assert.rejects(remote("visibility",{version:1,key:key("auth","token"),hidden:false}));
+    await client("requests/"+id,{headers:[initial.headers[0],{key:"Other",value:"personal"}]},"PUT");
+    assert.equal((await prepare()).requests[id].headers[0].value,"private-header");
+    await remote("override",{key:key("auth","token"),version:1,value:""});
+    assert.equal((await prepare()).requests[id].auth.token,"");
+    await call("requests/"+r.id,{auth:{token:"private-next"},headers:[{key:"X-Custom",value:"private-new"},{key:"Other",value:"changed"}]},"PUT");
+    await publish();
+    const diff=await remote("diff");
+    assert.doesNotMatch(JSON.stringify(diff),/private-|personal-cookie/);
+    assert.equal(diff.fields.find(x=>x.key===key("auth","token")).value,"");
+    await remote("update",{version:2,keepPersonal:true,keys:diff.updates.map(x=>x.key)});
+    const next=(await prepare()).requests[id];
+    assert.equal(next.headers[0].value,"private-new");
+    assert.equal(next.headers[1].value,"personal");
+    assert.equal(next.auth.token,"");
+    await remote("override",{version:2,key:key("auth","token"),reset:true});
+    assert.equal((await prepare()).requests[id].auth.token,"private-next");
+    await run(owner,{op:"finish",body:{id:r.id},output:{
+        envWrites:{},collectionWrites:{account:"session-only"},cookies:[],
+        result:{actualRequest:{url:"https://example.org/",method:"GET"},status:200,durationMs:1}
+    }});
+    assert.equal((await call(path))[0].value,"session-only");
+    assert.doesNotMatch(JSON.stringify(await action("diff")),/session-only/);
+    assert.equal((await prepare()).vars[cid].account,"shared-account");
 });

@@ -39,7 +39,14 @@ export type HttpOverview = {
 	merges: {id: string; by: string; title: string; status: string}[];
 	stamp: string;
 };
+export type HttpField = Pick<HttpChange, "id" | "key" | "path" | "field" | "parameter"> & {
+	hidden: boolean;
+	overridden?: boolean;
+	sharedValue?: unknown;
+	value?: unknown;
+};
 export type HttpDiff = {
+	fields: HttpField[];
 	version: number;
 	changes: HttpChange[];
 	updates: HttpChange[];
@@ -51,7 +58,9 @@ type HttpCollaborationRequest =
 	| {action: "history" | "restoreFields"; collectionId: string; version: number; target: number; keys?: string[]}
 	| {action: "review"; mergeId: string}
 	| {action: "restore" | "purge"; id: string}
-	| {action: "publish" | "reset" | "submit" | "update"; collectionId: string; owner?: string; keys: string[]; title: string; version: number}
+	| {action: "visibility"; collectionId: string; version: number; key: string; hidden: boolean}
+	| {action: "override"; collectionId: string; owner: string; version: number; key: string; value?: unknown; reset?: boolean}
+	| {action: "publish" | "reset" | "submit" | "update"; collectionId: string; owner?: string; keys: string[]; title: string; version: number; keepPersonal?: boolean}
 	| {action: "accept" | "reject"; mergeId: string; keys: string[]; title: string};
 
 function collab<T = unknown>(body: HttpCollaborationRequest) {
@@ -218,7 +227,7 @@ export type HttpRequestCase = {
 	updateAt: number;
 };
 
-export type HttpRequest = {
+export type HttpRequest = HttpAccess & {
 	id: string;
 	collectionId: string;
 	folderId: string | null;
@@ -255,6 +264,7 @@ export type HttpRequestPatch = Partial<
 > & {folderId?: string | null};
 
 export type HttpEnvironment = {
+	shared?: boolean;
 	id: string;
 	name: string;
 	cookieAuto: boolean;
@@ -269,6 +279,10 @@ export type HttpVarPublic = {
 };
 
 export type HttpEnvVarMatrixEnv = {
+	shared?: boolean;
+	baseValues?: Record<string, string>;
+	hiddenKeys?: string[];
+	overrideKeys?: string[];
 	id: string;
 	name: string;
 	values: Record<string, string>;
@@ -614,7 +628,13 @@ function listEnvVarMatrix() {
 }
 
 function putEnvVarMatrix(
-	rows: {key: string; defaultValue?: string; values: Record<string, string>}[]
+	rows: {
+		key: string;
+		defaultValue?: string;
+		values: Record<string, string>;
+		hidden?: Record<string, boolean>;
+		overridden?: Record<string, boolean>;
+	}[]
 ) {
 	return defaultInstance.put<HttpEnvVarMatrix>(BASE + "/envVarMatrix", {rows});
 }

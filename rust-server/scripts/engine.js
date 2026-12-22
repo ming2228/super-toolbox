@@ -1,3 +1,4 @@
+import {resultRedactor} from "./httpRedact.js";
 import {addresses} from "./httpAddress.js";
 import {markJsonVariables} from "../../shared/httpClientLoopValues.ts";
 import {resolveMergedVars} from "../../server/src/utils/httpClientVars.ts";
@@ -24,7 +25,7 @@ function resolve(input) {
     return {...saved, ...inherited, collectionId:req.collectionId, method:req.method, url:req.url,
         assertions: c ? [...req.assertions,...saved.assertions] : saved.assertions};
 }
-async function execute(input, data) {
+async function execute(input, data, mask) {
     init(data);
     const cookies=[];
     const root = resolve(input);
@@ -32,6 +33,7 @@ async function execute(input, data) {
     const collection = data.vars[root.collectionId] ?? {};
     const vars = data.runtimeVars??resolveMergedVars(root.collectionId,input.environmentId);
     if(data.runtimeVars)markJsonVariables(vars,data.jsonKeys);
+    mask.expand(vars);
     const initial = {...vars};
     const logs = [], tests = [], preRequests = [], postRequests = [];
     const tempKeys = new Set(data.tempKeys), envWrites = {}, collectionWrites = {};
@@ -62,6 +64,7 @@ async function execute(input, data) {
             }
         };
         await runOps(resolveOps(q.preOps,q.preScript),runtime);
+        mask.expand(vars);
         if(!depth && data.setupOnly)return {status:0};
         const render = text => mockThenInterpolate(String(text ?? ""),vars);
         const url = render(runtime.url).replace(/\{([^{}]+)\}/g, (_,key) => {
@@ -102,12 +105,14 @@ async function execute(input, data) {
     for (const k of Object.keys(env)) {
         if (!(k in collection) && !tempKeys.has(k) && initial[k] !== vars[k]) envWrites[k] = vars[k];
     }
-    return {runtimeVars:data.runtimeVars,tempKeys:[...tempKeys],cookies,result:{...result,logs,tests,preRequests,postRequests},envWrites,collectionWrites};
+    return {runtimeVars:data.runtimeVars,tempKeys:[...tempKeys],cookies,result:mask.redact({...result,logs,tests,preRequests,postRequests}),envWrites,collectionWrites};
 }
 globalThis.execute = async raw => {
+    let mask;
     try {
         delete globalThis.execute;
         const {input,data} = JSON.parse(raw);
-        return JSON.stringify(await execute(input,data));
-    } catch(e) {return JSON.stringify({error:String(e.message || e)});}
+        mask = resultRedactor(data.maskedValues);
+        return JSON.stringify(await execute(input,data,mask));
+    } catch(e) {return JSON.stringify({error:mask ? mask.redact(String(e.message || e)) : "请求数据无效"});}
 };

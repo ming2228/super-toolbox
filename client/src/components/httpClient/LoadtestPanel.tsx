@@ -709,6 +709,10 @@ export function LoadtestPanel({
 	};
 
 	const handleStart = async () => {
+		if (environmentId?.startsWith("hc-")) {
+			message.warning("压测暂不支持共享环境，请先选择个人环境");
+			return;
+		}
 		setStarting(true);
 		try {
 			const saved = await persist();

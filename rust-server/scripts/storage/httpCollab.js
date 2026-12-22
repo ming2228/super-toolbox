@@ -1,5 +1,6 @@
+import {fields,fieldKey,projectRow,previews,override,retainHidden,rebase} from "./httpFields.js";
 import * as h from "../../../server/src/utils/httpClientStore.ts";
-import {confidential,setParameter,keyed,addresses,storage,version,release,uid,check,raw,parent,chain,pathInfo,clean,patchFields,
+import {keyed,addresses,storage,version,release,uid,check,raw,parent,chain,pathInfo,clean,patchFields,
     diff,selected,assign,writeDraft,drafts,equal,blocked,guard,remove,recycle} from "./httpVersions.js";
 
 const virtual=(owner,id)=>"hc-"+owner+"~"+id.replace(":","~");
@@ -12,6 +13,13 @@ const emptyRequest={...emptyFolder,url:"",method:"GET",path:[],query:[],bodyMode
     assertions:[],preScript:"",postScript:"",authMode:"none",auth:{},timeoutMs:30000,bodyExample:"",description:"",
     exampleHeaders:null,exampleStatus:null,exampleBody:null};
 
+const label=(cid,name)=>cid.startsWith("env-")?"环境 · "+name:name;
+function policy(store,cid,v,rows=v.rows){
+    if(!cid.startsWith("env-"))return v.visibility??{};
+    const hidden=store.read("envHidden:"+cid.slice(4),[]);
+    const keys=new Set([...hidden,...(rows["c:"+cid]?.variables??[]).map(x=>x.key)]);
+    return Object.fromEntries([...keys].map(key=>[fieldKey("c:"+cid,"variables",key),hidden.includes(key)]));
+}
 function active(v){
     return Object.fromEntries(Object.entries(v.rows).filter(([id])=>!v.hidden[id]));
 }
@@ -20,7 +28,7 @@ export function resources(store=storage()){
     for(const cid of Object.keys(store.read("index",{}))){
         const rows=active(version(store,cid));
         for(const [id,row] of Object.entries(rows))if(id[0]!=="e")
-            out.push({id,parentId:parent(row),name:row.name,editor:true,delegate:true});
+            out.push({id,parentId:parent(row),name:label(cid,row.name),editor:true,delegate:true});
     }
     return out;
 }
@@ -64,13 +72,14 @@ export function publicCall(req){
     const store=storage(),{body:b,httpAccess:access,actor}=req;
     const status=b.action==="status";
     const hydrate=!status||b.hydrate===true;
-    check(["status","read","diff","reset","update","submit"].includes(b.action));
+    check(["status","read","diff","reset","update","override","submit"].includes(b.action));
     const collections={};
     for(const cid of Object.keys(store.read("index",{}))){
         if(!status&&virtual(b.owner,"c:"+cid)!==b.collectionId)continue;
         const v=version(store,cid);
         const p=project(v,access,actor,hydrate);
         if(!p)continue;
+        p.visibility=policy(store,cid,v);
         p.blocked=blocked(store,cid);
         collections[cid]=p;
         if(b.action==="submit"){
@@ -169,8 +178,8 @@ function translateOps(row,convert){
     for(const k of ["preOps","postOps"])if(row[k]?.length)row[k]=mapLinks(row[k],convert);
     return row;
 }
-function asClient(s,id){
-    const row=s.mine[id];
+function asClient(s,id,values){
+    const row=s.visible[id]?projectRow(id,s.mine[id],s.p.visibility,s.visible[id],values):s.mine[id];
     check(row,"共享资源已下架或授权已失效");
     const link=(type,id)=>id?virtual(s.owner,type+":"+id):null;
     const result={...emptyFolder,...("re".includes(id[0])?emptyRequest:{}),...row,
@@ -178,7 +187,7 @@ function asClient(s,id){
     translateOps(result,link);
     if(id[0]==="c")return {...result,mockEnabled:false,mockPort:18080,swaggerSourceUrl:null,swaggerBasicUsername:null,swaggerBasicPassword:null};
     if(id[0]==="e"){
-        const req=s.mine["r:"+row.requestId];
+        const req=asClient(s,"r:"+row.requestId,values);
         return {...result,requestId:link("r",row.requestId),method:req.method,url:req.url};
     }
     result.collectionId=link("c",s.cid);
@@ -215,10 +224,15 @@ function edit(s,id,body){
     if(id[0]==="e"){delete patch.method;delete patch.url;}
     if("url" in patch)guard(s.p.blocked,patch.url);
     if(patch.name!==undefined)check(typeof patch.name==="string"&&patch.name.trim(),"名称不能为空");
+    if("auth" in patch)check(patch.auth&&typeof patch.auth==="object"&&!Array.isArray(patch.auth)&&
+        Object.values(patch.auth).every(v=>typeof v==="string"),"认证配置格式错误");
     if(patch.method)check(h.HTTP_METHODS.includes(patch.method),"无效的请求方法");
     for(const k of ["path","query","formItems","headers","preOps","postOps","assertions"]){
-        if(k in patch)check(Array.isArray(patch[k])&&patch[k].every(v=>v&&typeof v==="object"),"请求配置格式错误");
+        if(k in patch)check(Array.isArray(patch[k])&&patch[k].every(v=>v&&typeof v==="object"&&
+            (!["path","query","formItems","headers"].includes(k)||typeof v.key==="string")),"请求配置格式错误");
     }
+    delete patch.variables;
+    retainHidden(s,id,patch);
     const edits=s.copy.edits[id]??={};
     for(const [k,v] of Object.entries(patch)){
         if(s.copy.base[id]&&equal(v,s.copy.base[id][k]))delete edits[k];
@@ -236,7 +250,7 @@ function add(s,par,type,b){
     const id=type+":new-"+uid();
     const item={id:raw(id),name:b.name.trim(),sortOrder:Date.now()};
     if(type==="e"){
-        Object.assign(item,{requestId:raw(par)},patchFields(s.mine[par]),{name:b.name,preOps:[],postOps:[],assertions:[]});
+        Object.assign(item,{requestId:raw(par)},patchFields(asClient(s,par)),{name:b.name,preOps:[],postOps:[],assertions:[]});
     }else{
         Object.assign(item,type==="r"?emptyRequest:emptyFolder,{collectionId:s.cid});
         item[type==="f"?"parentId":"folderId"]=par[0]==="f"?raw(par):null;
@@ -251,6 +265,7 @@ function add(s,par,type,b){
 function incoming(store,req,parts,b,ref){
     const [type,id,section]=parts,method=req.method;
     const s=find(copies(store,req),ref);
+    check(!s.cid.startsWith("env-"));
     const key=local(ref);
     if(method==="POST"){
         if(type==="requests"&&section==="cases")return add(s,key,"e",b);
@@ -260,7 +275,7 @@ function incoming(store,req,parts,b,ref){
         return add(s,local(par),kind[type],b);
     }
     check(key[0]===kind[type]);
-    if(section==="vars"&&method==="GET")return [];
+    if(section==="vars"&&method==="GET")return asClient(s,key).variables??[];
     if(section==="tree"&&method==="GET")return sharedTree(s);
     check(!section);
     if(method==="GET")return asClient(s,key);
@@ -283,13 +298,15 @@ export function prepareShared(req,input,data){
     guard(s.p.blocked,input.url??s.mine[key].url);
     guard(s.p.blocked,s.mine[id].url);
     data.blocked=s.p.blocked;
-    edit(s,key,input);
+    if(Object.keys(patchFields(input)).length)edit(s,key,input);
+    data.maskedValues??=[];
     for(const k of Object.keys(s.mine)){
-        const r=asClient(s,k);
+        const r=asClient(s,k,data.maskedValues);
+        if(k[0]==="c")data.vars[r.id]=Object.fromEntries((r.variables??[]).map(x=>[x.key,x.value]));
         if(k[0]==="r"&&s.p.blocked.some(a=>a&&a===addresses(r.url)))continue;
         data[({c:"collections",f:"folders",r:"requests",e:"cases"})[k[0]]][r.id]=r;
     }
-    return {input,data};
+    return {input:{id:input.id,caseId:input.caseId,environmentId:input.environmentId},data};
 }
 
 function received(store,req,b){
@@ -299,8 +316,14 @@ function received(store,req,b){
     check(owner===b.owner&&p&&p.rows["c:"+cid]);
     const personal=Object.fromEntries(Object.entries(mine).map(([k,r])=>[k,r.pathOnly?r:clean(r)]));
     const updates=diff(visible,p.rows,personal),changes=diff(visible,personal,p.rows);
-    if(b.action==="diff")return {changes,updates,history:p.history,version:p.version};
+    const writesKey=(cid.startsWith("env-")?"envWrites:":"collectionVars:")+b.collectionId;
+    if(b.action==="diff")return {changes:previews(changes,p.visibility),updates:previews(updates,p.visibility),
+        fields:fields(visible,p.visibility,mine,store.read(writesKey,{})),history:p.history,version:p.version};
     fresh(b,p);
+    if(b.action==="override"){
+        override(s,b,store,writesKey);
+        return null;
+    }
     const items=selected(b.action==="update"?updates:changes,b.keys);
     if(b.action==="submit"){
         check(items.every(c=>c.field!=="create"||!Object.values(p.origins).includes(c.id)),"已合入，请先更新公共版本");
@@ -321,6 +344,7 @@ function received(store,req,b){
         translateOps(row,(type,ref)=>mapped.get(type+":"+ref)??ref);
     }
     for(const c of items){
+        const previous=copy.base[c.id]?.[c.field];
         if(b.action==="update"){
             assign(copy.base,c);
             // Convert a contributor's private addition into the published identity.
@@ -332,16 +356,16 @@ function received(store,req,b){
             }
         }else check(c.field!=="create","个人新增内容请在目录树中删除");
         const edit=copy.edits[c.id];
-        if(c.field!=="create"&&edit){
-            if(["headers","query","formItems","path"].includes(c.field)&&edit[c.field]){
-                const base=copy.base[c.id][c.field],current=edit[c.field];
-                const privateRows=current.filter(confidential);
-                const next=c.parameter?setParameter(current.filter(x=>!confidential(x)),c.parameter,
-                    b.action==="update"?c.after:c.before):base;
-                edit[c.field]=[...next,...privateRows];
-                if(equal(edit[c.field],base))delete edit[c.field];
-            }else delete edit[c.field];
+        if(c.field!=="create"&&edit)rebase(edit,c,previous,copy.base[c.id][c.field],b.action==="update"&&b.keepPersonal===true);
+    }
+    if(b.action==="update"&&!b.keepPersonal){
+        const writes=store.read(writesKey,{});
+        for(const c of items)if(c.field==="variables"){
+            for(const row of c.parameter?[c.before,c.after]:[...c.before??[],...c.after??[]]){
+                if(row)delete writes[row.key];
+            }
         }
+        store.save(writesKey,writes);
     }
     if(b.action==="update"){
         copy.mixed=items.length!==updates.length;
@@ -430,7 +454,7 @@ function collab(store,req,b){
             if(!g.delegate)continue;
             for(const p of Object.values(req.httpStatus[g.owner].collections)){
                 const name=p.names[g.resourceId];
-                if(name)list.push({id:g.id,parentId:null,name,editor:g.editor,delegate:true,by:g.by});
+                if(name)list.push({id:g.id,parentId:null,name:label(raw(g.resourceId),name),editor:g.editor,delegate:true,by:g.by});
             }
         }
         return {resources:list};
@@ -438,9 +462,13 @@ function collab(store,req,b){
     if(b.action==="overview"){
         const index=store.read("index",{});
         const collections=h.listCollections().map(({id,name})=>({id,name,version:index[id]?.version??0}));
+        for(const env of h.listEnvironments()){
+            const id="env-"+env.id;
+            collections.push({id,name:label(id,env.name),version:index[id]?.version??0});
+        }
         for(const s of copies(store,req)){
             const {id,name}=asClient(s,"c:"+s.cid);
-            collections.push({id,name,owner:s.owner,ownerName:req.httpAccess.find(g=>g.owner===s.owner)?.by,
+            collections.push({id,name:label(s.cid,name),owner:s.owner,ownerName:req.httpAccess.find(g=>g.owner===s.owner)?.by,
                 base:s.copy.baseVersion,version:s.p.version,mixed:s.copy.mixed});
         }
         const trash=Object.values(store.read("trash",{})).map(({id,name,path,deletedAt})=>({id,name,path,deletedAt}));
@@ -459,12 +487,27 @@ function collab(store,req,b){
         recycle(store,b.id,b.action==="purge");return null;
     }
     if(["review","accept","reject"].includes(b.action))return review(store,b);
-    check(["publish","reset","diff","history","restoreFields"].includes(b.action));
+    check(["publish","reset","diff","visibility","history","restoreFields"].includes(b.action));
     const cid=b.collectionId;
     check(typeof cid==="string"&&!shared(cid));
     const v=version(store,cid),rows=drafts(cid),changes=diff(active(v),rows);
-    if(b.action==="diff")return {changes,updates:[],history:v.history,version:v.version};
+    if(b.action==="diff")return {changes,updates:[],fields:fields(rows,policy(store,cid,v,rows)),history:v.history,version:v.version};
     fresh(b,v);
+    if(b.action==="visibility"){
+        const item=fields(rows,policy(store,cid,v,rows)).find(x=>x.key===b.key);
+        check(item&&typeof b.hidden==="boolean","字段不存在或可见性无效");
+        if(cid.startsWith("env-")){
+            const key="envHidden:"+cid.slice(4),names=new Set(store.read(key,[]));
+            if(b.hidden)names.add(item.parameter);
+            else names.delete(item.parameter);
+            store.save(key,[...names]);
+        }else{
+            (v.visibility??={})[item.key]=b.hidden;
+            store.save("release:"+cid,v);
+        }
+        store.save("stamp",uid());
+        return null;
+    }
     if(["history","restoreFields"].includes(b.action)){
         check(v.history.some(item=>item.version===b.target),"版本不存在");
         // Replay only changed records in reverse. Membership and tombstones
@@ -514,7 +557,7 @@ export function beforeHttp(req,parts){
             return collab(store,req,b);
         }
         if(type==="collections"&&!id&&method==="GET"){
-            return [...h.listCollections(),...copies(store,req).map(s=>asClient(s,"c:"+s.cid))];
+            return [...h.listCollections(),...copies(store,req).filter(s=>!s.cid.startsWith("env-")).map(s=>asClient(s,"c:"+s.cid))];
         }
         if(type==="import"&&parts.at(-1)==="commit"){
             for(const d of b.decisions??[]){

@@ -153,11 +153,14 @@ test("environment cookies, manual headers and auto toggle",async()=>{
     await api(path,{cookieAuto:true},"PATCH");
     const send=suffix=>api("send",{environmentId:id,url:url+suffix,method:"GET",headers:[{key:"Cookie",value:"manual=1",enabled:true}]});
     await send("/set");
-    assert.equal((await api(path)).length,2);
+    const jar=await api(path);
+    assert.equal(jar.cookieAuto,true);
+    assert.equal(jar.cookies.length,2);
     const response=await send("");
     assert.equal(JSON.parse(response.body).headers.cookie,"manual=1; a=1; b=2");
     assert.equal(response.actualRequest.headers.cookie,"[REDACTED]");
     await api(path,{cookieAuto:false},"PATCH");
+    assert.equal((await api(path)).cookieAuto,false);
     assert.equal(JSON.parse((await send("")).body).headers.cookie,"manual=1");
 });
 
@@ -275,5 +278,5 @@ test("loadtest reuses setup variables and VU cookies without saving them to the 
     assert.equal(report.summary.failed,0,JSON.stringify(report.samples));
     assert.equal(calls-start,2);
     assert.equal((await api("environments/"+env.id+"/vars")).find(x=>x.key==="testScope").value,"original");
-    assert.equal((await api("environments/"+env.id+"/cookies")).length,0);
+    assert.deepEqual((await api("environments/"+env.id+"/cookies")).cookies,[]);
 });

@@ -1,8 +1,8 @@
-import {Button, Collapse, Flex, Input, Typography} from "antd";
+import {Button, Checkbox, Collapse, Flex, Input, Typography} from "antd";
 import {DeleteOutlined} from "@ant-design/icons";
 import {envValuePlaceholder, type EnvVarMatrixRow} from "./envVarMatrix.ts";
 
-type EnvInfo = {id: string; name: string};
+type EnvInfo = {id: string; name: string; shared?: boolean};
 
 type Props = {
 	environments: EnvInfo[];
@@ -64,22 +64,49 @@ export function EnvVarMatrixEditor({
 					environments.length === 0 ? (
 						<Typography.Text type="secondary">请先添加环境</Typography.Text>
 					) : (
-						environments.map((env) => (
-							<Flex key={env.id} gap={8} align="center" className="http-client-env-var-env-row">
-								<Typography.Text className="http-client-env-var-env-name" type="secondary">
-									{env.name}
-								</Typography.Text>
-								<Input
-									placeholder={envValuePlaceholder(row.defaultValue)}
-									value={row.values[env.id] ?? ""}
-									onChange={(e) =>
-										patchRow(row.uid, {
-											values: {...row.values, [env.id]: e.target.value}
-										})
-									}
-								/>
-							</Flex>
-						))
+						environments.map(({id, name, shared}) => {
+							const hasBase = Object.hasOwn(row.baseValues ?? {}, id);
+							const hidden = row.hidden?.[id] ?? false;
+							const override = row.overridden?.[id] ?? false;
+							const base = hidden && shared ? "加密数据" : row.baseValues?.[id] || "空字符串";
+							return (
+								<Flex key={id} gap={8} align="center" className="http-client-env-var-env-row">
+									<Typography.Text className="http-client-env-var-env-name" type="secondary">
+										{shared && "共享 · "}{name}
+									</Typography.Text>
+									<Flex vertical flex={1} style={{minWidth: 0}}>
+										{hasBase && <Typography.Text type="secondary" ellipsis={{tooltip: true}}>
+											{shared ? "共享版本" : "个人运行值覆盖了草稿"} · {base}
+										</Typography.Text>}
+										<Input
+											placeholder={shared ? (override ? "个人覆盖（空字符串）" : "使用共享版本") : envValuePlaceholder(row.defaultValue)}
+											value={row.values[id] ?? ""}
+											onChange={(e) =>
+												patchRow(row.uid, {
+													values: {...row.values, [id]: e.target.value},
+													overridden: {...row.overridden, [id]: true}
+												})
+											}
+										/>
+									</Flex>
+									{(shared || hasBase) && (
+										<Button disabled={!override} onClick={() => patchRow(row.uid, {
+											values: {...row.values, [id]: row.baseValues?.[id] ?? ""},
+											overridden: {...row.overridden, [id]: false}
+										})}>
+											{shared ? "恢复共享值" : "清除运行值"}
+										</Button>
+									)}
+									{!shared && (
+										<Checkbox checked={hidden} onChange={(e) => patchRow(row.uid, {
+											hidden: {...row.hidden, [id]: e.target.checked}
+										})}>
+											发布时隐藏
+										</Checkbox>
+									)}
+								</Flex>
+							);
+						})
 					)
 			}))}
 		/>

@@ -4,12 +4,27 @@ import * as runs from "../../../server/src/utils/httpClientLoopEngine.ts";
 import {getVaultDb} from "../../../server/src/utils/vaultDb.ts";
 import * as io from "../../../server/src/utils/httpClientIo.ts";
 import * as h from "../../../server/src/utils/httpClientStore.ts";
-import * as c from "../../../server/src/utils/httpClientCookie.ts";
+import {environmentRoute,prepareEnvironment,finishEnvironment} from "./httpEnvironments.js";
 import * as loop from "../../../server/src/utils/httpClientLoopStore.ts";
 import {fail} from "./main.js";
 
-export async function http(method,parts,b,q,files){
+// Extracted credentials are personal and never become part of a release.
+function collectionVars(id,clear=[]){
+    const rows=h.listCollectionVars(id),store=storage(),key="collectionVars:"+id;
+    const writes=store.read(key,{});
+    for(const name of clear)delete writes[name];
+    if(clear.length)store.save(key,writes);
+    const merged=new Map(rows.map(row=>[row.key,row]));
+    for(const [key,value] of Object.entries(writes))merged.set(key,{key,value,isSecret:true,hasValue:!!value});
+    return [...merged.values()];
+}
+
+export async function http(method,parts,b,q,files,req){
     const [type,id,section,key]=parts;
+    if(type==="environments"||type==="envVarMatrix"){
+        const store=storage();
+        return store.db.transaction(()=>environmentRoute(store,req,parts))();
+    }
     if(type==="loop"){
         if(method==="POST"&&id==="start"){
             const {config}=b;
@@ -64,32 +79,11 @@ export async function http(method,parts,b,q,files){
         case "GET cases/:id":return h.getRequestCase(id);
         case "PUT cases/:id":return h.updateRequestCase(id,b);
         case "DELETE cases/:id":return h.deleteRequestCase(id);
-        case "GET environments":return {environments:h.listEnvironments(),activeId:h.getActiveEnvironmentId()};
-        case "POST environments":return h.createEnvironment(b.name,b.vars);
-        case "PUT environments/active":h.setActiveEnvironment(b.id);return {activeId:h.getActiveEnvironmentId()};
-        case "DELETE environments/:id":return h.deleteEnvironment(id);
-        case "GET envVarMatrix":return h.listEnvVarMatrix();
-        case "PUT envVarMatrix":return h.replaceEnvVarMatrix(b.rows);
-        case "GET environments/:id/vars":return h.listEnvVars(id);
-        case "GET collections/:id/vars":return h.listCollectionVars(id);
-        case "PUT environments/:id/vars":
-            for(const row of b)h.putEnvVar({...row,environmentId:id,isSecret:true});
-            return h.listEnvVars(id);
+        case "GET collections/:id/vars":return collectionVars(id);
         case "PUT collections/:id/vars":
             for(const row of b)h.putCollectionVar({...row,collectionId:id,isSecret:true});
-            return h.listCollectionVars(id);
-        case "DELETE environments/:id/vars/:key":h.deleteEnvVar(id,key);return h.listEnvVars(id);
-        case "DELETE collections/:id/vars/:key":h.deleteCollectionVar(id,key);return h.listCollectionVars(id);
-        case "GET environments/:id/cookies":return c.listCookies(id);
-        case "POST environments/:id/cookies":return c.createCookie(id,b);
-        case "PATCH environments/:id/cookies":
-            if(b.cookieAuto!==undefined)h.setEnvironmentCookieAuto(id,b.cookieAuto);
-            if(b.clear)c.clearCookies(id);
-            return c.listCookies(id);
-        case "PUT environments/:id/cookies/:key":
-            if(!c.listCookies(id).some(x=>x.id===key))fail("Cookie 不存在",404);
-            return c.updateCookie(key,b);
-        case "DELETE environments/:id/cookies/:key":return c.deleteCookie(id,key);
+            return collectionVars(id,b.map(r=>r.key.trim()));
+        case "DELETE collections/:id/vars/:key":h.deleteCollectionVar(id,key);return collectionVars(id,[key]);
         case "GET logs":return h.listSendLogs();
         case "GET logs/latest":return h.getLatestSendResponse(q.requestId,q.caseId??null);
         case "GET loop/config":return loop.getLoopConfig();
@@ -101,13 +95,15 @@ const vars=rows=>Object.fromEntries(rows.map(r=>[r.key,h.decryptStoredVar(r)]));
 export function prepare(input,save=true,req){
     const {id,caseId,environmentId,...patch}=input;
     const data={collections:{},folders:{},requests:{},cases:{},vars:{},defaults:h.readEnvVarDefaults()};
-    if(environmentId){
-        const env=h.listEnvironments().find(x=>x.id===environmentId);
-        if(!env)fail("环境不存在",404);
-        data.vars[environmentId]=vars(h.readEnvVarRecords(environmentId));
-        if(env.cookieAuto)data.cookies=c.listCookies(environmentId);
+    if(environmentId)prepareEnvironment(data,environmentId,req);
+    if(shared(id)){
+        const job=prepareShared(req,input,data);
+        const cid=job.data.requests[id]?.collectionId;
+        if(!shared(cid))fail("共享请求缺少所属合集");
+        const writes=storage().read("collectionVars:"+cid,{});
+        job.data.vars[cid]={...job.data.vars[cid],...writes};
+        return job;
     }
-    if(shared(id))return prepareShared(req,input,data);
     let denied;
     try {
         denied=checkSend(input)??[];
@@ -124,7 +120,7 @@ export function prepare(input,save=true,req){
             if(save)h.updateRequest(id,patch);
         }
         const col=h.getRequest(id).collectionId;
-        data.vars[col]=vars(h.readCollectionVarRecords(col));
+        data.vars[col]=Object.fromEntries(collectionVars(col).map(r=>[r.key,r.value]));
         const {headers,preOps,postOps,name}=h.getCollection(col);
         data.collections[col]={id:col,name,headers,preOps,postOps};
         for(const folder of h.listFolders(col))data.folders[folder.id]=folder;
@@ -139,12 +135,12 @@ export function prepare(input,save=true,req){
 export function finish(input,output){
     const {id,caseId,environmentId}=input;
     const {result,envWrites,collectionWrites}=output;
-    const collectionId=shared(id)?null:id?h.getRequest(id).collectionId:input.collectionId;
-    if(environmentId){
-        for(const [key,value] of Object.entries(envWrites))h.putEnvVar({environmentId,key,value,isSecret:true});
-        for(const entry of output.cookies??[])c.storeSetCookie(environmentId,entry.url,entry.values);
+    const collectionId=id&&!shared(id)?h.getRequest(id).collectionId:input.collectionId;
+    if(environmentId)finishEnvironment(environmentId,envWrites,output.cookies);
+    if(id&&collectionId&&Object.keys(collectionWrites).length){
+        const store=storage(), key="collectionVars:"+collectionId;
+        store.save(key,{...store.read(key,{}),...collectionWrites});
     }
-    if(collectionId)for(const [key,value] of Object.entries(collectionWrites))h.putCollectionVar({collectionId,key,value,isSecret:true});
     const {method,url}=result.actualRequest;
     // Do not persist expanded credentials or request bodies in the plaintext log summary.
     h.appendSendLog({method,url,status:result.status,durationMs:result.durationMs,snapshot:null,

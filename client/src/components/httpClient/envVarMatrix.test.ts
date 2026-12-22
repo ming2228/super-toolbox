@@ -50,6 +50,18 @@ describe("envVarMatrix", () => {
 		]);
 	});
 
+	it("keeps empty overrides distinct from masked values and omits the shared baseline on save", () => {
+		const [row] = rowsFromMatrix(["host"], [
+			{id: "dev", values: {host: "local"}, hiddenKeys: ["host"]},
+			{id: "shared", values: {host: ""}, baseValues: {host: "remote"}, overrideKeys: ["host"]}
+		]);
+		assert.equal(row.baseValues?.shared, "remote");
+		assert.deepEqual(payloadFromRows([row]), [{
+			key: "host", defaultValue: "", values: {dev: "local", shared: ""},
+			hidden: {dev: true, shared: false}, overridden: {dev: false, shared: true}
+		}]);
+	});
+
 	it("findDuplicateKeys reports the first repeated trimmed name", () => {
 		const rows: EnvVarMatrixRow[] = [
 			{uid: "1", key: "host", defaultValue: "", values: {}},

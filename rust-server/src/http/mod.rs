@@ -7,6 +7,8 @@ mod downloads;
 pub(crate) mod engine;
 mod fonts;
 mod images;
+#[cfg(test)]
+mod mask_tests;
 pub(crate) mod mysql;
 mod network;
 mod redis_client;
@@ -630,7 +632,16 @@ async fn dispatch(
     if job["response"]["success"] != true {
         return Ok(job);
     }
-    let raw = job["response"]["result"].take().to_string();
+    let prepared = &mut job["response"]["result"];
+    // Only the authorized copy can identify the destination for script writes.
+    if let Some(id) = body["id"].as_str().filter(|id| id.starts_with("hc-")) {
+        let collection = prepared["data"]["requests"][id]["collectionId"].clone();
+        if !collection.as_str().is_some_and(|id| id.starts_with("hc-")) {
+            return Err("共享请求缺少所属合集".into());
+        }
+        body["collectionId"] = collection;
+    }
+    let raw = prepared.take().to_string();
     // Dropping the HTTP handler also stops pending waits and nested requests.
     let (_cancel, disconnected) = tokio::sync::oneshot::channel::<()>();
     let result = tokio::task::spawn_blocking(move || {

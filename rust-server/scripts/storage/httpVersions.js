@@ -42,24 +42,28 @@ export function storage(){
     return {read,save,db};
 }
 
-const writable=new Set(("name method url path query headers formItems bodyMode bodyText authMode preScript postScript description exampleStatus exampleHeaders exampleBody bodyExample timeoutMs preOps postOps assertions skipInheritPre skipInheritPost skipInheritHeaders").split(" "));
-const sensitive=/^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[-_]?key|(?:access[-_]?)?token|password|secret)$/i;
-export const confidential=row=>sensitive.test(row.key)&&! /^\{\{[^{}]+\}\}$/.test(row.value);
+import {environmentDraft,writeEnvironmentDraft} from "./httpEnvironments.js";
+const cookie=/^(?:cookie|set-cookie)$/i;
+const writable=new Set(("auth variables name method url path query headers formItems bodyMode bodyText authMode preScript postScript description exampleStatus exampleHeaders exampleBody bodyExample timeoutMs preOps postOps assertions skipInheritPre skipInheritPost skipInheritHeaders").split(" "));
+const sensitive=/(?:authorization|cookie|token|secret|password|api[-_]?key)$/i;
+export const confidential=row=>sensitive.test(row.key.trim())&&! /^\{\{[^{}]+\}\}$/.test(row.value);
 export function clean(row,identity=true){
     const obj={};
     for(const [k,v] of Object.entries(row)){
         if(!writable.has(k)&&!(identity&&["id","collectionId","requestId","folderId","parentId","sortOrder"].includes(k)))continue;
-        if(["headers","query","formItems","path"].includes(k))obj[k]=v.filter(item=>!confidential(item));
-        else if(k==="exampleHeaders"&&v)obj[k]=Object.fromEntries(Object.entries(v).filter(([key])=>!sensitive.test(key)));
+        if(["headers","query","formItems","path"].includes(k))obj[k]=v.filter(item=>k!=="headers"||!cookie.test(item.key.trim()));
+        else if(k==="exampleHeaders"&&v)obj[k]=Object.fromEntries(Object.entries(v).filter(([key])=>!cookie.test(key.trim())));
         else obj[k]=v;
     }
     return obj;
 }
 export function patchFields(patch){
-    return Object.fromEntries(Object.entries(patch).filter(([key])=>key==="auth"||writable.has(key)));
+    return Object.fromEntries(Object.entries(patch).filter(([key])=>writable.has(key)));
 }
 export function drafts(cid){
-    const rows={["c:"+cid]:clean(h.getCollection(cid))};
+    if(cid.startsWith("env-"))return {["c:"+cid]:environmentDraft(cid.slice(4))};
+    const variables=h.readCollectionVarRecords(cid).map(r=>({key:r.key,value:h.decryptStoredVar(r)}));
+    const rows={["c:"+cid]:{...clean(h.getCollection(cid)),variables}};
     for(const f of h.listFolders(cid))rows["f:"+f.id]=clean(f);
     for(const r of h.listRequestSummaries(cid)){
         rows["r:"+r.id]=clean(h.getRequest(r.id));
@@ -98,7 +102,7 @@ export function diff(base,next,other={}){
             if(!writable.has(field)||equal(value,old[field]))continue;
             const previous=old[field],alternate=other[id]?.[field];
             // Repeated keys and reordered rows have positional semantics. Keep them atomic.
-            if(["headers","query","path","formItems"].includes(field)&&[previous,value,alternate??[]].every(
+            if(["headers","query","path","formItems","variables"].includes(field)&&[previous,value,alternate??[]].every(
                 a=>Array.isArray(a)&&a.every(x=>x.key)&&new Set(a.map(x=>x.key)).size===a.length)){
                 const keys=new Set([...previous,...value].map(x=>x.key));
                 const order=value.filter(x=>previous.some(y=>y.key===x.key)).map(x=>x.key);
@@ -148,9 +152,16 @@ export function writeDraft(id,field,value){
         getVaultDb().prepare("UPDATE http_folder SET name=? WHERE id=?").run(value,key);
         return;
     }
-    if(["headers","query","formItems","path"].includes(field)){
+    if(field==="variables"){
+        check(id[0]==="c");
+        if(key.startsWith("env-"))return writeEnvironmentDraft(key.slice(4),value);
+        for(const r of h.readCollectionVarRecords(key))if(!value.some(x=>x.key===r.key))h.deleteCollectionVar(key,r.key);
+        for(const r of value)h.putCollectionVar({collectionId:key,key:r.key,value:r.value,isSecret:true});
+        return;
+    }
+    if(field==="headers"){
         const current={c:h.getCollection,f:h.getFolder,r:h.getRequest,e:h.getRequestCase}[id[0]](key);
-        value=[...value,...(current[field]??[]).filter(confidential)];
+        value=[...value,...(current[field]??[]).filter(r=>cookie.test(r.key.trim()))];
     }
     update(key,{[field]:value});
 }

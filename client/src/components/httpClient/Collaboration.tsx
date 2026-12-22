@@ -1,7 +1,8 @@
 import {useEffect, useMemo, useState} from "react";
-import {Alert, Button, Empty, Flex, Input, Modal, Popconfirm, Select, Spin, Table, Tabs, Tree, Typography, message} from "antd";
-import http, {type HttpChange, type HttpDiff, type HttpOverview} from "../../http/httpClient.ts";
-import {buildChanges} from "./httpChanges.ts";
+import {Alert, Button, Checkbox, Empty, Flex, Input, Modal, Popconfirm, Select, Spin, Table, Tabs, Tree, Typography, message} from "antd";
+import http, {type HttpChange, type HttpDiff, type HttpField, type HttpOverview} from "../../http/httpClient.ts";
+import {HttpFields} from "./HttpFields.tsx";
+import {buildChanges, fieldLabel} from "./httpChanges.ts";
 
 type Operation = "restoreFields" | "publish" | "update" | "submit" | "reset" | "accept" | "reject";
 const labels: Record<Operation, string> = {
@@ -10,8 +11,8 @@ const labels: Record<Operation, string> = {
 };
 const instructions: Record<Operation, string> = {
 	restoreFields: "只恢复仍存在的资源字段到个人工作区，不变更公共版本。下架资源请在回收站恢复。",
-	publish: "发布前请检查请求头、地址、脚本和示例中的敏感信息。认证凭据与 Cookie 不参与发布。",
-	update: "仅更新所选内容。冲突字段会覆盖你的个人修改，请先对照基准查看。",
+	publish: "发布前请检查请求头、地址、脚本和示例中的敏感信息。认证凭据默认隐藏。Cookie 会话和登录历史不参与发布。",
+	update: "仅更新所选内容。保留个人覆盖时，更新共享基准后仍使用个人值。",
 	submit: "个人修改仅在你自己的工作区生效。提交前请检查敏感信息，持有人审核合入后仍需手动发版。",
 	reset: "所选个人修改将丢失，此操作不可撤销。",
 	accept: "请核对敏感信息与冲突。合入后申请将关闭，未选项不会合入。请核对工作区后手动发版。",
@@ -27,7 +28,7 @@ function Value({label, value}: {label: string; value: unknown}) {
 	</div>;
 }
 
-type Submit = (action: Operation, keys: string[], title: string) => void;
+type Submit = (action: Operation, keys: string[], title: string, keepPersonal?: boolean) => void;
 
 function Changes({changes, mode, submit, busy}: {
 	changes: HttpChange[]; mode: "restoreFields" | "publish" | "submit" | "update" | "accept"; submit: Submit; busy: boolean;
@@ -35,6 +36,7 @@ function Changes({changes, mode, submit, busy}: {
 	const {roots, leaves, selection} = useMemo(() => buildChanges(changes), [changes]);
 	const [checked, setChecked] = useState<string[]>([]);
 	const [focus, setFocus] = useState("");
+	const [keepPersonal, setKeepPersonal] = useState(true);
 	const [title, setTitle] = useState("");
 	const current = leaves.get(focus) ?? changes[0];
 	const keys = selection(checked);
@@ -47,12 +49,13 @@ function Changes({changes, mode, submit, busy}: {
 		const danger = op === "reset" || op === "reject";
 		return <Popconfirm title={labels[op] + "？"} description={<div style={{maxWidth: 320}}>
 			{instructions[op]}
+			{op === "update" && !keepPersonal && <Typography.Text type="danger">所选字段的个人覆盖将被清除。</Typography.Text>}
 			{!danger && dependencies.length > 0 && <div style={{maxHeight: 140, overflow: "auto"}}>
 				<strong>操作将包含以下新增上级项目的全部公开字段</strong>
 				{dependencies.map(item => <div key={item.key}>{item.path.join(" / ")}</div>)}
 			</div>}
 		</div>}
-			okButtonProps={{danger}} disabled={disabled} onConfirm={() => submit(op, op === "reset" ? explicit : keys, title)}>
+			okButtonProps={{danger}} disabled={disabled} onConfirm={() => submit(op, op === "reset" ? explicit : keys, title, keepPersonal)}>
 			<Button disabled={disabled} danger={danger} type={danger ? "default" : "primary"}>{labels[op]}</Button>
 		</Popconfirm>;
 	}
@@ -75,7 +78,7 @@ function Changes({changes, mode, submit, busy}: {
 			</div>
 			<div style={{overflow: "auto"}}>
 				{current ? <>
-					<Typography.Paragraph strong>{current.path.join(" / ")} · {current.field}</Typography.Paragraph>
+					<Typography.Paragraph strong>{current.path.join(" / ")} · {fieldLabel(current)}</Typography.Paragraph>
 					{current.conflict && <Alert type="warning" title="当前值与基准有冲突" showIcon />}
 					{current.conflict && <Value label={mode === "update" ? "个人工作区" : mode === "submit" ? "最新版本" : "基准"} value={current.base} />}
 					<Flex gap={10}>
@@ -89,6 +92,9 @@ function Changes({changes, mode, submit, busy}: {
 			<span>已选 {explicit.length} / {changes.length} 项{keys.length > explicit.length && "，" + labels[mode] + "时将同时新建 " + (keys.length - explicit.length) + " 个上级项目"}</span>
 			{(mode === "submit" || mode === "publish") && <Input placeholder="变更说明" style={{flex: 1, minWidth: 128}}
 				value={title} onChange={e => setTitle(e.target.value)} />}
+			{mode === "update" && <Checkbox checked={keepPersonal} onChange={event => setKeepPersonal(event.target.checked)}>
+				保留个人覆盖
+			</Checkbox>}
 			{mode === "submit" && hasNew && <Typography.Text type="secondary">个人新增项请在目录树中删除</Typography.Text>}
 			{mode === "submit" && action("reset")}
 			{mode === "accept" && action("reject")}
@@ -99,8 +105,8 @@ function Changes({changes, mode, submit, busy}: {
 
 const when = (n: number) => new Date(n).toLocaleString();
 
-export function Collaboration({initialId, close, refresh}: {
-	initialId: string | null; close: () => void; refresh: () => void;
+export function Collaboration({initialId, initialResource, close, refresh}: {
+	initialId: string | null; initialResource?: string; close: () => void; refresh: () => void;
 }) {
 	const [overview, setOverview] = useState<HttpOverview>();
 	const [section, setSection] = useState("collections");
@@ -108,6 +114,7 @@ export function Collaboration({initialId, close, refresh}: {
 	const [past, setPast] = useState<{target: number; changes: HttpChange[]}>();
 	const [mergeId, setMergeId] = useState<string>();
 	const [diff, setDiff] = useState<HttpDiff>();
+	const [changed, setChanged] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [revision, setRevision] = useState(0);
@@ -157,13 +164,37 @@ export function Collaboration({initialId, close, refresh}: {
 		else reload();
 	}
 
-	const submit: Submit = (action, keys, title) => {
+	async function saveField(row: HttpField, value?: unknown) {
+		if (!collection || !diff) return false;
+		const {id: collectionId, owner} = collection;
+		const common = {collectionId, version: diff.version, key: row.key};
+		setBusy(true);
+		const result = await http.collab(owner ?
+			{...common, action: "override", owner, value, reset: value === undefined} :
+			{...common, action: "visibility", hidden: !row.hidden});
+		if (result.code !== 200) {
+			setBusy(false);
+			message.error(result.message || "保存失败，请刷新重试");
+			return false;
+		}
+		if (owner) setChanged(true);
+		const next = await http.collab<HttpDiff>({action: "diff", collectionId, owner});
+		setBusy(false);
+		if (next.code === 200) setDiff(next.result);
+		else {
+			setDiff(undefined);
+			setError(next.message);
+		}
+		return true;
+	}
+
+	const submit: Submit = (action, keys, title, keepPersonal) => {
 		if (action === "restoreFields") {
 			if (collection && diff && past) void run({action, collectionId: collection.id, version: diff.version, target: past.target, keys});
 		} else if (action === "accept" || action === "reject") {
 			if (review) void run({action, mergeId: review.id, keys, title});
 		} else if (collection && diff) {
-			void run({action, collectionId: collection.id, owner: collection.owner, version: diff.version, keys, title});
+			void run({action, collectionId: collection.id, owner: collection.owner, version: diff.version, keys, title, ...(action === "update" ? {keepPersonal} : {})});
 		}
 	};
 	function reload() {
@@ -173,7 +204,7 @@ export function Collaboration({initialId, close, refresh}: {
 	}
 
 	const loading = error ? <Alert type="error" title={error} action={<Button size="small" onClick={reload}>重试</Button>} /> : <Spin />;
-	return <Modal open title="HTTP 集合协作" width={1080} footer={null} onCancel={close} closable={!busy} keyboard={!busy} mask={{closable: false}}>
+	return <Modal open title="HTTP 集合协作" width={1080} footer={null} onCancel={changed ? refresh : close} closable={!busy} keyboard={!busy} mask={{closable: false}}>
 		{!overview ? loading : <Spin spinning={busy}>
 			<Tabs tabBarExtraContent={<Button size="small" onClick={reload}>刷新</Button>} activeKey={section} onChange={key => {clear(); setSection(key);}} items={[
 				{key: "collections", label: "集合版本"},
@@ -193,11 +224,14 @@ export function Collaboration({initialId, close, refresh}: {
 					options={overview.collections.map(c => ({value: c.id, label: c.name + " · " +
 						(c.owner ? "来自 " + (c.ownerName || c.owner) + " · " + (c.mixed ? "混合版本" : "个人 v" + (c.base ?? 0)) + " · " : "我持有 · ") +
 						(c.version ? "最新 v" + c.version : "未发布")}))} />
-				{!diff ? loading : <Tabs key={collection.id} destroyOnHidden items={[
+				{!diff ? loading : <Tabs key={collection.id} defaultActiveKey={initialResource && collection.id === initialId ? "fields" : undefined} destroyOnHidden items={[
 					...(collection.owner ? [{key: "updates", label: "可用更新 (" + diff.updates.length + ")",
 						children: <Changes changes={diff.updates} mode="update" submit={submit} busy={busy} />}] : []),
 					{key: "changes", label: (collection.owner ? "个人修改" : "待发布") + " (" + diff.changes.length + ")",
 						children: <Changes changes={diff.changes} mode={collection.owner ? "submit" : "publish"} submit={submit} busy={busy} />},
+					{key: "fields", label: collection.owner ? "共享值与个人覆盖" : "字段可见性",
+						children: <HttpFields rows={diff.fields ?? []} initialResource={collection.id === initialId ? initialResource : undefined}
+							shared={!!collection.owner} busy={busy} save={saveField} />},
 					{key: "history", label: "版本记录", children: <Table rowKey="version" size="small" dataSource={diff.history} columns={[
 						{title: "版本", dataIndex: "version"}, {title: "说明", dataIndex: "title"}, {title: "发布时间", dataIndex: "at", render: when},
 						{title: "操作", hidden: !!collection.owner, render: (_, record) => <Button size="small" disabled={busy}

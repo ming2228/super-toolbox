@@ -101,9 +101,49 @@ async function openCollab(page, section) {
     } else {
         await modal.locator(".ant-select").click();
         await page.locator(".ant-select-item-option:visible").filter({hasText: fixture}).click();
-        await tab(modal, {publish: /待发布/, update: /可用更新/, submit: /个人修改/}[section]);
+        await tab(modal, {publish: /待发布/, update: /可用更新/, submit: /个人修改/,
+            visibility: /字段可见性/, override: /共享值与个人覆盖/}[section]);
     }
     return modal;
+}
+
+async function descriptionRow(page, section) {
+    const modal = await openCollab(page, section);
+    await modal.getByPlaceholder("搜索路径、字段或参数名").fill(requestName + " description");
+    return modal.getByRole("row").filter({hasText: requestName}).filter({hasText: "描述"});
+}
+
+async function hideDescription(page, id) {
+    const description = "hidden-" + randomUUID();
+    await put(page, id, {description});
+    const row = await descriptionRow(page, "visibility");
+    await row.getByText(description, {exact: true}).waitFor();
+    await button(row, /^隐\s*藏$/).click();
+    await checkResponse(page, collabPath, "visibility", () => confirm(page.locator(".ant-popconfirm:visible")));
+    await button(row, "设为可见").waitFor();
+    return description;
+}
+
+async function overrideDescription(page, id, collection, hidden) {
+    const row = await descriptionRow(page, "override");
+    const read = () => api(page, collabPath, {action: "diff", collectionId: collection.id, owner: collection.owner});
+    await row.getByText("加密数据", {exact: true}).waitFor();
+    assert.equal(JSON.stringify(await read()).includes(hidden), false);
+    assert.equal((await get(page, id)).description, "加密数据");
+    for (const value of ["personal-" + fixture, ""]) {
+        await button(row, /^(覆\s*盖|编\s*辑)$/).click();
+        const editor = dialog(page).filter({has: button(page, "保存个人覆盖")});
+        await editor.getByRole("textbox").fill(value);
+        await checkResponse(page, collabPath, "override", () => button(editor, "保存个人覆盖").click());
+        await editor.waitFor({state: "hidden"});
+        await row.getByText(value || "（空字符串）", {exact: true}).waitFor();
+        assert.equal((await get(page, id)).description, value);
+    }
+    await button(row, /^重\s*置$/).click();
+    await checkResponse(page, collabPath, "override", () => confirm(page.locator(".ant-popconfirm:visible")));
+    await row.getByText("跟随共享值", {exact: true}).waitFor();
+    assert.equal((await get(page, id)).description, "加密数据");
+    assert.equal(JSON.stringify(await read()).includes(hidden), false);
 }
 
 async function commit(page, action) {
@@ -237,6 +277,7 @@ async function collaboration(root, a, b, c) {
     console.log("Creating and publishing", fixture);
     const {id: collectionId} = await createCollection(root);
     const original = await http(root, "requests", {collectionId, name: requestName, folderId: null, method: "GET", url});
+    const hidden = await hideDescription(root, original.id);
     await commit(root, "publish");
     assert.equal((await overview(root)).collections.find(item => item.id === collectionId).version, 1);
     await share(root, names.slice(0, 2), requestName, false);
@@ -246,6 +287,10 @@ async function collaboration(root, a, b, c) {
     const {request: rc, collection: cc} = await shared(c);
     assert.equal(ra.editor, false);
     assert.equal(rc.editor, true);
+    console.log("Checking visibility, explicit empty override and reset");
+    await overrideDescription(a, ra.id, ca, hidden);
+    assert.equal((await get(root, original.id)).description, hidden);
+    assert.equal((await get(b, rb.id)).description, "加密数据");
     console.log("Checking personal edits and access levels");
     await sendHealth(a, ra.id);
     await put(a, ra.id, {url: url + "/mine"});

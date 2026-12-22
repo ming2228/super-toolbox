@@ -2,12 +2,18 @@ export const ADD_ENVIRONMENT_VALUE = "__add_environment__";
 
 export type EnvVarMatrixRow = {
 	uid: string;
+	baseValues?: Record<string, string>;
+	hidden?: Record<string, boolean>;
+	overridden?: Record<string, boolean>;
 	key: string;
 	defaultValue: string;
 	values: Record<string, string>;
 };
 
 export type EnvVarMatrixEnv = {
+	baseValues?: Record<string, string>;
+	hiddenKeys?: string[];
+	overrideKeys?: string[];
 	id: string;
 	values: Record<string, string>;
 };
@@ -22,7 +28,12 @@ export function rowsFromMatrix(
 		uid: `${uidPrefix}-${i}`,
 		key,
 		defaultValue: defaults[key] ?? "",
-		values: Object.fromEntries(environments.map((e) => [e.id, e.values[key] ?? ""]))
+		values: Object.fromEntries(environments.map((e) => [e.id, e.values[key] ?? ""])),
+		baseValues: Object.fromEntries(environments.flatMap((e) =>
+			e.baseValues && Object.hasOwn(e.baseValues, key) ? [[e.id, e.baseValues[key]]] : []
+		)),
+		hidden: Object.fromEntries(environments.map((e) => [e.id, e.hiddenKeys?.includes(key) ?? false])),
+		overridden: Object.fromEntries(environments.map((e) => [e.id, e.overrideKeys?.includes(key) ?? false]))
 	}));
 }
 
@@ -32,13 +43,15 @@ export function emptyValues(envIds: string[]): Record<string, string> {
 
 export function payloadFromRows(
 	rows: EnvVarMatrixRow[]
-): {key: string; defaultValue: string; values: Record<string, string>}[] {
+): Omit<EnvVarMatrixRow, "uid" | "baseValues">[] {
 	return rows
 		.filter((r) => r.key.trim())
 		.map((r) => ({
 			key: r.key.trim(),
 			defaultValue: r.defaultValue,
-			values: r.values
+			values: r.values,
+			...(r.hidden && {hidden: r.hidden}),
+			...(r.overridden && {overridden: r.overridden})
 		}));
 }
 
