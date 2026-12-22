@@ -1,3 +1,6 @@
+import ProjectPermissions from "./ProjectPermissions";
+import {usesLocalService} from "../http/serviceContext";
+import {isDesktopApp, webOrigin} from "../http/apiBase";
 import {useLocation} from "react-router-dom";
 import ConnectionShares from "./ConnectionShares";
 import RecoveryKeyButton from "./RecoveryKeyButton";
@@ -79,6 +82,9 @@ export default function AccountsPage() {
 		action={<Button loading={busy} onClick={() => run()}>重试</Button>} /> : <Spin />;
 
 	const {users, grants, roles} = snapshot;
+	const localRoot = snapshot.me === "root" && (isDesktopApp() ? usesLocalService() :
+		[window.location.hostname, new URL(webOrigin || window.location.origin).hostname]
+			.every(host => ["localhost", "127.0.0.1", "[::1]"].includes(host)));
 	const accounts = new Map(users.map(user => [user.id, user]));
 	const me = accounts.get(snapshot.me)!;
 	const selected = detail && accounts.get(detail);
@@ -200,6 +206,7 @@ export default function AccountsPage() {
 				{key: "roles", label: "角色模板", children: roleList},
 				{key: "shares", label: "数据共享", children: <ConnectionShares snapshot={snapshot} initial={target}
 					busy={busy} run={run} />},
+				...(localRoot ? [{key: "projects", label: "项目授权", children: <ProjectPermissions snapshot={snapshot} />}] : []),
 				{key: "grants", label: "授权记录", children: grantTable(grants)},
 				{key: "trash", label: `回收站 (${trash.length})`, children: userTable(trash)}
 			]} />

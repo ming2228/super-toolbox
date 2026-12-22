@@ -14,7 +14,7 @@ it("limits direct grants to active descendants and allows MCP settings but exclu
 		account("f", "root", "deleted")];
 	const accounts = new Map(users.map(user => [user.id, user]));
 	assert.deepEqual(userOptions(accounts, "root").map(option => option.value), ["a", "b"]);
-	assert.deepEqual(grantOptions(["redis", "lan-share", "server-settings", "mcp-settings", "git"]), ["redis", "mcp-settings", "git"]);
+	assert.deepEqual(grantOptions(["redis", "lan-share", "server-settings", "project-runner", "mcp-settings", "git"]), ["redis", "mcp-settings", "git"]);
 });
 
 it("allows cross-level moves and reassignment but excludes cycles and unchanged parents", () => {

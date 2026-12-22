@@ -229,7 +229,7 @@ fn public_routes(
             "/mcp",
             axum::routing::post(
                 move |AppState(state): AppState<State>, req: Request| async move {
-                    crate::http::mcp(store, req, &state, true, accounts).await
+                    crate::http::mcp(store, req, &state, true, false, accounts).await
                 },
             )
             .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),

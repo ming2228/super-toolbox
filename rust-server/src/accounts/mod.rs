@@ -12,6 +12,7 @@ pub(crate) struct Settings {
 }
 mod prompt;
 mod recovery;
+pub(crate) mod runner;
 mod tree;
 use crate::http::HttpState;
 use axum::{
@@ -193,6 +194,7 @@ impl Accounts {
         CREATE TABLE IF NOT EXISTS credentials(id TEXT PRIMARY KEY,salt BLOB NOT NULL,digest BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS recovery_codes(id TEXT PRIMARY KEY,digest BLOB NOT NULL CHECK(length(digest)=32));
         CREATE TABLE IF NOT EXISTS pending_removal(id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS project_access(id TEXT PRIMARY KEY, grants TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS account_events(at INTEGER DEFAULT(unixepoch()),actor TEXT,action TEXT,target TEXT);").map_err(err)?;
         let raw = db
             .query_row("SELECT tree FROM directory WHERE id=1", [], |r| {
@@ -301,8 +303,14 @@ impl Accounts {
             .collect::<Vec<_>>();
         if id == "root" {
             features.extend_from_slice(channel.root_features());
+            if channel == Channel::Desktop || !self.desktop {
+                features.push("project-runner");
+            }
         }
         let db = self.db.lock().map_err(err)?;
+        if id != "root" && runner::enabled(&db, id) {
+            features.push("project-runner");
+        }
         let has_password = password(&db, id)?.is_some();
         let has_recovery: bool = db
             .query_row(
@@ -822,6 +830,18 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
     let Ok(login) = state.authenticate(channel, token) else {
         return crate::error(401, "会话已失效，请重新登录").into_response();
     };
+    if path.starts_with("/projectRunner/") {
+        let actor = runner::Actor {
+            id: login.id.clone(),
+            service,
+            channel,
+            token: token.to_owned(),
+        };
+        req.extensions_mut().insert(actor);
+        req.extensions_mut().insert(Authenticated);
+        drop(state);
+        return next.run(req).await;
+    }
     if !permitted(&state.tree, &login.id, path) {
         return crate::error(403, "没有该功能的使用权限").into_response();
     }

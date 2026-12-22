@@ -50,7 +50,16 @@ impl Accounts {
     }
 
     pub(super) fn settings_policy(&self, id: &str) -> Policy {
-        Policy::new(&self.tree, id)
+        let mut policy = Policy::new(&self.tree, id);
+        if id != "root" {
+            if let Ok(Some(level)) = self.project_grant(id) {
+                policy.permissions.push("project.query");
+                if level == runner::Grant::Full {
+                    policy.permissions.push("project.full");
+                }
+            }
+        }
+        policy
     }
 
     // The directory only routes opaque tokens. The owner's mcp_key table
@@ -99,14 +108,14 @@ impl Accounts {
         if !self.tree.allows(&id, "mcp-settings") {
             return Err("MCP 授权不可用".into());
         }
-        let policy = Policy::new(&self.tree, &id);
         let workspace = if id == "root" {
             None
         } else {
             let key = keys::recover(&db, &self.master, &id)?;
             Some(self.workspace(&id, key, true)?)
         };
-        Ok((policy, workspace))
+        drop(db);
+        Ok((self.settings_policy(&id), workspace))
     }
 
     pub(super) fn workspace(

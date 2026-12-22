@@ -1,6 +1,7 @@
 mod collab;
 mod connections;
 mod cos;
+mod debug_mcp;
 mod doc;
 mod downloads;
 pub(crate) mod engine;
@@ -125,7 +126,7 @@ pub fn routes(
         .layer(axum::Extension(accounts))
         .with_state(state))
 }
-fn local(req: &Request) -> bool {
+pub(crate) fn local(req: &Request) -> bool {
     let Some(peer) = req.extensions().get::<ConnectInfo<SocketAddr>>() else {
         return false;
     };
@@ -220,7 +221,15 @@ async fn handle(
         if !state.desktop && !shared::lan::allows_mcp(&state.shared, &req) {
             return axum::http::StatusCode::FORBIDDEN.into_response();
         }
-        return mcp(state.store, req, &state.shared, lan, accounts).await;
+        return mcp(
+            state.store,
+            req,
+            &state.shared,
+            lan,
+            state.desktop,
+            accounts,
+        )
+        .await;
     }
     let access = shares::Access {
         root: state.store.clone(),
@@ -308,6 +317,7 @@ async fn mcp(
     req: Request,
     state: &shared::State,
     lan: bool,
+    desktop: bool,
     accounts: Service,
 ) -> Response {
     use axum::http::StatusCode;
@@ -318,6 +328,7 @@ async fn mcp(
     if req.method() != "POST" {
         return (StatusCode::BAD_REQUEST, "Only POST is supported").into_response();
     }
+    let direct = !lan && debug_mcp::direct(&req, desktop);
     let authorization = req
         .headers()
         .get("authorization")
@@ -340,8 +351,13 @@ async fn mcp(
         },
         None => store,
     };
+    let debug = direct && policy.owner == "root";
+    let mut permissions = policy.permissions.clone();
+    if debug {
+        permissions.extend([debug_mcp::SCOPE, "project.query", "project.full"]);
+    }
     let Ok(mut packet) = store
-        .call(serde_json::json!({"op":"mcp","allowedPermissions":policy.permissions,"authorization":authorization,"body":body}))
+        .call(serde_json::json!({"op":"mcp","allowedPermissions":permissions,"authorization":authorization,"body":body}))
         .await
     else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -396,7 +412,30 @@ async fn mcp(
     if response["result"].is_null() {
         return StatusCode::ACCEPTED.into_response();
     }
-    Json(response["result"].take()).into_response()
+    let reply = &mut response["result"];
+    if let Some(input) = reply
+        .as_object_mut()
+        .and_then(|r| r.remove("projectRequest"))
+    {
+        let scope = input["scope"].as_str().unwrap_or_default();
+        if !matches!(scope, "project.query" | "project.full") || !permissions.contains(&scope) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        reply["result"] = debug_mcp::project(&state.dir, &accounts, &policy.owner, input).await;
+        if !allowed() || !accounts.read().await.still_authorized(&policy) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    if let Some(input) = reply.as_object_mut().and_then(|r| r.remove("debugRequest")) {
+        if !debug {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        reply["result"] = debug_mcp::execute(state.dir.clone(), input).await;
+        if !allowed() {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    Json(reply.take()).into_response()
 }
 
 async fn dispatch(
@@ -410,7 +449,18 @@ async fn dispatch(
         .extensions()
         .get::<crate::web_access::McpHost>()
         .cloned();
-    let settings = req.extensions().get::<Settings>().cloned();
+    let mut settings = req.extensions().get::<Settings>().cloned();
+    if let Some(settings) = &mut settings {
+        if settings.policy.owner == "root"
+            && debug_mcp::direct(&req, state.desktop)
+            && (!state.desktop || req.headers().contains_key("x-node-tools-desktop"))
+        {
+            settings
+                .policy
+                .permissions
+                .extend([debug_mcp::SCOPE, "project.query", "project.full"]);
+        }
+    }
     let method = req.method().clone();
     let headers: HashMap<_, _> = req
         .headers()

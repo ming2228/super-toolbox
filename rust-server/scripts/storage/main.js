@@ -178,10 +178,13 @@ async function dispatch(req){
     if(req.op==="finish") return ok(finish(body,req.output));
     const parts=path.replace(/\/$/,"").split("/").map(decodeURIComponent);
     const [area,...rest]=parts;
-    if(area==="mcpSettings" && Array.isArray(body?.permissions)){
+    if(area==="mcpSettings" && (Array.isArray(body?.permissions)||body?.enabled===true)){
         const saved=method==="PATCH" && rest[0]==="keys"
             ? listMcpKeys().find(key=>key.id===rest[1])?.permissions??[] : [];
-        if(body.permissions.some(p=>!req.allowedPermissions?.includes(p)&&!saved.includes(p)))
+        if(body.enabled===true && (Array.isArray(body.permissions)?body.permissions:saved).some(p=>
+            ["project.debug","project.query","project.full"].includes(p)&&!req.allowedPermissions?.includes(p)))
+            fail("不能启用超出当前项目权限的密钥",403);
+        if(Array.isArray(body.permissions) && body.permissions.some(p=>!req.allowedPermissions?.includes(p)&&!saved.includes(p)))
             fail("不能授予未持有的 MCP 权限",403);
     }
     if(area==="documentViewer"&&rest[0]==="progress")return ok(progress(method,rest[1],body));

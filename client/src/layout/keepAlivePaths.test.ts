@@ -29,6 +29,7 @@ describe("keepAlivePaths", () => {
 			"/log-analyzer",
 			"/quick-sql",
 			"/http-client",
+			"/project-runner",
 			"/mcp-settings",
 			"/git",
 		]);

@@ -10,7 +10,7 @@ const UNAVAILABLE: &str = "无法访问日志路径，请检查权限或重新�
 #[cfg(target_os = "macos")]
 fn dialog(directory: bool) -> Command {
     let choose = if directory {
-        r#"choose folder with prompt "请选择日志文件夹""#
+        r#"choose folder with prompt "请选择文件夹""#
     } else {
         r#"choose file with prompt "请选择日志文件" of type {"log", "txt"}"#
     };
@@ -68,7 +68,7 @@ fn dialog(directory: bool) -> Command {
     cmd
 }
 
-pub(super) fn pick(directory: bool) -> Result<Option<PathBuf>, String> {
+pub(crate) fn pick(directory: bool) -> Result<Option<PathBuf>, String> {
     let output = dialog(directory)
         .output()
         .map_err(|_| "无法打开系统文件选择器")?;
@@ -204,7 +204,7 @@ fn check_selection(root: &Path, directory: bool) -> Result<(), String> {
     if directory && meta.is_dir() || !directory && meta.is_file() && log_file(root) {
         Ok(())
     } else {
-        Err("请选择日志文件夹或 .log、.txt 普通文件".into())
+        Err("请选择文件夹或 .log、.txt 普通文件".into())
     }
 }
 

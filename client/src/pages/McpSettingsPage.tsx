@@ -34,6 +34,7 @@ function buildPermissionRoot() {
 	const children: DataNode[] = [];
 	const groups = new Map<string, DataNode[]>();
 	for (const {value, label} of MCP_PERMISSIONS) {
+		if (value.startsWith("project.")) continue;
 		const prefix = value.split(".")[0]!;
 		const category = permissionCategories.get(prefix);
 		if (!category) {
@@ -54,7 +55,10 @@ function buildPermissionRoot() {
 }
 
 const permissionRoot = buildPermissionRoot();
-const permissionTree = [permissionRoot];
+// Keep execution access outside the select-all subtree.
+const projectNodes = MCP_PERMISSIONS.filter(({value}) => value.startsWith("project."))
+	.map(({value, label}) => ({key: value, title: label}));
+const editorTree = [{...permissionRoot, title: "常规权限"}, ...projectNodes];
 
 function grantedPermissionNodes(nodes: DataNode[], granted: ReadonlySet<DataNode["key"]>): DataNode[] {
 	return nodes.flatMap((node) => {
@@ -69,10 +73,10 @@ function GrantedPermissionTree({name, permissions}: Pick<McpKeyInfo, "name" | "p
 	if (!granted.size) return <Text type="secondary">无权限</Text>;
 
 	const isFullAccess = granted.size === MCP_PERMISSIONS.length;
-	const treeData = isFullAccess ? permissionTree : [{
+	const treeData = isFullAccess ? [{...permissionRoot, children: [...permissionRoot.children, ...projectNodes]}] : [{
 		...permissionRoot,
 		title: `已授权权限（${granted.size} 项）`,
-		children: grantedPermissionNodes(permissionRoot.children, granted)
+		children: grantedPermissionNodes([...permissionRoot.children, ...projectNodes], granted)
 	}];
 	return <Tree className="mcp-settings-permissions" aria-label={`${name} 的已授权权限`}
 		selectable={false} showLine defaultExpandedKeys={[allPermissionsKey]} treeData={treeData} />;
@@ -177,7 +181,7 @@ export default function McpSettingsPage() {
 	};
 
 	const allowed = settings?.allowedPermissions ?? [];
-	const availableTree = grantedPermissionNodes(permissionTree, new Set(allowed));
+	const availableTree = grantedPermissionNodes(editorTree, new Set(allowed));
 	const editingKey = keyEditor && keyEditor !== "create" ? settings?.keys.find(key => key.id === keyEditor.id) : undefined;
 	const dormant = (permissions: McpPermission[]) => MCP_PERMISSIONS
 		.filter(({value}) => permissions.includes(value) && !allowed.includes(value))
@@ -242,7 +246,8 @@ export default function McpSettingsPage() {
 		)},
 		{title: "状态", dataIndex: "enabled", width: 86, render: (enabled: boolean, key) => (
 			<Switch checked={enabled} checkedChildren="启用" unCheckedChildren="禁用" aria-label={`${key.name} 启用状态`}
-				disabled={Boolean(busy)} loading={busy === key.id}
+				disabled={Boolean(busy) || (!enabled && key.permissions.includes("project.debug") && !allowed.includes("project.debug"))}
+				loading={busy === key.id}
 				onChange={(value) => changeKeyState(key, value)} />
 		)},
 		{title: "创建时间", dataIndex: "createdAt", width: 184, render: (time: number) =>
@@ -311,6 +316,7 @@ export default function McpSettingsPage() {
 						</Form.Item>
 					)}
 					{retained.length > 0 && <Alert type="info" title={`以下权限已暂停，保存时将保留：${retained.join("、")}`} />}
+					{allowed.some(p => p.startsWith("project.")) && <Alert type="warning" showIcon title="项目权限受所属账号限制。查询可读取源码和调试现场，完整权限还可编辑配置和执行代码。请仅授权可信客户端。" />}
 					<Form.Item name="permissions" label="权限" valuePropName="checkedKeys" trigger="onCheck"
 						getValueFromEvent={checkedPermissions} validateTrigger="onCheck"
 						rules={retained.length ? [] : [{type: "array", min: 1, required: true, message: "至少选择一项权限"}]}>

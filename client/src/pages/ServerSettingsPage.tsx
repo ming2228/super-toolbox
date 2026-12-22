@@ -1,3 +1,5 @@
+import {useLocation} from "react-router-dom";
+import TrustedDirectories from "../components/projectRunner/TrustedDirectories";
 import {useEffect, useState} from "react";
 import {CheckOutlined} from "@ant-design/icons";
 import {Alert, App, Button, Card, Divider, Flex, Input, Space, Spin, Switch, Typography} from "antd";
@@ -122,9 +124,14 @@ function McpSettings() {
 	</Card>;
 }
 
-export default function ServerSettingsPage() {
+export default function ServerSettingsPage({canManageRunner}: {canManageRunner: boolean}) {
+	const {hash} = useLocation();
+	useEffect(() => {
+		if (canManageRunner && hash === "#trusted-projects") document.getElementById("trusted-projects")?.scrollIntoView({block: "start"});
+	}, [hash, canManageRunner]);
 	return <Flex className="mcp-settings-page" vertical gap={16}>
 		<Card title="Web 端"><WebSettings /></Card>
+		{canManageRunner && <div id="trusted-projects"><TrustedDirectories /></div>}
 		<McpSettings />
 	</Flex>;
 }

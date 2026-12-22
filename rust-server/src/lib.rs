@@ -8,6 +8,8 @@ mod mcp_switch;
 pub use mcp_switch::{mcp_enabled, set_mcp_enabled, subscribe_mcp_changes, McpTray};
 mod cors;
 mod desktop_logs;
+mod project_runner;
+pub use project_runner::shutdown as stop_project_runners;
 mod desktop_services;
 mod service_connections;
 mod storage;
@@ -216,6 +218,7 @@ fn build_with_web(
         return Err("账号库缺失，请恢复原工作区".into());
     }
     let (service, key) = accounts::Accounts::open(&data, desktop.is_some(), initial)?;
+    let runner = project_runner::routes(&data, key.clone(), desktop.is_some());
     let store = storage::Storage::start(data.clone(), false, Some(key))?;
     let mut cache = cache::Cache::open(&data.join("rust-cache.db"))?;
     tokio::spawn(async move {
@@ -236,7 +239,7 @@ fn build_with_web(
     });
     accounts::Accounts::start_cleanup(&service);
     let tray = McpTray::new(data.clone(), &service);
-    let mut app = api().merge(http::routes(
+    let mut app = api().merge(runner).merge(http::routes(
         desktop
             .as_ref()
             .map(|d| {

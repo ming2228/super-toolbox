@@ -119,6 +119,9 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Super Toolbox startup failed")
         .run(|_app, _event| {
+            if matches!(&_event, tauri::RunEvent::Exit) {
+                node_tools_server::stop_project_runners();
+            }
             #[cfg(any(target_os = "macos", windows))]
             tray::event(_app, _event)
         });

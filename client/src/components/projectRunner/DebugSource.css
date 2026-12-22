@@ -1,0 +1,27 @@
+.java-source {
+	flex: 1;
+	overflow: auto;
+	min-height: 0;
+	font: 13px/24px ui-monospace, Menlo, Consolas, monospace;
+}
+.java-source code { font: inherit; white-space: pre; tab-size: 4; }
+.java-source button {
+	position: sticky;
+	left: 0;
+	z-index: 1;
+	width: 76px;
+	padding: 0 10px;
+	margin-right: 10px;
+	text-align: right;
+	border: none;
+	font: inherit;
+	cursor: pointer;
+}
+.java-source button b { float: left; }
+.java-source button:enabled:hover b:empty::before { content: '○'; color: #e65555; }
+.java-source .java-variable { text-decoration: underline dotted; cursor: help; }
+.java-source .hljs-keyword, .java-source .hljs-literal { color: #a467cc; }
+.java-source .hljs-type, .java-source .hljs-title { color: #2485c9; }
+.java-source .hljs-string { color: #319260; }
+.java-source .hljs-meta, .java-source .hljs-number { color: #bf7721; }
+.java-source .hljs-comment { color: #808a98; }

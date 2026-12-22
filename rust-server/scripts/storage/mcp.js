@@ -1,3 +1,4 @@
+import {registerProjectTools,effectiveScopes} from "./projectTools.js";
 import {registerLogTools} from "../../../server/src/mcp/logTools.ts";
 import {registerHttpTools} from "../../../server/src/mcp/httpTools.ts";
 import {z} from "zod";
@@ -18,13 +19,14 @@ function registry(scopes,keyId){
     registerHttpTools(tool,scopes,"allow-loopback");
     registerRedisTools(tool,scopes);
     registerDatabaseTools(tool,scopes,keyId,workbench);
+    registerProjectTools(tool,tools,scopes);
     return tools;
 }
 
 export async function mcp(body,authorization,allowedPermissions){
     const key=mcpKeyFromAuthorization(authorization);
     if(!key)throw Object.assign(Error("无效的 MCP 密钥"),{statusCode:401});
-    if(allowedPermissions) key.permissions=key.permissions.filter(p=>allowedPermissions.includes(p));
+    key.permissions=effectiveScopes(key.permissions,allowedPermissions);
     const {method,id,params}=body??{};
     const validId=typeof id==="string"||Number.isSafeInteger(id);
     const reply={jsonrpc:"2.0",id:validId?id:null};
@@ -51,6 +53,8 @@ export async function mcp(body,authorization,allowedPermissions){
             if(!tool)return error(-32602,"Unknown tool");
             const parsed=tool.info.inputSchema.safeParse(params.arguments??{});
             if(!parsed.success)return error(-32602,"Invalid arguments");
+            if(tool.projectRequest)return {...reply,projectRequest:tool.projectRequest(parsed.data)};
+            if(tool.debugAction)return {...reply,debugRequest:{...parsed.data,action:tool.debugAction}};
             return {...reply,result:await tool.call(parsed.data,{mcpReq:{}})};
         }
         default:return error(-32601,"Method not found");

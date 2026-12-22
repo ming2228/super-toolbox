@@ -1,7 +1,7 @@
 // Desktop-only capability: the client supplies opaque source and job IDs,
 // never a host path. A search owns its work even while CEF stops polling.
 mod index;
-mod picker;
+pub(crate) mod picker;
 mod scan;
 mod task;
 

@@ -1185,6 +1185,66 @@ async fn app_browser_sessions_are_isolated_but_account_changes_are_shared() {
 }
 
 #[tokio::test]
+async fn debug_mcp_requires_explicit_local_root_scope() {
+    let tmp = tempfile::tempdir().unwrap();
+    let router = app(tmp.path()).await;
+    let key = success(
+        &router,
+        "",
+        "/mcpSettings/keys",
+        json!({"name":"test","permissions":["strings"]}),
+    )
+    .await;
+    let token = key["token"].as_str().unwrap();
+    let path = format!("/mcpSettings/keys/{}", key["key"]["id"].as_str().unwrap());
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"debug_list_projects","arguments":{}}});
+    assert_eq!(
+        rpc(&router, token, list.clone()).await.1["error"]["code"],
+        -32602
+    );
+    let patch =
+        |scope: &'static str| request(&router, "", &path, "PATCH", json!({"permissions":[scope]}));
+    assert_eq!(patch("project.debug").await["success"], true);
+    let (status, tools) = list_tools(&router, token).await;
+    assert_eq!(status, 200);
+    let tools = tools.as_array().unwrap();
+    for name in [
+        "debug_list_projects",
+        "debug_start",
+        "debug_wait_event",
+        "debug_hot_swap",
+    ] {
+        assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+    }
+    let mut invalid = list.clone();
+    invalid["params"]["arguments"] = json!({"action":"start"});
+    assert_eq!(
+        rpc(&router, token, invalid).await.1["error"]["code"],
+        -32602
+    );
+    let (status, reply) = rpc(&router, token, list.clone()).await;
+    assert_eq!(status, 200);
+    assert!(reply["result"]["structuredContent"].is_object(), "{reply}");
+    assert!(reply.get("debugRequest").is_none());
+    let forwarded = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header("host", "127.0.0.1:1234")
+        .header("x-forwarded-for", "192.168.1.2")
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(list.to_string()))
+        .unwrap();
+    let response = router.clone().oneshot(forwarded).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let denied: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(denied["error"]["code"], -32602);
+    assert_eq!(patch("strings").await["success"], true);
+    assert_eq!(rpc(&router, token, list).await.1["error"]["code"], -32602);
+}
+
+#[tokio::test]
 async fn persisted_web_sessions_renew_and_logout_independently() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
@@ -1259,4 +1319,201 @@ async fn persisted_web_sessions_renew_and_logout_independently() {
             .unwrap(),
         0
     );
+}
+
+#[tokio::test]
+async fn project_grants_are_root_only_scoped_and_revocable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let router = app(tmp.path()).await;
+    let change = "/accounts/change";
+    success(
+        &router,
+        "",
+        change,
+        json!({"action":"password","password":"sample-123"}),
+    )
+    .await;
+    let tree = success(
+        &router,
+        "",
+        change,
+        json!({"action":"create","username":"guest","password":"sample-123"}),
+    )
+    .await;
+    let id = tree["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "guest")
+        .unwrap()["id"]
+        .clone();
+    let session = success(&router, "", "/accounts/session", Value::Null).await;
+    let token = session["token"].as_str().unwrap();
+    let mut dirs = success(&router, token, "/projectRunner/directories", json!({})).await;
+    let mut paths = vec![];
+    for name in ["public", "private"] {
+        let path = tmp.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("pom.xml"), "<project/>").unwrap();
+        dirs = success(
+            &router,
+            token,
+            "/projectRunner/saveDirectory",
+            json!({"revision":dirs["revision"],"root":path}),
+        )
+        .await;
+        paths.push(path.canonicalize().unwrap());
+    }
+    let assign = json!({"target":id,"grant":"query","previous":null});
+    let save = "/projectRunner/savePermissions";
+    for invalid in [
+        json!({"target":id,"previous":null}),
+        json!({"target":id,"grant":"admin","previous":null}),
+        json!({"target":id,"grants":{},"previous":null}),
+    ] {
+        assert_eq!(call(&router, token, save, invalid).await["success"], false);
+    }
+    success(&router, token, save, assign.clone()).await;
+    assert_eq!(
+        call(&router, token, save, assign.clone()).await["success"],
+        false
+    );
+    let guest = switch(&router, token, "guest").await;
+    let list = success(&router, &guest, "/projectRunner/list", json!({})).await;
+    paths.sort();
+    assert_eq!(list["roots"], json!(paths));
+    assert_eq!(list["grant"], "query");
+    assert!(list.get("scanRoots").is_none());
+    assert_eq!(call(&router, &guest, save, assign).await["code"], 403);
+    for action in [
+        "browse",
+        "directories",
+        "debug",
+        "saveConfig",
+        "editValues",
+        "import",
+        "scan",
+        "permissions",
+    ] {
+        assert_eq!(
+            call(
+                &router,
+                &guest,
+                &format!("/projectRunner/{action}"),
+                json!({"root":paths[0]})
+            )
+            .await["code"],
+            403
+        );
+    }
+    let root = switch(&router, &guest, "root").await;
+    success(
+        &router,
+        &root,
+        save,
+        json!({"target":id,"grant":null,"previous":"query"}),
+    )
+    .await;
+    let guest = switch(&router, &root, "guest").await;
+    assert_eq!(
+        call(&router, &guest, "/projectRunner/list", json!({})).await["code"],
+        403
+    );
+}
+
+#[tokio::test]
+async fn project_mcp_key_follows_the_owner_across_downgrade_and_revoke() {
+    let tmp = tempfile::tempdir().unwrap();
+    let router = app(tmp.path()).await;
+    let change = "/accounts/change";
+    success(
+        &router,
+        "",
+        change,
+        json!({"action":"password","password":"sample-123"}),
+    )
+    .await;
+    let tree = success(
+        &router,
+        "",
+        change,
+        json!({"action":"create","username":"runner","password":"sample-123"}),
+    )
+    .await;
+    let id = tree["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "runner")
+        .unwrap()["id"]
+        .clone();
+    success(
+        &router,
+        "",
+        change,
+        json!({"action":"grant","to":id,"feature":"mcp-settings"}),
+    )
+    .await;
+    let save = "/projectRunner/savePermissions";
+    success(
+        &router,
+        "",
+        save,
+        json!({"target":id,"grant":"full","previous":null}),
+    )
+    .await;
+    let user = switch(&router, "", "runner").await;
+    for action in [
+        "scan",
+        "browse",
+        "directories",
+        "pick",
+        "saveDirectory",
+        "deleteDirectory",
+    ] {
+        assert_eq!(
+            call(
+                &router,
+                &user,
+                &format!("/projectRunner/{action}"),
+                json!({})
+            )
+            .await["code"],
+            403
+        );
+    }
+    let key = success(
+        &router,
+        &user,
+        "/mcpSettings/keys",
+        json!({"name":"runner","permissions":["project.full"]}),
+    )
+    .await;
+    let token = key["token"].as_str().unwrap();
+    let has =
+        |tools: &Value, name: &str| tools.as_array().unwrap().iter().any(|t| t["name"] == name);
+    let (_, tools) = list_tools(&router, token).await;
+    assert!(has(&tools, "project_start") && has(&tools, "project_list"));
+    let root = switch(&router, &user, "root").await;
+    success(
+        &router,
+        &root,
+        save,
+        json!({"target":id,"previous":"full","grant":"query"}),
+    )
+    .await;
+    let (_, tools) = list_tools(&router, token).await;
+    assert!(has(&tools, "project_list") && !has(&tools, "project_start"));
+    let (_,reply)=rpc(&router,token,json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_list","arguments":{}}})).await;
+    assert_eq!(reply["result"]["structuredContent"]["grant"], "query");
+    assert!(reply.get("projectRequest").is_none());
+    success(
+        &router,
+        &root,
+        save,
+        json!({"target":id,"previous":"query","grant":null}),
+    )
+    .await;
+    let (_, tools) = list_tools(&router, token).await;
+    assert!(!has(&tools, "project_list"));
 }

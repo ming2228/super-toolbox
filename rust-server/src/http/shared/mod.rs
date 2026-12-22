@@ -39,7 +39,7 @@ fn id() -> String {
 }
 #[derive(Clone)]
 pub(super) struct State {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     bound: Arc<Mutex<Vec<std::net::SocketAddr>>>,
     changed: Arc<tokio::sync::Notify>,
     gate: Arc<Mutex<()>>,
