@@ -21,6 +21,7 @@ await build({
 // Storage is a separate, trusted runtime. It never evaluates request scripts.
 await build({
     entryPoints: [file("storage/main.js")],
+    define: {__SERVER_VERSION__: JSON.stringify((await readFile(file("../Cargo.toml"), "utf8")).match(/^version\s*=\s*"([^"]+)"/m)[1])},
     outfile: process.argv[2].replace(/http\.js$/, "storage.js"),
     bundle: true, format: "iife", platform:"neutral", target:"es2022",
     mainFields:["main"], conditions:["import"],
@@ -87,7 +88,7 @@ await build({
         section("function toCssUnicode","/** SVG"),
         section("function buildCssWithFormats","function convertTtfFormats"),
         section("function buildHtml","async function svgPathsToSvgFont"),
-        'globalThis.ttf=svg=>new Uint8Array(svg2ttf(svg,{copyright:"node-tools"}).buffer).buffer;',
+        'globalThis.ttf=svg=>new Uint8Array(svg2ttf(svg,{copyright:"Super Toolbox"}).buffer).buffer;',
         'globalThis.templates=(name,prefix,list)=>{const entries=JSON.parse(list);return JSON.stringify([buildCssWithFormats(name,prefix,entries,{woff:true,woff2:true}),buildHtml(name,prefix,entries)]);};'
     ].join("\n")},
     outfile:process.argv[2].replace(/http\.js$/,"fonts.js"),

@@ -96,10 +96,10 @@ mod platform {
 
     #[test]
     fn isolated_login_agent() {
-        let dir = std::env::temp_dir().join(format!("node-tools-agent-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("super-toolbox-agent-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let file = dir.join("test.plist");
-        let exe = Path::new("/Applications/工具 & <Tools>.app/Contents/MacOS/node tools");
+        let exe = Path::new("/Applications/工具 & <Tools>.app/Contents/MacOS/super-toolbox");
         assert!(!registered(&file, exe).unwrap());
         update(&file, Some(exe)).unwrap();
         assert!(registered(&file, exe).unwrap());
@@ -136,11 +136,11 @@ mod platform {
 $ErrorActionPreference = 'Stop'
 $root = [Microsoft.Win32.Registry]::CurrentUser
 $path = 'Software\Microsoft\Windows\CurrentVersion\Run'
-$name = 'Node Tools'
-switch ($env:NODE_TOOLS_LOGIN_ACTION) {
+$name = 'Super Toolbox'
+switch ($env:SUPER_TOOLBOX_LOGIN_ACTION) {
     'enable' {
-        if ($env:NODE_TOOLS_LOGIN_COMMAND.Length -gt 260) { throw 'Run command exceeds 260 characters' }
-        $root.CreateSubKey($path).SetValue($name, $env:NODE_TOOLS_LOGIN_COMMAND, 'String')
+        if ($env:SUPER_TOOLBOX_LOGIN_COMMAND.Length -gt 260) { throw 'Run command exceeds 260 characters' }
+        $root.CreateSubKey($path).SetValue($name, $env:SUPER_TOOLBOX_LOGIN_COMMAND, 'String')
     }
     'disable' {
         $key = $root.OpenSubKey($path, $true)
@@ -148,7 +148,7 @@ switch ($env:NODE_TOOLS_LOGIN_ACTION) {
     }
     'query' {
         $key = $root.OpenSubKey($path)
-        if ($key -and ($key.GetValue($name) -eq $env:NODE_TOOLS_LOGIN_COMMAND)) { exit 10 }
+        if ($key -and ($key.GetValue($name) -eq $env:SUPER_TOOLBOX_LOGIN_COMMAND)) { exit 10 }
     }
 }
 exit 0
@@ -163,8 +163,8 @@ exit 0
         let output = Command::new(shell)
             .creation_flags(0x08000000) // CREATE_NO_WINDOW
             .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-            .env("NODE_TOOLS_LOGIN_ACTION", action)
-            .env("NODE_TOOLS_LOGIN_COMMAND", command)
+            .env("SUPER_TOOLBOX_LOGIN_ACTION", action)
+            .env("SUPER_TOOLBOX_LOGIN_COMMAND", command)
             .output()
             .map_err(|e| e.to_string())?;
         match output.status.code() {

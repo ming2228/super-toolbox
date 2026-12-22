@@ -1,8 +1,11 @@
 use std::{env, path::PathBuf, process::Command};
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("http.js");
+    println!("cargo:rerun-if-env-changed=SUPER_TOOLBOX_HTTP_BUNDLE");
     println!("cargo:rerun-if-env-changed=NODE_TOOLS_HTTP_BUNDLE");
-    if let Some(path) = env::var_os("NODE_TOOLS_HTTP_BUNDLE") {
+    if let Some(path) =
+        env::var_os("SUPER_TOOLBOX_HTTP_BUNDLE").or_else(|| env::var_os("NODE_TOOLS_HTTP_BUNDLE"))
+    {
         println!("cargo:rerun-if-changed={}", path.to_string_lossy());
         let path = PathBuf::from(path);
         std::fs::copy(&path, &out).unwrap();

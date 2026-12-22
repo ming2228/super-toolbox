@@ -6,8 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const TEMPLATE: &str = r#"# Node Tools 独立服务配置。修改后请重启服务。
-# 环境变量 NODE_TOOLS_BIND（主机:端口）、NODE_TOOLS_DATA、NODE_TOOLS_WEB 优先。
+const TEMPLATE: &str = r#"# Super Toolbox 独立服务配置。修改后请重启服务。
+# 环境变量 SUPER_TOOLBOX_BIND（主机:端口）、SUPER_TOOLBOX_DATA、SUPER_TOOLBOX_WEB 优先。
 [server]
 # 默认仅本机可访问，请勿将服务直接暴露到公网。
 host = "127.0.0.1"
@@ -52,7 +52,7 @@ pub struct Settings {
 pub fn load() -> Result<Settings, Box<dyn std::error::Error>> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("无法确定程序所在目录")?;
-    Ok(read_settings(root, |key| env::var_os(key))?)
+    Ok(read_settings(root, node_tools_server::config_env::var_os)?)
 }
 
 fn read_settings(
@@ -80,16 +80,16 @@ fn read_settings(
     let server = toml::from_str::<Config>(&text)
         .map_err(|e| format!("{} 解析失败: {e}", path.display()))?
         .server;
-    let (host, port) = match var("NODE_TOOLS_BIND") {
+    let (host, port) = match var("BIND") {
         Some(value) => {
             let (host, port) = value
                 .to_str()
                 .and_then(|s| s.rsplit_once(':'))
-                .ok_or("NODE_TOOLS_BIND 应为 主机:端口")?;
+                .ok_or("SUPER_TOOLBOX_BIND 应为 主机:端口")?;
             (
                 host.to_owned(),
                 port.parse::<u16>()
-                    .map_err(|_| "NODE_TOOLS_BIND 端口范围为 1 至 65535")?,
+                    .map_err(|_| "SUPER_TOOLBOX_BIND 端口范围为 1 至 65535")?,
             )
         }
         None => (
@@ -98,7 +98,7 @@ fn read_settings(
         ),
     };
     if port == 0 {
-        return Err("server.port 或 NODE_TOOLS_BIND 端口范围为 1 至 65535".into());
+        return Err("server.port 或 SUPER_TOOLBOX_BIND 端口范围为 1 至 65535".into());
     }
     let host = host
         .strip_prefix('[')
@@ -110,7 +110,7 @@ fn read_settings(
         || host.contains([':', '[', ']', '/'])
         || host.contains(char::is_whitespace)
     {
-        return Err("server.host 或 NODE_TOOLS_BIND 的主机地址无效".into());
+        return Err("server.host 或 SUPER_TOOLBOX_BIND 的主机地址无效".into());
     } else {
         format!("{host}:{port}")
     };
@@ -120,16 +120,19 @@ fn read_settings(
             .or(value)
             .unwrap_or_else(|| default.into());
         if dir.as_os_str().is_empty() {
-            return Err(format!("{} 或 {key} 中的目录不能为空", path.display()));
+            return Err(format!(
+                "{} 或 SUPER_TOOLBOX_{key} 中的目录不能为空",
+                path.display()
+            ));
         }
         Ok(root.join(dir))
     };
     Ok(Settings {
         bind,
         web_origins: server.web_origins,
-        data: directory("NODE_TOOLS_DATA", server.data_dir, "data")?,
+        data: directory("DATA", server.data_dir, "data")?,
         web_enabled: server.web_enabled.unwrap_or(true),
-        web: directory("NODE_TOOLS_WEB", server.web_dir, "web")?,
+        web: directory("WEB", server.web_dir, "web")?,
     })
 }
 
@@ -174,9 +177,9 @@ mod tests {
         let absolute = root.join("static");
         let settings = read_settings(root, |key| {
             Some(match key {
-                "NODE_TOOLS_BIND" => "localhost:9000".into(),
-                "NODE_TOOLS_DATA" => "store".into(),
-                "NODE_TOOLS_WEB" => absolute.clone().into(),
+                "BIND" => "localhost:9000".into(),
+                "DATA" => "store".into(),
+                "WEB" => absolute.clone().into(),
                 _ => unreachable!(),
             })
         })

@@ -28,7 +28,7 @@ enum Mode {
 }
 
 async fn start(mode: Mode) -> Service {
-    assert!(std::env::var_os("NODE_TOOLS_IMPORT_SQLITE").is_none());
+    assert!(node_tools_server::config_env::var_os("IMPORT_SQLITE").is_none());
     let profile = tempfile::tempdir().unwrap();
     let data = profile.path().join("data");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

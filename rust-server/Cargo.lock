@@ -1788,55 +1788,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "node-tools-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "brotli",
- "cfb",
- "encoding_rs",
- "futures-util",
- "image",
- "libc",
- "lru",
- "md-5",
- "percent-encoding",
- "quick-xml",
- "redis",
- "regex",
- "reqwest",
- "ring",
- "rpassword",
- "rquickjs",
- "rsa",
- "rusqlite",
- "russh",
- "scrypt",
- "security-framework",
- "serde",
- "serde_json",
- "sha1",
- "sqlx",
- "sqlx-mysql",
- "subtle",
- "tempfile",
- "time",
- "tokio",
- "tokio-util",
- "toml",
- "tower",
- "tower-http",
- "ttf-parser",
- "usvg",
- "uuid",
- "webp",
- "windows-sys 0.61.2",
- "zeroize",
- "zip",
-]
-
-[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3247,6 +3198,56 @@ checksum = "68c7541fff44b35860c1a7a47a7cadf3e4a304c457b58f9870d9706ece028afc"
 dependencies = [
  "kurbo",
  "siphasher",
+]
+
+[[package]]
+name = "super-toolbox-server"
+version = "0.3.15"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "brotli",
+ "cfb",
+ "encoding_rs",
+ "futures-util",
+ "image",
+ "libc",
+ "lru",
+ "md-5",
+ "percent-encoding",
+ "quick-xml",
+ "redis",
+ "regex",
+ "reqwest",
+ "ring",
+ "roxmltree",
+ "rpassword",
+ "rquickjs",
+ "rsa",
+ "rusqlite",
+ "russh",
+ "scrypt",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sqlx",
+ "sqlx-mysql",
+ "subtle",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tower",
+ "tower-http",
+ "ttf-parser",
+ "usvg",
+ "uuid",
+ "webp",
+ "windows-sys 0.61.2",
+ "zeroize",
+ "zip",
 ]
 
 [[package]]

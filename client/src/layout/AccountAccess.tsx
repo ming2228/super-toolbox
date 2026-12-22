@@ -103,7 +103,7 @@ function LoginForm({currentUser}: {currentUser?: string}) {
 export function LoginPage({connectionFailed = false}: {connectionFailed?: boolean}) {
 	return (
 		<Flex align="center" justify="center" style={{height: "100dvh", overflow: "auto"}}>
-			<Card title="登录 Node Tools" style={{width: 360, maxWidth: "95vw", marginBlock: "auto"}}>
+			<Card title="登录 Super Toolbox" style={{width: 360, maxWidth: "95vw", marginBlock: "auto"}}>
 				{connectionFailed && <Alert style={{marginBottom: 12}} type="warning" showIcon title="原服务连接失败，请检查或修改服务地址" />}
 				<LoginForm />
 			</Card>

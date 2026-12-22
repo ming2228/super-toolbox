@@ -26,10 +26,10 @@ pub struct Instance(OwnedHandle);
 
 pub fn acquire(background: bool) -> io::Result<Option<Instance>> {
     let mut profile = DefaultHasher::new();
-    for key in ["NODE_TOOLS_DATA", "NODE_TOOLS_CEF_CACHE"] {
-        let path = std::env::var_os(key)
+    for key in ["DATA", "CEF_CACHE"] {
+        let path = node_tools_server::config_env::var_os(key)
             .map(PathBuf::from)
-            .filter(|path| key == "NODE_TOOLS_DATA" || path.is_absolute())
+            .filter(|path| key == "DATA" || path.is_absolute())
             .map(|path| std::path::absolute(&path).unwrap_or(path));
         path.hash(&mut profile);
     }
@@ -68,7 +68,7 @@ impl Instance {
                     show();
                 }
                 eprintln!(
-                    "Node Tools instance wait failed: {}",
+                    "Super Toolbox instance wait failed: {}",
                     io::Error::last_os_error()
                 );
             })?;

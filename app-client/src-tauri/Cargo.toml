@@ -1,6 +1,6 @@
 [package]
-name = "node-tools"
-version = "0.1.20"
+name = "super-toolbox"
+version = "0.1.21"
 edition = "2021"
 
 [build-dependencies]
@@ -10,7 +10,7 @@ tauri-build = { version = "=3.0.0-alpha.5", features = [] }
 axum = "0.8"
 tauri = { version = "=3.0.0-alpha.7", features = ["tray-icon"] }
 tauri-runtime-cef = "=3.0.0-alpha.8"
-node-tools-server = {path="../../rust-server"}
+super-toolbox-server = {path="../../rust-server"}
 tokio = {version="1",features= ["rt-multi-thread", "net"] }
 uuid = {version="1",features= ["v4"] }
 

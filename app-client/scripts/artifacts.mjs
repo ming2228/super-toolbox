@@ -28,7 +28,7 @@ export function cleanBuild(target) {
     }
 }
 
-const installer = /^Node Tools_\d+\.\d+\.\d+(?:[-+][\w.+-]+)?_(?:aarch64|x64|x86_64|universal)\.dmg$/;
+const installer = /^Super Toolbox_\d+\.\d+\.\d+(?:[-+][\w.+-]+)?_(?:aarch64|x64|x86_64|universal)\.dmg$/;
 
 function installers(dir) {
     if (!existsSync(dir) || !lstatSync(dir).isDirectory()) return [];
@@ -57,7 +57,7 @@ export function publishMac(target, destination, keepCache, {
     const after = snapshotMac(target);
     const fresh = [...after.keys()].filter(file => before.get(file) !== after.get(file));
     if (!fresh.length && custom) return;
-    if (fresh.length !== 1) throw Error("Expected one new Node Tools DMG. Build files retained.");
+    if (fresh.length !== 1) throw Error("Expected one new Super Toolbox DMG. Build files retained.");
     const [src] = fresh;
     if (!lstatSync(src).size) throw Error("Invalid DMG. Build files retained.");
     verify(src);
@@ -80,8 +80,8 @@ export function publishMac(target, destination, keepCache, {
         console.log("Moved to Trash:", file);
     }
     if (custom) return;
-    if (ownedDirectory(target, "release","bundle","macos","Node Tools.app")) {
-        rmSync(path.join(target,"release","bundle","macos","Node Tools.app"), {recursive:true});
+    if (ownedDirectory(target, "release","bundle","macos","Super Toolbox.app")) {
+        rmSync(path.join(target,"release","bundle","macos","Super Toolbox.app"), {recursive:true});
     }
     if (!keepCache) cleanBuild(target);
 }

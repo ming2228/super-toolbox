@@ -51,7 +51,7 @@ async function start() {
 		render(<AppRoutes account={account} />);
 	} catch (error) {
 		if (!isDesktopApp() && !canLogout) return render(<LoginPage connectionFailed />);
-		render(<Result status="error" title="无法启动 Node Tools"
+		render(<Result status="error" title="无法启动 Super Toolbox"
 			subTitle={error instanceof Error ? error.message : "请重试"}
 			extra={<>
 				<Button onClick={() => window.location.reload()}>重新加载</Button>

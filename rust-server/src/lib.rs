@@ -2,6 +2,7 @@ mod accounts;
 mod app_downloads;
 use app_downloads::AppDownloads;
 pub mod cache;
+pub mod config_env;
 mod http;
 mod mcp_switch;
 pub use mcp_switch::{mcp_enabled, set_mcp_enabled, subscribe_mcp_changes, McpTray};
@@ -138,8 +139,8 @@ pub fn router(
 ) -> Result<Router, Box<dyn std::error::Error>> {
     build_router(web, data, desktop, || {
         accounts::bootstrap::read(
-            std::env::var_os("NODE_TOOLS_ROOT_PASSWORD"),
-            std::env::var_os("NODE_TOOLS_ROOT_PASSWORD_FILE"),
+            crate::config_env::var_os("ROOT_PASSWORD"),
+            crate::config_env::var_os("ROOT_PASSWORD_FILE"),
         )
     })
     .map(|(app, _)| app)
@@ -203,7 +204,7 @@ fn build_with_web(
         if web_enabled && data.canonicalize()?.starts_with(web.canonicalize()?) {
             return Err("数据目录不能位于静态资源目录内".into());
         }
-        if std::env::var_os("NODE_TOOLS_IMPORT_SQLITE").is_some() {
+        if crate::config_env::var_os("IMPORT_SQLITE").is_some() {
             return Err("用户工作区不支持直接导入旧 SQLite，请使用 .ntshare 备份".into());
         }
     }

@@ -1,6 +1,6 @@
 import {startStandalone} from "./standalone.mjs";
 // Run from the project root after building the release binary.
-// NODE_TOOLS_TEST_BIN can point to another build for comparison.
+// SUPER_TOOLBOX_TEST_BIN can point to another build for comparison.
 import assert from "node:assert/strict";
 import {spawn, execFileSync} from "node:child_process";
 import {once} from "node:events";

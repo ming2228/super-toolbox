@@ -25,7 +25,7 @@ pub fn restore<R: Runtime>(app: &AppHandle<R>) {
 fn hide<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         if let Err(e) = window.hide() {
-            eprintln!("Cannot hide Node Tools: {e}");
+            eprintln!("Cannot hide Super Toolbox: {e}");
             return;
         }
         #[cfg(target_os = "macos")]
@@ -38,7 +38,7 @@ fn confirm_exit() -> i64 {
     use objc2_app_kit::NSAlert;
     use objc2_foundation::NSString;
     let alert = NSAlert::new(objc2::MainThreadMarker::new().expect("main thread"));
-    alert.setMessageText(&NSString::from_str("退出 Node Tools？"));
+    alert.setMessageText(&NSString::from_str("退出 Super Toolbox？"));
     alert.setInformativeText(&NSString::from_str(
         "退出将停止 MCP 和局域网共享服务。选择后台运行可将窗口收起到状态栏。",
     ));
@@ -100,7 +100,7 @@ fn template() -> tauri::image::Image<'static> {
 }
 
 fn report_error<R: Runtime>(app: &AppHandle<R>, reason: &str) {
-    eprintln!("Node Tools: {reason}");
+    eprintln!("Super Toolbox: {reason}");
     restore(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.eval("window.alert('无法保存菜单设置，请检查当前账号及系统权限后重试。')");
@@ -135,7 +135,7 @@ pub fn install<R: Runtime>(
     )?;
     let builder = TrayIconBuilder::with_id("node-tools")
         .menu(&menu)
-        .tooltip("Node Tools")
+        .tooltip("Super Toolbox")
         .show_menu_on_left_click(true);
     #[cfg(target_os = "macos")]
     let builder = builder.icon_templated(template());

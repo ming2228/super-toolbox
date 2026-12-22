@@ -4,7 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::process::Stdio;
 use tokio::process::Command;
 fn ffmpeg() -> Command {
-    let executable = std::env::var_os("NODE_TOOLS_FFMPEG")
+    let executable = crate::config_env::var_os("FFMPEG")
         .map(PathBuf::from)
         .or_else(|| {
             let exe = std::env::current_exe().ok()?;

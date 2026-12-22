@@ -247,7 +247,7 @@ impl Connections {
     }
 
     async fn test(&self, url: &str) -> Result<(), &'static str> {
-        let invalid = "未检测到 Node Tools Rust 服务";
+        let invalid = "未检测到 Super Toolbox Rust 服务";
         let request = self.client()?.get(format!("{url}/healthz"));
         if Self::read_result(request, invalid).await? != "rust" {
             return Err(invalid);

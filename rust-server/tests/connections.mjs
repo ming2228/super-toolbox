@@ -399,8 +399,9 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     assert.equal((await write("/delete-folder",{prefixPath:["group"]})).deleted,3);
 });
 
-test("Quick SQL introspects PostgreSQL public tables and references",{skip:!process.env.NODE_TOOLS_PG_BIN,timeout:45000},async t=>{
-    const bin=process.env.NODE_TOOLS_PG_BIN;
+const pgBin=process.env.SUPER_TOOLBOX_PG_BIN??process.env.NODE_TOOLS_PG_BIN;
+test("Quick SQL introspects PostgreSQL public tables and references",{skip:!pgBin,timeout:45000},async t=>{
+    const bin=pgBin;
     const dir=await mkdtemp("/tmp/nt-pg-");
     const data=join(dir,"cluster"), password=randomUUID(), pw=join(dir,"password");
     const pgPort=await port();

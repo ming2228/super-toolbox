@@ -100,7 +100,7 @@ export default function AppLayout({account}: {account?: Session}) {
 				collapsedWidth={64}
 			>
 				<Flex className="app-sider-brand" align="center" justify="space-between">
-					{!collapsed && <span className="app-sider-title">Node Tools</span>}
+					{!collapsed && <span className="app-sider-title">Super Toolbox</span>}
 					<Button
 						type="text"
 						aria-label={collapsed ? "展开侧栏" : "折叠侧栏"}

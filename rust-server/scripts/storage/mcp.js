@@ -36,7 +36,7 @@ export async function mcp(body,authorization,allowedPermissions){
     switch(method){
         case "initialize":return {...reply,result:{
             protocolVersion:versions.includes(params?.protocolVersion)?params.protocolVersion:versions[0],
-            capabilities:{tools:{}},serverInfo:{name:"node-tools",version:"0.1.0"}
+            capabilities:{tools:{}},serverInfo:{name:"node-tools",version:__SERVER_VERSION__}
         }};
         case "ping":return {...reply,result:{}};
         case "tools/list":{

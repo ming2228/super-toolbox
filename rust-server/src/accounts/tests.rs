@@ -209,7 +209,7 @@ async fn desktop_users_roles_and_private_files() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires a built frontend, local socket, Playwright and Chrome"]
 async fn accounts_ui() {
-    assert!(std::env::var_os("NODE_TOOLS_IMPORT_SQLITE").is_none());
+    assert!(crate::config_env::var_os("IMPORT_SQLITE").is_none());
     let tmp = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = listener.local_addr().unwrap().to_string();

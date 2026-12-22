@@ -64,7 +64,7 @@ async function webAuth<T>(server: string, path: string, body: object): Promise<T
   return unwrap<T>(data);
  } catch (error) {
   if (error instanceof TypeError || error instanceof SyntaxError || error instanceof DOMException) {
-   throw new Error("无法连接 Node Tools，请检查服务地址、网络和跨域设置");
+   throw new Error("无法连接 Super Toolbox，请检查服务地址、网络和跨域设置");
   }
   throw error;
  }

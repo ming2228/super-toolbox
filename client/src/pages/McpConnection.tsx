@@ -64,10 +64,10 @@ export default function McpConnection({addresses, manage = false}: {addresses: s
 	const urls = [...new Set([...addresses.map(url => browserAddress(url)), ...remote])];
 	const selected = urls.includes(address) ? address : urls[0];
 	const example = format === "Codex" ? [
-		"[mcp_servers.node-tools]",
+		"[mcp_servers.super-toolbox]",
 		"url = " + JSON.stringify(selected ?? "<MCP 地址>"),
-		'bearer_token_env_var = "NODE_TOOLS_MCP_KEY"',
-	].join("\n") : JSON.stringify({mcpServers: {"node-tools": {
+		'bearer_token_env_var = "SUPER_TOOLBOX_MCP_KEY"',
+	].join("\n") : JSON.stringify({mcpServers: {"super-toolbox": {
 		type: "http", url: selected ?? "<MCP 地址>", headers: {Authorization: "Bearer <MCP 密钥>"}
 	}}}, null, 2);
 
@@ -99,7 +99,7 @@ export default function McpConnection({addresses, manage = false}: {addresses: s
 				<Segmented aria-label="客户端配置示例" options={["JSON", "Codex"]} value={format} onChange={value => setFormat(String(value))} />
 				<CopyButton value={example} label="示例" />
 			</Flex>
-			{format === "Codex" && <Text>将以下配置加入 config.toml，并在启动 Codex 的环境中设置 NODE_TOOLS_MCP_KEY，值为密钥本身。</Text>}
+			{format === "Codex" && <Text>将以下配置加入 config.toml，并在启动 Codex 的环境中设置 SUPER_TOOLBOX_MCP_KEY，值为密钥本身。原有 node-tools 连接和 NODE_TOOLS_MCP_KEY 可继续使用，无需重复添加。</Text>}
 			<Typography.Paragraph><pre>{example}</pre></Typography.Paragraph>
 		</>}
 	</Flex>;

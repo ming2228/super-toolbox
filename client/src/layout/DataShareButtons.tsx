@@ -74,7 +74,7 @@ type ExportForm = {
 
 function downloadNtshare(envelope: ShareEnvelope) {
 	const blob = new Blob([JSON.stringify(envelope)], {type: "application/json;charset=utf-8"});
-	return saveDownload(blob, "node-tools.ntshare");
+	return saveDownload(blob, "super-toolbox.ntshare");
 }
 
 export function DataShareButtons({collapsed}: {collapsed: boolean}) {

@@ -152,7 +152,7 @@ try {
     assert.equal(link, webOrigin+"/?server="+encodeURIComponent(webOrigin));
     await visitor.goto(link);
     assert.equal(await visitor.locator("#server").inputValue(),webOrigin);
-    await visitor.getByText("登录 Node Tools").waitFor();
+    await visitor.getByText("登录 Super Toolbox").waitFor();
     assert.equal(await visitor.getByRole("menuitem").count(), 0);
     assert.equal((await (await visitor.request.get(webOrigin+"/accounts/session")).json()).result, null);
     await visitor.close();
@@ -164,9 +164,9 @@ try {
     await button("使用示例").click();
     await dialog.getByText(/Streamable HTTP/).waitFor();
     const example = JSON.parse(await dialog.locator("pre").innerText());
-    assert.equal(example.mcpServers["node-tools"].headers.Authorization, "Bearer <MCP 密钥>");
+    assert.equal(example.mcpServers["super-toolbox"].headers.Authorization, "Bearer <MCP 密钥>");
     await dialog.getByText("Codex",{exact:true}).click();
-    assert.match(await dialog.locator("pre").innerText(), /bearer_token_env_var = "NODE_TOOLS_MCP_KEY"/);
+    assert.match(await dialog.locator("pre").innerText(), /bearer_token_env_var = "SUPER_TOOLBOX_MCP_KEY"/);
     assert.equal(await page.getByLabel("授权访问目录").count(), 0);
     assert.equal(await page.getByRole("switch", {name:"启用 MCP"}).count(), 0);
     await page.keyboard.press("Escape");
@@ -244,7 +244,7 @@ try {
     await page.getByRole("button",{name:"当前用户 alice"}).click();
     await page.getByText("退出登录",{exact:true}).click();
     await button("退出登录",dialog).click();
-    await page.getByText("登录 Node Tools").waitFor();
+    await page.getByText("登录 Super Toolbox").waitFor();
     await recoverRoot(page,key);
 } catch(error) {
     console.error((await page.locator("body").innerText()).replace(/NTK-[A-Z0-9-]+/g, "[redacted]").slice(-600));

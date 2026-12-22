@@ -172,7 +172,7 @@ function ConnectionEditor({item, current, busy, close, save, test}: {
 				<Input autoFocus placeholder="例如：办公室" />
 			</Form.Item>
 			<Form.Item label="服务地址" name="url" rules={[{required: true, whitespace: true, message: "请输入服务地址"}]}
-				extra={current ? "如需修改地址，请先切换到其他服务。" : "请输入带 http:// 或 https:// 的 Node Tools 服务地址。"}>
+				extra={current ? "如需修改地址，请先切换到其他服务。" : "请输入带 http:// 或 https:// 的 Super Toolbox 服务地址。"}>
 				<Input disabled={current || !!busy} placeholder="https://tools.example.com" spellCheck={false} />
 			</Form.Item>
 			<Flex vertical gap={12}>

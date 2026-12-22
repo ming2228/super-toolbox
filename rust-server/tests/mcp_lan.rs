@@ -7,7 +7,7 @@ use std::time::Duration;
 #[tokio::test]
 #[ignore = "requires a private IPv4 interface and socket permissions"]
 async fn desktop_lan_mcp_round_trip() {
-    assert!(std::env::var_os("NODE_TOOLS_IMPORT_SQLITE").is_none());
+    assert!(node_tools_server::config_env::var_os("IMPORT_SQLITE").is_none());
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("web")).unwrap();
     std::fs::write(dir.path().join("web/index.html"), "fixture").unwrap();

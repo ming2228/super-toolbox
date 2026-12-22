@@ -12,7 +12,7 @@ test("default desktop installer formats", () => {
     assert.deepEqual(defaultBundles("linux"), []);
 });
 
-const name = "Node Tools_0.1.0_aarch64.dmg";
+const name = "Super Toolbox_0.1.0_aarch64.dmg";
 function fixture(t) {
     const root = mkdtempSync(path.join(tmpdir(), "nt-artifacts-"));
     t.after(() => rmSync(root, {recursive:true, force:true}));
@@ -26,7 +26,7 @@ function fixture(t) {
     };
     file("CACHEDIR.TAG", "test");
     const cache = file("release/build/example", "object");
-    const app = file("release/bundle/macos/Node Tools.app/Contents/example", "app");
+    const app = file("release/bundle/macos/Super Toolbox.app/Contents/example", "app");
     const data = file("package/data/.sqlite/app-store.db", "fixture");
     const old = file("../release/" + name, "previous");
     const trashed = [];
@@ -65,10 +65,11 @@ test("cleanup does not traverse a symlink to a different directory", t => {
     assert.ok(existsSync(data));
 });
 
-test("custom bundles publish only a fresh DMG and retire only Node Tools packages", t => {
+test("custom bundles publish only a fresh DMG and retire only Super Toolbox packages", t => {
     const {target, dest, file, app, cache, old, ops, trashed} = fixture(t);
     const stale = file("release/bundle/dmg/"+name,"stale");
     const archived = file("../release/previous/"+name,"archive");
+    const legacy = file("../release/Node Tools_0.1.0_aarch64.dmg","legacy");
     const other = file("../release/Other_1.0.0_aarch64.dmg","other");
     const options = {...ops, before:snapshotMac(target), custom:true};
     publishMac(target,dest,false,options);
@@ -79,7 +80,7 @@ test("custom bundles publish only a fresh DMG and retire only Node Tools package
     assert.ok([old,archived,stale].every(existsSync));
     publishMac(target,dest,false,options);
     assert.deepEqual(trashed.sort(),["archive","previous","stale"]);
-    assert.ok([other,cache,app,path.join(dest,next)].every(existsSync));
+    assert.ok([other,legacy,cache,app,path.join(dest,next)].every(existsSync));
 });
 
 test("Trash failure retains the old installer and never falls back to deletion", t => {

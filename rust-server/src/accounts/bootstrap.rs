@@ -14,7 +14,7 @@ pub(crate) fn read(
     file: Option<OsString>,
 ) -> Result<InitialPassword, String> {
     let password = match (value, file) {
-        (Some(_), Some(_)) => return Err("NODE_TOOLS_ROOT_PASSWORD 和 NODE_TOOLS_ROOT_PASSWORD_FILE 只能设置一个".into()),
+        (Some(_), Some(_)) => return Err("SUPER_TOOLBOX_ROOT_PASSWORD 和 SUPER_TOOLBOX_ROOT_PASSWORD_FILE 只能设置一个".into()),
         (Some(value), None) => Zeroizing::new(value.into_string().map_err(|_| "初始密码必须为有效 UTF-8")?),
         (None, Some(path)) => {
             let file = File::open(path).map_err(|e| format!("无法打开初始密码文件，{e}"))?;
@@ -27,7 +27,7 @@ pub(crate) fn read(
             value
         }
         (None, None) if io::stdin().is_terminal() && io::stderr().is_terminal() => return prompt::prompt(),
-        (None, None) => return Err("首次启动需要交互终端，或设置 NODE_TOOLS_ROOT_PASSWORD_FILE 或 NODE_TOOLS_ROOT_PASSWORD".into()),
+        (None, None) => return Err("首次启动需要交互终端，或设置 SUPER_TOOLBOX_ROOT_PASSWORD_FILE 或 SUPER_TOOLBOX_ROOT_PASSWORD".into()),
     };
     validate_password(&password)?;
     Ok((password, false))

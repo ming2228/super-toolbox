@@ -50,7 +50,7 @@ export default function RecoveryKeyButton() {
 
 	async function download() {
 		try {
-			const result = await saveDownload(new Blob([secret], {type: "text/plain"}), "node-tools-recovery.txt");
+			const result = await saveDownload(new Blob([secret], {type: "text/plain"}), "super-toolbox-recovery.txt");
 			if (result === "browser") message.success("已发起下载");
 		} catch {
 			message.error("下载失败，请复制密钥并妥善保存");

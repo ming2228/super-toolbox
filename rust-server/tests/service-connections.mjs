@@ -80,7 +80,7 @@ try {
     await page.route("**/accounts/session", route =>
         route.request().headers()["x-node-tools-service"] === secondId ? route.abort("connectionfailed") : route.continue());
     await page.reload();
-    await page.getByText("无法启动 Node Tools").waitFor();
+    await page.getByText("无法启动 Super Toolbox").waitFor();
     await select("本地服务");
     await page.unroute("**/accounts/session");
     await select("Second");

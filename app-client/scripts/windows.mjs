@@ -8,18 +8,20 @@ export function buildWindowsInstaller(desktop, target, media) {
     const release = path.join(target, "release");
     const config = JSON.parse(readFileSync(path.join(desktop, "src-tauri/tauri.conf.json"), "utf8"));
     const arch = {"34404":"x64", "43620":"arm64"};
-    const exe = readFileSync(path.join(release, "node-tools.exe"));
+    const binary = path.join(release, "super-toolbox.exe");
+    const exe = readFileSync(binary);
     const cpu = arch[exe.readUInt16LE(exe.readUInt32LE(60) + 4)];
     if (!cpu) throw Error("Unsupported Windows executable architecture");
     const out = path.join(release, "bundle/nsis");
     mkdirSync(out, {recursive:true});
     const temp = mkdtempSync(path.join(out, "build-"));
     const stage = path.join(temp, "files");
-    const installer = path.join(out, "Node Tools_" + config.version + "_" + cpu + "-setup.exe");
+    const installer = path.join(out, config.productName + "_" + config.version + "_" + cpu + "-setup.exe");
     try {
         mkdirSync(stage);
+        copyFileSync(binary, path.join(stage, config.productName + ".exe"));
         for (const name of readdirSync(release)) {
-            if (name === "node-tools.exe" || /^(CREDITS\.html|vk_swiftshader_icd\.json)$|\.(dll|pak|dat|bin)$/i.test(name))
+            if (/^(CREDITS\.html|vk_swiftshader_icd\.json)$|\.(dll|pak|dat|bin)$/i.test(name))
                 copyFileSync(path.join(release, name), path.join(stage, name));
         }
         cpSync(path.join(release, "locales"), path.join(stage, "locales"), {recursive:true});
@@ -31,7 +33,7 @@ export function buildWindowsInstaller(desktop, target, media) {
             if (existsSync(license)) copyFileSync(license, path.join(stage, "media/LICENSE"));
         }
         const redist = process.env.VCINSTALLDIR && path.join(process.env.VCINSTALLDIR, "Redist/MSVC");
-        const crt = process.env.NODE_TOOLS_VC_CRT || (redist && existsSync(redist) &&
+        const crt = (process.env.SUPER_TOOLBOX_VC_CRT ?? process.env.NODE_TOOLS_VC_CRT) || (redist && existsSync(redist) &&
             readdirSync(redist).sort((a,b) => b.localeCompare(a, "en", {numeric:true}))
                 .map(version => path.join(redist, version, cpu, "Microsoft.VC143.CRT"))
                 .find(dir => existsSync(dir)));

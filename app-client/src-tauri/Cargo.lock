@@ -3381,70 +3381,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "node-tools"
-version = "0.1.20"
-dependencies = [
- "axum",
- "node-tools-server",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "tauri",
- "tauri-build",
- "tauri-runtime-cef",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "node-tools-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "brotli 8.0.4",
- "cfb 0.12.1",
- "encoding_rs",
- "futures-util",
- "image",
- "libc",
- "lru",
- "md-5",
- "percent-encoding",
- "quick-xml 0.42.0",
- "redis",
- "regex",
- "reqwest 0.12.28",
- "ring",
- "rpassword",
- "rquickjs",
- "rsa",
- "rusqlite",
- "russh",
- "scrypt",
- "security-framework",
- "serde",
- "serde_json",
- "sha1",
- "sqlx",
- "sqlx-mysql",
- "subtle",
- "tempfile",
- "time",
- "tokio",
- "tokio-util",
- "toml",
- "tower-http",
- "ttf-parser",
- "usvg",
- "uuid",
- "webp",
- "windows-sys 0.61.2",
- "zeroize",
- "zip",
-]
-
-[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5521,6 +5457,71 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "super-toolbox"
+version = "0.1.21"
+dependencies = [
+ "axum",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "super-toolbox-server",
+ "tauri",
+ "tauri-build",
+ "tauri-runtime-cef",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "super-toolbox-server"
+version = "0.3.15"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "brotli 8.0.4",
+ "cfb 0.12.1",
+ "encoding_rs",
+ "futures-util",
+ "image",
+ "libc",
+ "lru",
+ "md-5",
+ "percent-encoding",
+ "quick-xml 0.42.0",
+ "redis",
+ "regex",
+ "reqwest 0.12.28",
+ "ring",
+ "roxmltree",
+ "rpassword",
+ "rquickjs",
+ "rsa",
+ "rusqlite",
+ "russh",
+ "scrypt",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sqlx",
+ "sqlx-mysql",
+ "subtle",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tower-http",
+ "ttf-parser",
+ "usvg",
+ "uuid",
+ "webp",
+ "windows-sys 0.61.2",
+ "zeroize",
+ "zip",
+]
 
 [[package]]
 name = "svgtypes"

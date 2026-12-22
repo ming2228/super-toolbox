@@ -16,10 +16,15 @@ export async function startStandalone(dir,{env=process.env,profile="debug",passw
     socket.close();
     await once(socket,"close");
     const base="http://"+bind;
-    const binary=resolve(env.NODE_TOOLS_TEST_BIN||"rust-server/target/"+profile+"/node-tools-server");
+    const binary=resolve((env.SUPER_TOOLBOX_TEST_BIN??env.NODE_TOOLS_TEST_BIN)||"rust-server/target/"+profile+"/super-toolbox-server");
     const service=spawn(binary,[],{
         cwd:dir,stdio:["ignore","pipe","pipe"],
-        env:{...env,NODE_TOOLS_ROOT_PASSWORD_FILE:undefined,NODE_TOOLS_ROOT_PASSWORD:restart?undefined:password,NODE_TOOLS_IMPORT_SQLITE:legacyImport,NODE_TOOLS_WEB:web,NODE_TOOLS_DATA:join(dir,"data"),NODE_TOOLS_BIND:bind}
+        env:{
+            ...env,
+            NODE_TOOLS_ROOT_PASSWORD_FILE:undefined,NODE_TOOLS_ROOT_PASSWORD:undefined,NODE_TOOLS_IMPORT_SQLITE:undefined,
+            SUPER_TOOLBOX_ROOT_PASSWORD_FILE:undefined,SUPER_TOOLBOX_ROOT_PASSWORD:restart?undefined:password,
+            SUPER_TOOLBOX_IMPORT_SQLITE:legacyImport,SUPER_TOOLBOX_WEB:web,SUPER_TOOLBOX_DATA:join(dir,"data"),SUPER_TOOLBOX_BIND:bind
+        }
     });
     const stdout=createInterface({input:service.stdout});
     const stderr=createInterface({input:service.stderr});

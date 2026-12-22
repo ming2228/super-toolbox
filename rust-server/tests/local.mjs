@@ -79,9 +79,10 @@ test("batch downloads preserve existing files and Git uses isolated repository",
     const mediaItem=await api(local+"meta/resolve",media);
     await api(local+"meta/progress",{...media,contentMd5:mediaItem.contentMd5,position:5,duration:30});
     assert.equal((await api(local+"meta/recent?projectId="+p.id))[0].position,5);
-    if(env.NODE_TOOLS_FFMPEG){
+    const ffmpeg=env.SUPER_TOOLBOX_FFMPEG??env.NODE_TOOLS_FFMPEG;
+    if(ffmpeg){
         const file=join(root,"actual.mp4");
-        execFileSync(env.NODE_TOOLS_FFMPEG,["-v","error","-f","lavfi","-i","color=red:s=160x96:r=10:d=3","-c:v","libx264",file]);
+        execFileSync(ffmpeg,["-v","error","-f","lavfi","-i","color=red:s=160x96:r=10:d=3","-c:v","libx264",file]);
         const [cover]=await api(local+"meta/ensure-covers",{projectId:p.id,paths:["root/actual.mp4"]});
         assert.ok(cover?.hasCover);
         const image=await request(base+cover.coverUrl);
@@ -91,7 +92,7 @@ test("batch downloads preserve existing files and Git uses isolated repository",
             assert.equal(stream.headers.get("content-type"),"video/mp4");
             const bytes=Buffer.from(await stream.arrayBuffer());
             assert.equal(bytes.toString("ascii",4,8),"ftyp");
-            execFileSync(env.NODE_TOOLS_FFMPEG,["-v","error","-i","pipe:0","-f","null","-"],{input:bytes});
+            execFileSync(ffmpeg,["-v","error","-i","pipe:0","-f","null","-"],{input:bytes});
         }
     }
     const zip=await api(local+"zip-jobs",{project:"fixture",path:"root"});

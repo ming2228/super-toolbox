@@ -1,7 +1,10 @@
 [package]
-name = "node-tools-server"
-version = "0.1.0"
+name = "super-toolbox-server"
+version = "0.3.15"
 edition = "2021"
+
+[lib]
+name = "node_tools_server"
 
 [dependencies]
 rsa={version="0.9",features=["pem"]}
@@ -11,6 +14,7 @@ encoding_rs="0.8"
 usvg={version="0.45",default-features=false}
 cfb="0.12"
 tempfile="3"
+roxmltree="0.20"
 quick-xml={version="0.42",features=["serialize"]}
 image={version="0.25",default-features=false,features=["png","jpeg","gif","webp","bmp","tiff"]}
 webp={version="0.3",default-features=false}
@@ -53,4 +57,4 @@ tower = {version="0.5", features=["util"]}
 security-framework = "3.7"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }

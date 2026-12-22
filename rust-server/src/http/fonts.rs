@@ -19,7 +19,7 @@ fn err(e: impl ToString) -> String {
 }
 fn fonts() -> BTreeMap<String, PathBuf> {
     let mut out = BTreeMap::new();
-    let dir = std::env::var_os("NODE_TOOLS_FONTS")
+    let dir = crate::config_env::var_os("FONTS")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/src/assets/fonts")

@@ -20,10 +20,10 @@ if (process.platform === "darwin" && !process.argv.includes("--server")) {
         process.env.APPLE_SIGNING_IDENTITY = identity;
     }
 }
-const keepCache = process.env.NODE_TOOLS_KEEP_BUILD === "1";
+const keepCache = (process.env.SUPER_TOOLBOX_KEEP_BUILD ?? process.env.NODE_TOOLS_KEEP_BUILD) === "1";
 const mediaName=process.platform==="win32"?"ffmpeg.exe":"ffmpeg";
-const media=process.env.NODE_TOOLS_FFMPEG || path.join(root,"node_modules","ffmpeg-static",mediaName);
-const exe = process.platform === "win32" ? "node-tools-server.exe" : "node-tools-server";
+const media=(process.env.SUPER_TOOLBOX_FFMPEG ?? process.env.NODE_TOOLS_FFMPEG) || path.join(root,"node_modules","ffmpeg-static",mediaName);
+const exe = process.platform === "win32" ? "super-toolbox-server.exe" : "super-toolbox-server";
 function run(cwd, command, ...args) {
     execFileSync(command, args, {cwd, stdio:"inherit"});
 }
@@ -32,7 +32,7 @@ function pnpm(cwd, ...args) {
     if (cli?.match(/\.[cm]?js$/)) run(cwd, process.execPath, cli, ...args);
     else run(cwd, cli || "pnpm", ...args);
 }
-run(root, "cargo", "build", "--manifest-path", "rust-server/Cargo.toml", "--bin", "node-tools-server", "--release", "--locked");
+run(root, "cargo", "build", "--manifest-path", "rust-server/Cargo.toml", "--bin", "super-toolbox-server", "--release", "--locked");
 pnpm(root, "run", "build");
 mkdirSync(output, {recursive:true});
 run(root, process.execPath, "rust-server/scripts/build.mjs", path.join(output, "http.js"));
