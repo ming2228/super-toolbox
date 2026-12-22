@@ -1,3 +1,4 @@
+import {credentialKey} from "./sessionStore.ts";
 import {webServiceId} from "./webServer.ts";
 import {isDesktopApp, webOrigin} from "./apiBase.ts";
 
@@ -26,7 +27,7 @@ function initialService() {
 const current = initialService();
 export const activeServiceId = () => current;
 export const usesLocalService = () => isDesktopApp() && current === "local";
-export const sessionKey = (id = current) => id === "local" ? "node-tools:account-session" : "node-tools:account-session:" + id;
+export const sessionKey = (id = current) => credentialKey(id);
 const identityKey = (id: string) => "node-tools:service-user:" + id;
 
 export function switchService(id: string) {
@@ -50,6 +51,7 @@ export function serviceUsername(id: string) {
 
 export function forgetService(id: string) {
 	if (id === "local" || !valid(id)) return;
+	window.localStorage.removeItem(sessionKey(id));
 	window.sessionStorage.removeItem(sessionKey(id));
 	window.sessionStorage.removeItem(identityKey(id));
 	const prefix = "node-tools:service:" + id + ":";

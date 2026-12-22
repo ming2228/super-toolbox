@@ -214,7 +214,7 @@ impl Control {
         }
         self.apply(&mut state, prefs, true)?;
         if !prefs.web_enabled {
-            accounts.clear_browser_sessions();
+            accounts.clear_browser_sessions()?;
         }
         Ok(())
     }

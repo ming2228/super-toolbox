@@ -138,10 +138,11 @@ impl Accounts {
             [&id],
         )
         .map_err(err)?;
+        let revoked = self.server.revoke(&tx, |_, login| login.id == id, "")?;
         tx.commit().map_err(err)?;
+        self.server.forget(revoked);
         self.failures.remove(&bucket);
         self.failures.remove(&id);
-        self.server.sessions.retain(|_, (login, _)| login.id != id);
         if self.login.as_ref().is_some_and(|login| login.id == id) {
             self.login = None;
             crate::mcp_switch::identity_changed();

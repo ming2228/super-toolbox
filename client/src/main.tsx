@@ -43,6 +43,13 @@ async function start() {
 			</div>
 		) : <LoginPage />);
 		if (account) {
+			if (webOrigin) {
+				const page = new URL(window.location.href);
+				if (page.searchParams.has("server")) {
+					page.searchParams.delete("server");
+					window.history.replaceState(window.history.state, "", page);
+				}
+			}
 			canLogout = account.hasPassword;
 			initializeUserStorage(account.id, isDesktopApp(), activeServiceId());
 		}

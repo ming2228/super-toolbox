@@ -1,36 +1,116 @@
 import type {AxiosInstance, AxiosResponse} from "axios";
-import {webServerKey, webServiceId} from "./webServer.ts";
+import {hasSavedSession, normalizeServer, webServerKey, webServiceId} from "./webServer.ts";
 import {isDesktopApp, webOrigin, setDesktopOrigin} from "./apiBase.ts";
 import {usesLocalService, activeServiceId, sessionKey, rememberUser} from "./serviceContext.ts";
+import {readCredential, storageKeys, writeCredential, type Credential} from "./sessionStore.ts";
+
+export {hasSavedSession};
 
 const key = sessionKey();
 const header = "X-Node-Tools-Account";
 // Keep the current document bound to its original account during a switch.
 let accountSession = "";
+let timer: number | undefined;
+
+export function savedServers(): string[] {
+	if (isDesktopApp()) return [];
+	const prefix = sessionKey(webServiceId(""));
+	const origins = new Set<string>();
+	for (const name of [...storageKeys("localStorage"), ...storageKeys("sessionStorage")]) {
+		if (!name.startsWith(prefix)) continue;
+		try {
+			const origin = normalizeServer(decodeURIComponent(name.slice(prefix.length)));
+			if (hasSavedSession(origin)) origins.add(origin);
+		} catch { /* Ignore malformed keys. */ }
+	}
+	return [...origins];
+}
+
+function selectServer(origin: string) {
+	window.sessionStorage.setItem(webServerKey, origin);
+	window.localStorage?.setItem(webServerKey, origin);
+}
+
+export function switchToSavedSession(server: string) {
+	const origin = normalizeServer(server);
+	if (!hasSavedSession(origin)) throw new Error("请重新登录");
+	selectServer(origin);
+}
 
 export function restoreAccountSession() {
-	if (!usesLocalService()) accountSession = window.sessionStorage.getItem(key) ?? "";
+	if (!usesLocalService()) accountSession = readCredential(key)?.token ?? "";
+	return accountSession;
 }
 
 export function setAccountSession(token: string) {
-	accountSession = token;
-	if (!token) rememberUser();
-	if (!usesLocalService()) {
-		if (token) window.sessionStorage.setItem(key, token);
-		else {
+	if (!token) {
+		if (timer !== undefined) window.clearTimeout(timer);
+		rememberUser();
+		if (!usesLocalService() && accountSession && readCredential(key)?.token === accountSession) {
+			window.localStorage?.removeItem(key);
 			window.sessionStorage.removeItem(key);
-			if (webOrigin && window.sessionStorage.getItem(webServerKey) === webOrigin) {
-				window.sessionStorage.removeItem(webServerKey);
-			}
 		}
 	}
+	accountSession = token;
 }
 
-export function saveNextSession(token: string, server?: string) {
-	if (!token) throw new Error("服务端未返回登录凭证");
-	window.sessionStorage.setItem(server ? sessionKey(webServiceId(server)) : key, token);
-	if (server) window.sessionStorage.setItem(webServerKey, server);
-	accountSession = "";
+export function prepareLogin(server?: string) {
+	const origin = server === undefined ? webOrigin : normalizeServer(server);
+	const target = origin ? sessionKey(webServiceId(origin)) : key;
+	const before = readCredential(target)?.token;
+	if (server === undefined && accountSession && before !== accountSession) {
+		throw new Error("登录状态已变更，请刷新页面");
+	}
+	return (data: Credential) => {
+		if (!data?.token || typeof data.token !== "string") throw new Error("服务端未返回登录凭证");
+		if (readCredential(target)?.token !== before) throw new Error("登录状态已变更，请刷新页面");
+		writeCredential(target, data);
+		if (origin) selectServer(origin);
+		accountSession = "";
+	};
+}
+
+const day = 24 * 60 * 60 * 1000;
+
+export function validateSession(token: string, data: Credential, renew: () => Promise<Credential>) {
+	if (usesLocalService()) return setAccountSession(data.token);
+	if (!token || data.token !== token || accountSession !== token || readCredential(key)?.token !== token) {
+		throw new Error("登录状态已变更，请刷新页面");
+	}
+	if (webOrigin) selectServer(webOrigin);
+	writeCredential(key, data);
+	if (timer !== undefined) window.clearTimeout(timer);
+	if (!data.expiresAt || !Number.isFinite(data.expiresAt)) return;
+
+	// Use one timer per document, including for root accounts without permission polling.
+	const schedule = (delay: number) => {
+		timer = window.setTimeout(check, Math.min(delay, 7 * day));
+	};
+	const check = async () => {
+		const saved = readCredential(key);
+		if (accountSession !== token) return;
+		if (!saved) {
+			setAccountSession("");
+			return window.location.reload();
+		}
+		if (saved.token !== token || !saved.expiresAt) return;
+		const remaining = saved.expiresAt - Date.now();
+		if (remaining >= day) return schedule(remaining - day + 1);
+		if (remaining <= 0) {
+			setAccountSession("");
+			return window.location.reload();
+		}
+		try {
+			const next = await renew();
+			if (accountSession !== token || readCredential(key)?.token !== token) return;
+			if (next?.token === token && next.expiresAt && next.expiresAt > saved.expiresAt) {
+				writeCredential(key, next);
+				return schedule(Math.max(60000, next.expiresAt - Date.now() - day + 1));
+			}
+		} catch { /* Retry transient failures without interrupting valid requests. */ }
+		if (accountSession === token) schedule(60000);
+	};
+	void check();
 }
 
 function checkSession(response?: AxiosResponse) {

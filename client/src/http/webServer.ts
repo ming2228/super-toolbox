@@ -1,3 +1,5 @@
+import {credentialKey, readCredential} from "./sessionStore.ts";
+
 // Only an HTTP(S) origin is allowed. Reject credentials, paths, URL escapes and
 // abbreviated numeric hosts before URL() can silently rewrite them.
 const originPattern = /^https?:\/\/(\[[a-f\d:.]+\]|[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*)(?::\d{1,5})?\/?$/i;
@@ -26,12 +28,23 @@ export function selectedServer() {
 	if (typeof window === "undefined" || window.nodeToolsDesktop || !window.location) return "";
 	const {pathname, search} = window.location;
 	if (/^\/(?:lan-upload\/?$|lan-receive\/?$|share\/[^/]+)/.test(pathname)) return "";
-	if (new URLSearchParams(search).has("server")) return "";
+	const origin = defaultServer(search, lastServer());
+	return hasSavedSession(origin) ? origin : "";
+}
+
+export function lastServer() {
 	try {
-		return normalizeServer(window.sessionStorage.getItem(webServerKey) ?? "");
+		return normalizeServer(window.sessionStorage.getItem(webServerKey) ?? window.localStorage?.getItem(webServerKey) ?? "");
 	} catch {
 		return "";
 	}
+}
+
+export function hasSavedSession(server: string) {
+	const origin = normalizeServer(server);
+	if (!origin || window.nodeToolsDesktop) return false;
+	const saved = readCredential(credentialKey(webServiceId(origin)));
+	return !!saved && (saved.expiresAt == null || saved.expiresAt > Date.now());
 }
 
 export function webAccessLink(address: string, desktop: boolean) {

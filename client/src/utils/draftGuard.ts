@@ -18,7 +18,7 @@ export function guardDraft(isDirty: () => boolean) {
 
 export function accountChangeWarning(): string {
 	for (const isDirty of checks) {
-		if (isDirty()) return "还有未保存的草稿，请先保存再切换账号、重置密码或退出登录。";
+		if (isDirty()) return "还有未保存的草稿，请先保存再切换服务、切换账号、重置密码或退出登录。";
 	}
 	return "";
 }

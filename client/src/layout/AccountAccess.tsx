@@ -1,24 +1,40 @@
 import {accountChangeWarning} from "../utils/draftGuard.ts";
 import {useEffect, useState} from "react";
-import {Alert, App, Button, Card, Dropdown, Flex, Form, Input, Modal, Typography} from "antd";
-import {LogoutOutlined, SwapOutlined, UserOutlined} from "@ant-design/icons";
+import {Alert, App, AutoComplete, Button, Card, Dropdown, Flex, Form, Input, Modal, Typography} from "antd";
+import {CloudServerOutlined, LogoutOutlined, SwapOutlined, UserOutlined} from "@ant-design/icons";
 import {useNavigate} from "react-router-dom";
-import {isDesktopApp} from "../http/apiBase.ts";
-import {defaultServer, normalizeServer} from "../http/webServer.ts";
+import {savedServers, switchToSavedSession} from "../http/accountSession.ts";
+import {isDesktopApp, webOrigin} from "../http/apiBase.ts";
+import {defaultServer, hasSavedSession, lastServer, normalizeServer} from "../http/webServer.ts";
 import {usesLocalService} from "../http/serviceContext.ts";
 import {newPasswordRule, sameAccountName} from "../utils/accountPassword.ts";
 import {userStorage} from "../utils/userStorage.ts";
 import {login, logout, recoverAccount, type Session} from "../http/accounts.ts";
 
-function LoginForm({currentUser}: {currentUser?: string}) {
+function LoginForm({currentUser, switchServer = false}: {currentUser?: string; switchServer?: boolean}) {
 	const switching = !!currentUser;
-	const editableServer = !switching && !isDesktopApp();
-	const initialServer = editableServer ? defaultServer(window.location.search, import.meta.env.VITE_API_ORIGIN) : "";
+	const editableServer = (!switching || switchServer) && !isDesktopApp();
+	const initialServer = editableServer && !switchServer
+		? defaultServer(window.location.search, webOrigin || lastServer() || import.meta.env.VITE_API_ORIGIN) : "";
+	const [servers] = useState(() => editableServer ? savedServers().filter(value => !switchServer || value !== webOrigin) : []);
 	const [recovering, setRecovering] = useState(false);
 	const [success, setSuccess] = useState("");
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState("");
 	const [form] = Form.useForm();
+	const server = normalizeServer(Form.useWatch("server", form) ?? "");
+	const canResume = editableServer && !recovering && server && (!switchServer || server !== webOrigin) && hasSavedSession(server);
+
+	function resume() {
+		const warning = switching && accountChangeWarning();
+		if (warning) return setError(warning);
+		try {
+			switchToSavedSession(server);
+			window.location.replace("/");
+		} catch (reason) {
+			setError(reason instanceof Error ? reason.message : "请重新登录");
+		}
+	}
 
 	function switchMode(recover: boolean) {
 		const {username, server} = form.getFieldsValue();
@@ -33,7 +49,9 @@ function LoginForm({currentUser}: {currentUser?: string}) {
 		username: string; password: string; newPassword: string; recoveryKey: string;
 	}) => {
 		if (pending) return;
-		const warning = switching && (!recovering || sameAccountName(username, currentUser)) && accountChangeWarning();
+		const resettingCurrent = recovering && currentUser && (!switchServer || normalizeServer(server ?? "") === webOrigin)
+			&& sameAccountName(username, currentUser);
+		const warning = switching && (!recovering || resettingCurrent) && accountChangeWarning();
 		if (warning) return setError(warning);
 		setPending(true);
 		setSuccess("");
@@ -41,7 +59,7 @@ function LoginForm({currentUser}: {currentUser?: string}) {
 		try {
 			if (recovering) {
 				await recoverAccount(username, recoveryKey, newPassword, editableServer ? server : undefined);
-				if (currentUser && sameAccountName(username, currentUser)) {
+				if (resettingCurrent) {
 					window.location.replace("/");
 					return;
 				}
@@ -67,9 +85,16 @@ function LoginForm({currentUser}: {currentUser?: string}) {
 				{validator: (_, value) => !value || normalizeServer(value) ? Promise.resolve()
 					: Promise.reject(new Error("请输入有效的 HTTP 或 HTTPS 服务地址，仅含主机和可选端口"))},
 			]} extra="请确认服务地址可信，再输入密码或恢复密钥。">
-				<Input autoFocus={!initialServer} allowClear placeholder="https://tools.example.com" autoCapitalize="none"
-					spellCheck={false} autoComplete="off" />
+				<AutoComplete autoFocus={!initialServer} allowClear options={servers.map(value => ({value}))}
+					onChange={() => {
+						form.resetFields(["password", "newPassword", "confirmPassword", "recoveryKey"]);
+						setSuccess("");
+						setError("");
+					}}>
+					<Input placeholder="https://tools.example.com" autoCapitalize="none" spellCheck={false} autoComplete="off" />
+				</AutoComplete>
 			</Form.Item>}
+			{canResume && <Form.Item><Button block onClick={resume}>使用已保存的登录</Button></Form.Item>}
 			<Form.Item label={editableServer ? "账号" : "用户名"} name="username" rules={[{required: true, whitespace: true, message: "请输入用户名"}]}>
 				<Input autoFocus={!editableServer || !!initialServer} autoCapitalize="none" spellCheck={false} />
 			</Form.Item>
@@ -93,7 +118,7 @@ function LoginForm({currentUser}: {currentUser?: string}) {
 			<Flex vertical gap={12}>
 				{error && <Alert type="error" showIcon title={error} />}
 				{switching && !recovering && <Typography.Text type="secondary">切换后将重新加载所有工具，请先保存当前工作。</Typography.Text>}
-				<Button type="primary" htmlType="submit" loading={pending}>{recovering ? "重置密码" : switching ? "切换账号" : "登录"}</Button>
+				<Button type="primary" htmlType="submit" loading={pending}>{recovering ? "重置密码" : switchServer ? "登录并切换" : switching ? "切换账号" : "登录"}</Button>
 				<Button type="link" onClick={() => switchMode(!recovering)}>{recovering ? "返回登录" : "忘记密码"}</Button>
 			</Flex>
 		</Form>
@@ -114,7 +139,7 @@ export function LoginPage({connectionFailed = false}: {connectionFailed?: boolea
 export function AccountButton({account, collapsed}: {account: Session; collapsed: boolean}) {
 	const {modal, message, notification} = App.useApp();
 	const navigate = useNavigate();
-	const [switching, setSwitching] = useState(false);
+	const [switching, setSwitching] = useState<"switch" | "server">();
 	const [hasPassword, setHasPassword] = useState(account.hasPassword);
 	useEffect(() => {
 		const update = (event: Event) => setHasPassword((event as CustomEvent<{hasPassword: boolean}>).detail.hasPassword);
@@ -145,8 +170,8 @@ export function AccountButton({account, collapsed}: {account: Session; collapsed
 			navigate("/accounts");
 			return;
 		}
-		if (key === "switch") {
-			setSwitching(true);
+		if (key === "switch" || key === "server") {
+			setSwitching(key);
 			return;
 		}
 		modal.confirm({
@@ -176,6 +201,7 @@ export function AccountButton({account, collapsed}: {account: Session; collapsed
 			<Dropdown placement="topLeft" trigger={["click"]} menu={{
 				items: [
 					{key: "profile", label: "用户与权限", icon: <UserOutlined />},
+					!isDesktopApp() ? {key: "server", label: "切换服务", icon: <CloudServerOutlined />} : null,
 					{key: "switch", label: "切换账号", icon: <SwapOutlined />},
 					{key: "logout", label: "退出登录", icon: <LogoutOutlined />},
 				],
@@ -185,8 +211,8 @@ export function AccountButton({account, collapsed}: {account: Session; collapsed
 					{!collapsed && <Typography.Text ellipsis>{account.username}</Typography.Text>}
 				</Button>
 			</Dropdown>
-			<Modal title="切换账号" open={switching} onCancel={() => setSwitching(false)} footer={null} destroyOnHidden width={380}>
-				<LoginForm currentUser={account.username} />
+			<Modal title={switching === "server" ? "切换服务" : "切换账号"} open={!!switching} onCancel={() => setSwitching(undefined)} footer={null} destroyOnHidden width={380}>
+				<LoginForm currentUser={account.username} switchServer={switching === "server"} />
 			</Modal>
 		</>
 	);

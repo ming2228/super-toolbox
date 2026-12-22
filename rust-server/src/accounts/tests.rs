@@ -478,7 +478,12 @@ async fn standalone_sessions_setup_permissions_and_restart() {
     drop(router);
     let (router, _) = crate::build_router(web, data, None, || panic!("unexpected setup")).unwrap();
     assert_eq!(list_tools(&router, token).await.0, 200);
-    assert_eq!(success(&router, r, session, Value::Null).await, Value::Null);
+    assert_eq!(
+        success(&router, r, session, Value::Null).await["id"],
+        "root"
+    );
+    assert_eq!(success(&router, t, session, Value::Null).await, Value::Null);
+    assert_eq!(success(&router, u, session, Value::Null).await, Value::Null);
     let new = success(
         &router,
         "",
@@ -1161,7 +1166,7 @@ async fn app_browser_sessions_are_isolated_but_account_changes_are_shared() {
     )
     .await;
     drop(listener);
-    service.write().await.clear_browser_sessions();
+    service.write().await.clear_browser_sessions().unwrap();
     assert_eq!(
         call(
             &web,
@@ -1177,4 +1182,81 @@ async fn app_browser_sessions_are_isolated_but_account_changes_are_shared() {
         .await
         .is_root_session(browser["token"].as_str().unwrap(), true));
     assert!(service.read().await.is_root_session(&desktop_token, false));
+}
+
+#[tokio::test]
+async fn persisted_web_sessions_renew_and_logout_independently() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let web = tmp.path().join("web");
+    std::fs::create_dir(&web).unwrap();
+    std::fs::write(web.join("index.html"), "frontend").unwrap();
+    let pass = "temporary-test";
+    let open =
+        || crate::standalone_router(web.clone(), data.clone(), Some(pass.into()), None).unwrap();
+    let router = open();
+    let login = "/accounts/login";
+    let renew = "/accounts/renew";
+    let session = "/accounts/session";
+    let user = json!({"username":"root","password":pass});
+    let before = sessions::now();
+    let first = success(&router, "", login, user.clone()).await;
+    let second = success(&router, "", login, user).await;
+    let a = first["token"].as_str().unwrap();
+    let b = second["token"].as_str().unwrap();
+    assert!(a != b);
+    let expiry = first["expiresAt"].as_i64().unwrap();
+    assert!((before + sessions::TTL..=sessions::now() + sessions::TTL).contains(&expiry));
+    assert_eq!(
+        success(&router, a, renew, json!({})).await["expiresAt"],
+        expiry
+    );
+    drop(router);
+    let db = Connection::open(data.join("accounts.db")).unwrap();
+    let digest = |token: &str| ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
+    let adjust = |token: &str, at: i64| {
+        assert_eq!(
+            db.execute(
+                "UPDATE web_sessions SET expires_at=?1 WHERE digest=?2",
+                params![at, digest(token).as_ref()]
+            )
+            .unwrap(),
+            1
+        )
+    };
+    adjust(a, sessions::now() + 60_000);
+    let router = open();
+    let t = sessions::now();
+    let renewed = success(&router, a, renew, json!({})).await;
+    assert!(renewed["token"] == a);
+    assert!(renewed["expiresAt"].as_i64().unwrap() >= t + sessions::TTL);
+    assert_eq!(
+        success(&router, b, session, Value::Null).await["expiresAt"],
+        second["expiresAt"]
+    );
+    drop(router);
+    let router = open();
+    assert_eq!(
+        success(&router, a, session, Value::Null).await["expiresAt"],
+        renewed["expiresAt"]
+    );
+    success(&router, a, "/accounts/logout", json!({})).await;
+    drop(router);
+    let router = open();
+    assert_eq!(call(&router, a, renew, json!({})).await["code"], 401);
+    assert_eq!(
+        success(&router, b, session, Value::Null).await["id"],
+        "root"
+    );
+    drop(router);
+    adjust(b, sessions::now() - 1);
+    let router = open();
+    assert_eq!(call(&router, b, renew, json!({})).await["code"], 401);
+    assert!(success(&router, b, session, Value::Null).await.is_null());
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM web_sessions", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }

@@ -86,16 +86,8 @@ struct Login {
     token: String,
     workspace: Option<Workspace>,
 }
-#[derive(Default)]
-struct ServerSessions {
-    sessions: HashMap<String, (Login, Instant)>,
-}
-impl ServerSessions {
-    fn prune(&mut self) {
-        let now = Instant::now();
-        self.sessions.retain(|_, (_, until)| *until > now);
-    }
-}
+mod sessions;
+use sessions::ServerSessions;
 pub(crate) struct Accounts {
     db: Mutex<Connection>,
     master: Key,
@@ -230,7 +222,7 @@ impl Accounts {
             token: String::new(),
             workspace: None,
         });
-        let service = Arc::new(RwLock::new(Self {
+        let mut accounts = Self {
             master,
             db: Mutex::new(db),
             tree,
@@ -240,8 +232,9 @@ impl Accounts {
             server: ServerSessions::default(),
             workspaces: Mutex::default(),
             failures: HashMap::new(),
-        }));
-        Ok((service, root))
+        };
+        accounts.restore_sessions()?;
+        Ok((Arc::new(RwLock::new(accounts)), root))
     }
 
     pub(crate) fn start_cleanup(service: &Service) {
@@ -257,7 +250,12 @@ impl Accounts {
                             || last.is_some_and(|t| t.elapsed() < Duration::from_secs(600))
                     });
                 }
-                accounts.server.prune();
+                let state = &mut *accounts;
+                if let Ok(db) = state.db.get_mut() {
+                    if state.server.prune(db).is_err() {
+                        eprintln!("Failed to prune expired web sessions");
+                    }
+                }
             }
         });
     }
@@ -269,8 +267,8 @@ impl Accounts {
         }
     }
 
-    pub(crate) fn clear_browser_sessions(&mut self) {
-        self.server.sessions.clear();
+    pub(crate) fn clear_browser_sessions(&mut self) -> Result<(), String> {
+        self.server.clear(self.db.get_mut().map_err(err)?)
     }
 
     pub(crate) fn is_root_session(&self, token: &str, browser: bool) -> bool {
@@ -313,22 +311,25 @@ impl Accounts {
                 |r| r.get(0),
             )
             .map_err(err)?;
-        Ok(
-            json!({"id":id,"username":self.tree.username(id),"token":login.token,"features":features,"hasPassword":has_password,"hasRecoveryKey":has_recovery}),
-        )
+        let mut data = json!({"id":id,"username":self.tree.username(id),"features":features,"hasPassword":has_password,"hasRecoveryKey":has_recovery});
+        if channel == Channel::Web {
+            let Some((_, until)) = self.server.get(token) else {
+                return Ok(Value::Null);
+            };
+            data["token"] = json!(token);
+            data["expiresAt"] = json!(until);
+        } else {
+            data["token"] = json!(login.token);
+        }
+        Ok(data)
     }
     fn authenticate(&self, channel: Channel, token: &str) -> Result<&Login, String> {
         let login = match channel {
-            Channel::Web => self
-                .server
-                .sessions
-                .get(token)
-                .filter(|(_, until)| *until > Instant::now())
-                .map(|(login, _)| login),
-            Channel::Desktop => self.login.as_ref(),
+            Channel::Web => self.server.get(token).map(|(login, _)| login),
+            Channel::Desktop => self.login.as_ref().filter(|login| login.token == token),
         };
         login
-            .filter(|v| v.token == token && self.tree.active(&v.id))
+            .filter(|v| self.tree.active(&v.id))
             .ok_or_else(|| "请重新登录".into())
     }
     fn start_session(
@@ -343,17 +344,16 @@ impl Accounts {
         let token = Uuid::new_v4().to_string();
         let login = Login {
             id,
-            token: token.clone(),
+            token: if channel == Channel::Desktop {
+                token.clone()
+            } else {
+                String::new()
+            },
             workspace,
         };
         if channel == Channel::Web {
-            let server = &mut self.server;
-            server.prune();
-            server.sessions.remove(old_token);
-            server.sessions.insert(
-                token.clone(),
-                (login, Instant::now() + Duration::from_secs(12 * 3600)),
-            );
+            self.server
+                .insert(self.db.get_mut().map_err(err)?, old_token, &token, login)?;
             self.session(channel, &token)
         } else {
             self.login = Some(login);
@@ -404,7 +404,7 @@ impl Accounts {
             self.failures.remove(&id);
             return self.start_session(channel, token, id.clone(), (id != "root").then_some(key));
         } else if channel == Channel::Web {
-            self.server.sessions.remove(token);
+            self.server.logout(db, token)?;
         } else {
             self.login = None;
             crate::mcp_switch::identity_changed();
@@ -534,7 +534,20 @@ impl Accounts {
             params![actor, action, body["id"].as_str().or(body["to"].as_str())],
         )
         .map_err(err)?;
+        let invalid = |current: bool, login: &Login| {
+            !tree.active(&login.id)
+                || match action.as_str() {
+                    "resetPassword" => body["id"] == login.id,
+                    "password" => login.id == actor && !current,
+                    _ => false,
+                }
+        };
+        let revoked = self.server.revoke(&tx, invalid, token)?;
+        let end_desktop = self.login.as_ref().is_some_and(|login| {
+            invalid(channel == Channel::Desktop && login.token == token, login)
+        });
         tx.commit().map_err(err)?;
+        self.server.forget(revoked);
         if let Ok(pool) = self.workspaces.get_mut() {
             for (user, id) in self.tree.lost_connections(&tree) {
                 if let Some(state) = pool.get(user).and_then(|(ws, _)| ws.state.get()) {
@@ -543,16 +556,7 @@ impl Accounts {
             }
         }
         self.tree = tree;
-        let valid = |login: &Login| {
-            self.tree.active(&login.id)
-                && match action.as_str() {
-                    "resetPassword" => body["id"] != login.id,
-                    "password" => login.id != actor || login.token == token,
-                    _ => true,
-                }
-        };
-        self.server.sessions.retain(|_, (login, _)| valid(login));
-        if self.login.as_ref().is_some_and(|login| !valid(login)) {
+        if end_desktop {
             self.login = None;
             crate::mcp_switch::identity_changed();
         }
@@ -671,6 +675,7 @@ async fn endpoint(service: Service, req: Request, token: String) -> Result<Value
             "/accounts/recovery/revoke" => state.manage_recovery(channel, &token, body, true),
             "/accounts/login" => state.change_session(channel, &token, Some(body)),
             "/accounts/logout" => state.change_session(channel, &token, None),
+            "/accounts/renew" => state.renew(channel, &token),
             "/accounts/change" => state.change(channel, &token, body),
             _ => Err("无效操作".into()),
         }

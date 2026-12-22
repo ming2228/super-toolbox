@@ -3,7 +3,7 @@ import {isDesktopApp} from "./apiBase.ts";
 import http from "./defaultInstance.ts";
 import {usesLocalService, rememberUser, activeServiceId} from "./serviceContext.ts";
 import {userPrefix} from "../utils/userStorage.ts";
-import {restoreAccountSession, saveNextSession, setAccountSession} from "./accountSession.ts";
+import {restoreAccountSession, prepareLogin, setAccountSession, validateSession} from "./accountSession.ts";
 
 export type Account = {
  id: string; username: string; parentId: string | null; custodianId: string | null;
@@ -28,7 +28,7 @@ export type ResourceShare = {
  roleId?: string; roleName?: string; reason?: string;
 };
 export type Snapshot = {shares?: ResourceShare[]; names?: Record<string,string>; me: string; users: Account[]; roles: Role[]; grants: Grant[]};
-export type Session = {id: string; username: string; features: string[]; hasPassword: boolean; hasRecoveryKey: boolean};
+export type Session = {id: string; username: string; features: string[]; hasPassword: boolean; hasRecoveryKey: boolean; expiresAt?: number};
 
 function unwrap<T>(res: AppClient.Result<T>): T {
  if (!res.success) throw new Error(res.message || "账户服务不可用");
@@ -37,14 +37,14 @@ function unwrap<T>(res: AppClient.Result<T>): T {
 
 type Authenticated = Session & {token: string};
 export async function session(): Promise<Session | null> {
- restoreAccountSession();
+ const token = restoreAccountSession();
  const data = unwrap(await http.get<Authenticated | null>("/accounts/session"));
  if (!data) {
   setAccountSession("");
   return data;
  }
  if (!data.id || (!data.token && !(usesLocalService() && data.id === "root" && data.token === ""))) throw new Error("登录凭证无效");
- setAccountSession(data.token);
+ validateSession(token, data, async () => unwrap(await http.post<Authenticated>("/accounts/renew", {})));
  rememberUser(data.username);
  return data;
 }
@@ -71,13 +71,14 @@ async function webAuth<T>(server: string, path: string, body: object): Promise<T
 }
 
 export async function login(username: string, password: string, server?: string) {
+ const save = usesLocalService() ? undefined : prepareLogin(server);
  if (server !== undefined) {
   const data = await webAuth<Authenticated>(server, "/accounts/login", {username, password});
   if (!data?.id || typeof data.token !== "string") throw new Error("登录凭证无效");
-  return saveNextSession(data.token, normalizeServer(server));
+  return save?.(data);
  }
  const data = unwrap(await http.post<Authenticated>("/accounts/login", {username, password}));
- if (!usesLocalService()) saveNextSession(data.token);
+ save?.(data);
 }
 export async function logout() {
  try {

@@ -41,7 +41,7 @@ async function login(username, secret) {
 async function call(page, path, body, method = body ? "POST" : "GET") {
     return page.evaluate(async ({origin, path, body, method}) => {
         if (location.origin !== origin || new URL(path, origin).origin !== origin) throw Error("Unexpected origin");
-        const token = sessionStorage.getItem("node-tools:account-session:web:" + encodeURIComponent(origin));
+        const token = JSON.parse(localStorage.getItem("node-tools:account-session:web:" + encodeURIComponent(origin)))?.token;
         if (!token) throw Error("Missing Web session");
         const res = await fetch(path, {method, redirect: "error", mode: "same-origin",
             headers: {"content-type": "application/json", "x-node-tools-account": token},
