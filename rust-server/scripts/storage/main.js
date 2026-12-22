@@ -240,7 +240,15 @@ globalThis.dispatch=async raw=>{
         const overwritten=response?.success?req.overwritten:undefined;
         return JSON.stringify({response,cookie:req.cookie,overwritten});
     }catch(e){
+        // QuickJS can throw null when even allocating the Error object fails.
+        if(e==null || (e instanceof Error && e.name==="InternalError" && e.message==="out of memory")){
+            const memory=e!=null;
+            return JSON.stringify({runtimeFault:true,response:{
+                code:500,success:false,result:null,
+                message:memory?"存储引擎内存不足":"存储引擎异常，未收到错误详情"
+            }});
+        }
         if(e.fetchDoc)return JSON.stringify({fetchDoc:e.fetchDoc});
-        return JSON.stringify({response:{code:e.statusCode??400,message:e.message,success:false,result:null,vaultLocked:e.vaultLocked}});
+        return JSON.stringify({response:{code:e.statusCode??400,message:e.message??"存储操作失败",success:false,result:null,vaultLocked:e.vaultLocked}});
     }finally{setConnectionShares();releaseRedis();useDocs();}
 };

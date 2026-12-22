@@ -36,7 +36,7 @@ fn attach(
     db: Rc<rusqlite::Connection>,
     keys: Rc<crypto::Crypto>,
     clients: Rc<redis::Clients>,
-    mocks: mock::Listeners,
+    mocks: Rc<mock::Listeners>,
     jobs: jobs::Jobs,
     user_key: Option<Key>,
 ) -> rquickjs::Result<()> {
@@ -144,9 +144,19 @@ fn attach(
         .finish::<()>()
 }
 const STORAGE_MEMORY: usize = 192 * 1024 * 1024;
+const GC_THRESHOLD: usize = STORAGE_MEMORY * 3 / 4;
+const WORKER_STACK: usize = 12 * 1024 * 1024;
 struct Worker {
-    clients: Rc<redis::Clients>,
     context: Context,
+    host: Host,
+    last_check: std::time::Instant,
+    previous_fault: bool,
+}
+struct Host {
+    sender: mpsc::WeakSender<Job>,
+    user_key: Option<Key>,
+    mocks: Rc<mock::Listeners>,
+    clients: Rc<redis::Clients>,
     db: Rc<rusqlite::Connection>,
     keys: Rc<crypto::Crypto>,
 }
@@ -180,43 +190,102 @@ impl Worker {
         db.execute_batch("PRAGMA node_cache.journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS node_cache.cache_entry(id TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL,type TEXT NOT NULL,end_time INTEGER NOT NULL);
           CREATE INDEX IF NOT EXISTS node_cache.cache_entry_end_time_idx ON cache_entry(end_time);").map_err(|e|e.to_string())?;
-        let clients = Rc::new(redis::Clients::default());
-        let keys = Rc::new(crypto::Crypto::default());
+        let host = Host {
+            clients: Rc::new(redis::Clients::default()),
+            keys: Rc::new(crypto::Crypto::default()),
+            db,
+            mocks: Rc::new(mock::Listeners::new(sender.clone())),
+            sender,
+            user_key,
+        };
+        Ok(Self {
+            context: host.context()?,
+            host,
+            last_check: std::time::Instant::now(),
+            previous_fault: false,
+        })
+    }
+}
+impl Host {
+    fn context(&self) -> Result<Context, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
         rt.set_memory_limit(STORAGE_MEMORY);
-        rt.set_max_stack_size(2 * 1024 * 1024);
+        rt.set_max_stack_size(6 * 1024 * 1024);
         let context = Context::full(&rt).map_err(|e| e.to_string())?;
-        db.execute_batch("BEGIN IMMEDIATE")
-            .map_err(|e| e.to_string())?;
-        context.with(|ctx| {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|e| e.to_string())?;
+        let initialized = context.with(|ctx| {
             attach(
                 &ctx,
-                db.clone(),
-                keys.clone(),
-                clients.clone(),
-                mock::Listeners::new(sender.clone()),
-                jobs::Jobs::new(sender),
-                user_key,
+                self.db.clone(),
+                self.keys.clone(),
+                self.clients.clone(),
+                self.mocks.clone(),
+                jobs::Jobs::new(self.sender.clone()),
+                self.user_key.clone(),
             )
             .catch(&ctx)
             .map_err(|e| e.to_string())
-        })?;
-        keys.clear();
-        db.execute_batch("COMMIT").map_err(|e| e.to_string())?;
-        Ok(Self {
-            context,
-            db,
-            keys,
-            clients,
-        })
+        });
+        self.keys.clear();
+        initialized?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(context)
     }
-    fn call(&self, job: Value) -> Result<Value, String> {
+}
+impl Worker {
+    fn call(&mut self, job: Value) -> Result<Value, String> {
+        // Finish or roll back the original transaction before recovery. Never
+        // replay a request: a remote write may already have taken effect.
+        let mut fault = false;
+        let result = self.dispatch(job, &mut fault);
+        let repeated = self.previous_fault && fault;
+        self.previous_fault = fault;
+        if fault || self.last_check.elapsed().as_secs() >= 60 {
+            self.last_check = std::time::Instant::now();
+            self.check_heap(fault, repeated);
+        }
+        result
+    }
+
+    fn check_heap(&mut self, fault: bool, repeated: bool) {
+        let rt = self.context.runtime();
+        let before = rt.memory_usage().malloc_size as usize;
+        if !fault && before < GC_THRESHOLD {
+            return;
+        }
+        rt.run_gc();
+        rt.set_gc_threshold(GC_THRESHOLD);
+        let after = rt.memory_usage().malloc_size as usize;
+        eprintln!("app-store: fault={fault} repeated={repeated} heap_before={before} heap_after={after} limit={STORAGE_MEMORY}");
+        // Temporary allocations may already be gone by the time we measure.
+        // Escalate consecutive VM failures even with apparent headroom.
+        if fault && (repeated || after >= STORAGE_MEMORY * 9 / 10) {
+            match self.host.context() {
+                Ok(fresh) => {
+                    self.context = fresh;
+                    self.previous_fault = false;
+                    eprintln!("app-store: storage runtime restarted");
+                }
+                Err(_) => eprintln!("app-store: storage runtime restart failed"),
+            }
+        }
+    }
+
+    fn dispatch(&self, job: Value, fault: &mut bool) -> Result<Value, String> {
         let backup = matches!(
             job["path"].as_str(),
             Some("dataShare/export" | "dataShare/preview" | "dataShare/commit")
         );
         let raw = job.to_string();
-        let tx = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        let tx = self
+            .host
+            .db
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
         // A backup temporarily holds JSON, ciphertext and decoded history at once.
         // Only the trusted storage VM processes this job, never request scripts.
         if backup {
@@ -229,15 +298,33 @@ impl Worker {
                     .call::<_, Promise>((raw,))?
                     .finish::<String>()
             };
-            run().catch(&ctx).map_err(|e| e.to_string())
+            run().catch(&ctx).map_err(|e| {
+                // Under severe pressure even the JS error packet can fail.
+                *fault = true;
+                match &e {
+                    rquickjs::CaughtError::Error(rquickjs::Error::Allocation) => {
+                        "存储引擎内存不足".into()
+                    }
+                    rquickjs::CaughtError::Value(v) if v.is_null() || v.is_undefined() => {
+                        "存储引擎异常，未收到错误详情".into()
+                    }
+                    _ => e.to_string(),
+                }
+            })
         });
         if backup {
             self.context.runtime().run_gc();
+            // A large backup can raise QuickJS's automatic GC trigger above
+            // the normal heap limit, even after an explicit collection.
+            self.context.runtime().set_gc_threshold(GC_THRESHOLD);
             self.context.runtime().set_memory_limit(STORAGE_MEMORY);
         }
-        self.clients.clear();
-        self.keys.clear();
-        let result: Value = serde_json::from_str(&output?).map_err(|e| e.to_string())?;
+        self.host.clients.clear();
+        self.host.keys.clear();
+        let mut result: Value = serde_json::from_str(&output?).map_err(|e| e.to_string())?;
+        if let Some(packet) = result.as_object_mut() {
+            *fault = packet.remove("runtimeFault").is_some();
+        }
         if result["response"]["success"] == true {
             tx.commit().map_err(|e| e.to_string())?;
             // The JS import savepoint alone does not guarantee a committed change.
@@ -273,11 +360,11 @@ impl Storage {
         let weak = tx.downgrade();
         std::thread::Builder::new()
             .name("app-store".into())
-            .stack_size(8 * 1024 * 1024)
+            .stack_size(WORKER_STACK)
             .spawn(move || {
                 let _guard = runtime.enter();
                 match Worker::new(&dir, weak, allow_import, user_key) {
-                    Ok(worker) => {
+                    Ok(mut worker) => {
                         let _ = ready.send(Ok(()));
                         // Promise::finish stops at the route result. Continue the remaining
                         // background promises even when no browser is polling for progress.
@@ -287,8 +374,8 @@ impl Storage {
                                 Err(mpsc::error::TryRecvError::Disconnected) => break,
                                 Err(mpsc::error::TryRecvError::Empty) => {
                                     let busy = worker.context.with(|ctx| ctx.execute_pending_job());
-                                    worker.clients.clear();
-                                    worker.keys.clear();
+                                    worker.host.clients.clear();
+                                    worker.host.keys.clear();
                                     if busy {
                                         continue;
                                     }
@@ -343,3 +430,6 @@ impl Storage {
 
 #[cfg(test)]
 mod workspace_tests;
+
+#[cfg(test)]
+mod runtime_tests;
