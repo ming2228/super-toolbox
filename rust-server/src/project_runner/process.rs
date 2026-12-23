@@ -326,6 +326,11 @@ impl Run {
                 .as_ref()
                 .is_some_and(|(_, _, cache)| uses(&cache.jdk, cache.maven.as_deref()))
     }
+    pub(super) fn source_context(&self) -> (Option<PathBuf>, Option<PathBuf>, Option<String>) {
+        let s = self.0.lock().unwrap();
+        let (jdk, mvn) = s.tools.clone().unzip();
+        (jdk, mvn.flatten(), s.classpath.clone())
+    }
     pub(super) fn active_snapshot(&self) -> Option<Arc<Snapshot>> {
         self.0.lock().unwrap().active_snapshot.clone()
     }
@@ -992,7 +997,7 @@ fn program_args(args: &[String], port: Option<u16>, profile: &str) -> Vec<String
     result
 }
 
-fn command(program: &Path, jdk: &Path, mvn: Option<&Path>) -> Command {
+pub(super) fn command(program: &Path, jdk: &Path, mvn: Option<&Path>) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_clear();
     for key in [

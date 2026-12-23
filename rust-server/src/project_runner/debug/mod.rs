@@ -1,5 +1,8 @@
+mod dependency;
+mod download;
 mod expr;
 mod source;
+mod search;
 mod worker;
 use super::{files, jdwp::Vm, logs::Redactor, Input, Manager, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -79,6 +82,39 @@ impl Manager {
         if matches!(action, "setBreakpoint" | "clearBreakpoint") && !control.active() {
             return control.edit(&snap, &body, None);
         }
+        if matches!(action, "sourceDependency" | "downloadSource") {
+            let download = action == "downloadSource";
+            let class = field(&body, "class").to_owned();
+            if !source::valid_class(&class) {
+                return Err("无效类名".into());
+            }
+            let (jdk, mvn, cp) = entry.debug_run.source_context();
+            let Some(cp) = cp.filter(|_| control.active()) else {
+                return if download { Err("请先启动调试".into()) } else { Ok(Value::Null) };
+            };
+            if download && (p.warnings.contains_key(&snap.root)
+                || p.disk.get(&snap.root).map(AsRef::as_ref) != Some(&files::read(&snap.root)?))
+            {
+                return Err("项目配置已变化，请刷新后重试".into());
+            }
+            drop(guard);
+            return download::handle(snap, class, cp, jdk, mvn, download).await;
+        }
+        if matches!(action, "source" | "sources" | "search") {
+            let (jdk, _, cp) = if action == "source" && !field(&body, "class").is_empty() {
+                entry.debug_run.source_context()
+            } else {
+                (None, None, None)
+            };
+            drop(guard);
+            return tokio::task::spawn_blocking(move || {
+                if field(&body, "action") == "search" {
+                    search::find(&snap, &body)
+                } else {
+                    source::source(&snap, &body, jdk.as_deref(), cp.as_deref())
+                }
+            }).await.map_err(|_| "源码读取任务中断")?;
+        }
         drop(guard);
         if action == "start" {
             return self
@@ -104,14 +140,9 @@ impl Manager {
             }
             return control.view(&snap, action);
         }
-        tokio::task::spawn_blocking(move || {
-            if matches!(field(&body, "action"), "sources" | "source") {
-                return source::source(&snap, &body);
-            }
-            control.send(body)
-        })
-        .await
-        .map_err(|_| "调试任务中断")?
+        tokio::task::spawn_blocking(move || control.send(body))
+            .await
+            .map_err(|_| "调试任务中断")?
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +181,7 @@ struct State {
     thread: Option<String>,
     deadline: Option<Instant>,
     points: Option<Vec<Breakpoint>>,
+    bindings: BTreeMap<String, &'static str>,
     seq: u64,
     pause_id: u64,
     events: VecDeque<Value>,
@@ -205,7 +237,7 @@ impl Control {
                 .collect::<Vec<_>>()));
         }
         Ok(
-            json!({"status":st.status.unwrap_or("idle"),"seq":st.seq,"pauseId":st.pause_id,"thread":st.thread,"error":st.error,"events":st.events,"breakpoints":st.points,"remaining":st.deadline.map(|t|t.saturating_duration_since(Instant::now()).as_secs())}),
+            json!({"status":st.status.unwrap_or("idle"),"seq":st.seq,"pauseId":st.pause_id,"thread":st.thread,"error":st.error,"events":st.events,"breakpoints":st.points,"bindings":st.bindings,"remaining":st.deadline.map(|t|t.saturating_duration_since(Instant::now()).as_secs())}),
         )
     }
     fn edit(&self, s: &Snapshot, input: &Value, mut vm: Option<&mut Vm>) -> Reply {
@@ -260,6 +292,7 @@ impl Control {
         let mut st = self.0.lock().unwrap();
         st.generation += 1;
         st.points = Some(points);
+        st.bindings.clear();
         st.status = Some("starting");
         st.error = None;
         st.events.clear();
@@ -270,6 +303,7 @@ impl Control {
         let mut st = self.0.lock().unwrap();
         st.generation += 1;
         st.tx = None;
+        st.bindings.clear();
         st.deadline = None;
         st.thread = None;
         if let Some(err) = error {
@@ -303,6 +337,7 @@ impl Control {
                 let mut st = control.0.lock().unwrap();
                 if st.generation == generation {
                     st.tx = None;
+                    st.bindings.clear();
                     st.deadline = None;
                     st.thread = None;
                     if let Err(reason) = result {

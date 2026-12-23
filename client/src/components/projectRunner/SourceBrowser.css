@@ -1,0 +1,106 @@
+.ant-drawer .ant-drawer-body.source-browser,
+.source-packages:not([hidden]) {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-height: 0;
+}
+
+.ant-drawer .ant-drawer-body.source-browser {
+	padding: 14px;
+}
+
+.source-browser > * {
+	flex-shrink: 0;
+}
+
+.source-browser .source-packages,
+.source-browser .source-scroll {
+	flex: 1;
+	min-height: 0;
+}
+
+.source-scroll {
+	overflow: auto;
+	overscroll-behavior: contain;
+}
+
+.source-scroll .ant-tree {
+	width: max-content;
+	min-width: 100%;
+	white-space: nowrap;
+}
+
+.source-group {
+	overflow-wrap: anywhere;
+	padding-bottom: 6px;
+}
+
+.source-file-heading {
+	background: none;
+	border: 0;
+	font: inherit;
+	font-weight: 600;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+	overflow-wrap: anywhere;
+	width: 100%;
+	font-size: 13px;
+	display: block;
+	padding: 6px;
+}
+
+.source-hit {
+	display: flex;
+	align-items: stretch;
+	border-radius: 5px;
+}
+
+.source-hit button {
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+	text-align: left;
+	padding: 5px 7px;
+	border-radius: inherit;
+}
+
+.source-hit button:disabled {
+	cursor: default;
+}
+
+.source-hit button:enabled:hover {
+	background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.source-hit .source-point {
+	flex: 0 0 64px;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.source-hit small {
+	display: block;
+	opacity: .76;
+}
+
+.source-match {
+	min-width: 0;
+	flex: 1;
+	overflow-wrap: anywhere;
+}
+
+.source-match code {
+	font-family: Consolas, monospace;
+	font-size: 13px;
+	white-space: pre-wrap;
+}
+
+.source-match mark {
+	background: #ffe58f;
+	color: #332500;
+	border-radius: 2px;
+}

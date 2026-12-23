@@ -17,7 +17,9 @@ pub(super) fn query_allowed(action: &str, debug_action: &str) -> bool {
                 | "wait"
                 | "breakpoints"
                 | "snapshots"
+                | "sourceDependency"
                 | "sources"
+                | "search"
                 | "source"
                 | "threads"
                 | "frames"
@@ -39,6 +41,7 @@ fn allowed(g: Grant, action: &str, debug_action: &str) -> bool {
                         | "pause"
                         | "resume"
                         | "step"
+                        | "downloadSource"
                         | "hotSwap"
                         | "setBreakpoint"
                         | "clearBreakpoint"
@@ -310,6 +313,7 @@ impl Manager {
                 | "remove"
                 | "import"
                 | "saveConfig"
+                | "downloadSource"
                 | "hotSwap"
         );
         let target = if record {
@@ -398,6 +402,7 @@ mod tests {
         for op in [
             "state",
             "source",
+            "sourceDependency",
             "variables",
             "expand",
             "frames",
@@ -417,6 +422,7 @@ mod tests {
             "resume",
             "pause",
             "hotSwap",
+            "downloadSource",
             "snapshot",
             "setBreakpoint",
             "clearBreakpoint",

@@ -212,7 +212,7 @@ function ProjectConsole({recoveryVersion, grant, restricted, project, selector, 
 		<Segmented value={tab} options={["运行日志", "Debug 日志", "调试"]} onChange={select} style={{alignSelf: "start"}} />
 		<RunLog restricted={restricted} project={project} tab={tab} onUpdate={update} />
 		{opened && <Flex vertical gap={10} style={{display: tab === "调试" ? "flex" : "none", flex: 1, minHeight: 0}}>
-			<DebugPanel readOnly={grant !== "full"} id={project.id} live={project.debugRun.debug} />
+			<DebugPanel module={project.module} visible={tab === "调试"} readOnly={grant !== "full"} id={project.id} live={project.debugRun.debug} />
 		</Flex>}
 	</>;
 }

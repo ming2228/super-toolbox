@@ -2,7 +2,11 @@
 mod values;
 mod wire;
 use serde_json::{json, Value};
-use std::{collections::HashMap, net::TcpStream};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    net::TcpStream,
+    path::PathBuf,
+};
 use wire::{Encode, Reply, Wire};
 type Result<T> = std::result::Result<T, String>;
 
@@ -20,13 +24,43 @@ struct Location {
 #[derive(Default)]
 struct Breakpoints {
     prepare: i32,
+    invalid: HashSet<i32>,
     // line -> (declaring type, request id), including different class loaders
     lines: HashMap<i32, Vec<(u64, i32)>>,
+}
+#[derive(Clone, Copy, Default)]
+pub(super) struct StepFilter {
+    pub skip_jdk: bool,
+    pub skip_dependencies: bool,
+}
+const JDK_PACKAGES: &[&str] = &["java.", "javax.", "jdk.", "sun.", "com.sun."];
+
+fn skip_class(class: &str, filter: StepFilter, outputs: &[PathBuf]) -> bool {
+    let jdk = JDK_PACKAGES.iter().any(|prefix| class.starts_with(prefix));
+    let skip = if jdk {
+        filter.skip_jdk
+    } else {
+        filter.skip_dependencies && !outputs.is_empty()
+    };
+    if !skip {
+        return false;
+    }
+    // Include nested classes, lambdas and proxies backed by a project class.
+    let outer = class.split('$').next().unwrap_or_default();
+    if outer.contains(['/', '\\', ':']) || outer.split('.').any(str::is_empty) {
+        return false;
+    }
+    let file = outer.replace('.', "/") + ".class";
+    !outputs.iter().any(|output| output.join(&file).is_file())
 }
 pub(super) struct Vm {
     w: Wire,
     breaks: HashMap<String, Breakpoints>,
     stepping: Option<i32>,
+    filter: StepFilter,
+    skipped: u8,
+    pub(super) outputs: Vec<PathBuf>,
+    bindings_changed: bool,
     warnings: Vec<String>,
 }
 fn name(signature: &str) -> String {
@@ -64,11 +98,34 @@ impl Vm {
             w,
             breaks: HashMap::new(),
             stepping: None,
+            filter: StepFilter::default(),
+            skipped: 0,
+            outputs: vec![],
+            bindings_changed: false,
             warnings: vec![],
         })
     }
     pub(super) fn warnings(&mut self) -> Vec<String> {
         std::mem::take(&mut self.warnings)
+    }
+    pub(super) fn take_bindings(&mut self) -> Option<BTreeMap<String, &'static str>> {
+        if !std::mem::take(&mut self.bindings_changed) {
+            return None;
+        }
+        let mut bindings = BTreeMap::new();
+        for (class, group) in &self.breaks {
+            for (line, requests) in &group.lines {
+                let status = if !requests.is_empty() {
+                    "bound"
+                } else if group.invalid.contains(line) {
+                    "invalid"
+                } else {
+                    "pending"
+                };
+                bindings.insert(format!("{class}:{line}"), status);
+            }
+        }
+        Some(bindings)
     }
     fn signature(&mut self, class: u64) -> Result<String> {
         self.w.call(2, 1, &arg(class, self.w.class))?.string()
@@ -141,7 +198,13 @@ impl Vm {
             }
         }
         if locations.is_empty() {
-            return Err(format!("{class}:{line} 没有可执行代码或缺少行号信息"));
+            // A later class loader or hot swap can still supply this line.
+            let group = self.breaks.get_mut(class).unwrap();
+            if group.lines[&line].is_empty() && group.invalid.insert(line) {
+                self.bindings_changed = true;
+                self.warnings.push(format!("{class}:{line} 没有可执行代码或缺少行号信息"));
+            }
+            return Ok(());
         }
         for (method, index) in locations {
             let mut b = vec![2, 2];
@@ -150,6 +213,7 @@ impl Vm {
             b.extend(self.method_arg(id, method));
             b.id(index, 8);
             let request = self.w.call(15, 1, &b)?.int()?;
+            self.bindings_changed = true;
             self.breaks
                 .get_mut(class)
                 .unwrap()
@@ -188,6 +252,7 @@ impl Vm {
             .unwrap()
             .lines
             .insert(line, vec![]);
+        self.bindings_changed = true;
         let result = self.loaded(class).and_then(|classes| {
             classes
                 .into_iter()
@@ -213,8 +278,11 @@ impl Vm {
             self.clear_request(8, prepare)?;
             self.breaks.remove(class);
         } else {
-            self.breaks.get_mut(class).unwrap().lines.remove(&line);
+            let group = self.breaks.get_mut(class).unwrap();
+            group.lines.remove(&line);
+            group.invalid.remove(&line);
         }
+        self.bindings_changed = true;
         Ok(())
     }
     fn location(&self, r: &mut Reply) -> Result<Location> {
@@ -285,7 +353,17 @@ impl Vm {
                 _ => return Err(format!("不支持的 JDWP 事件 {kind}")),
             }
         }
-        if hit.is_some() {
+        if let Some(h) = &hit {
+            // Decide only after processing the composite so a breakpoint at the
+            // same location always wins over a filtered step.
+            if h.step && skip_class(&h.class, self.filter, &self.outputs) {
+                if self.skipped < 64 {
+                    self.skipped += 1;
+                    self.request_step(&h.thread, "out", self.filter)?;
+                    return Ok(None);
+                }
+                self.warnings.push("已连续跳过 64 个栈帧，暂停单步过滤".into());
+            }
             self.cancel_step()?
         } else if policy == 2 {
             self.w.call(1, 9, &[])?;
@@ -308,7 +386,11 @@ impl Vm {
         self.w.call(1, 9, &[])?;
         Ok(())
     }
-    pub(super) fn step(&mut self, thread: &str, kind: &str) -> Result<()> {
+    pub(super) fn step(&mut self, thread: &str, kind: &str, filter: StepFilter) -> Result<()> {
+        self.skipped = 0;
+        self.request_step(thread, kind, filter)
+    }
+    fn request_step(&mut self, thread: &str, kind: &str, filter: StepFilter) -> Result<()> {
         self.cancel_step()?;
         let depth = match kind {
             "into" => 0,
@@ -317,11 +399,26 @@ impl Vm {
             _ => return Err("无效的单步操作".into()),
         };
         let mut b = vec![1, 2];
-        b.int(1);
+        let exclusions = JDK_PACKAGES
+            .iter()
+            .filter(|prefix| {
+                if !filter.skip_jdk {
+                    return false;
+                }
+                let path = prefix.replace('.', "/");
+                !self.outputs.iter().any(|dir| dir.join(&path).is_dir())
+            })
+            .collect::<Vec<_>>();
+        b.int(1 + exclusions.len() as i32);
         b.push(10);
         b.id(parse_id(thread)?, self.w.object);
         b.int(1);
         b.int(depth);
+        for prefix in exclusions {
+            b.push(6); // ClassExclude applies only to this single-step request.
+            b.string(&format!("{prefix}*"));
+        }
+        self.filter = filter;
         self.stepping = Some(self.w.call(15, 1, &b)?.int()?);
         self.w.call(1, 9, &[])?;
         Ok(())
@@ -375,6 +472,8 @@ impl Vm {
         self.w.call(1, 18, &b)?;
         // Redefinition invalidates old method IDs and clears VM breakpoints.
         if let Some(group) = self.breaks.get_mut(class) {
+            group.invalid.clear();
+            self.bindings_changed = true;
             for requests in group.lines.values_mut() {
                 requests.clear()
             }

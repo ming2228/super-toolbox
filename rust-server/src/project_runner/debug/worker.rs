@@ -1,4 +1,7 @@
-use super::super::jdwp::Hit;
+use super::super::{
+    build,
+    jdwp::{Hit, StepFilter},
+};
 use super::*;
 use std::{collections::HashSet, thread, time::Duration};
 
@@ -33,6 +36,13 @@ pub(super) fn drive(
     };
     drop(listener);
     let mut vm = Vm::connect(stream)?;
+    if let Ok(cp) = build::classpath(snap) {
+        vm.outputs = std::env::split_paths(&cp)
+            .filter(|p| p.ends_with("target/classes"))
+            .filter_map(|p| p.canonicalize().ok())
+            .filter(|p| p.starts_with(&snap.root))
+            .collect();
+    }
     let points = control.0.lock().unwrap().points.clone().unwrap_or_default();
     for point in points {
         if let Err(e) = vm.set(&point.class, point.line) {
@@ -47,6 +57,7 @@ pub(super) fn drive(
             return Ok(());
         }
         state.tx = Some(tx);
+        state.bindings = vm.take_bindings().unwrap_or_default();
         state.running();
         state.event("JVM 已连接", json!({}));
     }
@@ -64,6 +75,17 @@ pub(super) fn drive(
 }
 
 impl Engine<'_> {
+    fn sync_bindings(&mut self) {
+        if let Some(bindings) = self.vm.take_bindings() {
+            let mut st = self.state();
+            if st.generation == self.generation {
+                st.bindings = bindings;
+            }
+        }
+        for warning in self.vm.warnings() {
+            self.state().event(&warning, json!({}));
+        }
+    }
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.control.0.lock().unwrap()
     }
@@ -75,17 +97,16 @@ impl Engine<'_> {
             let paused = self.state().deadline;
             if let Some(deadline) = paused {
                 if Instant::now() >= deadline {
-                    self.resume("")?;
+                    self.resume(None)?;
                     self.state()
                         .event("暂停超过 120 秒，已自动恢复执行", json!({}));
                     continue;
                 }
             } else {
-                if let Some(hit) = self.vm.poll()? {
+                let hit = self.vm.poll()?;
+                self.sync_bindings();
+                if let Some(hit) = hit {
                     self.hit(hit)?;
-                }
-                for w in self.vm.warnings() {
-                    self.state().event(&w, json!({}));
                 }
             }
             let wait = if paused.is_some() {
@@ -97,7 +118,9 @@ impl Engine<'_> {
                 if self.state().generation != self.generation {
                     return Ok(());
                 }
-                let _ = tx.send(self.handle(cmd));
+                let result = self.handle(cmd);
+                self.sync_bindings();
+                let _ = tx.send(result);
             }
         }
     }
@@ -170,12 +193,19 @@ impl Engine<'_> {
             Ok(result)
         })
     }
-    fn resume(&mut self, step: &str) -> Result<(), String> {
-        let thread = self.state().thread.clone().unwrap_or_default();
-        if step.is_empty() {
-            self.vm.resume()?
+    fn resume(&mut self, step: Option<&Value>) -> Result<(), String> {
+        if let Some(input) = step {
+            let thread = self.state().thread.clone().unwrap_or_default();
+            self.vm.step(
+                &thread,
+                field(input, "kind"),
+                StepFilter {
+                    skip_jdk: input["skipJdk"] == true,
+                    skip_dependencies: input["skipDependencies"] == true,
+                },
+            )?
         } else {
-            self.vm.step(&thread, step)?
+            self.vm.resume()?
         }
         self.objects.clear();
         self.state().running();
@@ -214,18 +244,18 @@ impl Engine<'_> {
         if let Some(b) = point.filter(|_| !h.step) {
             if b.kind != "pause" || !b.condition.is_empty() {
                 match self.process_point(&b, &h, event.clone()) {
-                    Ok(false) => return self.resume(""),
+                    Ok(false) => return self.resume(None),
                     Err(err) => {
                         self.state().event(&err, event.clone());
                         if b.kind != "pause" {
-                            return self.resume("");
+                            return self.resume(None);
                         }
                     }
                     _ => {}
                 }
             }
         } else if !h.step {
-            return self.resume("");
+            return self.resume(None);
         }
         let mut state = self.state();
         state.paused(h.thread);
@@ -306,8 +336,8 @@ impl Engine<'_> {
                 state.event("手动暂停", json!({}));
             }
             _ if !paused => return Err("请先暂停调试目标".into()),
-            "resume" => self.resume("")?,
-            "step" => self.resume(field(&v, "kind"))?,
+            "resume" => self.resume(None)?,
+            "step" => self.resume(Some(&v))?,
             "frames" => return self.vm.frames(thread),
             "variables" => return self.variables(thread, frame),
             "expand" => {
