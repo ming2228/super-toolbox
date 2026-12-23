@@ -2,6 +2,7 @@ import {layoutCommitGraph} from "../../../shared/gitGraph.ts";
 import GitScopePicker from "../components/git/GitScopePicker.tsx";
 import GitOperations, {type GitAction} from "../components/git/GitOperations.tsx";
 import GitStash from "../components/git/GitStash.tsx";
+import GitRemote from "../components/git/GitRemote.tsx";
 import {saveDownload} from "../utils/saveDownload.ts";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {
@@ -29,6 +30,7 @@ import {
 import {
 	BranchesOutlined,
 	CheckCircleOutlined,
+	CloudDownloadOutlined,
 	CopyOutlined,
 	DeleteOutlined,
 	EditOutlined,
@@ -343,6 +345,8 @@ export default function GitPage() {
 	const [switching, setSwitching] = useState(false);
 	const {modal} = App.useApp();
 	const [action, setAction] = useState<GitAction | "stash/manage">();
+	const [cloneRequested, setCloneRequested] = useState(false);
+	const [syncing, setSyncing] = useState(false);
 	const [workspaceError, setWorkspaceError] = useState("");
 	const [latest, setLatest] = useState<GitCommit>();
 	const [contextMenu, setContextMenu] = useState<GitContextMenu | null>(null);
@@ -404,7 +408,7 @@ export default function GitPage() {
 		? snapshot.version : "";
 	const conflicts = mergeState?.conflicts ?? revertState?.conflicts ?? cherryPickState?.conflicts ?? [];
 	const operationActive = Boolean(mergeState || revertState || cherryPickState);
-	const busy = committing || merging || switching || resolvingConflict || changesLoading;
+	const busy = committing || merging || switching || resolvingConflict || changesLoading || syncing;
 	const selectable = changeFiles.filter(f => !stagedOnly || f.staged);
 	const stagedFiles = changeFiles.filter(f => f.staged).map(f => f.path);
 	const refresh = () => setReloadTick(n => n + 1);
@@ -1260,6 +1264,7 @@ export default function GitPage() {
 					</Flex>}
 					actions={[
 						{label:"添加本地仓库", icon:<PlusOutlined/>, run:openPicker},
+						{label:"克隆仓库", icon:<CloudDownloadOutlined/>, run:() => setCloneRequested(true)},
 						...(repo ? [
 							{label:"打开仓库目录", icon:<FolderOpenOutlined/>, run:() => void reveal()},
 							{label:"复制仓库地址", icon:<CopyOutlined/>, run:() => void copyMenuText(repo.path)},
@@ -1295,6 +1300,9 @@ export default function GitPage() {
 						{label:"删除分支", icon:<DeleteOutlined/>, disabled:branches.length < 2, danger:true, run:() => setAction("branches/delete")}
 					]} />
 				<div className="git-sync-area">
+					<GitRemote repoId={repoId} worktree={worktreeParam} revision={reloadTick} onRefresh={refresh}
+						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded}
+						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>
 					{repoId && <Tooltip title="刷新工作区">
 						<Button type="text" aria-label="刷新工作区" disabled={busy} icon={<ReloadOutlined spin={changesLoading}/>} onClick={refresh}/>
 					</Tooltip>}
@@ -1342,9 +1350,10 @@ export default function GitPage() {
 				{reposLoading ? <Spin/> : <>
 					<FolderOpenOutlined className="git-status-mark"/>
 					<h2>打开 Git 仓库</h2>
-					<Text type="secondary">选择服务所在电脑上的仓库。</Text>
+					<Text type="secondary">选择服务所在电脑上的仓库，或从远端克隆。</Text>
 					<Flex gap={10} wrap justify="center">
 						<Button type="primary" icon={<PlusOutlined/>} onClick={openPicker}>添加本地仓库</Button>
+						<Button icon={<CloudDownloadOutlined/>} onClick={() => setCloneRequested(true)}>克隆仓库</Button>
 					</Flex>
 				</>}
 			</div> : workspaceError ? <div className="git-landing">

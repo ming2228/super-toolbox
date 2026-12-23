@@ -1,4 +1,5 @@
 import {registerGitOperations} from "../utils/git/operations.js";
+import {registerGitRemote} from "../utils/git/remote.js";
 import {commitSelection, discardFile, readSelection, readSelectionDiff} from "../utils/git/selection.js";
 import type {Router} from "../router.js";
 import {Result} from "../entity/Result.js";
@@ -53,6 +54,7 @@ function assertCommitHash(hash: string): void {
 
 export async function gitRoutes(router: Router) {
 	registerGitOperations(router);
+	registerGitRemote(router);
 
 	router.post("/repos/:id/reveal", async ({localRoot, params, query}) => {
 		if (localRoot !== true) return Result.error(403, "仅限本机 root 打开仓库目录");

@@ -1,0 +1,75 @@
+.git-remote-bar {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	justify-content: flex-end;
+	align-items: center;
+	gap: 6px;
+	container-type: inline-size;
+}
+
+.git-remote-bar .ant-btn {
+	padding-inline: 9px;
+	gap: 5px;
+	box-shadow: none;
+}
+
+.git-remote-empty {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin-inline-end: 4px;
+	font-size: 13px;
+	white-space: nowrap;
+}
+
+.git-remote-count {
+	min-width: 16px;
+	padding-inline: 3px;
+	border-radius: 4px;
+	font-size: 12px;
+	line-height: 18px;
+	font-variant-numeric: tabular-nums;
+}
+
+.git-remote-bar .git-remote-menu {
+	min-width: 0;
+	max-width: 220px;
+	padding-inline: 6px;
+}
+
+.git-remote-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+@container (max-width: 320px) {
+	.git-remote-bar .ant-btn {
+		padding-inline: 6px;
+		gap: 4px;
+		font-size: 13px;
+	}
+
+	.git-remote-name {
+		display: none;
+	}
+}
+
+@container (max-width: 240px) {
+	.git-remote-action {
+		display: none;
+	}
+}
+
+@container (max-width: 195px) {
+	.git-remote-add .ant-btn-icon {
+		display: none;
+	}
+}
+
+@container (max-width: 165px) {
+	.git-remote-empty {
+		display: none;
+	}
+}
