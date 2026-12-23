@@ -73,3 +73,13 @@
 		display: none;
 	}
 }
+
+.git-auth-options {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+	gap: 12px;
+}
+
+.git-auth-options .ant-form-item {
+	margin-bottom: 4px;
+}

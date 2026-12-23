@@ -3,6 +3,8 @@ import {apiUrl} from "./apiBase.ts";
 
 const BASE = apiUrl("/git");
 
+export type GitAccess = {local: boolean; credentials: boolean; system: boolean};
+
 export type GitRepo = {
 	id: string;
 	name: string;
@@ -206,6 +208,7 @@ function resetBranch(id: string, hash: string, mode: ResetMode, guard: RevertGua
 }
 
 export default {
+	access: () => defaultInstance.get<GitAccess>(BASE + "/access"),
 	listRepos,
 	addRepo,
 	renameRepo,

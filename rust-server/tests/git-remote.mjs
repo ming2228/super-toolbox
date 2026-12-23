@@ -2,14 +2,17 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {once} from "node:events";
-import {mkdtemp, rm, writeFile} from "node:fs/promises";
-import {devNull, tmpdir} from "node:os";
+import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {createServer} from "node:http";
+import {createServer as createHttpsServer} from "node:https";
+import {randomUUID} from "node:crypto";
+import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {startStandalone} from "./standalone.mjs";
 
 test("Git remote operations use a temporary bare repository and reject stale or unsafe requests", async t => {
 	const dir = await mkdtemp(join(tmpdir(), "toolbox-remote-"));
-	const env = {...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
+	const env = {...process.env, GIT_CONFIG_GLOBAL: join(dir, "empty.gitconfig"), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
 		GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.invalid"};
 	const {service, base, request} = await startStandalone(dir, {env});
 	t.after(async () => {
@@ -35,16 +38,56 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	git(source, "branch", "topic/test");
 	git(dir, "clone", "--bare", source, url);
 	git(source, "remote", "add", "origin", url);
-	const proxied = await request(base + "/git/clone", {
-		method: "POST", headers: {"content-type": "application/json", "x-forwarded-for": "192.0.2.1"},
-		body: JSON.stringify({url, path, localRoot: true})
-	});
-	assert.equal((await proxied.json()).code, 403);
+	// Simulate a remote browser. The authenticated account determines Git access,
+	// while only a direct local request may open the host's file manager.
+	async function remote(route, body, token, expected = 200) {
+		const sendRequest = token || route === "/accounts/login" ? fetch : request;
+		const response = await sendRequest(base + route, {
+			method: body ? "POST" : "GET", body: JSON.stringify(body),
+			headers: {"content-type":"application/json", "x-forwarded-for":"192.0.2.1",
+				...(token ? {"x-node-tools-account":token} : {})}
+		});
+		const packet = await response.json();
+		assert.equal(packet.code, expected, route + " " + packet.message);
+		return packet.result;
+	}
+	assert.deepEqual(await remote("/git/access"), {local:false, credentials:true, system:true});
+	assert.equal((await api("/access")).local, true);
+	const password = randomUUID();
+	const created = await remote("/accounts/change", {action:"create",username:"member",password});
+	const to = created.users.find(u => u.username === "member").id;
+	const login = async () => (await remote("/accounts/login",{username:"member",password})).token;
+	const member = await login();
+	await remote("/git/access", undefined, member, 403);
+	const grants = await remote("/accounts/change",{action:"grant",feature:"git",to,delegate:false});
+	const user = await login();
+	assert.deepEqual(await remote("/git/access",undefined,user),{local:false,credentials:false,system:false});
+	const attempt = {gitAdmin:true,localRoot:true,admin:true};
+	await remote("/git/credentials",undefined,user,403);
+	await remote("/git/credentials",{...attempt,action:"save"},user,403);
+	await remote("/git/credential-targets",undefined,user,403);
+	await remote("/git/credential-test",{...attempt,id:randomUUID(),url:"https://127.0.0.1:1/private.git"},user,403);
+	await remote("/git/ssh",{...attempt,action:"sshList"},user,403);
+	await remote("/git/repos",{path:"relative"},user,400);
+	await remote("/git/repos",{path:"//example.invalid/share"},user,400);
+	const memberRepo = await remote("/git/clone",{url,path:join(dir,"user-clone"),...attempt},user);
+	const route = "/git/repos/"+memberRepo.id;
+	const target = {...attempt,remote:"origin",url};
+	await remote(route+"/reveal", attempt, user,403);
+	await remote(route+"/remote",{...target,action:"fetch"},user);
+	for (const action of ["credentialSave","credentialClear","sshList","auth","selectAccount","promote"]) {
+		await remote(route+"/remote",{...target,action},user,403);
+	}
+	await remote(route+"/remote",{...target,action:"test",credentials:{remember:true}},user,403);
+	await remote(route+"/remote",{action:"add",remote:"newssh",url:"git@example.invalid:team/project.git"},user);
+	await remote(route+"/remote",{action:"test",remote:"newssh",url:"git@example.invalid:team/project.git"},user,403);
+	await remote("/git/repos",{path:source},user);
 	for (const unsafe of ["https://fixture-secret@example.invalid/repo", "https://example.invalid/repo?token=fixture-secret",
 		"ext::x", "--upload-pack=bad", "file:///some/path", "http://example.invalid/repo"]) {
 		await api("/clone", {url: unsafe, path}, 400);
 	}
-	const repo = await api("/clone", {url, path});
+	const repo = await remote("/git/clone", {url, path});
+	await remote("/git/repos/"+repo.id+"/reveal", attempt, undefined, 403);
 	await api("/clone", {url, path}, 400);
 	const endpoint = "/repos/" + repo.id + "/remote";
 	const send = (action, body = {}, expected) => api(endpoint, {remote: "origin", url, action, ...body}, expected);
@@ -52,6 +95,54 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	assert.equal(initial.upstream, "origin/main");
 	assert.deepEqual(initial.counts, {ahead: 0, behind: 0});
 	assert.deepEqual(initial.remotes, [{name: "origin", url}]);
+	const vaultUrl = "https://example.invalid/" + randomUUID() + ".git";
+	const https = {url: vaultUrl, remote: "secure"};
+	await send("add", https);
+	await send("credentialSave", {...https, url:vaultUrl+"x", username:"demo", password:"fixture-secret"},409);
+	if (process.platform === "win32") {
+		try {
+			await send("credentialSave", {...https, username:"demo", password:"fixture-secret"});
+			assert.equal((await api(endpoint)).remotes.find(item=>item.name==="secure").saved,true);
+		} finally {
+			await send("credentialClear", https);
+		}
+		assert.equal((await api(endpoint)).remotes.find(item=>item.name==="secure").saved,false);
+	}
+	git(path,"remote","remove","secure");
+	await api("/ssh", {action:"sshScan",url:"-oProxyCommand=x"},400);
+	await api("/ssh", {action:"sshGenerate",key:"../invalid"},400);
+	const creds={username:"local",password:"fixture-secret $ ' &",remember:false};
+	let authenticated=0;
+	const server=createServer((req,res)=>{
+		if(req.headers.authorization !== "Basic "+Buffer.from(creds.username+":"+creds.password).toString("base64")){
+			res.writeHead(401,{"WWW-Authenticate":'Basic realm="test"'}).end();
+			return;
+		}
+		authenticated++;
+		res.writeHead(200,{"content-type":"text/plain"}).end("");
+	}).listen(0,"127.0.0.1");
+	await once(server,"listening");
+	try {
+		const http={remote:"local-http",url:"http://127.0.0.1:"+server.address().port+"/repo.git"};
+		await send("add",http);
+		const userRemote = route + "/remote";
+		await remote(userRemote,{...http,action:"add"},user);
+		await remote(userRemote,{...http,action:"test",credentials:{...creds,insecureConfirmed:true}},user);
+		assert.ok(authenticated > 0);
+		authenticated = 0;
+		await remote(userRemote,{...http,action:"test"},user,400);
+		await remote("/accounts/change",{action:"revoke",id:grants.grants.find(g=>g.to===to).id});
+		await remote("/git/access",undefined,await login(),403);
+		await send("credentialSave",{...http,...creds},400);
+		await send("test",{...http,credentials:creds},400);
+		await send("test",http,400);
+		assert.equal(authenticated,0);
+		await send("test",{...http,credentials:{...creds,insecureConfirmed:true}});
+		assert.ok(authenticated>0);
+		await send("test",http,400);
+		assert.doesNotMatch(git(path,"config","--local","--list"),/fixture-secret/);
+		git(path,"remote","remove","local-http");
+	} finally {server.close();}
 	const topic = initial.branches.find(b => b.branch === "topic/test");
 	assert.ok(topic);
 	await send("track", {...topic, create: true, local: "feature"});
@@ -105,4 +196,172 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	await send("pull", {...guard, head: local}, 409);
 	assert.equal(git(path, "rev-parse", "HEAD"), local);
 	assert.deepEqual((await api(endpoint)).counts, {ahead: 1, behind: 1});
+});
+
+test("HTTPS accounts are scoped to one origin and a repository can override the default", {
+	skip: process.platform !== "win32" && "Requires an interactive OS keychain outside Windows"
+}, async t => {
+	const dir = await mkdtemp(join(tmpdir(), "toolbox-https-"));
+	const env = {...process.env, HOME: dir, USERPROFILE: dir, GIT_CONFIG_GLOBAL: join(dir, "empty.gitconfig"),
+		GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1"};
+	const git = (...args) => execFileSync("git", args, {cwd:dir, env, stdio:"pipe", encoding:"utf8"}).trim();
+	const cert = join(dir, "cert.pem"), key = join(dir, "key.pem");
+	// A standalone credential test has no repository-level CA or SSL configuration.
+	env.GIT_SSL_CAINFO = cert;
+	env.GIT_SSL_BACKEND = "openssl";
+	const openssl = join(git("--exec-path"), "../../bin/openssl.exe");
+	execFileSync(openssl, ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+		"-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert], {cwd:dir, env, stdio:"pipe"});
+	const tls = {cert: await readFile(cert), key: await readFile(key)};
+	// Challenge Git before accepting its Basic header. Never record or print the header.
+	const seen = [];
+	const password = "fixture-secret-" + randomUUID();
+	const names = ["personal","work","once","legacy","renamed"];
+	const identities = new Map(names.map(name => ["Basic " + Buffer.from(name + ":" + password).toString("base64"), name]));
+	let requests = 0;
+	let publicAuthorization = false;
+	const listen = async () => {
+		const server = createHttpsServer(tls, (req,res) => {
+			requests++;
+			if (req.url.startsWith("/public.git/")) {
+				if (req.headers.authorization) publicAuthorization = true;
+				return res.writeHead(200,{"content-type":"text/plain"}).end("");
+			}
+			const user = identities.get(req.headers.authorization);
+			if (!user) return res.writeHead(401,{"WWW-Authenticate":'Basic realm="test"'}).end();
+			seen.push(user);
+			if (req.url.startsWith("/restricted.git/") && user !== "personal") return res.writeHead(403).end();
+			res.writeHead(200,{"content-type":"text/plain"}).end("");
+		}).listen(0,"127.0.0.1");
+		await once(server,"listening");
+		t.after(() => server.close());
+		return "https://127.0.0.1:" + server.address().port;
+	};
+	const origin = await listen(), other = await listen();
+	const {service, base, request} = await startStandalone(dir,{env});
+	async function api(path, body, expected = [200]) {
+		const res = await request(base + "/git" + path,{method:body ? "POST" : "GET",
+			headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+		const packet = await res.json();
+		assert.ok(!JSON.stringify(packet).includes(password), "response exposed the test password");
+		assert.ok(expected.includes(packet.code), [path,body?.action,packet.code,packet.message].join(" "));
+		return packet.result;
+	}
+	const accounts = () => api("/credentials");
+	const update = (action,params,expected) => api("/credentials",{action,...params},expected);
+	const repo = async (name,host) => {
+		const path = join(dir,name);
+		git("init","-b","main",path);
+		git("-C",path,"config","http.sslBackend","openssl");
+		git("-C",path,"config","http.sslCAInfo",cert);
+		const url = host + "/" + randomUUID() + ".git";
+		git("-C",path,"remote","add","origin",url);
+		const {id} = await api("/repos",{path});
+		const endpoint = "/repos/" + id + "/remote";
+		const send = (action,fields,expected) => api(endpoint,{remote:"origin",url,action,...fields},expected);
+		return {
+			target: {repoId:id,remote:"origin",url},
+			send, state: async () => (await api(endpoint)).remotes[0].https,
+			async check(user, credentials) {
+				seen.length = 0;
+				await send("test",{credentials},user ? [200] : [400]);
+				assert.deepEqual([...new Set(seen)],user ? [user] : []);
+			}
+		};
+	};
+	let legacy;
+	t.after(async () => {
+		try {
+			if (legacy) await legacy.send("credentialClear");
+			for (const account of await accounts()) {
+				if (account.origin === origin) await update("delete",{id:account.id});
+			}
+		} finally {
+			if (service.exitCode === null) {
+				const done = once(service,"exit");
+				service.kill();
+				await done;
+			}
+			await rm(dir,{recursive:true,force:true});
+		}
+	});
+	await update("save",{origin:origin+"/repo.git",username:"invalid",password,isDefault:true},[400]);
+	await update("save",{origin:"http://example.invalid",username:"invalid",password,isDefault:true},[400]);
+	const personal = await update("save",{origin,username:"personal",password,isDefault:true});
+	const work = await update("save",{origin,username:"work",password,isDefault:false});
+	const probe = (payload, expected) => api("/credential-test",payload,expected);
+	const manual = {id:work.id,url:origin+"/unregistered.git"};
+	assert.equal((await probe(manual)).authenticated,true);
+	assert.deepEqual([...new Set(seen)],["work"]);
+	seen.length = 0;
+	await probe({id:work.id,url:origin+"/restricted.git"},[400]);
+	assert.deepEqual([...new Set(seen)],["work"],"a rejected test must not fall back to the service default");
+	assert.equal((await probe({id:work.id,url:origin+"/public.git"})).authenticated,false);
+	assert.equal(publicAuthorization,false);
+	const before = requests;
+	await probe({id:work.id,url:other+"/private.git"},[400]);
+	await probe({id:work.id,url:origin+"/private.git?token=hidden"},[400]);
+	await probe({id:work.id,url:origin.replace("https:", "http:")+"/private.git"},[400]);
+	assert.equal(requests,before);
+	const a = await repo("alpha",origin), b = await repo("beta",origin), c = await repo("another-port",other);
+	await a.send("add",{remote:"invalid",url:"https://example.invalid:65536/test.git"},[400]);
+	git("-C",join(dir,"alpha"),"remote","add","z-invalid","https://example.invalid:65536/test.git");
+	assert.equal((await a.state()).origin,origin);
+	await a.check("personal");
+	await b.check("personal");
+	await c.check(null);
+	await c.send("selectAccount",{selection:work.id},[400,409]);
+	await b.send("selectAccount",{selection:work.id});
+	assert.equal((await b.state()).selection,work.id);
+	seen.length = 0;
+	git("-C",join(dir,"beta"),"config","remote.origin.pushurl",other+"/push-only.git");
+	assert.ok((await api("/credential-targets")).some(item=>item.repoId===b.target.repoId && item.url===b.target.url));
+	assert.equal((await probe({...b.target,id:personal.id})).authenticated,true);
+	git("-C",join(dir,"beta"),"config","--unset","remote.origin.pushurl");
+	assert.deepEqual([...new Set(seen)],["personal"]);
+	assert.equal((await b.state()).selection,work.id);
+	const afterProbe = requests;
+	await probe({...b.target,id:personal.id,url:origin+"/moved.git"},[409]);
+	assert.equal(requests,afterProbe);
+	assert.equal((await accounts()).find(item=>item.id===work.id).uses,1);
+	await b.check("work");
+	await b.check("once",{username:"once",password,remember:false});
+	await b.check("work");
+	await a.check("personal");
+	await b.send("selectAccount",{selection:"system"});
+	await b.check(null);
+	await b.send("selectAccount",{selection:"auto"});
+	await update("default",{id:work.id});
+	await b.check("work");
+	await update("save",{id:work.id,origin,username:"renamed",password:"",isDefault:true});
+	await a.check("renamed");
+	await update("save",{id:work.id,origin:other,username:"renamed",password:"",isDefault:true},[400,409]);
+	await a.send("credentialSave",{username:"legacy",password});
+	legacy = a;
+	assert.equal((await a.state()).legacyUser,"legacy");
+	const sshUrl = "git@127.0.0.1:example/repo.git";
+	await a.send("add",{remote:"ssh",url:sshUrl});
+	const targets = await api("/credential-targets");
+	assert.equal(targets.length,4);
+	assert.ok(targets.some(item => item.repoId===a.target.repoId && item.repoName==="alpha" &&
+		item.remote==="origin" && item.url===a.target.url && item.legacyUser==="legacy"));
+	assert.ok(targets.some(item => item.repoId===a.target.repoId && item.remote==="ssh" && item.url===sshUrl));
+	seen.length = 0;
+	assert.equal((await probe({...a.target,id:work.id})).authenticated,true);
+	assert.deepEqual([...new Set(seen)],["renamed"]);
+	await a.check("legacy");
+	await b.check("renamed");
+	await a.send("promote");
+	await b.check("legacy");
+	await a.send("promote",{},[400,409]);
+	await a.send("selectAccount",{selection:personal.id});
+	await a.check("personal");
+	await update("delete",{id:personal.id});
+	assert.equal((await a.state()).selection,"auto");
+	await a.check("legacy");
+	const promoted = (await accounts()).find(item=>item.username==="legacy");
+	assert.equal(promoted.isDefault,true);
+	await update("delete",{id:promoted.id});
+	await b.check(null);
+	await a.check("legacy");
 });

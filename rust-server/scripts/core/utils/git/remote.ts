@@ -1,18 +1,16 @@
-import files, {execFile} from "../../../storage/git.js";
+import {accountForTest, accountDetails, chooseAccount, credentials, matchAccount, originOf, RemoteError} from "./httpsAccounts.js";
+import files, {execFile, gitAuth} from "../../../storage/git.js";
 import type {Router, RouteRequest} from "../../router.js";
 import {Result} from "../../entity/Result.js";
 import {assertNoOperation, resolveWorktree} from "./read.js";
-import {createGitRepo, getGitRepo} from "./repoStore.js";
+import {createGitRepo, getGitRepo, listGitRepos} from "./repoStore.js";
 
 type Body = Record<string, unknown>;
-type Auth = {ssh: string; helper: string};
+type Auth = {ssh: string; helper: string; key?: string};
 const helpers = ["osxkeychain", "manager", "manager-core", "libsecret", "cache"];
+const temporary: Auth = {ssh: "agent", helper: "none"};
 const defaults: Auth = {ssh: "agent", helper: "system"};
 const remoteName = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,126}$/;
-
-class RemoteError extends Error {
-	constructor(message: string, readonly code = 400) { super(message); }
-}
 
 function field(value: unknown): string {
 	if (typeof value !== "string" || !value.trim() || value.length > 4096 || /[\x00-\x1f\x7f]/.test(value)) {
@@ -23,8 +21,12 @@ function field(value: unknown): string {
 
 function authOptions(value: unknown): Auth {
 	const auth = value as Auth;
-	if (!["agent", "system"].includes(auth?.ssh) || !["system", "none", ...helpers].includes(auth?.helper)) {
+	if (!["agent", "system", "key"].includes(auth?.ssh) || !["system", "none", ...helpers].includes(auth?.helper)) {
 		throw new RemoteError("不支持此认证方式");
+	}
+	if (auth.ssh === "key") {
+		if (typeof auth.key !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(auth.key)) throw new RemoteError("请选择 SSH 密钥");
+		return {ssh: auth.ssh, helper: auth.helper, key: auth.key};
 	}
 	return {ssh: auth.ssh, helper: auth.helper};
 }
@@ -32,7 +34,10 @@ function authOptions(value: unknown): Auth {
 function protocol(url: string) {
 	// No URL userinfo on HTTPS, no query strings, helper schemes or network shares.
 	if (/[\x00-\x1f\x7f?#]/.test(url)) return;
-	if (/^https:\/\/[A-Za-z0-9][A-Za-z0-9.-]*(?::\d{1,5})?\/[\w./~+-]+$/.test(url)) return "https";
+	if (/^https?:\/\/[A-Za-z0-9][A-Za-z0-9.-]*(?::\d{1,5})?\/[\w./~+-]+$/.test(url)) {
+		if (url.startsWith("http:")) return "http";
+		return originOf(url) ? "https" : undefined;
+	}
 	if (/^ssh:\/\/(?:[\w.][\w.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*(?::\d{1,5})?\/[\w./~+-]+$/.test(url)
 		|| /^[\w.][\w.-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[\w./~+-]+$/.test(url)) return "ssh";
 	if (files.isAbsolute(url) && !/^[/\\]{2}/.test(url)
@@ -41,19 +46,26 @@ function protocol(url: string) {
 
 function checkedUrl(value: unknown) {
 	const url = field(value);
-	if (!protocol(url)) throw new RemoteError("请使用不含密码或令牌的 HTTPS、SSH 地址，或本机裸仓库绝对路径");
+	if (!protocol(url)) throw new RemoteError("请使用不含密码或令牌的 HTTP、HTTPS、SSH 地址，或本机裸仓库绝对路径");
 	return url;
 }
 
 // Never forward raw Git diagnostics. They may contain a configured URL, tokens or server output.
-async function run(args: string[], optional = false) {
+async function run(args: string[], optional = false, remote?: {url: string; auth: Auth; credentials?: unknown; warning?: string; credentialUsed?: boolean}) {
 	try {
-		return (await execFile("git", args)).stdout.replace(/\r?\n$/, "");
+		const result = await execFile("git", args, {remote});
+		if (remote) remote.credentialUsed = result.credentialUsed === true;
+		if (remote && result.warning) remote.warning = result.warning;
+		return result.stdout.replace(/\r?\n$/, "");
 	} catch (error) {
 		const e = error as {code?: number; stderr?: string; message?: string};
 		if (optional && e.code === 1) return "";
 		const text = e.stderr || e.message || "";
-		if (/host key verification|known_hosts/i.test(text)) throw new RemoteError("请先在终端核对 SSH 主机指纹并建立信任");
+		if (/REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(text)) throw new RemoteError("SSH 主机指纹已变化，已阻止连接，请核实后手动处理");
+		if (/host key verification|known_hosts/i.test(text)) throw new RemoteError("请先核对 SSH 主机指纹并建立信任");
+		if (!e.stderr && /^(SSH |认证失败|HTTP 认证)/.test(text)) throw new RemoteError(text);
+		if (remote && protocol(remote.url) === "ssh" && /permission denied|publickey|passphrase|agent refused/i.test(text))
+			throw new RemoteError("SSH 认证失败，请检查密钥是否已加载、公钥是否已添加到远端以及仓库权限");
 		if (/permission denied|authentication|username|credential|publickey|403|401/i.test(text)) {
 			throw new RemoteError("认证失败，请检查仓库权限、SSH Agent 或系统凭据管理器");
 		}
@@ -77,12 +89,12 @@ async function config(dir: string, key: string) {
 async function savedAuth(dir: string) {
 	const value = (await config(dir, "toolbox.remoteAuth")).at(-1);
 	if (!value) return defaults;
-	const [ssh, helper] = value.split(":");
-	return authOptions({ssh, helper});
+	const [ssh, helper, key] = value.split(":");
+	return authOptions({ssh, helper, key});
 }
 
 async function saveAuth(dir: string, auth: Auth) {
-	await git(dir, "config", "--local", "--replace-all", "toolbox.remoteAuth", `${auth.ssh}:${auth.helper}`);
+	await git(dir, "config", "--local", "--replace-all", "toolbox.remoteAuth", [auth.ssh, auth.helper, auth.key].filter(Boolean).join(":"));
 }
 
 async function systemHelper(dir: string) {
@@ -90,39 +102,47 @@ async function systemHelper(dir: string) {
 	return entries.slice(entries.lastIndexOf("") + 1).find(name => helpers.includes(name)) || "";
 }
 
-async function transfer(dir: string, url: string, auth: Auth, ...args: string[]) {
+async function transfer(dir: string, url: string, auth: Auth, body: Body, admin: boolean, repo: string | undefined, ...args: string[]) {
 	const transport = protocol(url);
 	if (!transport) throw new RemoteError("远端地址不受支持");
+	if (!admin && transport === "ssh") throw new RemoteError("服务端 SSH 身份仅供 root 使用，请改用 HTTPS 单次认证", 403);
+	if (transport === "http" && body.credentials && (body.credentials as Body).insecureConfirmed !== true)
+		throw new RemoteError("HTTP 认证需要先确认明文传输风险");
 	const mode = transport === "ssh" && auth.ssh === "agent" ? "agent" : transport;
 	const options = ["--toolbox-remote=" + mode, "-C", dir, "-c", "credential.helper=", "-c", "core.askPass=",
 		"-c", "http.sslVerify=true", "-c", "http.followRedirects=false", "-c", "submodule.recurse=false"];
-	if (transport === "https") {
-		const helper = auth.helper === "system" ? await systemHelper(dir) : auth.helper;
+	const selected = admin && transport === "https" ? matchAccount(url, repo, String(body.remote)) : undefined;
+	if (admin && transport === "https") {
+		const helper = auth.helper === "system" || selected?.selection === "system" ? await systemHelper(dir) : auth.helper;
 		if (helper && helper !== "none") options.push("-c", "credential.helper=" + helper);
 	}
-	await run([...options, ...args]);
+	const remote = {url, auth, admin, ...selected, credentials: body.credentials, warning: ""};
+	await run([...options, ...args], false, remote);
+	if (remote.warning) body.authWarning = remote.warning;
 }
 
-async function clone(body: Body) {
+async function clone(body: Body, admin: boolean) {
 	const url = checkedUrl(body.url);
+	if (protocol(url) === "http" && body.insecureConfirmed !== true && (body.credentials as Body)?.insecureConfirmed !== true)
+		throw new RemoteError("HTTP 克隆需要先确认明文传输风险");
 	const path = field(body.path);
 	if (!files.isAbsolute(path) || /^[/\\]{2}/.test(path) || files.existsSync(path)) {
-		throw new RemoteError("请填写尚不存在的本机目标目录绝对路径");
+		throw new RemoteError("请填写尚不存在的服务端目标目录绝对路径");
 	}
 	const dir = files.dirname(path);
 	if (!files.existsSync(dir) || !files.statSync(dir).isDirectory()) throw new RemoteError("目标父目录不存在");
-	const auth = authOptions(body.auth ?? defaults);
+	const auth = admin ? authOptions(body.auth ?? defaults) : temporary;
 	if (await git(dir, "ls-remote", "--get-url", "--", url) !== url) throw new RemoteError("Git 配置会改写此地址，请先检查 URL 映射");
-	await transfer(dir, url, auth, "clone", "--no-local", "--no-recurse-submodules", "--origin", "origin", "--", url, path);
+	await transfer(dir, url, auth, body, admin, undefined, "clone", "--no-local", "--no-recurse-submodules", "--origin", "origin", "--", url, path);
 	try {
-		await saveAuth(path, auth);
+		if (admin) await saveAuth(path, auth);
 		return await createGitRepo({path});
 	} catch {
 		throw new RemoteError("克隆已完成，但保存设置或登记失败，请手动添加目标目录");
 	}
 }
 
-async function remoteInfo(dir: string, name: string) {
+async function remoteInfo(dir: string, name: string, repo?: string) {
 	const urls = await config(dir, "remote." + name + ".url");
 	const url = urls[0];
 	if (urls.length !== 1 || !url || !protocol(url)) return {name, url: null};
@@ -130,7 +150,7 @@ async function remoteInfo(dir: string, name: string) {
 	const fetch = await git(dir, "remote", "get-url", "--all", name);
 	const push = await git(dir, "remote", "get-url", "--push", "--all", name);
 	if (fetch !== url || push !== url || (await config(dir, "remote." + name + ".vcs")).length) return {name, url: null};
-	return {name, url};
+	return repo && protocol(url) === "https" ? {name, url, ...accountDetails(repo, name, url)} : {name, url};
 }
 
 async function headState(dir: string) {
@@ -139,10 +159,10 @@ async function headState(dir: string) {
 	return {current, head};
 }
 
-async function state(dir: string) {
+async function state(dir: string, admin: boolean, repo: string) {
 	const {current, head} = await headState(dir);
 	const names = (await git(dir, "remote")).split("\n").filter(name => remoteName.test(name));
-	const remotes = await Promise.all(names.map(name => remoteInfo(dir, name)));
+	const remotes = await Promise.all(names.map(name => remoteInfo(dir, name, admin ? repo : undefined)));
 	const refs = await git(dir, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)", "refs/remotes", "refs/heads");
 	let upstream = "";
 	const branches: Array<{remote: string; branch: string; hash: string}> = [];
@@ -160,7 +180,7 @@ async function state(dir: string) {
 		counts = {ahead, behind};
 	}
 	return {current, head, upstream: upstream.replace(/^refs\/remotes\//, ""), counts, remotes, branches,
-		auth: await savedAuth(dir), systemHelper: await systemHelper(dir)};
+		auth: admin ? await savedAuth(dir) : temporary, systemHelper: admin ? await systemHelper(dir) : ""};
 }
 
 async function checkedBranch(dir: string, value: unknown) {
@@ -170,9 +190,19 @@ async function checkedBranch(dir: string, value: unknown) {
 	return branch;
 }
 
-async function change(dir: string, body: Body) {
+const sshActions = ["sshList", "sshGenerate", "sshLoad", "sshRemove", "sshForget", "sshScan", "sshTrust"];
+function manage(body: Body) {
+	const ssh = sshActions.includes(String(body.action));
+	if (body.action === "sshScan" || body.action === "sshTrust") {
+		if (protocol(field(body.url)) !== "ssh") throw new RemoteError("请检查 SSH 地址");
+	}
+	try { return gitAuth(ssh ? "ssh" : "credential", body); }
+	catch (error) { throw new RemoteError(error instanceof Error ? error.message : "认证设置失败"); }
+}
+async function change(dir: string, body: Body, admin: boolean, repo: string) {
 	const {action} = body;
 	if (action === "auth") return saveAuth(dir, authOptions(body.auth));
+	if (sshActions.slice(0,5).includes(String(action))) return manage(body);
 	const name = field(body.remote);
 	if (!remoteName.test(name)) throw new RemoteError("远端名不合法");
 	if (action === "add") {
@@ -182,8 +212,10 @@ async function change(dir: string, body: Body) {
 	}
 	const {url} = await remoteInfo(dir, name);
 	if (!url || body.url !== url) throw new RemoteError("地址不受支持或已变化，请刷新后检查远端配置", 409);
-	const auth = await savedAuth(dir);
-	const network = (...args: string[]) => transfer(dir, url, auth, "-c", "remote." + name + ".mirror=false", ...args);
+	if (action === "selectAccount" || action === "promote") return chooseAccount(repo, name, url, body);
+	if (["credentialSave", "credentialClear", "sshScan", "sshTrust"].includes(String(action))) return manage(body);
+	const auth = admin ? await savedAuth(dir) : temporary;
+	const network = (...args: string[]) => transfer(dir, url, auth, body, admin, repo, "-c", "remote." + name + ".mirror=false", ...args);
 	if (action === "test") return network("ls-remote", "--", name, "HEAD");
 	if (action === "fetch") {
 		return network("fetch", "--prune", "--no-prune-tags", "--no-recurse-submodules", "--refmap=", "--", name,
@@ -241,15 +273,96 @@ async function change(dir: string, body: Body) {
 	await git(dir, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetched);
 }
 
-async function request(req: RouteRequest) {
-	if (req.localRoot !== true) return Result.error(403, "仅限本机 root 管理 Git 远端");
+// Read tests use the effective fetch URL. A separate push URL never receives
+// test credentials. Multiple fetch targets are ambiguous and are skipped.
+async function fetchTarget(dir: string, name: string) {
+	try {
+		const url = await git(dir, "remote", "get-url", "--all", name);
+		if (/^(?:https:|ssh:|[\w.-]+@)/.test(url) && protocol(url)) return url;
+	} catch {
+		// A remote may be removed while the dialog is open.
+	}
+}
+
+async function credentialTargets() {
+	const targets = [];
+	for (const repo of listGitRepos()) {
+		let names: string[];
+		try {
+			names = (await git(repo.path, "remote")).split("\n").filter(name => remoteName.test(name));
+		} catch {
+			// A removed directory should not prevent testing other repositories.
+			continue;
+		}
+		for (const remote of names) {
+			const url = await fetchTarget(repo.path, remote);
+			if (!url) continue;
+			let legacyUser = url.startsWith("https://") ? gitAuth("credential", {action: "legacyUser", url}) : null;
+			if (legacyUser && (await remoteInfo(repo.path, remote)).url !== url) legacyUser = null;
+			targets.push({repoId: repo.id, repoName: repo.name, remote, url,
+				legacyUser: typeof legacyUser === "string" ? legacyUser : undefined});
+		}
+	}
+	return targets;
+}
+
+async function probeCredential(body: Body) {
+	const url = field(body.url);
+	const ssh = body.key != null;
+	const transport = ssh ? "ssh" : "https";
+	if ((body.id != null) === ssh || protocol(url) !== transport) {
+		throw new RemoteError(ssh ? "请指定 SSH 密钥和 SSH 仓库地址" : "请指定账号和不含登录信息的 HTTPS 仓库地址");
+	}
+	const selection = ssh ? undefined : accountForTest(body.id, url);
+	const auth = ssh ? authOptions({ssh: "key", key: body.key, helper: "none"}) : temporary;
+	if (body.repoId != null || body.remote != null) {
+		const name = field(body.remote);
+		if (!remoteName.test(name)) throw new RemoteError("远端名不合法");
+		const repo = getGitRepo(field(body.repoId));
+		if (await fetchTarget(repo.path, name) !== url) {
+			throw new RemoteError("远端地址已变化，请刷新并重新选择仓库", 409);
+		}
+	}
+	// No selection, helper or remembered secret is updated by this read-only operation.
+	const probe = {url, admin: true, auth, selection, probe: true, credentialUsed: false};
+	await run(["--toolbox-remote=" + transport, "-c", "credential.helper=", "-c", "core.askPass=",
+		"-c", "http.sslVerify=true", "-c", "http.followRedirects=false", "ls-remote", "--", url, "HEAD"], false, probe);
+	return {authenticated: ssh ? null : probe.credentialUsed};
+}
+
+async function credentialRequest(req: RouteRequest) {
+	if (req.gitAdmin !== true) return Result.error(403, "仅 root 可测试服务端 Git 凭据");
+	try {
+		return Result.ok(req.method === "GET" ? await credentialTargets() : await probeCredential((req.body ?? {}) as Body));
+	} catch (error) {
+		if (error instanceof RemoteError) return Result.error(error.code, error.message);
+		return Result.error(400, "仓库不可用，请重新选择或手动输入地址");
+	}
+}
+
+async function request(req: RouteRequest, sshOnly = false) {
+	// The account gate sets this on the request, outside the user-controlled body.
+	const admin = req.gitAdmin;
+	if (typeof admin !== "boolean") return Result.error(403, "需要 Git 使用权限");
 	try {
 		const body = (req.body ?? {}) as Body;
-		if (!req.params.id) return Result.ok(await clone(body));
+		delete body.authWarning;
+		if (!admin && (sshOnly || body.auth != null || (body.credentials as Body)?.remember === true ||
+			["auth", "credentialSave", "credentialClear", "selectAccount", "promote", ...sshActions].includes(String(body.action)))) {
+			return Result.error(403, "仅 root 可管理服务端 Git 凭据和 SSH 密钥");
+		}
+		if (sshOnly) {
+			if (!sshActions.includes(String(body.action))) throw new RemoteError("不支持此 SSH 操作");
+			return Result.ok(manage(body));
+		}
+		if (!req.params.id) {
+			const repo = await clone(body, admin);
+			return Result.ok({...repo, authWarning: body.authWarning});
+		}
 		const dir = await resolveWorktree(getGitRepo(req.params.id).path, req.query.worktree);
-		if (req.method === "GET") return Result.ok(await state(dir));
-		await change(dir, body);
-		return Result.ok();
+		if (req.method === "GET") return Result.ok(await state(dir, admin, req.params.id));
+		const result = await change(dir, body, admin, req.params.id);
+		return Result.ok(body.authWarning ? {authWarning: body.authWarning} : result);
 	} catch (error) {
 		if (error instanceof RemoteError) return Result.error(error.code, error.message);
 		return Result.error(400, "无法访问仓库或工作树，请检查目录和权限");
@@ -257,7 +370,14 @@ async function request(req: RouteRequest) {
 }
 
 export function registerGitRemote(router: Router) {
-	router.post("/clone", request);
-	router.get("/repos/:id/remote", request);
-	router.post("/repos/:id/remote", request);
+	router.get("/credential-targets", credentialRequest);
+	router.post("/credential-test", credentialRequest);
+	router.get("/credentials", credentials);
+	router.post("/credentials", credentials);
+	router.get("/access", async req => typeof req.gitAdmin !== "boolean" ? Result.error(403, "需要 Git 使用权限")
+		: Result.ok({local: req.localRoot === true, system: req.gitAdmin, credentials: req.gitAdmin}));
+	router.post("/ssh", req => request(req, true));
+	router.post("/clone", req => request(req));
+	router.get("/repos/:id/remote", req => request(req));
+	router.post("/repos/:id/remote", req => request(req));
 }

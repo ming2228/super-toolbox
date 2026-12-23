@@ -24,13 +24,16 @@ export function createHash(algorithm: "sha256"): Hash;
 export function randomUUID(): string;
 export function revealWorktree(path: string): void;
 
+export function gitAuth(op: "credential" | "ssh", body: unknown): unknown;
 interface GitResult<T> {
+	warning?: string;
+	credentialUsed?: boolean;
 	code: number;
 	stdout: T;
 	stderr: string;
 }
 export function execFile(file: "git", args: string[], options: {encoding: "buffer"}): Promise<GitResult<Buffer>>;
-export function execFile(file: "git", args: string[], options?: {encoding?: "utf8"; indexFile?: string}): Promise<GitResult<string>>;
+export function execFile(file: "git", args: string[], options?: {encoding?: "utf8"; indexFile?: string; remote?: unknown}): Promise<GitResult<string>>;
 interface GitOutput {
 	on(event: "data", listener: (chunk: string) => void): void;
 }

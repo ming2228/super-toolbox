@@ -1,4 +1,5 @@
 import {useLocation} from "react-router-dom";
+import {GitCredentialsSettings} from "../components/git/GitRemote";
 import TrustedDirectories from "../components/projectRunner/TrustedDirectories";
 import EnvironmentSettings from "../components/projectRunner/EnvironmentSettings";
 import {useEffect, useState} from "react";
@@ -128,12 +129,14 @@ function McpSettings() {
 export default function ServerSettingsPage({canManageRunner}: {canManageRunner: boolean}) {
 	const {hash} = useLocation();
 	useEffect(() => {
+		if (hash === "#git-credentials") document.getElementById("git-credentials")?.scrollIntoView({block: "start"});
 		if (canManageRunner && hash === "#trusted-projects") document.getElementById("trusted-projects")?.scrollIntoView({block: "start"});
 	}, [hash, canManageRunner]);
 	return <Flex className="mcp-settings-page" vertical gap={16}>
 		<Card title="Web 端"><WebSettings /></Card>
 		{canManageRunner && <div id="trusted-projects"><TrustedDirectories /></div>}
 		{canManageRunner && <EnvironmentSettings />}
+		<div id="git-credentials"><Card title="Git 凭据管理"><GitCredentialsSettings /></Card></div>
 		<McpSettings />
 	</Flex>;
 }

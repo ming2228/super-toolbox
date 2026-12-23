@@ -29,7 +29,11 @@ export function getGitRepo(id: string): GitRepo {
 }
 
 export async function createGitRepo(input: {path: string; name?: string}): Promise<GitRepo> {
-	const root = await resolveWorktreeRoot(input.path);
+	// Accept only absolute paths in the service host's filesystem. Windows
+	// canonical paths may already carry a verbatim drive prefix.
+	const value = input.path.replace(/^\\\\\?\\(?=[A-Za-z]:[\\/])/, "");
+	if (!path.isAbsolute(value) || /^[/\\]{2}/.test(value)) throw fail(400, "请选择服务端的仓库绝对路径");
+	const root = await resolveWorktreeRoot(value);
 	const name = (input.name ?? "").trim() || path.basename(root);
 	if (!name) throw fail(400, "名称不能为空");
 	const existing = getVaultDb().prepare(`SELECT id FROM git_repo WHERE path = ?`).get(root);
@@ -52,6 +56,10 @@ export function renameGitRepo(id: string, name: string): GitRepo {
 }
 
 export function deleteGitRepo(id: string): void {
-	const result = getVaultDb().prepare(`DELETE FROM git_repo WHERE id = ?`).run(id);
-	if (result.changes === 0) throw fail(404, "仓库不存在");
+	const db = getVaultDb();
+	db.transaction(() => {
+		const result = db.prepare("DELETE FROM git_repo WHERE id = ?").run(id);
+		if (result.changes === 0) throw fail(404, "仓库不存在");
+		db.prepare("DELETE FROM git_https_choice WHERE repo = ?").run(id);
+	})();
 }

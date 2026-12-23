@@ -736,7 +736,7 @@ pub(crate) struct DesktopMedia;
 #[derive(Clone)]
 pub(crate) struct Authenticated;
 #[derive(Clone, Copy)]
-pub(crate) struct GitRoot;
+pub(crate) struct GitAccess(pub bool);
 
 // Desktop connection requests retain the account read lock. Web requests
 // and HTTP client uploads release it, so authorize again at dispatch.
@@ -858,7 +858,7 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
             return crate::error(403, "仅 root 可修改全局 MCP 设置").into_response();
         }
     }
-    let git_root = path.starts_with("/git/") && login.id == "root";
+    let git_access = path.starts_with("/git/").then_some(GitAccess(login.id == "root"));
     let server_settings = path == "/serverSettings" || path.starts_with("/serverSettings/");
     let kind = match path.trim_start_matches('/').split('/').next() {
         Some("httpClient") => Some("http"),
@@ -876,8 +876,8 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
         req.extensions_mut().insert(shares);
     }
     req.extensions_mut().insert(Authenticated);
-    if git_root {
-        req.extensions_mut().insert(GitRoot);
+    if let Some(access) = git_access {
+        req.extensions_mut().insert(access);
     }
     if let Some(workspace) = login.workspace.clone() {
         req.extensions_mut().insert(workspace);

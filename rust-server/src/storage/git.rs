@@ -1,5 +1,8 @@
 // Only the trusted Git route bundle can invoke these functions. Git is launched
 // directly with an argument vector, never through a shell.
+mod credentials;
+mod ssh;
+mod vault;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
@@ -22,36 +25,81 @@ async fn git(
     input: &str,
     buffer: bool,
     index_file: Option<&str>,
+    options: &Value,
 ) -> Result<Value, Error> {
     let mut command = Command::new("git");
     // Never inherit the launching shell's repository or alternate index.
-    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"] {
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+    ] {
         command.env_remove(key);
     }
     // Internal marker sent only by the trusted remote routes, never forwarded to Git.
     let remote = args
         .first()
         .and_then(|arg| arg.strip_prefix("--toolbox-remote="));
+    let mut remember = None;
+    // A shared service must not supply its OS account's Git or netrc identity
+    // to user-initiated transfers. Hold the empty home until Git exits.
+    let _isolated_home;
     let timeout = if let Some(protocol) = remote {
-        if !matches!(protocol, "file" | "https" | "ssh" | "agent") {
+        if !matches!(protocol, "file" | "http" | "https" | "ssh" | "agent") {
             return Err("未知 Git 传输协议".into());
         }
         let agent = protocol == "agent";
-        let ssh = "ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no";
-        let ssh = if agent {
-            format!("{ssh} -oIdentityFile=none")
-        } else {
-            ssh.into()
-        };
+        let probe = options["probe"] == true;
+        if options["admin"] != true && (agent || protocol == "ssh" || probe) {
+            return Err("仅服务端管理员可测试已保存的身份".into());
+        }
+        if options["admin"] != true || probe {
+            _isolated_home = tempfile::tempdir()?;
+            let home = _isolated_home.path();
+            if probe {
+                // Ignore repository rewrites, credential helpers and inherited auth headers.
+                command
+                    .current_dir(home)
+                    .env("GIT_CEILING_DIRECTORIES", home.parent().unwrap_or(home));
+            }
+            if protocol != "ssh" {
+                command
+                    .env("HOME", home)
+                    .env("USERPROFILE", home)
+                    .env_remove("SSH_AUTH_SOCK");
+            }
+            command
+                .env("XDG_CONFIG_HOME", home)
+                .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("NETRC")
+                .args(["-c", "http.extraHeader=", "-c", "http.emptyAuth=false"]);
+        }
         command
             .env("GIT_ALLOW_PROTOCOL", if agent { "ssh" } else { protocol })
-            .env("GIT_SSH_COMMAND", ssh)
-            .env("GIT_SSH_VARIANT", "ssh")
             .env("GCM_INTERACTIVE", "never")
             .env_remove("GIT_SSL_NO_VERIFY")
             .env_remove("GIT_ASKPASS")
             .env_remove("SSH_ASKPASS");
-        args.remove(0);
+        if protocol == "ssh" || agent {
+            ssh::configure(&mut command, &options["auth"])
+                .map_err(|e| format!("SSH 认证失败，{e}"))?;
+        }
+        if matches!(protocol, "http" | "https") {
+            // Apply validated helper overrides after the defaults provided by the route.
+            let mut end = 1;
+            while matches!(args.get(end).map(String::as_str), Some("-C" | "-c")) {
+                end += 2;
+            }
+            command.args(&args[1..end]);
+            remember = credentials::configure(&mut command, options).await?;
+            args.drain(..end);
+        } else {
+            args.remove(0);
+        }
         120
     } else {
         20
@@ -81,11 +129,16 @@ async fn git(
         )
     })
     .await??;
+    let warning = if status.success() {
+        remember.as_ref().and_then(|exchange| exchange.persist())
+    } else {
+        None
+    };
     if out.len() > 40 * 1024 * 1024 {
         return Err("Git 输出过大".into());
     }
     Ok(
-        json!({"code":status.code().unwrap_or(1),"stderr":String::from_utf8_lossy(&err),
+        json!({"credentialUsed":remember.as_ref().is_some_and(|exchange|exchange.used()),"warning":warning,"code":status.code().unwrap_or(1),"stderr":String::from_utf8_lossy(&err),
         "stdout":if buffer{binary(&out)}else{json!(String::from_utf8_lossy(&out))}}),
     )
 }
@@ -158,12 +211,21 @@ fn normalize(parts: Vec<String>) -> Result<PathBuf, Error> {
 pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
     let a: Value = serde_json::from_str(raw)?;
     let text = |idx: usize| a[idx].as_str().ok_or("无效路径");
+    if op == "credential" {
+        return credentials::manage(&a[0]).map_err(Into::into);
+    }
+    if op == "ssh" {
+        return tokio::runtime::Handle::current()
+            .block_on(ssh::manage(&a[0]))
+            .map_err(Into::into);
+    }
     if op == "git" {
         return tokio::runtime::Handle::current().block_on(git(
             serde_json::from_value(a[0].clone())?,
             text(1)?,
             a[2] == true,
             a[3].as_str(),
+            &a[4],
         ));
     }
     if op == "tmp" {
@@ -173,8 +235,8 @@ pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
         return Ok(json!(normalize(serde_json::from_value(a)?)?));
     }
     if op == "preview" {
-        let tmp = std::env::temp_dir()
-            .join(format!("node-tools-merge-preview-{}", uuid::Uuid::new_v4()));
+        let tmp =
+            std::env::temp_dir().join(format!("node-tools-merge-preview-{}", uuid::Uuid::new_v4()));
         let mut opts = fs::DirBuilder::new();
         #[cfg(unix)]
         {

@@ -429,6 +429,22 @@ function initSchema(database: Database): void {
 			path TEXT NOT NULL
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_git_repo_path ON git_repo(path);
+		CREATE TABLE IF NOT EXISTS git_https_account (
+			id TEXT PRIMARY KEY NOT NULL,
+			origin TEXT NOT NULL,
+			username TEXT NOT NULL,
+			is_default INTEGER NOT NULL DEFAULT 0,
+			UNIQUE(origin, username)
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS git_https_default ON git_https_account(origin) WHERE is_default = 1;
+		CREATE TABLE IF NOT EXISTS git_https_choice (
+			repo TEXT NOT NULL,
+			remote TEXT NOT NULL,
+			url TEXT NOT NULL,
+			selection TEXT NOT NULL,
+			PRIMARY KEY(repo,remote)
+		);
+		CREATE INDEX IF NOT EXISTS git_https_selected ON git_https_choice(selection);
 	`);
 	migrateRedisAccountDropHasFlags(database);
 	migrateHttpRequestOpsColumns(database);

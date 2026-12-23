@@ -17,9 +17,10 @@ export function createHash(){
     return {update(data){chunks.push(typeof data==="string"?encodeBase64(data):data.base64);return this;},
         digest(){return JSON.parse(host.crypto("hash",JSON.stringify(chunks),"")).value;}};
 }
+export const gitAuth=(op,body)=>invoke(op,body);
 export async function execFile(file,args,options={}){
     if(file!=="git")throw Error("仅允许 Git");
-    const result=invoke("git",args,"",options.encoding==="buffer",options.indexFile);
+    const result=invoke("git",args,"",options.encoding==="buffer",options.indexFile,options.remote);
     if(result.code)throw Object.assign(Error(result.stderr),result);
     if(options.encoding==="buffer")result.stdout=bytes(result.stdout);
     return result;

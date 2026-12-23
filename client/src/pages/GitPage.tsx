@@ -47,6 +47,7 @@ import {
 	UpOutlined
 } from "@ant-design/icons";
 import gitApi, {
+	type GitAccess,
 	type GitCommit,
 	type GitFileChange,
 	type WorkspaceFile,
@@ -56,6 +57,7 @@ import gitApi, {
 	type RevertGuard,
 	type ResetMode
 } from "../http/git.ts";
+import {isLocalRunnerService} from "../http/serviceContext.ts";
 import localFiles, {type HostFsBrowseResult} from "../http/localFiles.ts";
 import {
 	branchLabel,
@@ -336,6 +338,17 @@ export default function GitPage() {
 	const repo = repos.find(item => item.id === repoId);
 	const worktreePath = worktree && worktree.repoId === repoId ? worktree.path : repo?.path;
 	const [reloadTick, setReloadTick] = useState(0);
+	const [access, setAccess] = useState<GitAccess>({local: false, credentials: false, system: false});
+	useEffect(() => {
+		let active = true;
+		void gitApi.access().then(res => {
+			if (!active) return;
+			const next = res.success ? res.result : undefined;
+			setAccess({local: next?.local === true && isLocalRunnerService(),
+				credentials: next?.credentials === true, system: next?.system === true});
+		});
+		return () => {active = false;};
+	}, [reloadTick]);
 
 	const [allBranches, setAllBranches] = useState(false);
 	const [commits, setCommits] = useState<GitCommit[]>([]);
@@ -392,6 +405,7 @@ export default function GitPage() {
 
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const [pickerLoading, setPickerLoading] = useState(false);
+	const [directory, setDirectory] = useState("");
 	const [browse, setBrowse] = useState<HostFsBrowseResult | null>(null);
 	const [adding, setAdding] = useState(false);
 
@@ -883,6 +897,7 @@ export default function GitPage() {
 			const res = await localFiles.browseHostFs(dirPath);
 			if (res.code === 200 && res.result) {
 				setBrowse(res.result);
+				setDirectory(res.result.path);
 			} else {
 				message.error(res.message || "无法浏览目录");
 			}
@@ -893,6 +908,7 @@ export default function GitPage() {
 
 	const openPicker = () => {
 		setBrowse(null);
+		setDirectory("");
 		setPickerOpen(true);
 		void loadBrowse();
 	};
@@ -972,7 +988,7 @@ export default function GitPage() {
 	const selectedCommit = commits.find((c) => c.hash === selectedHash) ?? null;
 	const branch = currentBranch || (activeWorktree ? branchLabel(activeWorktree) : "") || "未选择分支";
 	const reveal = async () => {
-		if (!repoId) return;
+		if (!access.local || !repoId) return;
 		const res = await gitApi.reveal(repoId, worktreeParam);
 		if (!res.success) message.error(res.message || "无法打开仓库目录");
 	};
@@ -1231,7 +1247,7 @@ export default function GitPage() {
 					</button>}
 					<Flex justify="center" gap={10} wrap>
 						<Button type="primary" icon={<HistoryOutlined/>} onClick={() => chooseTab("log")}>查看提交历史</Button>
-						<Button icon={<FolderOpenOutlined/>} onClick={() => void reveal()}>打开仓库目录</Button>
+						{access.local && <Button icon={<FolderOpenOutlined/>} onClick={() => void reveal()}>打开仓库目录</Button>}
 					</Flex>
 				</div>
 			) : repoId && selectedChangePath && conflicts.includes(selectedChangePath) ? <GitConflictEditor
@@ -1284,10 +1300,10 @@ export default function GitPage() {
 							options={worktrees.map(w => ({value:w.path, label:w.path, title:w.path}))}/>
 					</Flex>}
 					actions={[
-						{label:"添加本地仓库", icon:<PlusOutlined/>, run:openPicker},
+						{label:"添加服务端仓库", icon:<PlusOutlined/>, run:openPicker},
 						{label:"克隆仓库", icon:<CloudDownloadOutlined/>, run:() => setCloneRequested(true)},
 						...(repo ? [
-							{label:"打开仓库目录", icon:<FolderOpenOutlined/>, run:() => void reveal()},
+							...(access.local ? [{label:"打开仓库目录", icon:<FolderOpenOutlined/>, run:() => void reveal()}] : []),
 							{label:"复制仓库地址", icon:<CopyOutlined/>, run:() => void copyMenuText(repo.path)},
 							{label:"从列表移除", icon:<DeleteOutlined/>, danger:true, run:() => modal.confirm({
 								title:`从列表移除 ${repo.name}？`, content:"磁盘上的仓库及文件会保留。", okText:"移除",
@@ -1321,7 +1337,7 @@ export default function GitPage() {
 						{label:"删除分支", icon:<DeleteOutlined/>, disabled:branches.length < 2, danger:true, run:() => setAction("branches/delete")}
 					]} />
 				<div className="git-sync-area">
-					<GitRemote repoId={repoId} worktree={worktreeParam} revision={reloadTick} onRefresh={refresh}
+					<GitRemote access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick} onRefresh={refresh}
 						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded}
 						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>
 					{repoId && <Tooltip title="刷新工作区">
@@ -1373,7 +1389,7 @@ export default function GitPage() {
 					<h2>打开 Git 仓库</h2>
 					<Text type="secondary">选择服务所在电脑上的仓库，或从远端克隆。</Text>
 					<Flex gap={10} wrap justify="center">
-						<Button type="primary" icon={<PlusOutlined/>} onClick={openPicker}>添加本地仓库</Button>
+						<Button type="primary" icon={<PlusOutlined/>} onClick={openPicker}>添加服务端仓库</Button>
 						<Button icon={<CloudDownloadOutlined/>} onClick={() => setCloneRequested(true)}>克隆仓库</Button>
 					</Flex>
 				</>}
@@ -1443,18 +1459,18 @@ export default function GitPage() {
 			</Modal>
 
 			<Modal
-				title="选择 Git 仓库目录"
+				title="选择服务端 Git 仓库目录"
 				open={pickerOpen}
 				onCancel={() => setPickerOpen(false)}
 				onOk={() => void confirmAdd()}
 				okText="添加当前目录"
 				confirmLoading={adding}
-				okButtonProps={{disabled: !browse || browse.path === ""}}
+				okButtonProps={{disabled: pickerLoading || !browse || !browse.path || directory !== browse.path}}
 				width={560}
 				destroyOnHidden
 			>
 				<Flex vertical gap="small">
-					<Text type="secondary">浏览的是运行服务的这台电脑上的目录</Text>
+					<Text type="secondary">仅浏览当前 Git 服务所在机器的目录。App 使用内置服务时，目录位于本机。</Text>
 					<Flex align="center" gap="small" wrap>
 						<Button
 							size="small"
@@ -1466,9 +1482,17 @@ export default function GitPage() {
 						>
 							上级
 						</Button>
-						<Text code style={{wordBreak: "break-all"}}>
-							{browse?.path || "（选择盘符）"}
-						</Text>
+						<Input.Search style={{flex: 1, minWidth: 200}} aria-label="服务端目录绝对路径"
+							placeholder="输入服务端目录绝对路径" enterButton="进入" value={directory}
+							disabled={pickerLoading} onChange={event => setDirectory(event.target.value)}
+							onSearch={value => {
+								const path = value.trim().replace(/^\\\\\?\\(?=[A-Za-z]:[\\/])/, "");
+								if (!/^(?:[A-Za-z]:[\\/]|\/(?!\/))/.test(path)) {
+									message.warning("请填写服务端目录绝对路径");
+									return;
+								}
+								void loadBrowse(path);
+							}}/>
 					</Flex>
 					<Spin spinning={pickerLoading}>
 						<List

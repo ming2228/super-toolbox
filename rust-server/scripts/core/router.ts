@@ -2,6 +2,7 @@
 type Route = {Params?: Record<string, string>; Querystring?: Record<string, string | undefined>; Body?: unknown};
 export type RouteRequest<R extends Route = Route> = {
 	localRoot?: boolean;
+	gitAdmin?: boolean;
 	method: string;
 	protocol: string;
 	headers: Record<string, string | undefined>;
