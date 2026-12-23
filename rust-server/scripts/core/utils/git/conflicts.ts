@@ -51,7 +51,7 @@ async function snapshot(repoPath: string, name: string, worktreePath?: string) {
 	const worktree = await resolveWorktree(repoPath, worktreePath);
 	const abs = safePath(worktree, name);
 	const state = await readBranches(repoPath, worktreePath);
-	if (!state.merge && !state.revert) throw fail(409, "当前没有进行中的合并或撤销，请刷新");
+	if (!state.merge && !state.revert && !state.cherryPick) throw fail(409, "当前没有进行中的合并、拣选或撤销，请刷新");
 	const index = await git(worktree, "ls-files", "--unmerged", "-z", "--", name);
 	const stages = new Map<number, Stage>();
 	for (const record of index.toString("utf8").split("\0").filter(Boolean)) {
@@ -70,7 +70,7 @@ async function snapshot(repoPath: string, name: string, worktreePath?: string) {
 		else if (stat.isFile() && stat.size <= 40 * 1024 * 1024) working = fs.readFileSync(abs);
 		else throw fail(400, "文件过大或不是普通文件，无法处理");
 	} catch (err) {if ((err as {code?: string}).code !== "ENOENT") throw err;}
-	const identity = await git(worktree, "rev-parse", "HEAD", state.revert ? "REVERT_HEAD" : "MERGE_HEAD");
+	const identity = await git(worktree, "rev-parse", "HEAD", state.revert ? "REVERT_HEAD" : state.cherryPick ? "CHERRY_PICK_HEAD" : "MERGE_HEAD");
 	const attributes = await git(worktree, "check-attr", "-z", "conflict-marker-size", "--", name);
 	const configuredSize = Number(attributes.toString("utf8").split("\0")[2]);
 	const markerSize = Number.isSafeInteger(configuredSize) && configuredSize > 0 ? configuredSize : 7;

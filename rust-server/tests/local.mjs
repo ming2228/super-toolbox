@@ -147,7 +147,8 @@ test("batch downloads preserve existing files and Git uses isolated repository",
     assert.equal((await api(path+"/log")).commits[0].subject,"fixture");
     await writeFile(join(repo,"demo.txt"),"two\n");
     assert.match(await api(path+"/changes/diff?path=demo.txt"),/two/);
-    const {hash}=await api(path+"/commit",{title:"changed"});
+    const {version}=await api(path+"/selection");
+    const {hash}=await api(path+"/commit",{title:"changed",version,paths:["demo.txt"],stagedOnly:false});
     const patch=await api(path+"/commits/"+hash+"/patch");
     assert.match(Buffer.from(patch.base64,"base64").toString(),/two/);
 });

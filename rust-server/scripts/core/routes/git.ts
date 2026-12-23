@@ -1,5 +1,9 @@
+import {registerGitOperations} from "../utils/git/operations.js";
+import {commitSelection, discardFile, readSelection, readSelectionDiff} from "../utils/git/selection.js";
 import type {Router} from "../router.js";
 import {Result} from "../entity/Result.js";
+import fs, {revealWorktree} from "../../storage/git.js";
+import {resolveWorktreeRoot} from "../utils/git/paths.js";
 import {readConflict, resolveConflict, type ConflictResolution} from "../utils/git/conflicts.js";
 import {
 	createGitRepo,
@@ -9,12 +13,14 @@ import {
 	renameGitRepo
 } from "../utils/git/repoStore.js";
 import {
+	gitOut,
+	resolveWorktree,
 	readBranches,
 	readCommitFiles,
 	readFileDiff,
 	readLog,
 	readOverview,
-	commitWorkingChanges,
+	compareCommits,
 	readWorkingDiff,
 	readWorkingFiles,
 	switchBranch,
@@ -46,6 +52,58 @@ function assertCommitHash(hash: string): void {
 }
 
 export async function gitRoutes(router: Router) {
+	registerGitOperations(router);
+
+	router.post("/repos/:id/reveal", async ({localRoot, params, query}) => {
+		if (localRoot !== true) return Result.error(403, "仅限本机 root 打开仓库目录");
+		try {
+			const repo = getGitRepo(params.id);
+			if (await resolveWorktreeRoot(repo.path) !== repo.path) throw fail(400, "登记的仓库目录已变化");
+			const target = query.worktree ?? repo.path;
+			if (target === repo.path) {
+				revealWorktree(repo.path);
+			} else {
+				// Only probe paths reported by Git. A shared git-common-dir alone also admits subdirectories.
+				const list = await gitOut(["-C", repo.path, "worktree", "list", "--porcelain", "-z"]);
+				const listed = list.split("\0\0").some(record => {
+					const [path, ...flags] = record.split("\0");
+					return path === "worktree " + target && !flags.some(f => f === "bare" || f.startsWith("prunable"));
+				});
+				if (!listed) throw fail(400, "请选择该仓库的有效工作树");
+				const dir = await resolveWorktree(repo.path, target);
+				const root = await resolveWorktreeRoot(dir);
+				if (fs.realpathSync(dir) !== root) throw fail(400, "工作树目录已变化");
+				revealWorktree(root);
+			}
+			return Result.ok();
+		} catch (e) {return handleError(e);}
+	});
+
+	router.get("/repos/:id/selection", async ({params, query}) => {
+		try {return Result.ok(await readSelection(getGitRepo(params.id).path, query.worktree));}
+		catch (e) {return handleError(e);}
+	});
+	router.get("/repos/:id/selection/diff", async ({params, query}) => {
+		try {
+			if (!query.path) throw fail(400, "请选择文件");
+			const diff = await readSelectionDiff(getGitRepo(params.id).path, query.path, query.stagedOnly === "1", query.worktree);
+			return Result.ok(diff).setResult(diff);
+		} catch (e) {return handleError(e);}
+	});
+	router.post("/repos/:id/discard", async ({params, query, body}) => {
+		try {
+			const input = body as {path: string; version: string};
+			if (!input?.path || !input.version) throw fail(400, "缺少文件或工作区版本");
+			await discardFile(getGitRepo(params.id).path, input, query.worktree);
+			return Result.ok();
+		} catch (e) {return handleError(e);}
+	});
+	router.get("/repos/:id/compare", async ({params, query}) => {
+		try {
+			const value = await compareCommits(getGitRepo(params.id).path, query.from ?? "", query.to ?? "", query.path, query.worktree);
+			return Result.ok(value).setResult(value);
+		} catch (e) {return handleError(e);}
+	});
 	router.get("/repos", async () => {
 		try {
 			return Result.ok(listGitRepos());
@@ -124,11 +182,12 @@ export async function gitRoutes(router: Router) {
 		try {
 			const {id} = request.params as {id: string};
 			const {worktree} = request.query as {worktree?: string};
-			const {title, description} = request.body as {title?: string; description?: string};
+			const {title, description, version, paths, stagedOnly} = (request.body ?? {}) as Parameters<typeof commitSelection>[1];
+			if (!version || !Array.isArray(paths) || typeof stagedOnly !== "boolean") throw fail(400, "请刷新工作区并勾选提交范围");
 			if (typeof title !== "string") throw fail(400, "标题必填");
 			if (description !== undefined && typeof description !== "string") throw fail(400, "描述不合法");
 			const repo = getGitRepo(id);
-			return Result.ok(await commitWorkingChanges(repo.path, title, description ?? "", worktree));
+			return Result.ok(await commitSelection(repo.path, {title, description: description ?? "", version, paths, stagedOnly}, worktree));
 		} catch (e) {
 			return handleError(e);
 		}
@@ -214,6 +273,7 @@ export async function gitRoutes(router: Router) {
 			return Result.ok(await readLog(repo.path, {
 				worktreePath: worktree,
 				all: all === "1",
+				search: request.query.search, author: request.query.author === "1",
 				skip: skip === undefined ? 0 : Number(skip)
 			}));
 		} catch (e) {

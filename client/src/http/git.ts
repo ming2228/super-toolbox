@@ -51,6 +51,7 @@ export type GitBranchList = {
 	detached: boolean;
 	branches: string[];
 	merge?: {conflicts: string[]};
+	cherryPick?: {commit: string; conflicts: string[]};
 	revert?: {commit: string; conflicts: string[]; empty?: boolean};
 };
 export type RevertGuard = {branch: string; head: string; commit?: string};
@@ -95,6 +96,10 @@ function withWorktree(path: string, worktree?: string): string {
 	return `${path}${join}worktree=${encodeURIComponent(worktree)}`;
 }
 
+function reveal(id: string, worktree?: string) {
+	return defaultInstance.post<null>(withWorktree(repoUrl(id, "/reveal"), worktree), {});
+}
+
 function listBranches(id: string, worktree?: string) {
 	return defaultInstance.get<GitBranchList>(withWorktree(repoUrl(id, "/branches"), worktree));
 }
@@ -110,7 +115,25 @@ function getChangeDiff(id: string, path: string, worktree?: string) {
 	return defaultInstance.get<string>(repoUrl(id, `/changes/diff?${q.toString()}`));
 }
 
-function commitChanges(id: string, body: {title: string; description: string}, worktree?: string) {
+export type WorkspaceFile = GitFileChange & {staged: boolean; unstaged: boolean};
+export type Selection = {branch: string | null; head: string; version: string; files: WorkspaceFile[]};
+
+function selection(id: string, worktree?: string) {
+	return defaultInstance.get<Selection>(withWorktree(repoUrl(id, "/selection"), worktree));
+}
+function selectionDiff(id: string, path: string, stagedOnly: boolean, worktree?: string) {
+	const q = new URLSearchParams({path, stagedOnly: stagedOnly ? "1" : "0"});
+	return defaultInstance.get<string>(withWorktree(repoUrl(id, "/selection/diff?" + q), worktree));
+}
+function discard(id: string, path: string, version: string, worktree?: string) {
+	return defaultInstance.post<null>(withWorktree(repoUrl(id, "/discard"), worktree), {path, version});
+}
+function compare(id: string, from: string, to: string, worktree?: string, path?: string) {
+	const q = new URLSearchParams({from, to});
+	if (path) q.set("path", path);
+	return defaultInstance.get<GitFileChange[] | string>(withWorktree(repoUrl(id, "/compare?" + q), worktree));
+}
+function commitChanges(id: string, body: {title: string; description: string; version: string; paths: string[]; stagedOnly: boolean}, worktree?: string) {
 	return defaultInstance.post<{hash: string}>(withWorktree(repoUrl(id, "/commit"), worktree), body);
 }
 
@@ -134,9 +157,11 @@ function resolveConflict(id: string, body: ConflictResolution, worktree?: string
 	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/conflict/resolve"), worktree), body);
 }
 
-function getLog(id: string, query: {worktree?: string; all?: boolean; skip?: number}) {
+function getLog(id: string, query: {worktree?: string; all?: boolean; skip?: number; search?: string; author?: boolean}) {
 	const q = new URLSearchParams();
 	if (query.worktree) q.set("worktree", query.worktree);
+	if (query.search) q.set("search", query.search);
+	if (query.author) q.set("author", "1");
 	q.set("all", query.all ? "1" : "0");
 	q.set("skip", String(query.skip ?? 0));
 	return defaultInstance.get<GitLogPage>(repoUrl(id, `/log?${q.toString()}`));
@@ -184,9 +209,14 @@ export default {
 	renameRepo,
 	deleteRepo,
 	getOverview,
+	reveal,
 	listBranches,
 	getChanges,
 	getChangeDiff,
+	selection,
+	selectionDiff,
+	discard,
+	compare,
 	commitChanges,
 	switchBranch,
 	mergeBranch,

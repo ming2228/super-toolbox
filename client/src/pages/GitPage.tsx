@@ -1,7 +1,12 @@
+import {layoutCommitGraph} from "../../../shared/gitGraph.ts";
+import GitScopePicker from "../components/git/GitScopePicker.tsx";
+import GitOperations, {type GitAction} from "../components/git/GitOperations.tsx";
+import GitStash from "../components/git/GitStash.tsx";
 import {saveDownload} from "../utils/saveDownload.ts";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {
 	Alert,
+	App,
 	Button,
 	Checkbox,
 	Dropdown,
@@ -15,13 +20,24 @@ import {
 	Select,
 	Spin,
 	Switch,
-	Tabs,
+	Tooltip,
 	Tag,
 	Typography,
 	message,
 	theme
 } from "antd";
 import {
+	BranchesOutlined,
+	CheckCircleOutlined,
+	CopyOutlined,
+	DeleteOutlined,
+	EditOutlined,
+	EllipsisOutlined,
+	FileTextOutlined,
+	FolderOpenOutlined,
+	HistoryOutlined,
+	MergeOutlined,
+	InboxOutlined,
 	FolderOutlined,
 	PlusOutlined,
 	ReloadOutlined,
@@ -30,6 +46,7 @@ import {
 import gitApi, {
 	type GitCommit,
 	type GitFileChange,
+	type WorkspaceFile,
 	type GitRepo,
 	type GitWorktree,
 	type GitBranchList,
@@ -51,18 +68,17 @@ import GitConflictEditor, {type ConflictDraft} from "../components/git/GitConfli
 import type {HighlightLine} from "../components/git/diffHighlight.ts";
 import "../components/git/diffHighlight.css";
 import "../components/git/commitList.css";
+import "../components/git/gitWorkspace.css";
 
 const {Text} = Typography;
 
-const DEGRADED_TEXT = "当前没有本机 Git，只能查看历史。未提交修改、切换分支、Stash、三方合并和 SSH 需要安装本机 Git。";
+const DEGRADED_TEXT = "服务所在电脑缺少系统 Git，请安装后刷新。";
 const LANE_COLORS = ["#1677ff", "#52c41a", "#fa8c16", "#eb2f96", "#722ed1", "#13c2c2", "#faad14", "#f5222d"];
 const DIFF_BEFORE_BG = "rgba(180, 60, 70, 0.22)";
 const DIFF_AFTER_BG = "rgba(40, 130, 70, 0.22)";
 const DIFF_EMPTY_BG = "rgba(255, 255, 255, 0.04)";
 const DIFF_LINE_HEIGHT = 20;
-type GitContextMenu = {x: number; y: number} & (
-	{kind: "branch"; name: string} | {kind: "repo"; repo: GitRepo} | {kind: "commit"; commit: GitCommit}
-);
+type GitContextMenu = {x: number; y: number; commit: GitCommit};
 type CommitActionRequest = {repoId: string; worktree?: string; commit: GitCommit; guard: RevertGuard};
 
 function changeSpan(rows: SideBySideRow[], index: number): number {
@@ -109,7 +125,7 @@ function DiffView({text, loading, added}: {text: string; loading: boolean; added
 			style={{
 				flex: 1,
 				minWidth: 0,
-				minHeight: 200,
+				minHeight: 0,
 				margin: 0,
 				overflowX: "hidden",
 				overflowY: "auto",
@@ -303,7 +319,9 @@ export default function GitPage() {
 	const [overviewRepoId, setOverviewRepoId] = useState<string | null>(null);
 	const [degraded, setDegraded] = useState(false);
 	const [worktrees, setWorktrees] = useState<GitWorktree[]>([]);
-	const [worktreePath, setWorktreePath] = useState<string | null>(null);
+	const [worktree, setWorktree] = useState<{repoId: string; path: string} | null>(null);
+	const repo = repos.find(item => item.id === repoId);
+	const worktreePath = worktree && worktree.repoId === repoId ? worktree.path : repo?.path;
 	const [reloadTick, setReloadTick] = useState(0);
 
 	const [allBranches, setAllBranches] = useState(false);
@@ -323,9 +341,11 @@ export default function GitPage() {
 	const [currentBranch, setCurrentBranch] = useState<string | null>(null);
 	const [currentHead, setCurrentHead] = useState("");
 	const [switching, setSwitching] = useState(false);
-	const [branchSelectOpen, setBranchSelectOpen] = useState(false);
+	const {modal} = App.useApp();
+	const [action, setAction] = useState<GitAction | "stash/manage">();
+	const [workspaceError, setWorkspaceError] = useState("");
+	const [latest, setLatest] = useState<GitCommit>();
 	const [contextMenu, setContextMenu] = useState<GitContextMenu | null>(null);
-	const branchMenu = contextMenu?.kind === "branch" ? contextMenu : null;
 	const [mergeState, setMergeState] = useState<{conflicts: string[]} | undefined>();
 	const [revertState, setRevertState] = useState<GitBranchList["revert"]>();
 	const [revertRequest, setRevertRequest] = useState<CommitActionRequest | null>(null);
@@ -336,7 +356,16 @@ export default function GitPage() {
 	const [merging, setMerging] = useState(false);
 	const [resolvingConflict, setResolvingConflict] = useState(false);
 	const conflictDrafts = useRef(new Map<string, ConflictDraft>());
-	const [changeFiles, setChangeFiles] = useState<GitFileChange[]>([]);
+	const [changeFiles, setChangeFiles] = useState<WorkspaceFile[]>([]);
+	const [snapshot, setSnapshot] = useState<{repoId: string; worktree?: string; version: string}>();
+	const [checked, setChecked] = useState<string[]>([]);
+	const [stagedOnly, setStagedOnly] = useState(false);
+	const [cherryPickState, setCherryPickState] = useState<GitBranchList["cherryPick"]>();
+	const [pickHash, setPickHash] = useState<string>();
+	const [search, setSearch] = useState("");
+	const [byAuthor, setByAuthor] = useState(false);
+	const [baseCommit, setBaseCommit] = useState<GitCommit>();
+	const [comparison, setComparison] = useState<GitCommit>();
 	const [changesLoading, setChangesLoading] = useState(false);
 	const [selectedChangePath, setSelectedChangePath] = useState<string | null>(null);
 	const [changeDiff, setChangeDiff] = useState("");
@@ -358,9 +387,11 @@ export default function GitPage() {
 	const workspaceSeq = useRef(0);
 	const changeDiffSeq = useRef(0);
 
+	// Recompute over the loaded pages so edges do not jump at page boundaries.
+	const graph = useMemo(() => layoutCommitGraph(commits.map(c => search ? {...c, parents: []} : c)), [commits, search]);
 	const laneWidth = useMemo(
-		() => (commits.reduce((m, c) => Math.max(m, c.lane, ...c.parentLanes), 0) + 1) * 16,
-		[commits]
+		() => (graph.reduce((m, c) => Math.max(m, c.lane, ...c.parentLanes), 0) + 1) * 16,
+		[graph]
 	);
 	const worktreeCount = worktrees.length;
 	const activeWorktree = useMemo(
@@ -369,10 +400,31 @@ export default function GitPage() {
 	);
 	// Only pass ?worktree= when the user can actually pick one.
 	const worktreeParam = showWorktreeSelect(worktreeCount) ? (worktreePath ?? undefined) : undefined;
-	const conflicts = mergeState?.conflicts ?? revertState?.conflicts ?? [];
-	const operationActive = Boolean(mergeState || revertState);
+	const version = snapshot && snapshot.repoId === repoId && snapshot.worktree === worktreeParam
+		? snapshot.version : "";
+	const conflicts = mergeState?.conflicts ?? revertState?.conflicts ?? cherryPickState?.conflicts ?? [];
+	const operationActive = Boolean(mergeState || revertState || cherryPickState);
+	const busy = committing || merging || switching || resolvingConflict || changesLoading;
+	const selectable = changeFiles.filter(f => !stagedOnly || f.staged);
+	const stagedFiles = changeFiles.filter(f => f.staged).map(f => f.path);
+	const refresh = () => setReloadTick(n => n + 1);
 	useEffect(() => {
 		setContextMenu(null);
+		setSnapshot(undefined);
+		setChecked([]);
+		setChangeFiles([]);
+		setPickHash(undefined);
+		setAction(undefined);
+		setSearch("");
+		setByAuthor(false);
+		setAllBranches(false);
+		setLatest(undefined);
+		setTab("changes");
+		setBaseCommit(undefined);
+		setComparison(undefined);
+		setCherryPickState(undefined);
+		setCommitTitle("");
+		setCommitBody("");
 		setMergeRequest(null);
 		setMergeState(undefined);
 		setRevertState(undefined);
@@ -413,6 +465,7 @@ export default function GitPage() {
 		setSkip(0);
 		setHasMore(false);
 		setLogLoading(false);
+		setComparison(undefined);
 		setSelectedHash(null);
 		setFiles([]);
 		setSelectedFile(null);
@@ -422,11 +475,12 @@ export default function GitPage() {
 	// Overview: worktrees + degraded flag, per repository.
 	useEffect(() => {
 		const seq = ++overviewSeq.current;
+		setWorkspaceError("");
 		setOverviewRepoId(null);
 		resetLog();
 		if (!repoId) {
 			setWorktrees([]);
-			setWorktreePath(null);
+			setWorktree(null);
 			setDegraded(false);
 			return;
 		}
@@ -437,15 +491,15 @@ export default function GitPage() {
 				const data = res.result;
 				setDegraded(data.degraded);
 				setWorktrees(data.worktrees);
-				setWorktreePath((prev) =>
-					data.worktrees.some((w) => w.path === prev) ? prev : (data.worktrees[0]?.path ?? null)
-				);
+				// Different registered paths can share the same list of linked worktrees.
+				setWorktree(prev => prev?.repoId === repoId && data.worktrees.some(w => w.path === prev.path)
+					? prev : null);
 				setOverviewRepoId(repoId);
 			} else {
 				setWorktrees([]);
-				setWorktreePath(null);
+				setWorktree(null);
 				setDegraded(false);
-				message.error(res.message || "读取仓库信息失败");
+				setWorkspaceError(res.message || "读取仓库信息失败");
 			}
 		})();
 	}, [repoId, reloadTick, resetLog]);
@@ -458,12 +512,14 @@ export default function GitPage() {
 			try {
 				const res = await gitApi.getLog(repoId, {
 					worktree: worktreeParam,
+					search, author: byAuthor,
 					all: allBranches,
 					skip: fromSkip
 				});
 				if (seq !== logSeq.current) return;
 				if (res.code === 200 && res.result) {
 					const page = res.result;
+					if (!fromSkip && !allBranches && !search) setLatest(page.commits[0]);
 					setCommits((prev) => (fromSkip === 0 ? page.commits : [...prev, ...page.commits]));
 					setSkip(fromSkip);
 					setHasMore(page.hasMore);
@@ -474,7 +530,7 @@ export default function GitPage() {
 				if (seq === logSeq.current) setLogLoading(false);
 			}
 		},
-		[repoId, worktreeParam, allBranches]
+		[repoId, worktreeParam, allBranches, search, byAuthor]
 	);
 
 	// (Re)load from the first page whenever repo / worktree / all-branches changes.
@@ -485,7 +541,9 @@ export default function GitPage() {
 	}, [repoId, overviewRepoId, worktreeParam, allBranches, fetchLog, resetLog]);
 
 	useEffect(() => {
-		if (!repoId || overviewRepoId !== repoId) return;
+		const seq = ++workspaceSeq.current;
+		setSnapshot(undefined);
+		if (!repoId || overviewRepoId !== repoId) {setChangesLoading(false); return;}
 		if (degraded) {
 			setBranches([]);
 			setCurrentBranch(null);
@@ -496,13 +554,12 @@ export default function GitPage() {
 			setChangeDiff("");
 			return;
 		}
-		const seq = ++workspaceSeq.current;
 		setChangesLoading(true);
 		void (async () => {
 			try {
 				const [branchRes, changeRes] = await Promise.all([
 					gitApi.listBranches(repoId, worktreeParam),
-					gitApi.getChanges(repoId, worktreeParam)
+					gitApi.selection(repoId, worktreeParam)
 				]);
 				if (seq !== workspaceSeq.current) return;
 				if (branchRes.code === 200 && branchRes.result && Array.isArray(branchRes.result.branches)) {
@@ -511,36 +568,50 @@ export default function GitPage() {
 					setCurrentHead(branchRes.result.head ?? "");
 					setMergeState(branchRes.result.merge);
 					setRevertState(branchRes.result.revert);
+					setCherryPickState(branchRes.result.cherryPick);
+					if (branchRes.result.cherryPick?.conflicts.length) setTab("changes");
 				} else {
 					message.error(branchRes.message || "读取分支失败");
 				}
-				if (changeRes.code === 200 && Array.isArray(changeRes.result)) {
-					const files = changeRes.result;
+				if (changeRes.code === 200 && changeRes.result && branchRes.code === 200 && branchRes.result) {
+					const {files, version, branch, head} = changeRes.result;
+					if (branch !== branchRes.result.current || head !== (branchRes.result.head ?? "")) {
+						setWorkspaceError("分支已变化，请刷新后重新选择文件");
+						return;
+					}
+					setWorkspaceError("");
+					setSnapshot({repoId, worktree: worktreeParam, version});
+					const staged = files.filter(file => file.staged);
+					setStagedOnly(Boolean(branchRes.result.merge) || (staged.length > 0 && !branchRes.result.revert && !branchRes.result.cherryPick));
+					setChecked(staged.map(file => file.path));
 					setChangeFiles(files);
 					setSelectedChangePath((prev) =>
-						prev && files.some((file) => file.path === prev) ? prev : (branchRes.result?.merge?.conflicts[0] ?? branchRes.result?.revert?.conflicts[0] ?? files[0]?.path ?? null)
+						branchRes.result?.merge?.conflicts[0] ?? branchRes.result?.revert?.conflicts[0] ?? branchRes.result?.cherryPick?.conflicts[0] ??
+						(prev && files.some((file) => file.path === prev && (!staged.length || file.staged)) ? prev : staged[0]?.path ?? files[0]?.path ?? null)
 					);
 				} else {
-					message.error(changeRes.message || "读取未提交修改失败");
+					setChangeFiles([]);
+					setSelectedChangePath(null);
+					setWorkspaceError(!branchRes.success ? branchRes.message : changeRes.message || "读取未提交修改失败");
 				}
 			} finally {
 				if (seq === workspaceSeq.current) setChangesLoading(false);
 			}
 		})();
-	}, [repoId, overviewRepoId, worktreeParam, degraded, reloadTick]);
+	}, [repoId, overviewRepoId, worktreeParam, degraded]);
 
 	useEffect(() => {
-		if (!repoId || !selectedChangePath || degraded) {
-			setChangeDiff("");
+		const seq = ++changeDiffSeq.current;
+		setChangeDiff("");
+		if (!repoId || !selectedChangePath || degraded || !version || conflicts.includes(selectedChangePath)) {
 			setChangeDiffLoading(false);
 			return;
 		}
-		const seq = ++changeDiffSeq.current;
 		const path = selectedChangePath;
 		setChangeDiffLoading(true);
 		void (async () => {
 			try {
-				const res = await gitApi.getChangeDiff(repoId, path, worktreeParam);
+				const res = await gitApi.selectionDiff(repoId, path, stagedOnly, worktreeParam);
 				if (seq !== changeDiffSeq.current) return;
 				if (res.code === 200 && typeof res.result === "string") setChangeDiff(res.result);
 				else if (res.code === 200) setChangeDiff("");
@@ -549,7 +620,7 @@ export default function GitPage() {
 				if (seq === changeDiffSeq.current) setChangeDiffLoading(false);
 			}
 		})();
-	}, [repoId, selectedChangePath, worktreeParam, degraded, reloadTick]);
+	}, [repoId, selectedChangePath, worktreeParam, degraded, stagedOnly, version, mergeState, cherryPickState, revertState]);
 
 	const switchTo = useCallback(
 		async (branch: string) => {
@@ -571,19 +642,14 @@ export default function GitPage() {
 		[repoId, currentBranch, worktreeParam]
 	);
 
-	const openBranchMenu = (event: React.MouseEvent, name: string) => {
+	const openContextMenu = (event: React.MouseEvent, commit: GitCommit) => {
 		event.preventDefault();
 		event.stopPropagation();
-		setContextMenu({kind: "branch", name, x: event.clientX, y: event.clientY});
-	};
-	const openContextMenu = (event: React.MouseEvent, value: {kind: "repo"; repo: GitRepo} | {kind: "commit"; commit: GitCommit}) => {
-		event.preventDefault();
-		event.stopPropagation();
-		setContextMenu({...value, x: event.clientX, y: event.clientY});
+		setContextMenu({commit, x: event.clientX, y: event.clientY});
 	};
 
 	const mergeSelectedBranch = async () => {
-		if (!mergeRequest || merging) return;
+		if (!mergeRequest?.source || merging) return;
 		setMerging(true);
 		try {
 			const res = await gitApi.mergeBranch(mergeRequest.repoId, mergeRequest.source, mergeRequest.target, mergeRequest.worktree);
@@ -623,20 +689,7 @@ export default function GitPage() {
 		}
 	};
 
-	const branchMenuItems = branchMenu ? [
-		{key: "branch", label: branchMenu.name, disabled: true},
-		{key: "copy", label: "复制名称"},
-		...(branchMenu.name !== currentBranch ? [{
-			key: "merge",
-			label: `合并到当前分支${currentBranch ? `（${currentBranch}）` : ""}`,
-			disabled: !repoId || !currentBranch || degraded || merging || committing || switching || operationActive
-		}] : [])
-	] : [];
-	const contextMenuItems = contextMenu?.kind === "repo" ? [
-		{key: "repo", label: contextMenu.repo.name, disabled: true},
-		{key: "repo-name", label: "复制名称"},
-		{key: "repo-path", label: "复制地址"}
-	] : contextMenu?.kind === "commit" ? [
+	const contextMenuItems = contextMenu ? [
 		{key: "commit", label: shortHash(contextMenu.commit.hash), disabled: true},
 		{key: "hash", label: "复制完整哈希"},
 		{key: "short-hash", label: "复制短哈希"},
@@ -644,19 +697,22 @@ export default function GitPage() {
 		{key: "patch", label: "复制补丁", disabled: degraded},
 		{key: "export-patch", label: "导出补丁 (.patch)", disabled: degraded},
 		{type: "divider" as const},
+		{key: "cherry", label: "Cherry-pick 到当前分支…", disabled: busy || operationActive || !currentBranch || contextMenu.commit.parents.length > 1},
+		{key: "base", label: "设为比较起点"},
+		{key: "compare", label: baseCommit ? `比较 ${shortHash(baseCommit.hash)} → 此提交` : "与起点比较", disabled: !baseCommit || contextMenu.commit.hash === baseCommit.hash},
 		{key: "reset", label: "将当前分支重置到此提交…", disabled: !repoId || !currentBranch || !currentHead || changesLoading || degraded || merging || committing || switching || resolvingConflict || operationActive},
 		{key: "revert", label: "撤销此提交…", danger: true, disabled: !repoId || !currentBranch || !currentHead || changesLoading || degraded || merging || committing || switching || resolvingConflict || operationActive}
-	] : branchMenuItems;
+	] : [];
 
 	const selectFile = useCallback(
-		async (hash: string, path: string) => {
+		async (hash: string, path: string, from?: GitCommit) => {
 			if (!repoId) return;
 			setSelectedFile(path);
 			setDiff("");
 			const seq = ++diffSeq.current;
 			setDiffLoading(true);
 			try {
-				const res = await gitApi.getFileDiff(repoId, hash, path, worktreeParam);
+				const res = from ? await gitApi.compare(repoId, from.hash, hash, worktreeParam, path) : await gitApi.getFileDiff(repoId, hash, path, worktreeParam);
 				if (seq !== diffSeq.current) return;
 				if (res.code === 200 && typeof res.result === "string") {
 					setDiff(res.result);
@@ -671,8 +727,9 @@ export default function GitPage() {
 	);
 
 	const selectCommit = useCallback(
-		async (hash: string) => {
+		async (hash: string, from?: GitCommit) => {
 			if (!repoId) return;
+			setComparison(from);
 			setSelectedHash(hash);
 			setSelectedFile(null);
 			setDiff("");
@@ -682,11 +739,11 @@ export default function GitPage() {
 			const seq = ++filesSeq.current;
 			setFilesLoading(true);
 			try {
-				const res = await gitApi.getCommitFiles(repoId, hash, worktreeParam);
+				const res = from ? await gitApi.compare(repoId, from.hash, hash, worktreeParam) : await gitApi.getCommitFiles(repoId, hash, worktreeParam);
 				if (seq !== filesSeq.current) return;
-				if (res.code === 200 && res.result) {
+				if (res.code === 200 && Array.isArray(res.result)) {
 					setFiles(res.result);
-					if (res.result[0]) void selectFile(hash, res.result[0].path);
+					if (res.result[0]) void selectFile(hash, res.result[0].path, from);
 				} else {
 					message.error(res.message || "读取文件列表失败");
 				}
@@ -696,6 +753,10 @@ export default function GitPage() {
 		},
 		[repoId, worktreeParam, selectFile]
 	);
+
+	useEffect(() => {
+		if (tab === "log" && !selectedHash && commits[0] && overviewRepoId === repoId) void selectCommit(commits[0].hash);
+	}, [tab, selectedHash, commits, overviewRepoId, repoId, selectCommit]);
 
 	const loadEarlier = () => {
 		const next = nextSkip(skip, hasMore);
@@ -724,16 +785,10 @@ export default function GitPage() {
 		const menu = contextMenu;
 		setContextMenu(null);
 		if (!menu) return;
-		if (menu.kind === "repo") {
-			await copyMenuText(key === "repo-name" ? menu.repo.name : menu.repo.path);
-			return;
-		}
-		if (menu.kind === "branch") {
-			if (key === "copy") await copyMenuText(menu.name);
-			else if (key === "merge" && repoId && currentBranch) setMergeRequest({source: menu.name, target: currentBranch, repoId, worktree: worktreeParam});
-			return;
-		}
 		const commit = menu.commit;
+		if (key === "cherry") {setPickHash(commit.hash); return;}
+		if (key === "base") {setBaseCommit(commit); return;}
+		if (key === "compare" && baseCommit) {void selectCommit(commit.hash, baseCommit); return;}
 		if (key === "reset" && repoId && currentBranch && currentHead) {
 			setResetMode("mixed");
 			setHardResetConfirmed(false);
@@ -844,20 +899,33 @@ export default function GitPage() {
 		}
 	};
 
+	const discard = async (file: WorkspaceFile) => {
+		if (!repoId || !version || operationActive || busy) return;
+		setCommitting(true);
+		try {
+			const result = await gitApi.discard(repoId, file.path, version, worktreeParam);
+			if (result.code === 200) message.success("已放弃该文件的修改");
+			else message.error(result.message || "放弃修改失败");
+		} finally {
+			setCommitting(false);
+			refresh();
+		}
+	};
+
 	const submitCommit = async () => {
-		if (!repoId || committing || merging || revertState || mergeState?.conflicts.length) return;
+		if (!repoId || !version || busy || revertState || cherryPickState || mergeState?.conflicts.length) return;
 		const title = commitTitle.trim();
 		if (!title) {
 			message.warning("请填写标题");
 			return;
 		}
-		if (changeFiles.length === 0 && !mergeState) {
+		if (checked.length === 0 && !mergeState) {
 			message.warning("没有可提交的修改");
 			return;
 		}
 		setCommitting(true);
 		try {
-			const res = await gitApi.commitChanges(repoId, {title, description: commitBody}, worktreeParam);
+			const res = await gitApi.commitChanges(repoId, {title, description: commitBody, version, paths: checked, stagedOnly}, worktreeParam);
 			if (res.code === 200) {
 				setCommitTitle("");
 				setCommitBody("");
@@ -865,6 +933,7 @@ export default function GitPage() {
 				message.success("已提交");
 			} else {
 				message.error(res.message || "提交失败");
+				if (res.code === 409) refresh();
 			}
 		} finally {
 			setCommitting(false);
@@ -883,47 +952,96 @@ export default function GitPage() {
 	};
 
 	const selectedCommit = commits.find((c) => c.hash === selectedHash) ?? null;
+	const branch = currentBranch || (activeWorktree ? branchLabel(activeWorktree) : "") || "未选择分支";
+	const reveal = async () => {
+		if (!repoId) return;
+		const res = await gitApi.reveal(repoId, worktreeParam);
+		if (!res.success) message.error(res.message || "无法打开仓库目录");
+	};
+	const noChanges = !changeFiles.length && !operationActive;
+	const scopeBusy = busy || reposLoading;
+	const workspaceReady = Boolean(repoId && overviewRepoId === repoId && version && !workspaceError);
+	const latestCommit = latest?.hash === currentHead ? latest : commits.find(item => item.hash === currentHead);
+	const chooseTab = (value: GitMainTab) => {
+		setTab(value);
+		if (value === "changes") {
+			setSearch("");
+			setAllBranches(false);
+			setBaseCommit(undefined);
+		}
+	};
+	const showCommitMenu = (event: React.MouseEvent, commit: GitCommit) => {
+		const box = event.currentTarget.getBoundingClientRect();
+		setContextMenu({commit, x: box.left, y: box.bottom + 4});
+	};
+	const paneTabs = <div className="git-pane-tabs">
+		<div role="tablist" aria-label="仓库视图">
+			<button type="button" role="tab" aria-selected={tab === "changes"} disabled={resolvingConflict}
+				onClick={() => chooseTab("changes")}><FileTextOutlined/>当前修改
+				{!!changeFiles.length && <span className="git-count">{changeFiles.length}</span>}
+			</button>
+			<button type="button" role="tab" aria-selected={tab === "log"} disabled={resolvingConflict}
+				onClick={() => chooseTab("log")}><HistoryOutlined/>提交历史</button>
+		</div>
+		{tab === "changes" && <Dropdown trigger={["click"]} disabled={!workspaceReady || busy} menu={{
+			items: [
+				{key:"stash/push", label:"保存到 Stash", disabled:noChanges || operationActive, icon:<InboxOutlined/>},
+				{key:"stash/manage", label:"管理 Stash", icon:<HistoryOutlined/>}
+			],
+			onClick: ({key}) => setAction(key === "stash/manage" ? key : "stash/push")
+		}}>
+			<Button size="small" type="text" aria-label="更多修改操作" title="更多修改操作 · Stash" icon={<EllipsisOutlined/>}/>
+		</Dropdown>}
+	</div>;
 
 	const logPane = (
-		<Flex gap={12} style={{flex: 1, minHeight: 0}}>
-			<Flex vertical className="git-commit-list" style={{
-				border: `1px solid ${token.colorBorderSecondary}`,
-				borderRadius: token.borderRadius,
-				"--commit-hover-bg": token.colorFillTertiary,
-				"--commit-selected-bg": token.colorPrimaryBg,
-				"--commit-selected-border": token.colorPrimary,
-				"--commit-divider": token.colorBorderSecondary,
-				"--commit-secondary": token.colorTextSecondary
-			} as React.CSSProperties}>
+		<Flex className="git-split">
+			<Flex vertical className="git-sidebar git-commit-list">
+				{paneTabs}
 				<Flex align="center" justify="space-between" className="git-commit-list-heading">
-					<Text strong>提交记录</Text>
+					<Flex align="center" gap={6}>
+						<Switch aria-label="所有分支" size="small" checked={allBranches} onChange={setAllBranches}/>
+						<Text>所有分支</Text>
+					</Flex>
 					<Text type="secondary" style={{fontSize: 12}}>已加载 {commits.length} 条</Text>
 				</Flex>
+				<Flex gap={6} style={{padding:"0 12px 10px"}}>
+					<Select size="small" value={byAuthor ? "author" : "message"} onChange={value => setByAuthor(value === "author")}
+						options={[{label:"说明", value:"message"}, {label:"作者", value:"author"}]} />
+					<Input.Search size="small" defaultValue={search} placeholder={byAuthor ? "搜索提交作者" : "搜索标题或描述"} allowClear
+						onSearch={value => setSearch(value.trim())} />
+				</Flex>
+				{baseCommit && <Flex align="center" gap={4} style={{padding:"0 8px 8px"}}>
+					<Tag closable onClose={() => {setBaseCommit(undefined); if (comparison && selectedHash) void selectCommit(selectedHash);}}>
+						起点 {shortHash(baseCommit.hash)}
+					</Tag>
+					<Button size="small" disabled={!selectedHash || selectedHash === baseCommit.hash} onClick={() => selectedHash && void selectCommit(selectedHash,baseCommit)}>与所选提交比较</Button>
+				</Flex>}
 				<div style={{flex: 1, minHeight: 0, overflowX: "hidden", overflowY: "auto"}}>
 					{commits.length === 0 && !logLoading ? (
 						<Empty style={{marginTop: 48}} description={repoId ? "没有提交记录" : "请先添加仓库"} />
 					) : (
-						commits.map((c) => (
+						graph.map((c) => (
 							<button
 								type="button"
 								key={c.hash}
 								onClick={() => void selectCommit(c.hash)}
-								onContextMenu={(event) => openContextMenu(event, {kind: "commit", commit: c})}
+								onContextMenu={(event) => openContextMenu(event, c)}
 								className="git-commit-row"
 								aria-pressed={c.hash === selectedHash}
 								title={c.subject}
 							>
-								<span className="git-commit-lane" style={{width: laneWidth}}>
-									<span
-										style={{
-											display: "inline-block",
-											marginLeft: c.lane * 16,
-											width: 10,
-											height: 10,
-											borderRadius: "50%",
-											background: LANE_COLORS[c.lane % LANE_COLORS.length]
-										}}
-									/>
+								<span className="git-commit-lane" style={{width: laneWidth}} aria-hidden>
+									<svg width={laneWidth} height="100%" fill="none" strokeWidth={2}>
+										{c.through.map(lane => <line key={lane} x1={lane * 16 + 8} x2={lane * 16 + 8}
+											y1="0" y2="100%" stroke={LANE_COLORS[lane % LANE_COLORS.length]}/>)}
+										{c.incoming && <line x1={c.lane * 16 + 8} x2={c.lane * 16 + 8} y1="0" y2={22} stroke={LANE_COLORS[c.lane % LANE_COLORS.length]} />}
+										{c.parentLanes.map((lane, index) => <g key={index} stroke={LANE_COLORS[lane % LANE_COLORS.length]}>
+											<path d={`M${c.lane * 16 + 8} 22 C${c.lane * 16 + 8} 36 ${lane * 16 + 8} 30 ${lane * 16 + 8} 44`}/>
+											<line x1={lane * 16 + 8} x2={lane * 16 + 8} y1={44} y2="100%"/>
+										</g>)}
+										<circle cx={c.lane * 16 + 8} cy={22} r={5} fill={LANE_COLORS[c.lane % LANE_COLORS.length]} />
+									</svg>
 								</span>
 								<span className="git-commit-content">
 									<span className="git-commit-subject">{c.subject}</span>
@@ -944,102 +1062,78 @@ export default function GitPage() {
 						))
 					)}
 				</div>
-				<Flex justify="center" style={{padding: 8, borderTop: `1px solid ${token.colorBorderSecondary}`}}>
-					<Button
-						size="small"
-						loading={logLoading}
-						disabled={nextSkip(skip, hasMore) === null}
-						onClick={loadEarlier}
-					>
-						加载更早的提交
-					</Button>
-				</Flex>
+				{hasMore && <Flex justify="center" style={{padding:8}}>
+					<Button type="text" size="small" loading={logLoading} onClick={loadEarlier}>加载更早的提交</Button>
+				</Flex>}
 			</Flex>
-			<Flex vertical gap={12} style={{flex: "2 1 0", minWidth: 0}}>
-				<Flex gap={12} style={{height: 220, flexShrink: 0, minHeight: 0}}>
-					<List
-						loading={filesLoading}
-						size="small"
-						bordered
-						style={{flex: 1, minWidth: 0, height: "100%", overflow: "auto"}}
-						locale={{emptyText: selectedHash ? "没有文件变更" : "选择一个提交"}}
-						dataSource={files}
-						renderItem={(f) => (
-							<List.Item
-								style={{
-									cursor: "pointer",
-									background: f.path === selectedFile ? token.colorPrimaryBg : undefined
-								}}
-								onClick={() => selectedHash && void selectFile(selectedHash, f.path)}
-							>
-								<Flex gap={8} style={{minWidth: 0, width: "100%"}}>
-									<Tag style={{margin: 0}}>{f.status}</Tag>
-									<Text ellipsis title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
-										{f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
-									</Text>
-								</Flex>
-							</List.Item>
-						)}
-					/>
-					<Flex
-						vertical
-						gap={6}
-						style={{
-							flex: 1,
-							minWidth: 0,
-							overflow: "auto",
-							padding: 8,
-							border: `1px solid ${token.colorBorderSecondary}`,
-							borderRadius: token.borderRadius
-						}}
-					>
-						{selectedCommit ? (
-							<>
-								<Text type="secondary">标题</Text>
-								<div style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{selectedCommit.subject}</div>
-								<Text type="secondary">详情</Text>
-								<div style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>
-									{selectedCommit.body ? (
-										selectedCommit.body
-									) : (
-										<Text type="secondary">无</Text>
-									)}
-								</div>
-							</>
-						) : (
-							<Text type="secondary">选择一个提交</Text>
-						)}
-					</Flex>
+			<Flex vertical className="git-detail" gap={12}>
+				{!selectedCommit ? <div className="git-landing">{logLoading ? <Spin/> :
+					<Text type="secondary">{search ? "未找到匹配的提交" : "当前没有提交记录"}</Text>}</div> : <>
+				<Flex align="center" gap={12}>
+					<div className="git-summary">
+						<strong title={selectedCommit.subject}>{selectedCommit.subject}</strong>
+						<div>{selectedCommit.author} · {formatDate(selectedCommit.date)} · <Text code copyable={{text:selectedCommit.hash}}>{shortHash(selectedCommit.hash)}</Text></div>
+					</div>
+					<Button icon={<EllipsisOutlined/>} aria-label="更多提交操作" onClick={e => showCommitMenu(e,selectedCommit)}>更多操作</Button>
 				</Flex>
-				<DiffView
+				{selectedCommit.body && <div className="git-description">{selectedCommit.body}</div>}
+				{comparison && selectedHash && <Flex align="center" gap={8}>
+					<Text strong>比较 {shortHash(comparison.hash)} → {shortHash(selectedHash)}</Text>
+					<Text type="secondary">{files.length} 个变更文件</Text>
+					<Button size="small" onClick={() => void selectCommit(selectedHash)}>退出比较</Button>
+				</Flex>}
+				<div className="git-history-files">
+					{filesLoading ? <Spin size="small"/> : files.length === 0 ? <Text type="secondary">没有文件变更</Text> :
+						files.map(f => <button type="button" key={f.path} aria-pressed={f.path === selectedFile}
+							onClick={() => void selectFile(selectedCommit.hash, f.path, comparison)}>
+							<Tag color={f.status === "A" ? "green" : f.status === "D" ? "red" : "blue"}>{f.status}</Tag>
+							<span>{f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}</span>
+						</button>)}
+				</div>
+				{selectedFile && <DiffView
 					text={diff}
 					loading={diffLoading}
 					added={files.find((file) => file.path === selectedFile)?.status === "A"}
-				/>
+				/>}
+				</>}
 			</Flex>
 		</Flex>
 	);
 
 	const changesPane = (
-		<Flex gap={12} style={{flex: 1, minHeight: 0}}>
-			<Flex
-				vertical
-				style={{
-					width: 320,
-					flexShrink: 0,
-					minHeight: 0,
-					border: `1px solid ${token.colorBorderSecondary}`,
-					borderRadius: token.borderRadius
-				}}
-			>
-				<div style={{flex: 1, minHeight: 0, overflow: "auto"}}>
-					{changeFiles.length === 0 && !changesLoading ? (
-						<Empty style={{marginTop: 48}} description={repoId ? "没有未提交的修改" : "请先添加仓库"} />
+		<Flex className="git-split">
+			<Flex vertical className="git-sidebar" data-clean={noChanges}>
+				{paneTabs}
+				{!operationActive && !!changeFiles.length && <Flex vertical gap={8} style={{padding: 10, borderBottom: `1px solid ${token.colorBorderSecondary}`}}>
+					{!!stagedFiles.length && <Radio.Group optionType="button" buttonStyle="solid" block value={stagedOnly} disabled={busy} onChange={e => {
+						const staged = Boolean(e.target.value);
+						setStagedOnly(staged);
+						setChecked(staged ? stagedFiles : []);
+						setSelectedChangePath(staged ? stagedFiles[0] : changeFiles[0]?.path);
+					}} options={[{value:false, label:"工作区版本"}, {value:true, label:`已暂存版本 (${stagedFiles.length})`, disabled:!stagedFiles.length}]} />}
+					<Flex align="center" justify="space-between">
+						<Checkbox checked={checked.length === selectable.length && !!checked.length} disabled={busy || !version}
+							indeterminate={checked.length > 0 && checked.length < selectable.length}
+							onChange={e => setChecked(e.target.checked ? selectable.map(f => f.path) : [])}>
+							全选 · {checked.length}/{selectable.length}
+						</Checkbox>
+						<Text type="secondary" style={{fontSize:12}}>{stagedOnly ? "保留后续编辑" : "包含未暂存的修改"}</Text>
+					</Flex>
+				</Flex>}
+				<div className="git-file-list">
+					{!changeFiles.length ? (
+						workspaceReady && <div className="git-file-hint">
+							<FileTextOutlined/> {operationActive ? "没有待处理的文件" : "暂无改动文件"}
+						</div>
 					) : (
 						changeFiles.map((file) => (
-							<div
+							<div className="git-change-row"
 								key={file.path}
-								onClick={() => {if (!resolvingConflict) setSelectedChangePath(file.path);}}
+								onClick={() => {
+									if (resolvingConflict) return;
+									if (stagedOnly && !file.staged && !operationActive) {setStagedOnly(false); setChecked([]);}
+									if (!stagedOnly || file.staged || !operationActive) setSelectedChangePath(file.path);
+								}}
 								style={{
 									display: "flex",
 									alignItems: "center",
@@ -1049,27 +1143,39 @@ export default function GitPage() {
 									background: file.path === selectedChangePath ? token.colorPrimaryBg : undefined
 								}}
 							>
-									<Tag color={conflicts.includes(file.path) ? "warning" : undefined} style={{margin: 0}}>{conflicts.includes(file.path) ? "冲突" : file.status}</Tag>
+								{!revertState && !cherryPickState && !conflicts.length && <Checkbox aria-label={`选择 ${file.path}`}
+									disabled={busy || !version || (stagedOnly && !file.staged) || Boolean(mergeState && file.staged)}
+									checked={checked.includes(file.path)}
+									onChange={e => setChecked(prev => e.target.checked ? [...prev, file.path] : prev.filter(p => p !== file.path))} />}
+								<Tag color={conflicts.includes(file.path) ? "warning" : undefined} style={{margin: 0}}>{conflicts.includes(file.path) ? "冲突" : file.status}</Tag>
 								<Text ellipsis title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
 									{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
 								</Text>
+								{!operationActive && <>
+									<Text style={{fontSize:12,flexShrink:0}} type={file.staged ? "success" : "secondary"}>
+										{file.staged ? file.unstaged ? "部分暂存" : "已暂存" : "未暂存"}
+									</Text>
+									<Popconfirm title={`放弃 ${file.path} 的修改？`} okText="确认放弃" cancelText="取消" okButtonProps={{danger:true}}
+										description={file.status === "A" ? "将从磁盘删除这个新增文件，无法撤销。" : "暂存区和工作区都将恢复到上次提交，无法撤销。"}
+										onConfirm={() => discard(file)}>
+										<Button className="git-discard" size="small" type="text" danger disabled={busy || !version} onClick={event => event.stopPropagation()}>放弃</Button>
+									</Popconfirm>
+								</>}
 							</div>
 						))
 					)}
 				</div>
-				{!revertState && <Flex vertical gap={6} style={{flexShrink: 0, padding: 8, borderTop: `1px solid ${token.colorBorderSecondary}`}}>
-					<Text type="secondary">标题</Text>
+				{!noChanges && !revertState && !cherryPickState && !conflicts.length && <Flex vertical gap={8} className="git-compose">
 					<Input
 						value={commitTitle}
 						placeholder="提交标题"
 						disabled={!repoId || degraded || committing}
 						onChange={(e) => setCommitTitle(e.target.value)}
 					/>
-					<Text type="secondary">描述</Text>
 					<Input.TextArea
 						value={commitBody}
-						placeholder="提交描述"
-						rows={3}
+						placeholder="提交描述（可选）"
+						autoSize={{minRows:2, maxRows:4}}
 						disabled={!repoId || degraded || committing}
 						onChange={(e) => setCommitBody(e.target.value)}
 					/>
@@ -1078,126 +1184,131 @@ export default function GitPage() {
 						block
 						autoInsertSpace={false}
 						loading={committing}
-						disabled={!repoId || degraded || merging || Boolean(mergeState?.conflicts.length) || (changeFiles.length === 0 && !mergeState) || commitTitle.trim() === ""}
+						disabled={!repoId || !version || busy || degraded || Boolean(mergeState?.conflicts.length) || (!checked.length && !mergeState) || commitTitle.trim() === ""}
 						onClick={() => void submitCommit()}
 					>
-						{mergeState ? "完成合并提交" : "提交"}
+						{mergeState ? "完成合并提交" : <span className="git-submit-label">{`提交到 ${branch} (${checked.length})`}</span>}
 					</Button>
 				</Flex>}
 			</Flex>
-			{repoId && selectedChangePath && conflicts.includes(selectedChangePath) ? <GitConflictEditor
+			<Flex vertical className="git-detail">
+			{!workspaceReady ? <div className="git-landing"><Spin/></div> : noChanges ? (
+				<div className="git-landing git-clean">
+					<div className="git-clean-mark"><CheckCircleOutlined/></div>
+					<h2>工作区干净</h2>
+					<Text type="secondary">当前分支 <Text strong>{branch}</Text> 没有未提交的修改</Text>
+					{latestCommit && <button type="button" className="git-latest" onClick={() => {
+						chooseTab("log");
+						void selectCommit(latestCommit.hash);
+					}}>
+						<HistoryOutlined/><span>最近提交</span><code>{shortHash(latestCommit.hash)}</code>
+						<strong title={latestCommit.subject}>{latestCommit.subject}</strong>
+					</button>}
+					<Flex justify="center" gap={10} wrap>
+						<Button type="primary" icon={<HistoryOutlined/>} onClick={() => chooseTab("log")}>查看提交历史</Button>
+						<Button icon={<FolderOpenOutlined/>} onClick={() => void reveal()}>打开仓库目录</Button>
+					</Flex>
+				</div>
+			) : repoId && selectedChangePath && conflicts.includes(selectedChangePath) ? <GitConflictEditor
 				repoId={repoId}
 				filePath={selectedChangePath}
-				theirsLabel={revertState ? "撤销目标版本" : undefined}
+				theirsLabel={revertState ? "撤销目标版本" : cherryPickState ? "拣选版本" : undefined}
 				worktree={worktreeParam}
 				drafts={conflictDrafts.current}
 				onBusy={setResolvingConflict}
 				onResolved={(state) => {
 					setMergeState(state.merge);
 					setRevertState(state.revert);
-					const remaining = state.merge?.conflicts ?? state.revert?.conflicts ?? [];
+					setCherryPickState(state.cherryPick);
+					const remaining = state.merge?.conflicts ?? state.revert?.conflicts ?? state.cherryPick?.conflicts ?? [];
 					if (remaining.length) setSelectedChangePath(remaining[0]);
 					else if (state.merge && !commitTitle.trim()) setCommitTitle("解决合并冲突");
 					setReloadTick((n) => n + 1);
 				}}
-			/> : <DiffView
-				text={changeDiff}
-				loading={changeDiffLoading}
-				added={changeFiles.find((file) => file.path === selectedChangePath)?.status === "A"}
-			/>}
+			/> : selectedChangePath ? <>
+				<Flex className="git-file-heading" align="center" gap={8}>
+					<FileTextOutlined/><Text strong ellipsis title={selectedChangePath}>{selectedChangePath}</Text>
+					<Tag>{stagedOnly ? "已暂存版本" : "工作区版本"}</Tag>
+				</Flex>
+				<DiffView key={selectedChangePath} text={changeDiff} loading={changeDiffLoading}
+					added={changeFiles.find((file) => file.path === selectedChangePath)?.status === "A"}/>
+			</> : <div className="git-landing"><Text type="secondary">没有待预览的差异</Text></div>}
+			</Flex>
 		</Flex>
 	);
 
 	return (
-		<Flex vertical gap={12} style={{flex: 1, minHeight: 0, padding: 12}}>
-			<Flex align="center" gap={8} wrap>
-				<div onContextMenu={(event) => {
-					const repo = repos.find((r) => r.id === repoId);
-					if (repo) openContextMenu(event, {kind: "repo", repo});
-				}} title="右键仓库名称可复制名称或地址">
-				<Select
-					style={{minWidth: 200}}
-					placeholder="选择仓库"
-					disabled={merging || committing || resolvingConflict}
-					loading={reposLoading}
-					value={repoId ?? undefined}
-					onChange={(v) => setRepoId(v)}
-					onSelect={() => setContextMenu(null)}
-					options={repos.map((r) => ({value: r.id, label: r.name, title: r.path}))}
-					optionRender={(option) => {
-						const repo = repos.find((r) => r.id === option.value);
-						return <div style={{width: "100%"}} onContextMenu={(event) => {if (repo) openContextMenu(event, {kind: "repo", repo});}}>{option.label}</div>;
-					}}
-					notFoundContent="尚未添加仓库"
-				/>
+		<Flex vertical className="git-workspace" style={{
+			"--git-surface": token.colorBgContainer, "--git-fill": token.colorFillQuaternary,
+			"--git-line": token.colorBorderSecondary, "--git-hover": token.colorFillTertiary,
+			"--git-accent": token.colorPrimary, "--git-active": token.colorPrimaryBg,
+			"--git-text": token.colorText, "--git-subtle": token.colorTextSecondary,
+			"--git-green": token.colorSuccess, "--git-muted": token.colorTextTertiary
+		} as React.CSSProperties}>
+			<header className="git-main-bar">
+				<GitScopePicker label="当前仓库" value={repo?.name || "选择仓库"} icon={<FolderOutlined/>}
+					options={repos.map(item => ({key:item.id, name:item.name, detail:item.path}))}
+					selected={repoId} disabled={scopeBusy} onSelect={setRepoId}
+					contextItems={({name, detail}) => [
+						{key:"repo-name", label:"复制名称", onClick:() => void copyMenuText(name)},
+						{key:"repo-path", label:"复制地址", onClick:() => {if (detail) void copyMenuText(detail);}}
+					]}
+					footer={showWorktreeSelect(worktreeCount) && <Flex vertical gap={4} style={{marginTop:8}}>
+						<Text type="secondary">当前工作树</Text>
+						<Select value={worktreePath ?? undefined} onChange={path => {if (repoId) setWorktree({repoId, path});}}
+							options={worktrees.map(w => ({value:w.path, label:w.path, title:w.path}))}/>
+					</Flex>}
+					actions={[
+						{label:"添加本地仓库", icon:<PlusOutlined/>, run:openPicker},
+						...(repo ? [
+							{label:"打开仓库目录", icon:<FolderOpenOutlined/>, run:() => void reveal()},
+							{label:"复制仓库地址", icon:<CopyOutlined/>, run:() => void copyMenuText(repo.path)},
+							{label:"从列表移除", icon:<DeleteOutlined/>, danger:true, run:() => modal.confirm({
+								title:`从列表移除 ${repo.name}？`, content:"磁盘上的仓库及文件会保留。", okText:"移除",
+								okButtonProps:{danger:true}, cancelText:"取消", onOk:removeRepo
+							})}
+						] : [])
+					]} />
+				<GitScopePicker label="当前分支" value={repoId ? branch : "未选择分支"} icon={<BranchesOutlined/>}
+					options={branches.map(name => ({key:name,name}))}
+					disabled={!workspaceReady || scopeBusy || degraded || operationActive} selected={currentBranch}
+					onSelect={name => void switchTo(name)}
+					contextItems={({name}, closePicker) => [
+						{key:"copy", label:"复制名称", onClick:() => void copyMenuText(name)},
+						name !== currentBranch ? {
+							key:"merge", label:`合并到当前分支${currentBranch ? `（${currentBranch}）` : ""}`,
+							disabled:!repoId || !currentBranch || degraded || busy || operationActive,
+							onClick:() => {
+								if (!repoId || !currentBranch) return;
+								closePicker();
+								setMergeRequest({source:name, target:currentBranch, repoId, worktree:worktreeParam});
+							}
+						} : null
+					]}
+					actions={[
+						{label:"创建分支", icon:<PlusOutlined/>, run:() => setAction("branches/create")},
+						{label:"合并到当前分支", icon:<MergeOutlined/>, disabled:!currentBranch || branches.length < 2, run:() => {
+							if (repoId && currentBranch) setMergeRequest({source:"", target:currentBranch, repoId, worktree:worktreeParam});
+						}},
+						{label:"重命名分支", icon:<EditOutlined/>, run:() => setAction("branches/rename")},
+						{label:"复制分支名称", icon:<CopyOutlined/>, disabled:!currentBranch, run:() => void copyMenuText(branch)},
+						{label:"删除分支", icon:<DeleteOutlined/>, disabled:branches.length < 2, danger:true, run:() => setAction("branches/delete")}
+					]} />
+				<div className="git-sync-area">
+					{repoId && <Tooltip title="刷新工作区">
+						<Button type="text" aria-label="刷新工作区" disabled={busy} icon={<ReloadOutlined spin={changesLoading}/>} onClick={refresh}/>
+					</Tooltip>}
 				</div>
-				<div onContextMenu={(event) => {if (currentBranch) openBranchMenu(event, currentBranch);}} title="右键分支名称可复制或合并">
-					<Select
-						style={{minWidth: 180}}
-						placeholder={
-							activeWorktree
-								? branchLabel({
-										detached: activeWorktree.detached,
-										branch: activeWorktree.branch,
-										shortHash: activeWorktree.shortHash
-									})
-								: "分支"
-						}
-						loading={switching}
-						disabled={!repoId || overviewRepoId !== repoId || changesLoading || degraded || switching || merging || committing || operationActive || branches.length === 0}
-						open={branchSelectOpen}
-						onOpenChange={setBranchSelectOpen}
-						value={currentBranch ?? undefined}
-						showSearch
-						optionFilterProp="label"
-						onSelect={() => {
-							setBranchSelectOpen(false);
-							setContextMenu(null);
-						}}
-						onChange={(name) => void switchTo(name)}
-						options={branches.map((name) => ({value: name, label: name}))}
-						optionRender={(option) => (
-							<div style={{width: "100%"}} onContextMenu={(event) => openBranchMenu(event, String(option.value))}>
-								{option.label}
-							</div>
-						)}
-						notFoundContent="没有本地分支"
-					/>
-				</div>
-				<Button icon={<PlusOutlined />} onClick={openPicker}>
-					添加仓库
-				</Button>
-				<Popconfirm
-					title="从列表移除该仓库？"
-					description="不会删除磁盘上的目录。"
-					okText="移除"
-					cancelText="取消"
-					disabled={!repoId || merging || committing || resolvingConflict}
-					onConfirm={() => void removeRepo()}
-				>
-					<Button disabled={!repoId || merging || committing || resolvingConflict}>从列表移除</Button>
-				</Popconfirm>
-				{showWorktreeSelect(worktreeCount) && (
-					<Select
-						style={{minWidth: 220}}
-						value={worktreePath ?? undefined}
-						disabled={merging || committing || resolvingConflict}
-						onChange={(v) => setWorktreePath(v)}
-						options={worktrees.map((w) => ({value: w.path, label: w.path}))}
-					/>
-				)}
-				<Flex align="center" gap={4}>
-					<Switch size="small" checked={allBranches} onChange={setAllBranches} disabled={!repoId} />
-					<Text>所有分支</Text>
-				</Flex>
-				<Button
-					icon={<ReloadOutlined />}
-					disabled={!repoId}
-					onClick={() => setReloadTick((n) => n + 1)}
-				>
-					刷新
-				</Button>
-			</Flex>
+			</header>
+			<div className="git-task-actions">
+				<GitOperations repoId={repoId} worktree={worktreeParam} onRefresh={refresh} requested={action === "stash/manage" ? undefined : action}
+					disabled={busy || degraded || Boolean(mergeState || revertState)} cherryPick={cherryPickState}
+					commitHash={pickHash} onHandled={() => {setPickHash(undefined); setAction(undefined);}} />
+			</div>
+			{repoId && action === "stash/manage" && <GitStash key={JSON.stringify([repoId, worktreeParam])}
+				repoId={repoId} worktree={worktreeParam} disabled={busy || degraded}
+				onClose={() => setAction(undefined)} onRefresh={refresh}/>}
+			{cherryPickState && <Alert type="warning" showIcon message={cherryPickState.conflicts.length ? "Cherry-pick 存在冲突，请选择冲突文件并保存解决结果" : "冲突已处理，可以继续 Cherry-pick"} />}
 			{degraded && <Alert type="warning" showIcon message={DEGRADED_TEXT} />}
 			{mergeState && (
 				<Alert
@@ -1206,7 +1317,7 @@ export default function GitPage() {
 					message={mergeState.conflicts.length ? "合并存在冲突" : "合并尚未完成"}
 					description={mergeState.conflicts.length
 						? `冲突文件：${mergeState.conflicts.join("、")}。点击左侧冲突文件，在工具内处理并保存，全部解决后即可提交。`
-						: "冲突已处理，请填写提交信息后完成合并提交，也可以中止此次合并。"}
+						: "冲突已处理。完成合并只提交已暂存的结果，后续编辑会留在工作区。"}
 					action={
 						<Popconfirm title="中止此次合并？" description="会放弃此次合并及冲突处理中的修改。" onConfirm={() => void abortCurrentMerge()}>
 							<Button loading={merging} disabled={resolvingConflict}>中止合并</Button>
@@ -1227,17 +1338,18 @@ export default function GitPage() {
 					</Popconfirm>
 				</Flex>}
 			/>}
-			<Tabs
-				activeKey={tab}
-				onChange={(k) => setTab(k as GitMainTab)}
-				items={[
-					{key: "changes", label: changeFiles.length > 0 ? `当前修改 (${changeFiles.length})` : "当前修改"},
-					{key: "log", label: "提交记录"}
-				]}
-				tabBarStyle={{margin: 0}}
-			/>
-			{tab === "changes" && changesPane}
-			{tab === "log" && logPane}
+			{!repoId ? <div className="git-landing">
+				{reposLoading ? <Spin/> : <>
+					<FolderOpenOutlined className="git-status-mark"/>
+					<h2>打开 Git 仓库</h2>
+					<Text type="secondary">选择服务所在电脑上的仓库。</Text>
+					<Flex gap={10} wrap justify="center">
+						<Button type="primary" icon={<PlusOutlined/>} onClick={openPicker}>添加本地仓库</Button>
+					</Flex>
+				</>}
+			</div> : workspaceError ? <div className="git-landing">
+				<Text type="danger">{workspaceError}</Text><Button onClick={refresh}>重试</Button>
+			</div> : tab === "changes" ? changesPane : logPane}
 
 			<Dropdown
 				open={Boolean(contextMenu)}
@@ -1285,13 +1397,17 @@ export default function GitPage() {
 				okText="确认合并"
 				cancelText="取消"
 				confirmLoading={merging}
-				okButtonProps={{disabled: changeFiles.length > 0}}
+				okButtonProps={{disabled: !mergeRequest?.source || changeFiles.length > 0}}
 				cancelButtonProps={{disabled: merging}}
 				closable={!merging}
 				onCancel={() => {if (!merging) setMergeRequest(null);}}
 				onOk={() => void mergeSelectedBranch()}
 			>
-				<p>将 <Text code>{mergeRequest?.source}</Text> 合并到当前分支 <Text code>{mergeRequest?.target}</Text>。</p>
+				<p>选择要合并到 <Text code>{mergeRequest?.target}</Text> 的分支</p>
+				<Select style={{width:"100%"}} showSearch placeholder="选择来源分支" disabled={merging}
+					value={mergeRequest?.source || undefined}
+					options={branches.filter(b => b !== mergeRequest?.target).map(b => ({label:b, value:b}))}
+					onChange={source => setMergeRequest(prev => prev && {...prev, source})} />
 				<p>当前分支将包含两个分支的改动。出现冲突时会保留现场供处理，可中止合并。</p>
 				{changeFiles.length > 0 && <Alert type="warning" showIcon message="请先提交未提交修改，或暂存到 Stash 后再合并。" />}
 			</Modal>

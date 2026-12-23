@@ -1,12 +1,13 @@
 .git-commit-list {
-	flex: 0 0 clamp(340px, 28%, 440px);
-	min-width: 0;
-	overflow: hidden;
+	--commit-hover-bg: var(--git-hover);
+	--commit-selected-bg: var(--git-active);
+	--commit-selected-border: var(--git-accent);
+	--commit-divider: var(--git-line);
+	--commit-secondary: var(--git-subtle);
 }
 
 .git-commit-list-heading {
-	padding: 10px 14px;
-	border-bottom: 1px solid var(--commit-divider);
+	padding: 10px 12px;
 }
 
 .git-commit-row {
@@ -40,7 +41,13 @@
 
 .git-commit-lane {
 	flex-shrink: 0;
-	padding-top: 3px;
+	position: relative;
+	margin-block: -12px -13px;
+}
+
+.git-commit-lane svg {
+	position: absolute;
+	inset: 0;
 }
 
 .git-commit-content {
@@ -100,6 +107,5 @@
 }
 
 @media (max-width: 1100px) {
-	.git-commit-list { flex-basis: 320px; }
 	.git-commit-meta { gap: 6px; }
 }

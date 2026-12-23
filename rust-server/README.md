@@ -335,6 +335,17 @@ SUPER_TOOLBOX_REMOTE=http://127.0.0.1:47864 "/Applications/Super Toolbox.app/Con
 - 腾讯 COS 使用原账户配置，支持存储桶、对象、预览和静态站点部署。单次上传上限 128 MiB。上传目录标记时显式发送零长度。部署时只对指定前缀启用清理，先确认该目录没有其他文件。
 - 局域网共享默认关闭。桌面管理服务仅监听回环地址，启用共享项目或接收后，另在私有 IPv4 地址提供分享页、接收页和访客接口。Unix 下枚举可用网卡并跳过回环及点对点隧道。只在可信网络启用共享。独立服务通过 SUPER_TOOLBOX_BIND 设置监听范围。支持分片上传、ZIP、媒体范围读取和进度。封面和转封装按 SUPER_TOOLBOX_FFMPEG、包内 media/ffmpeg、系统 ffmpeg 的顺序查找。
 
+## Git 工作区
+
+在 Web 打开 Git，添加服务所在电脑上的受信任仓库。Git 命令使用运行服务的系统身份，提交会运行仓库的钩子。合并、跨分支恢复 Stash 和 Cherry-pick 需要支持对应 `merge-tree --write-tree` 和 `--merge-base` 参数的 Git。本次使用 macOS Git 2.50.1 验证。
+
+- **当前仓库** 可以搜索、切换、添加仓库，选择工作树，复制仓库路径或从列表移除仓库。移除时保留磁盘文件。本机直连的 root 可打开当前工作树目录。
+- **当前修改** 在工作区干净时显示最近提交和历史入口。有修改时显示提交表单，支持逐个勾选和全选。存在暂存文件时默认勾选已暂存版本，提交后保留该文件随后的编辑。改选工作区版本后需要重新勾选文件。提交之前会核对分支、HEAD、暂存区和工作区版本，有变化时需要刷新。提交钩子改写所选内容时会取消提交。
+- **放弃** 会同时恢复该文件的暂存区和工作区。对新增文件执行放弃会删除磁盘文件，操作前请核对确认框。合并冲突处理完毕后只提交已暂存的解决结果。
+- **当前分支** 可搜索、切换、创建、合并、重命名及安全删除本地分支。
+- **当前修改** 旁的更多菜单可管理 Stash。保存时包含未跟踪文件，恢复时还原暂存状态并保留原记录。恢复前请保持工作区干净。
+- **提交历史** 可以切换到所有分支，按说明或作者搜索。清空搜索可查看分支连线。通过更多提交操作或右键菜单设置比较起点，选择另一条提交后点击「与所选提交比较」。普通提交可执行单条 Cherry-pick。出现冲突时，可在当前修改中保存解决结果，再继续或中止。
+
 ## HTTP 客户端与 QuickJS
 
 本机浏览器访问 `/http-client` 或使用桌面内嵌服务。独立服务的 HTTP 工作区要求登录并持有 HTTP 客户端权限。只运行可信脚本，脚本可以向网络发出请求，也可以访问工作区变量和已保存的关联请求。
@@ -350,7 +361,7 @@ SUPER_TOOLBOX_REMOTE=http://127.0.0.1:47864 "/Applications/Super Toolbox.app/Con
 ```sh
 pnpm --filter app-client run server
 # 需要本机可执行的 mysqld、redis-server、redis-cli 和 git
-SUPER_TOOLBOX_TEST_BIN=rust-server/target/package/super-toolbox-server node --test --test-concurrency=1 rust-server/tests/{server-version,compat,http,local,connections,redis-performance}.mjs
+SUPER_TOOLBOX_TEST_BIN=rust-server/target/package/super-toolbox-server node --test --test-concurrency=1 rust-server/tests/{server-version,compat,http,local,connections,redis-performance,git-selection,git-operations}.mjs
 pnpm test
 ```
 

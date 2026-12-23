@@ -22,6 +22,7 @@ export type GitBranchList = {
 	detached: boolean;
 	branches: string[];
 	merge?: {conflicts: string[]};
+	cherryPick?: {commit: string; conflicts: string[]};
 	revert?: {commit: string; conflicts: string[]; empty?: boolean};
 };
 export type GitMergeResult = GitBranchList & {status: "merged" | "conflicts"};
@@ -51,9 +52,9 @@ function isEmptyRepoStderr(stderr: string): boolean {
 	);
 }
 
-async function gitOut(args: string[], opts?: {emptyRepoOk?: boolean; okExit1?: boolean}): Promise<string> {
+export async function gitOut(args: string[], opts?: {emptyRepoOk?: boolean; okExit1?: boolean; indexFile?: string}): Promise<string> {
 	try {
-		const {stdout} = await execFile("git", args);
+		const {stdout} = await execFile("git", args, {indexFile: opts?.indexFile});
 		return stdout;
 	} catch (err) {
 		const execErr = err as {stderr?: string; stdout?: string; code?: number | string};
@@ -64,10 +65,10 @@ async function gitOut(args: string[], opts?: {emptyRepoOk?: boolean; okExit1?: b
 	}
 }
 
-function gitIn(args: string[], input: string): Promise<string> {
+export function gitIn(args: string[], input: string, indexFile?: string): Promise<string> {
 	return new Promise((resolve, reject) => {
 		// The Rust host owns the process and enforces its 20-second timeout.
-		const child = spawn("git", args);
+		const child = spawn("git", args, indexFile);
 		let stdout = "";
 		let stderr = "";
 		child.stdout.on("data", chunk => { stdout += chunk; });
@@ -85,7 +86,7 @@ function gitIn(args: string[], input: string): Promise<string> {
 	});
 }
 
-function commitMessage(title: string, description: string): string {
+export function commitMessage(title: string, description: string): string {
 	const subject = title.trim();
 	if (!subject) throw fail(400, "标题不能为空");
 	if (/[\0\r\n]/.test(subject)) throw fail(400, "标题只能是一行");
@@ -113,10 +114,11 @@ function pageOf(rows: ReturnType<typeof parseGitLog>): GitLogPage {
 	return {commits: layoutCommitGraph(rows.slice(0, LOG_PAGE_SIZE)), hasMore};
 }
 
-async function systemLog(worktree: string, all: boolean, skip: number): Promise<GitLogPage> {
+async function systemLog(worktree: string, all: boolean, skip: number, search?: string, author?: boolean): Promise<GitLogPage> {
 	const args = [
-		"-C", worktree, "log", "-n", String(LOG_PAGE_SIZE + 1), `--skip=${skip}`, "--date=iso-strict",
+		"-C", worktree, "log", "--topo-order", "-n", String(LOG_PAGE_SIZE + 1), `--skip=${skip}`, "--date=iso-strict",
 		"--pretty=format:%H%x1f%P%x1f%an%x1f%aI%x1f%D%x1f%s%x1f%b%x1e",
+		...(search ? ["--fixed-strings", "-i", (author ? "--author=" : "--grep=") + search] : []),
 		all ? "--all" : "HEAD"
 	];
 	const out = await gitOut(args, {emptyRepoOk: true});
@@ -152,11 +154,11 @@ export async function readOverview(repoPath: string): Promise<GitOverview> {
 	return systemOverview(repoPath);
 }
 
-export async function readLog(repoPath: string, opts: {worktreePath?: string; all: boolean; skip: number}): Promise<GitLogPage> {
+export async function readLog(repoPath: string, opts: {worktreePath?: string; all: boolean; skip: number; search?: string; author?: boolean}): Promise<GitLogPage> {
 	assertSkip(opts.skip);
 	if ((await detectDriver()) === "unavailable") needsSystemGit();
 	const worktree = await resolveWorktree(repoPath, opts.worktreePath);
-	return systemLog(worktree, opts.all, opts.skip);
+	return systemLog(worktree, opts.all, opts.skip, opts.search?.trim(), opts.author);
 }
 
 export async function readCommitFiles(repoPath: string, hash: string, worktreePath?: string): Promise<GitFileChange[]> {
@@ -180,7 +182,7 @@ function needsSystemGit(): never {
 	throw fail(400, "找不到可用的本机 Git");
 }
 
-async function systemBranches(worktree: string): Promise<GitBranchList> {
+export async function systemBranches(worktree: string): Promise<GitBranchList> {
 	const current = (await gitOut(["-C", worktree, "branch", "--show-current"], {emptyRepoOk: true})).trim();
 	const names = (await gitOut(["-C", worktree, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"], {emptyRepoOk: true}))
 		.split("\n")
@@ -190,6 +192,10 @@ async function systemBranches(worktree: string): Promise<GitBranchList> {
 	const merge = await mergeState(worktree);
 	if (merge) result.merge = merge;
 	result.head = (await gitOut(["-C", worktree, "rev-parse", "--verify", "HEAD"], {emptyRepoOk: true})).trim();
+	const cherryHead = await operationFile(worktree, "CHERRY_PICK_HEAD");
+	if (fs.existsSync(cherryHead)) {
+		result.cherryPick = {commit: fs.readFileSync(cherryHead, "utf8").trim(), conflicts: await unmergedPaths(worktree)};
+	}
 	const revertHead = await operationFile(worktree, "REVERT_HEAD");
 	if (fs.existsSync(revertHead)) {
 		result.revert = {commit: fs.readFileSync(revertHead, "utf8").trim(), conflicts: await unmergedPaths(worktree)};
@@ -198,23 +204,23 @@ async function systemBranches(worktree: string): Promise<GitBranchList> {
 	return result;
 }
 
-async function operationFile(worktree: string, name: string): Promise<string> {
+export async function operationFile(worktree: string, name: string): Promise<string> {
 	return path.resolve(worktree, (await gitOut(["-C", worktree, "rev-parse", "--git-path", name])).trim());
 }
 
-async function assertNoOperation(worktree: string): Promise<void> {
+export async function assertNoOperation(worktree: string): Promise<void> {
 	for (const name of ["MERGE_HEAD", "REVERT_HEAD", "CHERRY_PICK_HEAD", "rebase-merge", "rebase-apply", "sequencer"]) {
 		if (fs.existsSync(await operationFile(worktree, name))) throw fail(400, "已有进行中的合并、撤销或变基操作，请先完成或中止");
 	}
 }
 
-async function mergeState(worktree: string): Promise<GitBranchList["merge"]> {
+export async function mergeState(worktree: string): Promise<GitBranchList["merge"]> {
 	const mergeHead = (await gitOut(["-C", worktree, "rev-parse", "--git-path", "MERGE_HEAD"])).trim();
 	if (!fs.existsSync(path.resolve(worktree, mergeHead))) return undefined;
 	return {conflicts: await unmergedPaths(worktree)};
 }
 
-async function unmergedPaths(worktree: string): Promise<string[]> {
+export async function unmergedPaths(worktree: string): Promise<string[]> {
 	return (await gitOut(["-C", worktree, "diff", "--name-only", "--diff-filter=U", "-z"]))
 		.split("\0").filter(Boolean);
 }
@@ -251,19 +257,19 @@ export async function readWorkingDiff(repoPath: string, filePath: string, worktr
 	if (parentRelative === ".." || parentRelative.startsWith(`..${path.sep}`) || path.isAbsolute(parentRelative)) {
 		throw fail(400, "路径不合法");
 	}
-	const renamed = (await readWorkingFiles(repoPath, worktreePath)).find((file) => file.path === safe && file.oldPath);
-	const paths = renamed?.oldPath ? [renamed.oldPath, safe] : [safe];
+	const change = (await readWorkingFiles(repoPath, worktreePath)).find((file) => file.path === safe);
+	const paths = change?.oldPath ? [change.oldPath, safe] : [safe];
 	let diff = "";
 	try {
 		diff = await gitOut(
-			["-C", worktree, "diff", "-M", "--no-ext-diff", "--unified=3", "HEAD", "--", ...paths],
+			["--literal-pathspecs", "-C", worktree, "diff", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", "HEAD", "--", ...paths],
 			{okExit1: true}
 		);
 	} catch (err) {
 		const message = (err as Error).message;
 		if (!/bad revision|unknown revision|does not have any commits yet|Needed a single revision/i.test(message)) throw err;
 	}
-	if (diff.trim()) return diff;
+	if (diff.trim() || change?.status !== "A") return diff;
 	let stat: Stats;
 	try {
 		stat = fs.lstatSync(abs);
@@ -280,24 +286,27 @@ export async function readWorkingDiff(repoPath: string, filePath: string, worktr
 	return createTwoFilesPatch("/dev/null", safe, "", buf.toString("utf8"), "", "", {context: 3});
 }
 
-export async function commitWorkingChanges(
-	repoPath: string,
-	title: string,
-	description: string,
-	worktreePath?: string
-): Promise<{hash: string}> {
-	if ((await detectDriver()) === "unavailable") needsSystemGit();
-	const worktree = await resolveWorktree(repoPath, worktreePath);
-	const message = commitMessage(title, description);
-	if (fs.existsSync(await operationFile(worktree, "REVERT_HEAD"))) throw fail(400, "撤销尚未完成，请使用继续撤销提交");
-	const merge = await mergeState(worktree);
-	if ((await unmergedPaths(worktree)).length) throw fail(400, "存在未解决的合并冲突，请先解决并暂存冲突文件，或中止合并");
-	const files = await readWorkingFiles(repoPath, worktreePath);
-	if (files.length === 0 && !merge) throw fail(400, "没有可提交的修改");
-	await gitOut(["-C", worktree, "add", "-A"]);
-	await gitIn(["-C", worktree, "commit", "-F", "-"], message);
-	const hash = (await gitOut(["-C", worktree, "rev-parse", "HEAD"])).trim();
-	return {hash};
+function paths(raw: string): string[] {
+	if (raw.includes("\uFFFD")) throw fail(400, "文件路径编码无法安全检查，操作已取消");
+	return raw.split("\0").filter(Boolean);
+}
+
+// Git can silently replace ignored files. Inspect each component without following symlinks.
+export async function protectLocalFiles(root: string, changes: string, untracked = "") {
+	const tracked = new Set(paths(await gitOut(["-C", root, "ls-files", "-z"])));
+	const extra = new Set(paths(untracked));
+	for (const name of new Set([...paths(changes), ...extra])) {
+		const parts = name.split("/");
+		for (let i = 1; i <= parts.length; i++) {
+			const relative = parts.slice(0, i).join("/");
+			let stat;
+			try {stat = fs.lstatSync(path.join(root, relative));}
+			catch (err) {if ((err as {code?: string}).code === "ENOENT") break; throw err;}
+			if (i < parts.length && stat.isDirectory()) continue;
+			if (i === parts.length && tracked.has(name) && !extra.has(name) && !stat.isDirectory()) continue;
+			throw fail(400, `操作可能覆盖本地文件 ${relative}，请先移走该文件（包括被 Git 忽略的文件）`);
+		}
+	}
 }
 
 export async function switchBranch(repoPath: string, branch: string, worktreePath?: string): Promise<GitBranchList> {
@@ -308,7 +317,7 @@ export async function switchBranch(repoPath: string, branch: string, worktreePat
 	if (!listed.branches.includes(branch)) throw fail(400, "分支不存在");
 	if (listed.current === branch) return listed;
 	await assertNoOperation(worktree);
-	await gitOut(["-C", worktree, "switch", "--", branch]);
+	await gitOut(["-C", worktree, "switch", "--no-overwrite-ignore", "--", branch]);
 	return systemBranches(worktree);
 }
 
@@ -327,8 +336,20 @@ export async function mergeBranch(
 	if ((await readWorkingFiles(repoPath, worktreePath)).length) {
 		throw fail(400, "存在未提交修改，请先提交或暂存到 Stash 后再合并");
 	}
+	// Git's ort strategy may overwrite ignored files even with --no-overwrite-ignore.
+	// Inspect the actual merged tree, including rename and directory conflicts.
+	const root = (await gitOut(["-C", worktree, "rev-parse", "--show-toplevel"])).replace(/\r?\n$/, "");
+	const source = (await gitOut(["-C", root, "rev-parse", "--verify", "refs/heads/" + branch])).trim();
+	const preview = await gitOut(["-C", root, "merge-tree", "--write-tree", "--no-messages", "HEAD", source], {okExit1: true});
+	const tree = preview.split("\n")[0];
+	if (!/^[0-9a-f]{40,64}$/.test(tree)) throw fail(400, "无法预检合并结果");
+	const changes = await gitOut(["-C", root, "diff", "--name-only", "--no-renames", "-z", "HEAD", tree, "--"]);
+	await protectLocalFiles(root, changes);
+	if ((await gitOut(["-C", root, "rev-parse", "HEAD", "refs/heads/" + branch])).trim() !== [listed.head, source].join("\n")) {
+		throw fail(409, "分支已变化，请刷新后重新确认合并");
+	}
 	try {
-		await gitOut(["-C", worktree, "merge", "--no-edit", "--no-autostash", "--no-squash", "--commit", "--", `refs/heads/${branch}`]);
+		await gitOut(["-C", worktree, "merge", "--no-overwrite-ignore", "--no-edit", "--no-autostash", "--no-squash", "--commit", "--", `refs/heads/${branch}`]);
 	} catch (err) {
 		const state = await systemBranches(worktree);
 		if (state.merge?.conflicts.length) return {...state, status: "conflicts"};
@@ -346,6 +367,18 @@ export async function abortMerge(repoPath: string, targetBranch: string, worktre
 	if (!state.merge) throw fail(400, "当前没有进行中的合并");
 	await gitOut(["-C", worktree, "merge", "--abort"]);
 	return systemBranches(worktree);
+}
+
+export async function compareCommits(repo: string, from: string, to: string, file?: string, worktreePath?: string) {
+	assertCommitHash(from);
+	assertCommitHash(to);
+	const root = await resolveWorktree(repo, worktreePath);
+	const args = ["--literal-pathspecs", "-C", root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M"];
+	const files = parseNameStatus(await gitOut([...args, "--name-status", "-z", from, to, "--"]));
+	if (!file) return files;
+	const selected = files.find(f => f.path === file);
+	if (!selected) throw fail(400, "文件不在本次比较范围内");
+	return gitOut([...args, from, to, "--", ...(selected.oldPath ? [selected.oldPath] : []), file]);
 }
 
 export async function readCommitPatch(repoPath: string, hash: string, worktreePath?: string): Promise<{text: string | null; base64: string}> {
@@ -491,7 +524,7 @@ export async function readFileDiff(repoPath: string, hash: string, filePath: str
 	const renamed = (await readCommitFiles(repoPath, hash, worktreePath)).find((file) => file.path === safe && file.oldPath);
 	const paths = renamed?.oldPath ? [renamed.oldPath, safe] : [safe];
 	return gitOut([
-		"-C", worktree, "show", "-M", "-m", "--first-parent", "--diff-merges=first-parent",
+		"--literal-pathspecs", "-C", worktree, "show", "-M", "-m", "--no-ext-diff", "--no-textconv", "--no-color", "--first-parent", "--diff-merges=first-parent",
 		"--format=", "--unified=3", hash, "--", ...paths
 	]);
 }
