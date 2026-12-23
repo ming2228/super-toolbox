@@ -9,8 +9,60 @@ use tauri::{
 
 static EXITING: AtomicBool = AtomicBool::new(false);
 
+type Create<R> = dyn Fn(&AppHandle<R>, String, bool) -> tauri::Result<()> + Send + Sync;
+
+pub struct MainWindow<R: Runtime> {
+    label: std::sync::Mutex<String>,
+    restoring: AtomicBool,
+    create: Box<Create<R>>,
+}
+
+impl<R: Runtime> MainWindow<R> {
+    pub fn new(create: impl Fn(&AppHandle<R>, String, bool) -> tauri::Result<()> + Send + Sync + 'static) -> Self {
+        Self {
+            label: std::sync::Mutex::new("main".into()),
+            restoring: AtomicBool::new(false),
+            create: Box::new(create),
+        }
+    }
+}
+
+fn current<R: Runtime>(app: &AppHandle<R>) -> String {
+    app.state::<MainWindow<R>>().label.lock().unwrap().clone()
+}
+
 pub fn restore<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_webview_window("main") {
+    let app = app.clone();
+    if app.state::<MainWindow<R>>().restoring.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // CEF URL queries need the UI thread to service them. Never wait on that thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<MainWindow<R>>();
+        let label = current(&app);
+        let old = app.get_webview_window(&label);
+        if !EXITING.load(Ordering::Acquire) && old.as_ref().is_none_or(|w| w.url().is_err()) {
+            // Give the replacement a fresh label until the old native host has gone away.
+            let next = format!("main-{}", uuid::Uuid::new_v4());
+            match (state.create)(&app, next.clone(), false) {
+                Ok(()) => {
+                    *state.label.lock().unwrap() = next;
+                    if let Some(stale) = old {
+                        let _ = stale.destroy();
+                    }
+                }
+                Err(e) => eprintln!("Cannot recreate Super Toolbox: {e}"),
+            }
+        }
+        if !EXITING.load(Ordering::Acquire) {
+            show(&app);
+        }
+        state.restoring.store(false, Ordering::Release);
+    });
+}
+
+fn show<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(&current(app)) {
         #[cfg(target_os = "macos")]
         {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -22,8 +74,8 @@ pub fn restore<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-fn hide<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_webview_window("main") {
+pub fn hide<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(&current(app)) {
         if let Err(e) = window.hide() {
             eprintln!("Cannot hide Super Toolbox: {e}");
             return;
@@ -56,7 +108,7 @@ pub fn event<R: Runtime>(app: &AppHandle<R>, event: tauri::RunEvent) {
             label,
             event: tauri::WindowEvent::CloseRequested { api, .. },
             ..
-        } if label == "main" && !EXITING.load(Ordering::Relaxed) => {
+        } if !EXITING.load(Ordering::Relaxed) && label == current(app) => {
             api.prevent_close();
             hide(app);
         }
@@ -102,7 +154,7 @@ fn template() -> tauri::image::Image<'static> {
 fn report_error<R: Runtime>(app: &AppHandle<R>, reason: &str) {
     eprintln!("Super Toolbox: {reason}");
     restore(app);
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_webview_window(&current(app)) {
         let _ = window.eval("window.alert('无法保存菜单设置，请检查当前账号及系统权限后重试。')");
     }
 }

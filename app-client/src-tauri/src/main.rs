@@ -99,14 +99,41 @@ fn main() {
                 }
                 url
             };
-            let origin = url.origin();
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .visible(!background)
-                .title("Super Toolbox")
-                .inner_size(1440., 950.)
-                .on_navigation(move |next| next.origin() == origin)
-                .initialization_script(init)
-                .build()?;
+            #[cfg(any(target_os = "macos", windows))]
+            let init = format!("{init}\n{}", include_str!("window-keys.js"));
+            let create = move |handle: &tauri::AppHandle<_>, label: String, visible: bool| {
+                let origin = url.origin();
+                #[cfg(any(target_os = "macos", windows))]
+                let host = handle.clone();
+                let builder = WebviewWindowBuilder::new(handle, label, WebviewUrl::External(url.clone()));
+                // Chrome-style CEF can close its last tab before Tauri sees CloseRequested.
+                #[cfg(windows)]
+                let builder = {
+                    use tauri_runtime_cef::{RuntimeStyle, WebviewWindowBuilderCefExt};
+                    builder.browser_runtime_style(RuntimeStyle::Alloy)
+                };
+                builder
+                    .visible(visible)
+                    .title("Super Toolbox")
+                    .inner_size(1440., 950.)
+                    .on_navigation(move |next| {
+                        if next.origin() != origin {
+                            return false;
+                        }
+                        #[cfg(any(target_os = "macos", windows))]
+                        if next.path() == "/__desktop/hide-main" {
+                            tray::hide(&host);
+                            return false;
+                        }
+                        true
+                    })
+                    .initialization_script(init.clone())
+                    .build()
+                    .map(|_| ())
+            };
+            create(app.handle(), "main".into(), !background)?;
+            #[cfg(any(target_os = "macos", windows))]
+            app.manage(tray::MainWindow::new(create));
             #[cfg(any(target_os = "macos", windows))]
             tray::install(app.handle(), local_tray)?;
             #[cfg(windows)]
