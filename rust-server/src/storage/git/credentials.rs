@@ -139,7 +139,13 @@ pub(super) async fn configure(
     if supplied && !secure && input["insecureConfirmed"] != true {
         return Err("HTTP 认证需要先确认明文传输风险".into());
     }
-    let stored = if supplied {
+    let probe = options["probe"] == true;
+    let stored = if probe && persist && supplied && input["password"] == "" {
+        // An edit may change the username while keeping the original account's password.
+        let id = options["selection"].as_str().ok_or("请选择账号")?;
+        let (_, password) = stored_pair(&account_key(url, id)?)?;
+        Some(checked(&json!({"username": input["username"], "password": password}))?)
+    } else if supplied {
         Some(checked(input)?)
     } else if persist {
         let selection = options["selection"].as_str().unwrap_or("auto");
@@ -219,7 +225,8 @@ pub(super) async fn configure(
     Ok(Some(Exchange {
         task,
         pending,
-        remember: (persist && supplied && input["remember"] == true).then(|| (url.into(), data)),
+        remember: (!probe && persist && supplied && input["remember"] == true)
+            .then(|| (url.into(), data)),
     }))
 }
 #[cfg(test)]

@@ -288,9 +288,40 @@ test("HTTPS accounts are scoped to one origin and a repository can override the 
 	await update("save",{origin:origin+"/repo.git",username:"invalid",password,isDefault:true},[400]);
 	await update("save",{origin:"http://example.invalid",username:"invalid",password,isDefault:true},[400]);
 	const personal = await update("save",{origin,username:"personal",password,isDefault:true});
-	const work = await update("save",{origin,username:"work",password,isDefault:false});
+	const work = await update("save",{origin,username:"work",password,isDefault:false,testUrl:origin+"/initial.git"});
 	const probe = (payload, expected) => api("/credential-test",payload,expected);
 	const manual = {id:work.id,url:origin+"/unregistered.git"};
+	const draft = {origin,username:"once",password};
+	const savedUrl = async id => (await accounts()).find(row => row.id === id).testUrl;
+	const edit = {id:work.id,origin,username:"work"};
+	assert.equal(await savedUrl(work.id),origin+"/initial.git");
+	assert.equal(await savedUrl(personal.id),undefined);
+	await update("save",{...edit,testUrl:" "+manual.url+" "});
+	await update("save",edit); // Older clients omit the field.
+	for (const testUrl of [other+"/private.git", origin+"/repo.git?token=hidden",origin.replace("//","//user@")+"/repo.git"]) {
+		await update("save",{...edit,testUrl},[400]);
+	}
+	assert.equal(await savedUrl(work.id),manual.url);
+	await update("save",{...edit,testUrl:""});
+	assert.equal(await savedUrl(work.id),undefined);
+	await update("save",{...edit,testUrl:origin+"/initial.git"});
+	const original = await accounts();
+	const firstRequest = requests;
+	await probe({url:manual.url,draft:{...draft,password:""}},[400]);
+	await probe({url:other+"/repo.git",draft},[400]);
+	await probe({id:work.id,url:other+"/repo.git",draft:{...draft,origin:other,password:""}},[400]);
+	await probe({...manual,draft:{...draft,origin:other}},[400]);
+	assert.equal(requests,firstRequest);
+	assert.equal((await probe({url:manual.url,draft})).authenticated,true);
+	assert.deepEqual([...new Set(seen)],["once"]);
+	seen.length = 0;
+	assert.equal((await probe({...manual,draft:{...draft,username:"renamed",password:""}})).authenticated,true);
+	assert.deepEqual([...new Set(seen)],["renamed"]);
+	seen.length = 0;
+	await probe({...manual,draft:{...draft,password:"wrong"}},[400]);
+	assert.deepEqual(seen,[],"an invalid draft must not use saved credentials");
+	assert.equal((await probe({url:origin+"/public.git",draft})).authenticated,false);
+	assert.deepEqual(await accounts(),original);
 	assert.equal((await probe(manual)).authenticated,true);
 	assert.deepEqual([...new Set(seen)],["work"]);
 	seen.length = 0;

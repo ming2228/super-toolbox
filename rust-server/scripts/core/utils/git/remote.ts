@@ -310,10 +310,10 @@ async function probeCredential(body: Body) {
 	const url = field(body.url);
 	const ssh = body.key != null;
 	const transport = ssh ? "ssh" : "https";
-	if ((body.id != null) === ssh || protocol(url) !== transport) {
+	if ((body.id != null || body.draft != null) === ssh || protocol(url) !== transport) {
 		throw new RemoteError(ssh ? "请指定 SSH 密钥和 SSH 仓库地址" : "请指定账号和不含登录信息的 HTTPS 仓库地址");
 	}
-	const selection = ssh ? undefined : accountForTest(body.id, url);
+	const identity = ssh ? {} : accountForTest(body.id, url, body.draft as Body | undefined);
 	const auth = ssh ? authOptions({ssh: "key", key: body.key, helper: "none"}) : temporary;
 	if (body.repoId != null || body.remote != null) {
 		const name = field(body.remote);
@@ -324,7 +324,7 @@ async function probeCredential(body: Body) {
 		}
 	}
 	// No selection, helper or remembered secret is updated by this read-only operation.
-	const probe = {url, admin: true, auth, selection, probe: true, credentialUsed: false};
+	const probe = {url, admin: true, auth, ...identity, probe: true, credentialUsed: false};
 	await run(["--toolbox-remote=" + transport, "-c", "credential.helper=", "-c", "core.askPass=",
 		"-c", "http.sslVerify=true", "-c", "http.followRedirects=false", "ls-remote", "--", url, "HEAD"], false, probe);
 	return {authenticated: ssh ? null : probe.credentialUsed};

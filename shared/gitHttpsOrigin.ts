@@ -7,3 +7,9 @@ export function httpsOrigin(value: string) {
 	if (!port || port > 65535) return "";
 	return "https://" + match[1].toLowerCase() + (port === 443 ? "" : ":" + port);
 }
+
+export function matchesHttpsRepository(url: string, origin: string) {
+	if (!origin || url.length > 2048) return false;
+	const match = /^(https:\/\/[A-Za-z0-9][A-Za-z0-9.-]*(?::\d{1,5})?)\/([\w./~+-]+)$/.exec(url);
+	return !!match && httpsOrigin(match[1]) === origin && match[2].split("/").some(part => part && part !== "." && part !== "..");
+}

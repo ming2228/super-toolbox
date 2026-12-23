@@ -32,13 +32,25 @@ function TargetSelect({items, index, select, loading, disabled}: {
 		options={items.map((target, i) => ({value: i, label: target.repoName + " · " + target.remote + " · " + target.url}))}/>;
 }
 
-type Outcome = {type: "error" | "warning" | "success"; title: string};
+export type Outcome = {type: "error" | "warning" | "success"; title: string};
+
+export async function testCredential(body: {
+	url: string; repoId?: string; remote?: string; id?: string; key?: string;
+	draft?: {origin: string; username: string; password: string};
+}): Promise<Outcome> {
+	const res = await http.post<{authenticated: boolean | null}>(apiUrl("/git/credential-test"), body, {timeout});
+	if (!res.success) return {type: "error", title: res.message || "连接失败，请检查仓库地址和读取权限"};
+	if (body.key) return {type: "success", title: "使用所选 SSH 配置可以读取此仓库"};
+	if (res.result?.authenticated === true) return {type: "success", title: "认证成功，可以读取此仓库"};
+	return {type: "warning", title: "此仓库允许匿名读取，未验证凭据。请改用需要认证的仓库测试。"};
+}
 
 export function CredentialTest({identity, close}: {identity: GitAccount | string; close: () => void}) {
 	const {items, error, reload} = useTargets();
-	const [source, setSource] = useState("");
+	const savedAddress = typeof identity === "string" ? "" : identity.testUrl ?? "";
+	const [source, setSource] = useState(savedAddress ? "manual" : "");
 	const [index, setIndex] = useState(0);
-	const [address, setAddress] = useState("");
+	const [address, setAddress] = useState(savedAddress);
 	const [busy, setBusy] = useState(false);
 	const [outcome, setOutcome] = useState<Outcome>();
 	const origin = typeof identity === "string" ? undefined : identity.origin;
@@ -52,14 +64,10 @@ export function CredentialTest({identity, close}: {identity: GitAccount | string
 		setOutcome(undefined);
 		setBusy(true);
 		try {
-			const res = await http.post<{authenticated: boolean | null}>(apiUrl("/git/credential-test"), {
+			setOutcome(await testCredential({
 				...(typeof identity === "string" ? {key: identity} : {id: identity.id}),
 				url, repoId: selected?.repoId, remote: selected?.remote
-			}, {timeout});
-			if (!res.success) setOutcome({type: "error", title: res.message || "连接失败，请检查仓库地址和读取权限"});
-			else if (!origin) setOutcome({type: "success", title: "使用所选 SSH 配置可以读取此仓库"});
-			else if (res.result?.authenticated === true) setOutcome({type: "success", title: "认证成功，可以读取此仓库"});
-			else setOutcome({type: "warning", title: "此仓库允许匿名读取，未验证凭据。请改用需要认证的仓库测试。"});
+			}));
 		} finally {setBusy(false);}
 	};
 	return <Modal open title={origin ? "测试 HTTPS 账号" : "测试 SSH 密钥"} width={540} okText="测试连接" cancelText="关闭"
@@ -78,6 +86,7 @@ export function CredentialTest({identity, close}: {identity: GitAccount | string
 				<Input value={address} aria-label="测试仓库地址" disabled={busy} autoComplete="off" onPressEnter={run}
 					placeholder={origin ? origin + "/team/repo.git" : "git@host:team/repo.git"}
 					onChange={event => {setAddress(event.target.value); setOutcome(undefined);}}/>
+				{origin && <Text type="secondary">此处修改仅用于本次测试，保存地址请编辑账号。</Text>}
 				{url && !valid && <Text type="danger">{origin ? "请填写此 HTTPS 服务下的完整仓库地址" : "请填写 SSH 仓库地址"}，请勿包含密码或令牌。</Text>}
 			</>}
 			<Text type="secondary">仅使用所选{origin ? "账号" : "密钥"}测试读取权限，不验证推送权限，也不更改仓库配置。</Text>

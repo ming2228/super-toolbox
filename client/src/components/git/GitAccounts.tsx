@@ -3,8 +3,8 @@ import {Alert, Button, Checkbox, Flex, Form, Input, Modal, Popconfirm, Select, T
 import {PlusOutlined, ReloadOutlined} from "@ant-design/icons";
 import {apiUrl} from "../../http/apiBase.ts";
 import http from "../../http/defaultInstance.ts";
-import {CredentialTest, LegacyCredentials} from "./CredentialTest.tsx";
-import {accountOptions, httpsOrigin, type GitAccount, type RemoteAccounts} from "./gitAccountsModel.ts";
+import {CredentialTest, LegacyCredentials, testCredential, type Outcome} from "./CredentialTest.tsx";
+import {accountOptions, httpsOrigin, matchesTarget, type GitAccount, type RemoteAccounts} from "./gitAccountsModel.ts";
 
 const {Text} = Typography;
 const endpoint = apiUrl("/git/credentials");
@@ -17,7 +17,14 @@ export function GitAccounts({busy, setBusy}: {
 	const [test, setTest] = useState<GitAccount>();
 	const [legacy, setLegacy] = useState(false);
 	const [revision, setRevision] = useState(0);
-	const [draft, setDraft] = useState<Draft>();
+	const [draft, changeDraft] = useState<Draft>();
+	const [address, setAddress] = useState("");
+	const [outcome, setOutcome] = useState<Outcome>();
+	const setDraft = (next?: Draft) => {
+		if (!next) setAddress("");
+		setOutcome(undefined);
+		changeDraft(next);
+	};
 	const [error, setError] = useState("");
 	const refresh = () => {setError(""); setAccounts(undefined); setRevision(v => v + 1);};
 	useEffect(() => {
@@ -48,10 +55,25 @@ export function GitAccounts({busy, setBusy}: {
 	const existing = accounts?.find(a => a.id === draft?.id);
 	const current = accounts?.find(a => a.origin === origin && a.isDefault && a.id !== draft?.id);
 	const duplicate = accounts?.some(a => a.origin === origin && a.username === draft?.username.trim() && a.id !== draft?.id);
-	const valid = origin && draft?.username.trim() && (draft.password || existing?.available) && !duplicate;
+	const fieldsValid = origin && draft?.username.trim() && (draft.password || existing?.available) && !duplicate;
+	const url = address.trim();
+	const validTarget = !!origin && matchesTarget(url, origin);
+	const valid = fieldsValid && (!url || validTarget);
+	const testing = busy === "testDraft";
+	const runTest = async () => {
+		if (!draft || !valid || !validTarget || busy) return;
+		setBusy("testDraft");
+		setOutcome(undefined);
+		setError("");
+		try {
+			setOutcome(await testCredential({id: draft.id, url, draft: {
+				origin, username: draft.username.trim(), password: draft.password
+			}}));
+		} finally {setBusy("");}
+	};
 	const save = () => {
 		if (!draft || !valid) return;
-		void update("save", {...draft, origin, username: draft.username.trim(), password: draft.password || undefined});
+		void update("save", {...draft, origin, testUrl: url, username: draft.username.trim(), password: draft.password || undefined});
 	};
 	const add = () => {
 		setError("");
@@ -86,6 +108,7 @@ export function GitAccounts({busy, setBusy}: {
 					</Popconfirm>}
 					<Button type="link" size="small" disabled={!!busy} onClick={() => {
 						setError("");
+						setAddress(item.testUrl ?? "");
 						setDraft({id: item.id, origin: item.origin, username: item.username, isDefault: item.isDefault, password: ""});
 					}}>编辑</Button>
 					<Popconfirm title={"删除 " + item.username + " 的服务凭据？"}
@@ -106,7 +129,8 @@ export function GitAccounts({busy, setBusy}: {
 		{legacy && accounts && <LegacyCredentials accounts={accounts} close={changed => {setLegacy(false); if (changed) refresh();}}/>}
 		{draft && <Modal open title={draft.id ? "编辑 HTTPS 账号" : "添加 HTTPS 账号"} width={460}
 			closable={!busy} keyboard={!busy} mask={{closable: !busy}} onCancel={() => {if (!busy) {setError(""); setDraft(undefined);}}}
-			okText="保存" cancelText="取消" okButtonProps={{disabled: !valid}} confirmLoading={!!busy} onOk={save}>
+			okText="保存" cancelText="取消" okButtonProps={{disabled: !valid || testing}} confirmLoading={busy === "save"}
+			cancelButtonProps={{disabled: !!busy}} onOk={save}>
 			<Form layout="vertical" component="div" disabled={!!busy}>
 				<Form.Item label="服务地址" required validateStatus={draft.origin && !origin ? "error" : ""}
 					help={draft.origin && !origin ? "请输入 HTTPS 服务地址，可带端口，不含仓库路径" : undefined}>
@@ -124,7 +148,18 @@ export function GitAccounts({busy, setBusy}: {
 						placeholder={existing?.available ? "留空保留原凭据" : "请输入密码或访问令牌"}
 						onChange={e => setDraft({...draft, password: e.target.value})} onPressEnter={save}/>
 				</Form.Item>
+				<Form.Item label="测试仓库地址（可选）" validateStatus={url && !validTarget ? "error" : ""}
+					help={url && !validTarget ? "请填写同一 HTTPS 服务下的完整仓库地址，不含登录信息" : "随账号保存，清空后保存可移除。测试仅检查读取权限。"}>
+					<Flex gap={8}>
+						<Input aria-label="测试仓库地址" autoComplete="off" value={address} onPressEnter={runTest}
+							placeholder={(origin || "https://gitee.com") + "/team/repo.git"}
+							onChange={e => {setAddress(e.target.value); setOutcome(undefined);}}/>
+						<Button loading={testing} disabled={!testing && (!!busy || !valid || !validTarget)}
+							onClick={runTest}>测试连接</Button>
+					</Flex>
+				</Form.Item>
 				<Flex vertical gap={8}>
+					{outcome && <Alert showIcon {...outcome}/>}
 					<Checkbox checked={draft.isDefault} onChange={e => setDraft({...draft, isDefault: e.target.checked})}>设为此服务的默认账号</Checkbox>
 					{draft.isDefault && <Text type="secondary">{current && "将替换原默认账号 " + current.username + "。"}此服务下自动匹配且没有仓库凭据的仓库会共用该账号。</Text>}
 					{error && <Alert type="error" title={error} showIcon/>}
