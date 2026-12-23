@@ -53,6 +53,35 @@ fn allowed(g: Grant, action: &str, debug_action: &str) -> bool {
             })
 }
 
+// Environment management is available only through a signed-in interactive session.
+// Project grants do not confer access to server settings or the server desktop.
+fn environment_allowed(grant: Option<Grant>, action: &str) -> bool {
+    match action {
+        "list" | "check" | "versions" | "download" | "cancel" => true,
+        "scan" | "forgetRoot" | "add" | "default" | "remove" | "delete" | "bind" => {
+            grant != Some(Grant::Query)
+        }
+        "settings" | "reveal" => grant.is_none(),
+        _ => false,
+    }
+}
+
+fn environment_event(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "download" => "发起下载",
+        "cancel" => "取消任务",
+        "scan" => "扫描工具",
+        "forgetRoot" => "移除扫描目录",
+        "add" => "添加工具",
+        "default" => "调整默认工具",
+        "remove" => "移除工具记录",
+        "delete" => "删除托管安装",
+        "bind" => "调整启动配置的运行环境",
+        "settings" => "修改下载目录",
+        _ => return None,
+    })
+}
+
 fn redact_details(result: &mut Value) {
     let mask = logs::Redactor::default();
     // A password can also be interpolated into a harmless-looking field.
@@ -162,6 +191,29 @@ impl Manager {
             Some(accounts.project_grant(owner)?.ok_or(DENIED)?)
         };
         let debug_action = body["action"].as_str().unwrap_or("");
+        if action == "environment" {
+            if actor.is_none() || !environment_allowed(grant, debug_action) {
+                return Err(DENIED.into());
+            }
+            let target = environment_event(debug_action);
+            let access = environment::Access {
+                owner: owner.to_owned(),
+                manage: grant != Some(Grant::Query),
+            };
+            drop(accounts);
+            let result = self.environment(body, access).await?;
+            if let Some(target) = target {
+                if service
+                    .read()
+                    .await
+                    .record_project(owner, action, target)
+                    .is_err()
+                {
+                    eprintln!("写入环境操作记录失败");
+                }
+            }
+            return Ok(result);
+        }
         if !admin && !allowed(grant.unwrap_or(Grant::Full), action, debug_action) {
             return Err(DENIED.into());
         }
@@ -314,6 +366,32 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn environment_grants_do_not_confer_server_settings_or_mcp_access() {
+        for action in ["list", "versions", "download", "check", "cancel"] {
+            assert!(environment_allowed(Some(Grant::Query), action));
+            assert!(!allowed(Grant::Full, "environment", action));
+        }
+        for action in [
+            "delete",
+            "remove",
+            "default",
+            "add",
+            "scan",
+            "bind",
+            "forgetRoot",
+        ] {
+            assert!(!environment_allowed(Some(Grant::Query), action));
+            assert!(environment_allowed(Some(Grant::Full), action));
+        }
+        for action in ["settings", "reveal"] {
+            assert!(!environment_allowed(Some(Grant::Full), action));
+            assert!(environment_allowed(None, action));
+        }
+        assert!(!environment_allowed(None, "alias"));
+        assert!(!environment_allowed(None, "unexpected"));
+    }
+
     #[test]
     fn query_is_read_only_and_full_cannot_manage_trust() {
         for op in [

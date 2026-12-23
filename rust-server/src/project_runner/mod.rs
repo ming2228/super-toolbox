@@ -9,6 +9,7 @@ mod debug;
 mod jdwp;
 pub(crate) use debug::debug_mcp;
 mod directories;
+mod environment;
 mod files;
 mod idea;
 mod journal;
@@ -170,6 +171,7 @@ impl Entry {
 }
 #[derive(Default)]
 struct Projects {
+    environment: Arc<environment::Runtime>,
     disk: BTreeMap<PathBuf, Arc<files::Files>>,
     converted: BTreeSet<PathBuf>,
     warnings: BTreeMap<PathBuf, String>,
@@ -425,8 +427,8 @@ impl Manager {
                 {
                     return Err("项目配置已变化或不可用，请刷新确认后再运行".into());
                 }
-                let jdk = process::find_jdk(&entry.snapshot.config.jdk)?;
-                let cache = build::Cache::new(&self.file, &entry.snapshot, &self.key, jdk);
+                let (jdk, maven) = self.resolve_environment(p, &entry.snapshot).await?;
+                let cache = build::Cache::new(&self.file, &entry.snapshot, &self.key, jdk, maven);
                 let peer = if debug { &entry.run } else { &entry.debug_run };
                 let shared = if matches!(action, "start" | "startDebug") {
                     peer.shared_build(&cache, &entry.snapshot)
@@ -442,6 +444,11 @@ impl Manager {
                 };
                 let goal = build::Goal::select(action, cached.is_ok());
                 let compile = goal != build::Goal::Cached;
+                if compile && shared.is_none() && cache.maven.is_none() {
+                    return Err(
+                        "未找到可用的 Maven，请在项目运行中添加或下载 Maven".into(),
+                    );
+                }
                 if launch && !entry.snapshot.missing_run.is_empty()
                     || compile
                         && goal != build::Goal::Clean

@@ -39,7 +39,7 @@ pub(super) fn read(file: &Path, key: &Key) -> Result<(Vec<Snapshot>, BTreeSet<Pa
 pub(super) fn read_trust(file: &Path, key: &Key) -> Result<Option<Trust>, String> {
     load(file, key, TRUST)
 }
-fn load<T: serde::de::DeserializeOwned>(
+pub(super) fn load<T: serde::de::DeserializeOwned>(
     file: &Path,
     key: &Key,
     label: &[u8],
@@ -82,7 +82,7 @@ pub(super) fn legacy(file: &Path, key: &Key, entries: &[serde_json::Value]) -> R
 pub(super) fn save_trust(file: &Path, key: &Key, trust: &Trust) -> Result<(), String> {
     persist(file, key, TRUST, trust)
 }
-fn persist<T: serde::Serialize + ?Sized>(
+pub(super) fn persist<T: serde::Serialize + ?Sized>(
     file: &Path,
     key: &Key,
     label: &[u8],

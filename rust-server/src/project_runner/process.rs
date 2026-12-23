@@ -6,7 +6,7 @@ use super::{
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
-    env, fs,
+    env,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -203,6 +203,7 @@ struct Live {
     artifacts: Vec<PathBuf>,
     cancel: Option<oneshot::Sender<()>>,
     active_snapshot: Option<Arc<Snapshot>>,
+    tools: Option<(PathBuf, Option<PathBuf>)>,
     restart: Option<(Arc<Snapshot>, Goal, Cache)>,
     debug: bool,
 }
@@ -310,6 +311,18 @@ impl Run {
     pub(super) fn building(&self) -> bool {
         let s = self.0.lock().unwrap();
         matches!(s.status, Some("compiling" | "stopping"))
+    }
+    pub(super) fn uses_tool(&self, directory: &Path) -> bool {
+        let s = self.0.lock().unwrap();
+        let uses = |jdk: &Path, mvn: Option<&Path>| {
+            jdk.starts_with(directory) || mvn.is_some_and(|p| p.starts_with(directory))
+        };
+        s.tools
+            .as_ref()
+            .is_some_and(|(jdk, mvn)| uses(jdk, mvn.as_deref()))
+            || s.restart
+                .as_ref()
+                .is_some_and(|(_, _, cache)| uses(&cache.jdk, cache.maven.as_deref()))
     }
     pub(super) fn active_snapshot(&self) -> Option<Arc<Snapshot>> {
         self.0.lock().unwrap().active_snapshot.clone()
@@ -562,6 +575,7 @@ impl Run {
         let rx = s.prepare(build);
         let run = self.clone();
         let launch = action == "start" || s.debug;
+        s.tools = Some((cache.jdk.clone(), cache.maven.clone()));
         s.active_snapshot = launch.then(|| project.clone());
         tokio::spawn(async move {
             run.drive(project, goal, cache, launch, rx).await;
@@ -609,6 +623,7 @@ impl Run {
             s.forcing = false;
             s.stopping_since = None;
             s.active_snapshot = None;
+            s.tools = None;
             s.build = None;
             if s.status == Some("stopping") {
                 s.push("system", "进程已停止".into());
@@ -627,6 +642,7 @@ impl Run {
                         s.status = Some("failed");
                         break;
                     }
+                    s.tools = Some((cache.jdk.clone(), cache.maven.clone()));
                     s.active_snapshot = Some(project.clone());
                     s.operation = goal.name();
                     if goal == Goal::Compile {
@@ -669,7 +685,8 @@ impl Run {
         }
         let jdk = &cache.jdk;
         let mode = if launch {
-            c.shorten_command_line.resolve(jdk_major(jdk))?
+            c.shorten_command_line
+                .resolve(super::environment::jdk_major(jdk))?
         } else {
             c.shorten_command_line
         };
@@ -684,8 +701,8 @@ impl Run {
                 Goal::PackageTest => "开始 Maven package · 运行测试",
                 _ => "开始 Maven 编译 · 使用独立的构建环境",
             });
-            let mvn = find_maven().ok_or("未找到 Maven，请配置 PATH 或 MAVEN_HOME")?;
-            let mut cmd = command(&mvn, jdk);
+            let mvn = cache.maven.as_ref().ok_or("请在项目运行中配置 Maven")?;
+            let mut cmd = command(mvn, jdk, Some(mvn));
             cmd.current_dir(&p.root)
                 .envs(&c.build_env)
                 .env("MAVEN_SKIP_RC", "1")
@@ -763,7 +780,11 @@ impl Run {
         if !main.is_file() {
             return Err("启动类已被清理，请重新编译");
         }
-        let mut cmd = command(&jdk.join("bin").join(exe("java")), jdk);
+        let mut cmd = command(
+            &jdk.join("bin").join(exe("java")),
+            jdk,
+            cache.maven.as_deref(),
+        );
         cmd.current_dir(&c.work_dir)
             .envs(&c.run_env)
             .args(&c.vm_options);
@@ -920,32 +941,6 @@ fn exe(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
 }
 
-fn find_maven() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "mvn.cmd" } else { "mvn" };
-    let mut dirs = Vec::new();
-    if let Some(home) = env::var_os("MAVEN_HOME") {
-        dirs.push(PathBuf::from(home).join("bin"))
-    }
-    dirs.extend(
-        env::split_paths(&env::var_os("PATH").unwrap_or_default()).filter(|p| p.is_absolute()),
-    );
-    #[cfg(unix)]
-    dirs.extend([
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-        PathBuf::from("/usr/bin"),
-    ]);
-    dirs.into_iter().map(|p| p.join(name)).find(|p| p.is_file())
-}
-fn version(s: &str) -> Option<u32> {
-    let v = s.trim_start_matches(|c: char| !c.is_ascii_digit());
-    v.strip_prefix("1.")
-        .unwrap_or(v)
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()
-}
 // Explicit fields override imported Spring switches without duplicating them.
 fn program_args(args: &[String], port: Option<u16>, profile: &str) -> Vec<String> {
     let mut result = Vec::new();
@@ -967,67 +962,7 @@ fn program_args(args: &[String], port: Option<u16>, profile: &str) -> Vec<String
     result
 }
 
-fn jdk_major(home: &Path) -> Option<u32> {
-    fs::read_to_string(home.join("release"))
-        .ok()
-        .and_then(|r| {
-            r.lines()
-                .find_map(|line| line.strip_prefix("JAVA_VERSION=").and_then(version))
-        })
-        .or_else(|| {
-            fs::read_to_string(home.join("version.txt"))
-                .ok()
-                .and_then(|r| version(&r))
-        })
-}
-
-pub(super) fn find_jdk(name: &str) -> Result<PathBuf, &'static str> {
-    let requested = version(name);
-    let mut homes = Vec::new();
-    if let Some(h) = env::var_os("JAVA_HOME") {
-        homes.push(PathBuf::from(h));
-    }
-    let mut bases = vec![
-        PathBuf::from("/Library/Java/JavaVirtualMachines"),
-        PathBuf::from("/usr/lib/jvm"),
-    ];
-    if let Some(home) = env::var_os("HOME") {
-        bases.push(PathBuf::from(home).join("Library/Java/JavaVirtualMachines"));
-    }
-    #[cfg(windows)]
-    if let Some(p) = env::var_os("ProgramFiles") {
-        bases.push(PathBuf::from(p).join("Java"))
-    }
-    for base in bases {
-        if let Ok(list) = fs::read_dir(base) {
-            for dir in list.flatten() {
-                let h = dir.path();
-                homes.push(if h.join("Contents/Home").is_dir() {
-                    h.join("Contents/Home")
-                } else {
-                    h
-                });
-            }
-        }
-    }
-    let vendor = name
-        .split('-')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    homes.sort_by_key(|h| !h.to_string_lossy().to_ascii_lowercase().contains(&vendor));
-    homes
-        .into_iter()
-        .find(|home| {
-            home.is_absolute()
-                && home.join("bin").join(exe("javac")).is_file()
-                && home.join("bin").join(exe("java")).is_file()
-                && requested.is_none_or(|v| jdk_major(home) == Some(v))
-        })
-        .ok_or("未找到匹配项目的 JDK，请安装对应版本并配置 JAVA_HOME")
-}
-
-fn command(program: &Path, jdk: &Path) -> Command {
+fn command(program: &Path, jdk: &Path, mvn: Option<&Path>) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_clear();
     for key in [
@@ -1049,8 +984,17 @@ fn command(program: &Path, jdk: &Path) -> Command {
         }
     }
     let path = env::var_os("PATH").unwrap_or_default();
-    let dirs =
-        std::iter::once(jdk.join("bin")).chain(env::split_paths(&path).filter(|p| p.is_absolute()));
+    let mvn_bin = mvn.and_then(Path::parent);
+    if let Some(home) = mvn_bin
+        .filter(|bin| bin.ends_with("bin"))
+        .and_then(Path::parent)
+        .filter(|p| p.join("lib").is_dir() && p.join("boot").is_dir())
+    {
+        cmd.env("MAVEN_HOME", home).env("M2_HOME", home);
+    }
+    let dirs = std::iter::once(jdk.join("bin"))
+        .chain(mvn_bin.map(Path::to_owned))
+        .chain(env::split_paths(&path).filter(|p| p.is_absolute()));
     cmd.env("JAVA_HOME", jdk)
         .env("PATH", env::join_paths(dirs).unwrap_or(path));
     cmd
@@ -1059,6 +1003,21 @@ fn command(program: &Path, jdk: &Path) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn active_tools_block_only_their_own_installation() {
+        let run = Run::default();
+        let jdk = Path::new("tools").join("jdk-17");
+        let maven = Path::new("tools").join("maven");
+        run.0.lock().unwrap().tools =
+            Some((jdk.join("Contents/Home"), Some(maven.join("bin/mvn"))));
+        assert!(run.uses_tool(&jdk));
+        assert!(run.uses_tool(&maven));
+        assert!(!run.uses_tool(Path::new("tools/jdk-1")));
+        run.0.lock().unwrap().tools = None;
+        assert!(!run.uses_tool(&jdk));
+        assert!(!run.uses_tool(&maven));
+    }
+
     #[tokio::test]
     async fn shared_compile_cancellation_keeps_the_other_launch_alive() {
         let worker = Run::default();
@@ -1114,7 +1073,7 @@ mod tests {
         use super::super::{Input, Key, Manager};
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        fs::write(
+        std::fs::write(
             root.join("pom.xml"),
             "<project><artifactId>demo</artifactId></project>",
         )
@@ -1170,7 +1129,7 @@ mod tests {
         assert_eq!(e.run.lines(0).len(), 1);
         assert_eq!(e.debug_run.lines(0).len(), 1);
         normal.0.lock().unwrap().status = Some("running");
-        let cache = Cache::new(&manager.file, &e.snapshot, &manager.key, root.clone());
+        let cache = Cache::new(&manager.file, &e.snapshot, &manager.key, root.clone(), None);
         normal
             .begin(
                 e.launch_snapshot(false),
@@ -1214,8 +1173,14 @@ mod tests {
 
     #[test]
     fn bounded_output_and_ready_status() {
-        assert_eq!(version("corretto-1.8"), Some(8));
-        assert_eq!(version("17.0.1"), Some(17));
+        assert_eq!(
+            crate::project_runner::environment::major("corretto-1.8"),
+            Some(8)
+        );
+        assert_eq!(
+            crate::project_runner::environment::major("17.0.1"),
+            Some(17)
+        );
         let run = Run::default();
         let mut live = run.0.lock().unwrap();
         live.status = Some("running");

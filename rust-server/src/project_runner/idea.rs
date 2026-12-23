@@ -388,6 +388,21 @@ fn settings_path(root: &Path, value: &str) -> Result<String, String> {
     Ok(file.to_str().ok_or(PATH_ERROR)?.into())
 }
 
+// Store a portable requirement even if IDEA points at another machine's SDK.
+fn sdk_requirement(name: &str) -> String {
+    if !name.contains(['/', '\\']) {
+        return name.trim().to_owned();
+    }
+    name.rsplit(['/', '\\'])
+        .filter(|s| {
+            !s.is_empty() && !matches!(*s, "Home" | "Contents" | "bin" | "java" | "java.exe")
+        })
+        .next()
+        .and_then(super::environment::major)
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "IDEA 自定义 JDK".into())
+}
+
 fn valid_class(name: &str) -> bool {
     name.split('.')
         .all(|part| valid_key(&part.replace('$', "_")))
@@ -508,7 +523,17 @@ pub(super) fn read(root: &Path) -> Result<Vec<Config>, String> {
                 name: node.attribute("name").unwrap_or(main_class).into(),
                 module,
                 main_class: main_class.into(),
-                jdk: jdk.clone(),
+                jdk: {
+                    let alt = option(node, "ALTERNATIVE_JRE_PATH").trim();
+                    if option(node, "ALTERNATIVE_JRE_PATH_ENABLED").eq_ignore_ascii_case("true")
+                        && !alt.is_empty()
+                        && alt != "#PROJECT_JDK"
+                    {
+                        sdk_requirement(alt)
+                    } else {
+                        sdk_requirement(&jdk)
+                    }
+                },
                 settings: settings.clone(),
                 profile: if reactor.profiles.contains("default") {
                     "default"

@@ -60,6 +60,7 @@ struct Marker {
 #[derive(Clone)]
 pub(super) struct Cache {
     pub(super) jdk: PathBuf,
+    pub(super) maven: Option<PathBuf>,
     file: PathBuf,
     revision: Result<Option<[u8; 32]>, &'static str>,
     pub(super) inputs: [u8; 32],
@@ -100,7 +101,13 @@ fn git_revision(root: &Path) -> Result<Option<[u8; 32]>, &'static str> {
 }
 
 impl Cache {
-    pub(super) fn new(file: &Path, s: &Snapshot, key: &Key, jdk: PathBuf) -> Self {
+    pub(super) fn new(
+        file: &Path,
+        s: &Snapshot,
+        key: &Key,
+        jdk: PathBuf,
+        maven: Option<PathBuf>,
+    ) -> Self {
         let name: String = hash(s.root.as_os_str().as_encoded_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -114,7 +121,10 @@ impl Cache {
         let revision = git_revision(&s.root);
         let mut data = Zeroizing::new(
             serde_json::to_vec(&(
-                "java-build-v2",
+                "java-build-v3",
+                maven
+                    .as_ref()
+                    .map(|path| path.as_os_str().as_encoded_bytes()),
                 &c.module,
                 &c.jdk,
                 jdk.as_os_str().as_encoded_bytes(),
@@ -131,6 +141,7 @@ impl Cache {
         let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key.as_ref()), &data);
         Self {
             jdk,
+            maven,
             revision,
             file: file.with_file_name(format!("java-build-{name}.cache")),
             inputs: tag.as_ref().try_into().unwrap(),
@@ -374,7 +385,7 @@ mod tests {
         let jdk = root.join("jdk");
         fs::create_dir(&jdk).unwrap();
         fs::write(jdk.join("release"), "17").unwrap();
-        let make = |s: &Snapshot| Cache::new(&file, s, &key, jdk.clone());
+        let make = |s: &Snapshot| Cache::new(&file, s, &key, jdk.clone(), None);
         let empty = root.join("empty");
         let sibling = root.join("sibling/target/classes");
         fs::create_dir_all(&empty).unwrap();
