@@ -2,6 +2,7 @@ import {randomId} from "../utils/randomId.ts";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {Alert, Button, ColorPicker, Flex, Input, InputNumber, Modal, Segmented, Typography, message} from "antd";
 import ImageBatchPanel from "../components/imageTools/ImageBatchPanel.tsx";
+import ImageWatermarkPanel from "../components/watermark/ImageWatermarkPanel.tsx";
 import {FileImageOutlined, PlusOutlined, UploadOutlined} from "@ant-design/icons";
 import ImageProjectEditor from "../components/imageTools/ImageProjectEditor.tsx";
 import {useImageCompute} from "../components/imageTools/useImageCompute.ts";
@@ -15,7 +16,7 @@ import {
 const ACCEPT = "image/jpeg,image/png,image/webp,image/gif,image/bmp,image/tiff,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff";
 
 export default function ImageToolsPage() {
-	const [mode,setMode]=useState<'single'|'batch'>('single');
+	const [mode,setMode]=useState<'single'|'batch'|'watermark'|'analyze'>('single');
 	const [workspace, setWorkspace] = useState(createImageWorkspace);
 	const [creating, setCreating] = useState(false);
 	const [quickImporting, setQuickImporting] = useState(false);
@@ -65,7 +66,10 @@ export default function ImageToolsPage() {
 	};
 
 	return <Flex vertical className="image-tools-mode-page" gap={12}>
-	 <Segmented aria-label="图片处理模式" options={[{value:'single',label:'单图编辑'},{value:'batch',label:'批量处理'}]} value={mode} onChange={(value:'single'|'batch')=>setMode(value)}/>
+	 <Segmented<typeof mode> aria-label="图片处理模式" options={[
+		{value:'single',label:'单图编辑'}, {value:'batch',label:'批量处理'},
+		{value:'watermark',label:'添加水印'}, {value:'analyze',label:'水印解析'}
+	 ]} value={mode} onChange={setMode}/>
 	 <div className="image-tools-mode-content" style={{display:mode==='single'?'flex':'none'}}>
 	 <Flex className="image-tools-page image-tools-projects-page" gap={12}>
 		<Flex vertical className="image-tools-left image-tools-project-list-panel" gap={12}>
@@ -116,5 +120,6 @@ export default function ImageToolsPage() {
 	 </Flex>
 	 </div>
 	 <div className="image-tools-mode-content" style={{display:mode==='batch'?'flex':'none'}}><ImageBatchPanel visible={mode==='batch'}/></div>
+	 <div className="image-tools-mode-content" style={{display:mode==='watermark'||mode==='analyze'?'flex':'none'}}><ImageWatermarkPanel mode={mode}/></div>
 	</Flex>;
 }
