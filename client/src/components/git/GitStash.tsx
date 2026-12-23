@@ -1,4 +1,4 @@
-import {useEffect, useState, type CSSProperties} from "react";
+import {useEffect, useRef, useState, type CSSProperties} from "react";
 import {Alert, App, Button, Empty, Flex, Modal, Spin, Tag, Typography, theme} from "antd";
 import {BranchesOutlined, DeleteOutlined, ReloadOutlined} from "@ant-design/icons";
 import {apiUrl} from "../../http/apiBase.ts";
@@ -10,6 +10,7 @@ type Props = {
 	repoId: string;
 	worktree?: string;
 	disabled: boolean;
+	revision: number;
 	onClose: () => void;
 	onRefresh: () => void;
 };
@@ -93,7 +94,7 @@ function StashFiles({base, hash, worktree}: {base: string; hash: string; worktre
 	</>;
 }
 
-export default function GitStash({repoId, worktree, disabled, onClose, onRefresh}: Props) {
+export default function GitStash({repoId, worktree, disabled, revision, onClose, onRefresh}: Props) {
 	const {token} = theme.useToken();
 	const {message} = App.useApp();
 	const base = apiUrl("/git/repos/" + encodeURIComponent(repoId) + "/stash/");
@@ -111,6 +112,14 @@ export default function GitStash({repoId, worktree, disabled, onClose, onRefresh
 	const blocked = data?.restoreBlocked || (!data?.current || !data.head ? "请先检出有提交的本地分支" : "");
 	const locked = busy || disabled;
 	const target = data?.current || "分离 HEAD";
+
+	const seen = useRef(revision);
+	useEffect(() => {
+		if (busy || confirm || seen.current === revision) return;
+		seen.current = revision;
+		if (item) setSelected(item);
+		reload();
+	}, [revision, busy, confirm, item, reload]);
 
 	function refreshList() {
 		if (item) setSelected(item);

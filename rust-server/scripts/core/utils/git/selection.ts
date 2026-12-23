@@ -80,6 +80,29 @@ async function status(root: string) {
 	return {branch, head, files: [...changes.values()], raw, conflicts, untracked, submodules};
 }
 
+// Polling only needs a change signal. Keep the content-based snapshot below
+// for commit/discard guards, where metadata alone would not be sufficient.
+export async function readRevision(repoPath: string, worktreePath?: string) {
+	const root = worktreePath && worktreePath !== repoPath ? await rootOf(repoPath, worktreePath) : repoPath;
+	const state = await status(root);
+	const refs = await gitOut(["-C", root, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)",
+		"refs/heads", "refs/remotes", "refs/tags", "refs/stash"]);
+	// Dropping a non-top entry leaves refs/stash unchanged.
+	const branches = refs.replace(/^refs\/stash\0[^\n]*\n?/m, "");
+	const stash = branches === refs ? "" : await gitOut(["-C", root, "stash", "list", "--format=%H"]);
+	const metadata = state.files.filter(file => file.unstaged && file.status !== "D").map(file => {
+		const stat = fileStat(root, file.path.replace(/\/$/, ""));
+		return stat && [stat.size, stat.mtime, stat.executable];
+	});
+	const records = state.raw.replace(/^(?:# [^\0]*\0)+/, "");
+	const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+	return {
+		refs: digest([state.head, state.branch, branches]),
+		worktree: digest([records, metadata]),
+		stash: digest(stash)
+	};
+}
+
 async function snapshot(root: string) {
 	const state = await status(root);
 	const gitDir = (await gitOut(["-C", root, "rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");

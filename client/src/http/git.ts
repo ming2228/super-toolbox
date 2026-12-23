@@ -214,6 +214,9 @@ export default {
 	renameRepo,
 	deleteRepo,
 	getOverview,
+	revision: (id: string, worktree: string | undefined, signal: AbortSignal) =>
+		defaultInstance.get<{refs: string; worktree: string; stash: string}>(
+			withWorktree(repoUrl(id, "/revision"), worktree), undefined, {signal}),
 	reveal,
 	listBranches,
 	getChanges,

@@ -47,6 +47,7 @@ export function spawn(file: "git", args: string[], indexFile?: string): {
 
 export interface Stats {
 	size: number;
+	mtime: string | null;
 	executable: boolean;
 	isDirectory(): boolean;
 	isFile(): boolean;

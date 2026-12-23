@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {once} from "node:events";
-import {mkdtemp, mkdir, readFile, rm, symlink, writeFile} from "node:fs/promises";
-import {devNull, tmpdir} from "node:os";
+import {mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {startStandalone} from "./standalone.mjs";
@@ -11,7 +11,7 @@ test("Git selection protects the index, validates snapshots and limits discard t
     const dir = await mkdtemp(join(tmpdir(), "toolbox-selection-"));
     const repo = join(dir, "repo");
     await mkdir(repo);
-    const env = {...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1"};
+    const env = {...process.env, GIT_CONFIG_GLOBAL: join(dir, "empty.gitconfig"), GIT_CONFIG_NOSYSTEM: "1"};
     const {service, base, request} = await startStandalone(dir, {env});
     t.after(async () => {
         if (service.exitCode === null) {
@@ -36,14 +36,23 @@ test("Git selection protects the index, validates snapshots and limits discard t
     git("init", "-b", "main");
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.invalid");
-    git("config", "core.hooksPath", devNull);
+    git("config", "core.hooksPath", join(dir, "no-hooks"));
     route += "/" + (await api("", {path: repo})).id;
     const selection = () => api("/selection");
     const commit = (version, paths, stagedOnly = false, code) =>
         api("/commit", {title: "selected", description: "detail", version, paths, stagedOnly}, code);
     const discard = (version, path, code) => api("/discard", {version, path}, code);
 
+    await write("a", "old\n");
+    await utimes(join(repo, "a"), 1700000000, 1700000000);
+    const before = await api("/revision");
+    assert.deepEqual(Object.keys(before).sort(), ["refs", "stash", "worktree"]);
+    assert.deepEqual(await api("/revision?worktree=" + encodeURIComponent(repo)), before);
     await write("a", "one\n");
+    const after = await api("/revision");
+    assert.notEqual(after.worktree, before.worktree);
+    assert.equal(after.refs, before.refs);
+    assert.equal(after.stash, before.stash);
     await write("b", "keep staged\n");
     git("add", "b");
     const initial = await selection();
@@ -110,7 +119,7 @@ test("Git selection protects the index, validates snapshots and limits discard t
     await writeFile(join(hooks, "commit-msg"), "#!/bin/sh\necho checked >> \"$1\"\n", {mode: 0o755});
     const {hash} = await commit(beforeFailure.version, ["a", special]);
     assert.match(git("log", "-1", "--format=%B"), /checked/);
-    git("config", "core.hooksPath", devNull);
+    git("config", "core.hooksPath", join(dir, "no-hooks"));
     assert.equal(git("show", hash + ":" + special), "new\n");
     assert.equal(git("show", hash + ":a"), "changed\n");
     assert.equal(git("show", ":b"), "next!\n");

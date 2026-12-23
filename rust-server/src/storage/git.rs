@@ -282,8 +282,13 @@ pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
             };
             #[cfg(not(unix))]
             let executable = false;
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos().to_string());
             return Ok(
-                json!({"executable":executable,"dir":m.is_dir(),"link":m.is_symlink(),"file":m.is_file(),"size":m.len()}),
+                json!({"executable":executable,"dir":m.is_dir(),"link":m.is_symlink(),"file":m.is_file(),"size":m.len(),"mtime":mtime}),
             );
         }
         "read" => {

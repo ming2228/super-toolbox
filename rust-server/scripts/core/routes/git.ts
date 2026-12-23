@@ -1,6 +1,6 @@
 import {registerGitOperations} from "../utils/git/operations.js";
 import {registerGitRemote} from "../utils/git/remote.js";
-import {commitSelection, discardFile, readSelection, readSelectionDiff} from "../utils/git/selection.js";
+import {commitSelection, discardFile, readRevision, readSelection, readSelectionDiff} from "../utils/git/selection.js";
 import type {Router} from "../router.js";
 import {Result} from "../entity/Result.js";
 import fs, {revealWorktree} from "../../storage/git.js";
@@ -81,6 +81,10 @@ export async function gitRoutes(router: Router) {
 		} catch (e) {return handleError(e);}
 	});
 
+	router.get("/repos/:id/revision", async ({params, query}) => {
+		try {return Result.ok(await readRevision(getGitRepo(params.id).path, query.worktree));}
+		catch (e) {return handleError(e);}
+	});
 	router.get("/repos/:id/selection", async ({params, query}) => {
 		try {return Result.ok(await readSelection(getGitRepo(params.id).path, query.worktree));}
 		catch (e) {return handleError(e);}

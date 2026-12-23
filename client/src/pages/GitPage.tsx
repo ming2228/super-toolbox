@@ -1,3 +1,5 @@
+import {useGitWatch} from "../components/git/useGitWatch.ts";
+import {retainChecked} from "../components/git/gitRefresh.ts";
 import {layoutCommitGraph} from "../../../shared/gitGraph.ts";
 import GitScopePicker from "../components/git/GitScopePicker.tsx";
 import GitOperations, {type GitAction} from "../components/git/GitOperations.tsx";
@@ -536,27 +538,41 @@ export default function GitPage() {
 	}, [repoId, reloadTick, resetLog]);
 
 	const fetchLog = useCallback(
-		async (fromSkip: number) => {
+		async (fromSkip: number, through = fromSkip) => {
 			if (!repoId) return;
 			const seq = ++logSeq.current;
 			setLogLoading(true);
 			try {
-				const res = await gitApi.getLog(repoId, {
-					worktree: worktreeParam,
-					search, author: byAuthor,
-					all: allBranches,
-					skip: fromSkip
-				});
-				if (seq !== logSeq.current) return;
-				if (res.code === 200 && res.result) {
+				// Replace loaded pages atomically so insertions at HEAD cannot shift later pages.
+				const rows = new Map<string, GitCommit>();
+				let notice: string | undefined;
+				for (let offset = fromSkip; ; ) {
+					const res = await gitApi.getLog(repoId, {
+						worktree: worktreeParam, search, author: byAuthor, all: allBranches, skip: offset
+					});
+					if (seq !== logSeq.current) return;
+					if (res.code !== 200 || !res.result) {
+						message.error(res.message || "读取提交记录失败");
+						return;
+					}
 					const page = res.result;
-					if (!fromSkip && !allBranches && !search) setLatest(page.commits[0]);
-					setCommits((prev) => (fromSkip === 0 ? page.commits : [...prev, ...page.commits]));
-					setSkip(fromSkip);
+					if (!offset) notice = page.pushNotice;
+					for (const commit of page.commits) rows.set(commit.hash, commit);
+					const next = nextSkip(offset, page.hasMore);
+					if (next !== null && next <= through) {
+						offset = next;
+						continue;
+					}
+					const loaded = Array.from(rows.values());
+					if (!fromSkip && !allBranches && !search) setLatest(loaded[0]);
+					setCommits(prev => fromSkip ? [...prev, ...loaded] : loaded);
+					setSkip(offset);
 					setHasMore(page.hasMore);
-					if (!fromSkip) setPushNotice(page.pushNotice);
-				} else {
-					message.error(res.message || "读取提交记录失败");
+					if (!fromSkip) {
+						setPushNotice(notice);
+						setSelectedHash(hash => hash && rows.has(hash) ? hash : null);
+					}
+					break;
 				}
 			} finally {
 				if (seq === logSeq.current) setLogLoading(false);
@@ -572,9 +588,20 @@ export default function GitPage() {
 		void fetchLog(0);
 	}, [repoId, overviewRepoId, worktreeParam, allBranches, fetchLog, resetLog]);
 
+	const [workspaceTick, setWorkspaceTick] = useState(0);
+	const [refsTick, setRefsTick] = useState(0);
+	const [stashTick, setStashTick] = useState(0);
+	useGitWatch(repoId, worktreeParam, busy || logLoading || overviewRepoId !== repoId, changes => {
+		if (changes.workspace) setWorkspaceTick(n => n + 1);
+		if (changes.refs) setRefsTick(n => n + 1);
+		if (changes.refs || (changes.stash && allBranches)) void fetchLog(0, skip);
+		setStashTick(n => n + 1);
+	});
+
 	useEffect(() => {
 		const seq = ++workspaceSeq.current;
-		setSnapshot(undefined);
+		const preserve = Boolean(version);
+		if (!preserve) setSnapshot(undefined);
 		if (!repoId || overviewRepoId !== repoId) {setChangesLoading(false); return;}
 		if (degraded) {
 			setBranches([]);
@@ -614,12 +641,16 @@ export default function GitPage() {
 					setWorkspaceError("");
 					setSnapshot({repoId, worktree: worktreeParam, version});
 					const staged = files.filter(file => file.staged);
-					setStagedOnly(Boolean(branchRes.result.merge) || (staged.length > 0 && !branchRes.result.revert && !branchRes.result.cherryPick));
-					setChecked(staged.map(file => file.path));
+					const onlyIndex = Boolean(branchRes.result.merge) || (staged.length > 0 && !branchRes.result.revert &&
+						!branchRes.result.cherryPick && (preserve ? stagedOnly : true));
+					setStagedOnly(onlyIndex);
+					setChecked(previous => preserve
+						? retainChecked(files, onlyIndex, previous)
+						: staged.map(file => file.path));
 					setChangeFiles(files);
 					setSelectedChangePath((prev) =>
 						branchRes.result?.merge?.conflicts[0] ?? branchRes.result?.revert?.conflicts[0] ?? branchRes.result?.cherryPick?.conflicts[0] ??
-						(prev && files.some((file) => file.path === prev && (!staged.length || file.staged)) ? prev : staged[0]?.path ?? files[0]?.path ?? null)
+						(prev && files.some((file) => file.path === prev && (!onlyIndex || file.staged)) ? prev : staged[0]?.path ?? files[0]?.path ?? null)
 					);
 				} else {
 					setChangeFiles([]);
@@ -630,24 +661,31 @@ export default function GitPage() {
 				if (seq === workspaceSeq.current) setChangesLoading(false);
 			}
 		})();
-	}, [repoId, overviewRepoId, worktreeParam, degraded]);
+	}, [repoId, overviewRepoId, worktreeParam, degraded, workspaceTick]);
 
+	const previousDiff = useRef("");
 	useEffect(() => {
 		const seq = ++changeDiffSeq.current;
-		setChangeDiff("");
+		const key = JSON.stringify([repoId, worktreeParam, selectedChangePath, stagedOnly]);
 		if (!repoId || !selectedChangePath || degraded || !version || conflicts.includes(selectedChangePath)) {
+			previousDiff.current = "";
+			setChangeDiff("");
 			setChangeDiffLoading(false);
 			return;
 		}
 		const path = selectedChangePath;
-		setChangeDiffLoading(true);
+		if (previousDiff.current !== key) {
+			setChangeDiff("");
+			setChangeDiffLoading(true);
+		}
+		previousDiff.current = key;
 		void (async () => {
 			try {
 				const res = await gitApi.selectionDiff(repoId, path, stagedOnly, worktreeParam);
 				if (seq !== changeDiffSeq.current) return;
 				if (res.code === 200 && typeof res.result === "string") setChangeDiff(res.result);
 				else if (res.code === 200) setChangeDiff("");
-				else message.error(res.message || "读取未提交差异失败");
+				else { setChangeDiff(""); message.error(res.message || "读取未提交差异失败"); }
 			} finally {
 				if (seq === changeDiffSeq.current) setChangeDiffLoading(false);
 			}
@@ -1337,7 +1375,7 @@ export default function GitPage() {
 						{label:"删除分支", icon:<DeleteOutlined/>, disabled:branches.length < 2, danger:true, run:() => setAction("branches/delete")}
 					]} />
 				<div className="git-sync-area">
-					<GitRemote access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick} onRefresh={refresh}
+					<GitRemote access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick} onRefresh={refresh}
 						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded}
 						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>
 					{repoId && <Tooltip title="刷新工作区">
@@ -1350,7 +1388,7 @@ export default function GitPage() {
 					disabled={busy || degraded || Boolean(mergeState || revertState)} cherryPick={cherryPickState}
 					commitHash={pickHash} onHandled={() => {setPickHash(undefined); setAction(undefined);}} />
 			</div>
-			{repoId && action === "stash/manage" && <GitStash key={JSON.stringify([repoId, worktreeParam])}
+			{repoId && action === "stash/manage" && <GitStash revision={stashTick} key={JSON.stringify([repoId, worktreeParam])}
 				repoId={repoId} worktree={worktreeParam} disabled={busy || degraded}
 				onClose={() => setAction(undefined)} onRefresh={refresh}/>}
 			{cherryPickState && <Alert type="warning" showIcon message={cherryPickState.conflicts.length ? "Cherry-pick 存在冲突，请选择冲突文件并保存解决结果" : "冲突已处理，可以继续 Cherry-pick"} />}

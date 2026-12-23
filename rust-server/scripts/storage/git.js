@@ -43,7 +43,7 @@ real.native=real;
 function stat(op,p){
     const value=invoke(op,p);
     if(!value)throw Object.assign(Error("文件不存在"),{code:"ENOENT"});
-    return {size:value.size,executable:value.executable,isDirectory:()=>value.dir,isFile:()=>value.file,isSymbolicLink:()=>value.link};
+    return {size:value.size,mtime:value.mtime,executable:value.executable,isDirectory:()=>value.dir,isFile:()=>value.file,isSymbolicLink:()=>value.link};
 }
 const resolve=(...paths)=>invoke("resolve",...paths);
 export default {
