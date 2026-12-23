@@ -13,6 +13,7 @@ import {
 	FileSearchOutlined,
 	FontSizeOutlined,
 	PictureOutlined,
+	PlayCircleOutlined,
 	SettingOutlined,
 	ShareAltOutlined,
 	SwapOutlined,
@@ -43,6 +44,7 @@ export const TOOL_MENU_ITEMS: ToolMenuItem[] = [
 	{path: "/log-analyzer", title: "日志分析", icon: FileSearchOutlined},
 	{path: "/quick-sql", title: "快速 SQL", icon: ConsoleSqlOutlined},
 	{path: "/http-client", title: "HTTP 客户端", icon: ApiOutlined},
+	{path: "/project-runner", title: "项目运行", icon: PlayCircleOutlined},
 	{path: "/mcp-settings", title: "MCP 设置", icon: SettingOutlined},
 	{path: "/git", title: "Git", icon: BranchesOutlined},
 ];

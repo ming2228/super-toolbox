@@ -1,8 +1,9 @@
+import {useDataImportSuccess} from "../../utils/dataImport.ts";
+import {showImportDraft} from "../../utils/showImportDraft.tsx";
 import {useEffect, useMemo, useRef, useState} from "react";
 import {Button, Input, Popconfirm, Tabs, message} from "antd";
 import {DownOutlined, ReloadOutlined, UpOutlined} from "@ant-design/icons";
 import quickSql, {type SqlProjectDetail, type SqlSchema} from "../../http/quickSql.ts";
-import {isVaultLockedMessage} from "../../utils/vaultLocked.ts";
 import SchemaForm from "./SchemaForm.tsx";
 import {Compartment, EditorState} from "@codemirror/state";
 import {EditorView, MatchDecorator, Decoration, ViewPlugin} from "@codemirror/view";
@@ -44,8 +45,6 @@ export type SchemaPanelProps = {
 	project: SqlProjectDetail;
 	/** 结构变更（表单 PUT schema / 应用 DDL / 刷新结构）成功后，把最新详情同步回外层项目状态。 */
 	onProjectUpdate: (project: SqlProjectDetail) => void;
-	/** 操作因 vault 未解锁失败时调用；由外层弹出 VaultUnlockModal，解锁成功后调用 retry 重试原操作。 */
-	onNeedVaultUnlock: (retry: () => Promise<void>) => void;
 };
 
 /**
@@ -55,7 +54,7 @@ export type SchemaPanelProps = {
  *
  * 依赖调用方在切换项目时以 `key={project.id}` 重建本组件，本地表单/DDL 编辑态无需跨项目手动重置。
  */
-export default function SchemaPanel({project, onProjectUpdate, onNeedVaultUnlock}: SchemaPanelProps) {
+export default function SchemaPanel({project, onProjectUpdate}: SchemaPanelProps) {
 	const readOnly = project.source === "connection";
 
 	const [activeTab, setActiveTab] = useState<SchemaTab>("form");
@@ -68,6 +67,20 @@ export default function SchemaPanel({project, onProjectUpdate, onNeedVaultUnlock
 
 	const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const pendingSchemaRef = useRef<SqlSchema | null>(null);
+
+	const overwrittenRef = useRef(false);
+	useDataImportSuccess("sql", ({overwritten}) => {
+		if (!overwritten.sql?.includes(project.name)) return;
+		overwrittenRef.current = true;
+		if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+		if (pendingSchemaRef.current) {
+			showImportDraft(project.name, JSON.stringify(pendingSchemaRef.current, null, 2));
+			pendingSchemaRef.current = null;
+		}
+		if (!readOnly && activeTab === "ddl" && ddlText !== project.ddl) {
+			showImportDraft(project.name, ddlText);
+		}
+	});
 
 	// 连接数据库项目的 schema/ddl 完全由服务端 introspect 决定；刷新结构后同步到本地只读展示。
 	useEffect(() => {
@@ -92,8 +105,9 @@ export default function SchemaPanel({project, onProjectUpdate, onNeedVaultUnlock
 	const saveSchema = async (schema: SqlSchema) => {
 		try {
 			const res = await quickSql.putSchema(project.id, schema);
-			pendingSchemaRef.current = null;
+			if (overwrittenRef.current) return;
 			if (res.code === 200 && res.result) {
+				if (pendingSchemaRef.current === schema) pendingSchemaRef.current = null;
 				onProjectUpdate(res.result);
 			} else {
 				message.error(res.message || "保存结构失败");
@@ -124,6 +138,7 @@ export default function SchemaPanel({project, onProjectUpdate, onNeedVaultUnlock
 		setApplying(true);
 		try {
 			const res = await quickSql.parseDdl(project.id, ddlText);
+			if (overwrittenRef.current) return;
 			if (res.code === 200 && res.result) {
 				message.success("已应用到结构");
 				onProjectUpdate(res.result);
@@ -142,24 +157,17 @@ export default function SchemaPanel({project, onProjectUpdate, onNeedVaultUnlock
 		setRefreshing(true);
 		try {
 			const res = await quickSql.refreshSchema(project.id);
+			if (overwrittenRef.current) return;
 			if (res.code === 200 && res.result) {
 				message.success("已刷新结构");
 				onProjectUpdate(res.result);
 				return;
 			}
 			const msg = res.message || "刷新结构失败";
-			if (isVaultLockedMessage(msg)) {
-				onNeedVaultUnlock(handleRefreshSchema);
-			} else {
-				message.error(msg);
-			}
+			message.error(msg);
 		} catch (e) {
 			const msg = e instanceof Error ? e.message : "刷新结构失败";
-			if (isVaultLockedMessage(msg)) {
-				onNeedVaultUnlock(handleRefreshSchema);
-			} else {
-				message.error(msg);
-			}
+			message.error(msg);
 		} finally {
 			setRefreshing(false);
 		}

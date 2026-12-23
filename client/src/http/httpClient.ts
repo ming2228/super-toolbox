@@ -18,7 +18,56 @@ export type HttpFormItem = {
 };
 export type HttpAuth = {scheme?: string; token?: string; username?: string; password?: string};
 
-export type HttpCollection = {
+export type HttpAccess = {shared?: boolean; editor?: boolean; personal?: boolean; pathOnly?: boolean};
+export type HttpChange = {
+	key: string;
+	id: string;
+	parentId?: string | null;
+	path: string[];
+	pathIds?: string[];
+	field: string;
+	parameter?: string;
+	before?: unknown;
+	after?: unknown;
+	conflict?: boolean;
+	base?: unknown;
+};
+export type HttpOverview = {
+	collections: {id: string; name: string; owner?: string; ownerName?: string; version: number; base?: number; mixed?: boolean}[];
+	trash: {id: string; name: string; path: string | string[]; deletedAt: number}[];
+	events: {by: string; version: number; title: string; at: number}[];
+	merges: {id: string; by: string; title: string; status: string}[];
+	stamp: string;
+};
+export type HttpField = Pick<HttpChange, "id" | "key" | "path" | "field" | "parameter"> & {
+	hidden: boolean;
+	overridden?: boolean;
+	sharedValue?: unknown;
+	value?: unknown;
+};
+export type HttpDiff = {
+	fields: HttpField[];
+	version: number;
+	changes: HttpChange[];
+	updates: HttpChange[];
+	history: {version: number; at: number; title: string}[];
+};
+type HttpCollaborationRequest =
+	| {action: "overview" | "stamp"}
+	| {action: "diff"; collectionId: string; owner?: string}
+	| {action: "history" | "restoreFields"; collectionId: string; version: number; target: number; keys?: string[]}
+	| {action: "review"; mergeId: string}
+	| {action: "restore" | "purge"; id: string}
+	| {action: "visibility"; collectionId: string; version: number; key: string; hidden: boolean}
+	| {action: "override"; collectionId: string; owner: string; version: number; key: string; value?: unknown; reset?: boolean}
+	| {action: "publish" | "reset" | "submit" | "update"; collectionId: string; owner?: string; keys: string[]; title: string; version: number; keepPersonal?: boolean}
+	| {action: "accept" | "reject"; mergeId: string; keys: string[]; title: string};
+
+function collab<T = unknown>(body: HttpCollaborationRequest) {
+	return defaultInstance.post<T>(BASE + "/collab", body);
+}
+
+export type HttpCollection = HttpAccess & {
 	id: string;
 	name: string;
 	mockEnabled: boolean;
@@ -32,7 +81,7 @@ export type HttpCollection = {
 	swaggerBasicPassword: string | null;
 };
 
-export type HttpFolder = {
+export type HttpFolder = HttpAccess & {
 	id: string;
 	collectionId: string;
 	parentId: string | null;
@@ -47,7 +96,7 @@ export type HttpFolder = {
 	skipInheritHeaders: string[];
 };
 
-export type HttpRequestSummary = {
+export type HttpRequestSummary = HttpAccess & {
 	id: string;
 	name: string;
 	method: string;
@@ -151,7 +200,7 @@ export type HttpAssertion =
 	| {type: "var"; key: string; op: HttpCompareOp; value?: string}
 	| {type: "script"; code: string};
 
-export type HttpRequestCaseSummary = {id: string; name: string};
+export type HttpRequestCaseSummary = HttpAccess & {id: string; name: string};
 
 export type HttpRequestCase = {
 	id: string;
@@ -178,7 +227,7 @@ export type HttpRequestCase = {
 	updateAt: number;
 };
 
-export type HttpRequest = {
+export type HttpRequest = HttpAccess & {
 	id: string;
 	collectionId: string;
 	folderId: string | null;
@@ -215,6 +264,7 @@ export type HttpRequestPatch = Partial<
 > & {folderId?: string | null};
 
 export type HttpEnvironment = {
+	shared?: boolean;
 	id: string;
 	name: string;
 	cookieAuto: boolean;
@@ -229,6 +279,10 @@ export type HttpVarPublic = {
 };
 
 export type HttpEnvVarMatrixEnv = {
+	shared?: boolean;
+	baseValues?: Record<string, string>;
+	hiddenKeys?: string[];
+	overrideKeys?: string[];
 	id: string;
 	name: string;
 	values: Record<string, string>;
@@ -574,7 +628,13 @@ function listEnvVarMatrix() {
 }
 
 function putEnvVarMatrix(
-	rows: {key: string; defaultValue?: string; values: Record<string, string>}[]
+	rows: {
+		key: string;
+		defaultValue?: string;
+		values: Record<string, string>;
+		hidden?: Record<string, boolean>;
+		overridden?: Record<string, boolean>;
+	}[]
 ) {
 	return defaultInstance.put<HttpEnvVarMatrix>(BASE + "/envVarMatrix", {rows});
 }
@@ -826,6 +886,7 @@ function getLoopResults(id: string, page = 1, pageSize = 20) {
 }
 
 export default {
+	collab,
  getLoopConfig, saveLoopConfig, startLoop, currentLoop, getLoopRun, stopLoop, getLoopResult, getLoopResults,
 	listCollections,
 	createCollection,

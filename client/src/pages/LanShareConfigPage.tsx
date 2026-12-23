@@ -46,15 +46,17 @@ import {copyToClipboard, startBrowserDownload} from "../utils/utils.ts";
 import {buildLanUploadUrl} from "../utils/lanReceiveUrl.ts";
 import LanProjectShare from "../components/LanProjectShare.tsx";
 
-function buildShareUrl(host: string, sharePath: string): string {
-	const {protocol, port} = window.location;
-	const portPart = port ? `:${port}` : "";
-	return `${protocol}//${host}${portPart}${sharePath}`;
+async function getUploadHost() {
+	const res = await localFiles.getLanAddresses();
+	if (res.code !== 200) throw new Error("获取局域网地址失败");
+	const host = res.result?.addresses?.[0];
+	if (!host) throw new Error("未检测到局域网 IP，请检查网络连接");
+	return host;
 }
 
-function currentLanUploadUrl(host: string, key?: string): string {
+function currentLanUploadUrl(host: string, ticket?: string): string {
 	const {protocol, port} = window.location;
-	return buildLanUploadUrl({protocol, host, port, key});
+	return buildLanUploadUrl({protocol, host, port, ticket});
 }
 
 function formatInboxSize(n: number): string {
@@ -67,6 +69,89 @@ function formatInboxSize(n: number): string {
 const ZIP_POLL_MS = 800;
 
 const {Title, Text, Paragraph} = Typography;
+
+function ReceiveUploadLink({hasPassword}: {hasPassword: boolean}) {
+	const active = useKeepAliveActive();
+	const [open, setOpen] = useState(false);
+	const [revision, setRevision] = useState(0);
+	const [qrUrl, setQrUrl] = useState("");
+	const [error, setError] = useState("");
+
+	useEffect(() => {
+		if (!active) setOpen(false);
+		setQrUrl("");
+		setError("");
+		if (!active || !open) return;
+		let cancelled = false;
+		let timer: number | undefined;
+		void (async () => {
+			try {
+				const host = await getUploadHost();
+				if (cancelled) return;
+				if (!hasPassword) {
+					setQrUrl(currentLanUploadUrl(host));
+					return;
+				}
+				const res = await localFiles.inboxQrTicket();
+				if (cancelled) return;
+				const ticket = res.result;
+				if (res.code !== 200 || !ticket?.token || !(ticket.expiresAt > Date.now())) {
+					throw new Error("无法生成临时二维码");
+				}
+				setQrUrl(currentLanUploadUrl(host, ticket.token));
+				timer = window.setTimeout(() => setRevision((n) => n + 1), ticket.expiresAt - Date.now());
+			} catch (err) {
+				if (!cancelled) setError(err instanceof Error ? err.message : "获取二维码失败");
+			}
+		})();
+		return () => {
+			cancelled = true;
+			window.clearTimeout(timer);
+		};
+	}, [active, open, hasPassword, revision]);
+
+	const copyReceiveUrl = async () => {
+		try {
+			const host = await getUploadHost();
+			await copyToClipboard(currentLanUploadUrl(host));
+			message.success("已复制");
+		} catch (err) {
+			message.error(err instanceof Error ? err.message : "复制失败");
+		}
+	};
+
+	return (
+		<Popover
+			trigger="hover"
+			mouseEnterDelay={0.2}
+			open={active && open}
+			onOpenChange={setOpen}
+			destroyOnHidden
+			content={
+				<Flex vertical align="center" justify="center" gap={8} style={{padding: 4, width: 196, minHeight: 196}}>
+					{error ? (
+						<>
+							<Text type="danger">{error}</Text>
+							<Button size="small" onClick={() => setRevision((n) => n + 1)}>重试</Button>
+						</>
+					) : qrUrl ? (
+						<>
+							<QRCode value={qrUrl} size={168} bgColor="#fff" color="#000" />
+							<Text type="secondary">{hasPassword ? "免密扫码，2 分钟内限用一次" : "扫码打开上传页"}</Text>
+							{hasPassword && (
+								<Button type="link" size="small" onClick={() => setRevision((n) => n + 1)}>刷新二维码</Button>
+							)}
+						</>
+					) : <Spin />}
+				</Flex>
+			}
+		>
+			<Button icon={<CopyOutlined />} onClick={() => void copyReceiveUrl()}>
+				复制上传地址
+			</Button>
+		</Popover>
+	);
+}
 
 type ProjectFormValues = {
 	name: string;
@@ -93,7 +178,6 @@ export default function LanShareConfigPage() {
 	const [pickerFolderIndex, setPickerFolderIndex] = useState<number | null>(null);
 	const [pickerMode, setPickerMode] = useState<"project" | "inbox">("project");
 	const [browse, setBrowse] = useState<HostFsBrowseResult | null>(null);
-	const [lanAddresses, setLanAddresses] = useState<string[]>([]);
 	const [sharingProjectId, setSharingProjectId] = useState<string | null>(null);
 
 	const [inboxStatus, setInboxStatus] = useState<InboxStatus | null>(null);
@@ -103,7 +187,6 @@ export default function LanShareConfigPage() {
 	const [inboxStoragePath, setInboxStoragePath] = useState("");
 	const [inboxPassword, setInboxPassword] = useState("");
 	const [inboxPasswordLoaded, setInboxPasswordLoaded] = useState("");
-	const [inboxSharePassword, setInboxSharePassword] = useState("");
 	const [clearPassword, setClearPassword] = useState(false);
 	const [zippingNames, setZippingNames] = useState<Record<string, boolean>>({});
 	const [deletingNames, setDeletingNames] = useState<Record<string, boolean>>({});
@@ -152,41 +235,6 @@ export default function LanShareConfigPage() {
 			pageAliveRef.current = false;
 		};
 	}, []);
-
-	useEffect(() => {
-		void (async () => {
-			try {
-				const res = await localFiles.getLanAddresses();
-				if (res.code === 200 && res.result?.addresses) {
-					setLanAddresses(res.result.addresses);
-				}
-			} catch {
-				// 复制局域网链接时再提示
-			}
-		})();
-	}, []);
-
-	useEffect(() => {
-		if (!inboxOn) {
-			setInboxSharePassword("");
-			return;
-		}
-		let cancelled = false;
-		void (async () => {
-			try {
-				const res = await localFiles.getInboxSettings();
-				if (cancelled) return;
-				if (res.code === 200 && res.result) {
-					setInboxSharePassword(res.result.password || "");
-				}
-			} catch {
-				// 二维码仍可显示无密钥地址
-			}
-		})();
-		return () => {
-			cancelled = true;
-		};
-	}, [inboxOn, inboxStatus?.hasPassword]);
 
 	useEffect(() => {
 		if (!keepAliveActive || !inboxStatus?.enabled) {
@@ -367,46 +415,6 @@ export default function LanShareConfigPage() {
 		}
 	};
 
-	const copyText = async (text: string) => {
-		try {
-			await copyToClipboard(text);
-			message.success("已复制");
-		} catch {
-			message.error("复制失败");
-		}
-	};
-
-	const copyLanLink = async (sharePath: string) => {
-		let addresses = lanAddresses;
-		if (!addresses.length) {
-			try {
-				const res = await localFiles.getLanAddresses();
-				if (res.code === 200 && res.result?.addresses) {
-					addresses = res.result.addresses;
-					setLanAddresses(addresses);
-				}
-			} catch {
-				message.error("获取局域网地址失败");
-				return;
-			}
-		}
-		const ip = addresses[0];
-		if (!ip) {
-			message.warning("未检测到局域网 IP");
-			return;
-		}
-		await copyText(buildShareUrl(ip, sharePath));
-	};
-
-	const copyReceiveUrl = () => {
-		void copyLanLink("/lan-upload");
-	};
-
-	const receiveQrUrl = currentLanUploadUrl(
-		lanAddresses[0] || window.location.hostname,
-		inboxSharePassword
-	);
-
 	const openInboxSettings = async () => {
 		setClearPassword(false);
 		let storagePath = inboxStatus?.storagePath?.trim() || "";
@@ -477,7 +485,6 @@ export default function LanShareConfigPage() {
 			setSettingsOpen(false);
 			setInboxPassword("");
 			setClearPassword(false);
-			setInboxSharePassword(clearPassword ? "" : inboxPassword || inboxSharePassword);
 			await refreshInboxStatus();
 		} else {
 			message.error(res.message || "保存失败");
@@ -595,12 +602,6 @@ export default function LanShareConfigPage() {
 	return (
 		<div className="page-container">
 			<Flex vertical gap="middle">
-				<Flex align="center" gap="middle">
-					<Title level={3} style={{margin: 0}}>
-						局域网共享
-					</Title>
-				</Flex>
-
 				<Flex vertical gap="small">
 					<Flex align="center" gap="small">
 						<Title level={4} style={{margin: 0}}>
@@ -618,30 +619,7 @@ export default function LanShareConfigPage() {
 								<Button icon={<SettingOutlined />} onClick={() => void openInboxSettings()}>
 									设置
 								</Button>
-								<Popover
-									trigger="hover"
-									mouseEnterDelay={0.2}
-									content={
-										<Flex vertical align="center" gap={8} style={{padding: 4, maxWidth: 196}}>
-											{inboxStatus?.hasPassword && !inboxSharePassword ? (
-												<Flex align="center" justify="center" style={{width: 168, height: 168}}>
-													<Spin />
-												</Flex>
-											) : (
-												<QRCode value={receiveQrUrl} size={168} bgColor="#fff" color="#000" />
-											)}
-											<Text type="secondary" style={{textAlign: "center", margin: 0}}>
-												{inboxSharePassword
-													? "扫码打开上传页，无需再输入密钥"
-													: "扫码打开上传页"}
-											</Text>
-										</Flex>
-									}
-								>
-									<Button icon={<CopyOutlined />} onClick={copyReceiveUrl}>
-										复制上传地址
-									</Button>
-								</Popover>
+								<ReceiveUploadLink hasPassword={Boolean(inboxStatus?.hasPassword)} />
 								<Button
 									icon={<ReloadOutlined />}
 									loading={inboxRefreshing}

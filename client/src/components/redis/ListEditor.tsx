@@ -8,36 +8,27 @@ interface Props {
 	value: string[];
 	readOnly?: boolean;
 	onRefresh: () => void;
-	withVaultUnlock?: (action: () => void | Promise<void>) => Promise<boolean>;
 }
 
-export default function ListEditor({connectionId, redisKey, value, readOnly, onRefresh, withVaultUnlock}: Props) {
+export default function ListEditor({connectionId, redisKey, value, readOnly, onRefresh}: Props) {
 	const [newItem, setNewItem] = useState("");
 
 	const addItem = async (position: "left" | "right") => {
 		if (!newItem) return;
-		const run = async () => {
-			const res = await redis.pushListItem(connectionId, {key: redisKey, value: newItem, position});
-			if (res.code === 200) {
-				message.success("已添加");
-				setNewItem("");
-				onRefresh();
-			} else message.error(res.message);
-		};
-		if (withVaultUnlock) await withVaultUnlock(run);
-		else await run();
+		const res = await redis.pushListItem(connectionId, {key: redisKey, value: newItem, position});
+		if (res.code === 200) {
+			message.success("已添加");
+			setNewItem("");
+			onRefresh();
+		} else message.error(res.message);
 	};
 
 	const removeItem = async (item: string, index: number) => {
-		const run = async () => {
-			const res = await redis.deleteListItem(connectionId, {key: redisKey, value: item, index});
-			if (res.code === 200) {
-				message.success("已删除");
-				onRefresh();
-			} else message.error(res.message);
-		};
-		if (withVaultUnlock) await withVaultUnlock(run);
-		else await run();
+		const res = await redis.deleteListItem(connectionId, {key: redisKey, value: item, index});
+		if (res.code === 200) {
+			message.success("已删除");
+			onRefresh();
+		} else message.error(res.message);
 	};
 
 	return (

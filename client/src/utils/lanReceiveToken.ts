@@ -1,10 +1,11 @@
+import {userStorage} from "./userStorage.ts";
 export const LAN_RECEIVE_TOKEN_KEY = "node-tools:lan-receive-token";
 
 export type LanReceiveStored = {token: string; expiresAt: number};
 
 export function readLanReceiveToken(): LanReceiveStored | null {
 	try {
-		const raw = localStorage.getItem(LAN_RECEIVE_TOKEN_KEY);
+		const raw = userStorage.getItem(LAN_RECEIVE_TOKEN_KEY);
 		if (!raw) return null;
 		const parsed = JSON.parse(raw) as unknown;
 		if (
@@ -23,7 +24,7 @@ export function readLanReceiveToken(): LanReceiveStored | null {
 
 export function writeLanReceiveToken(v: LanReceiveStored): void {
 	try {
-		localStorage.setItem(LAN_RECEIVE_TOKEN_KEY, JSON.stringify(v));
+		userStorage.setItem(LAN_RECEIVE_TOKEN_KEY, JSON.stringify(v));
 	} catch {
 		// quota / private mode
 	}
@@ -31,7 +32,7 @@ export function writeLanReceiveToken(v: LanReceiveStored): void {
 
 export function clearLanReceiveToken(): void {
 	try {
-		localStorage.removeItem(LAN_RECEIVE_TOKEN_KEY);
+		userStorage.removeItem(LAN_RECEIVE_TOKEN_KEY);
 	} catch {
 		// ignore
 	}

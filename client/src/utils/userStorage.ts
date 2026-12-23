@@ -1,0 +1,17 @@
+// Set once at startup. Account changes reload the page so pending writes retain their original scope.
+let prefix = "";
+
+export function userPrefix(id: string, service = "local") {
+	const scope = service === "local" ? "node-tools:" : "node-tools:service:" + service + ":";
+	return scope + "user:" + encodeURIComponent(id) + ":";
+}
+
+export function initializeUserStorage(id: string, preserveLegacyRoot = true, service = "local") {
+	prefix = service === "local" && preserveLegacyRoot && id === "root" ? "" : userPrefix(id, service);
+}
+
+export const userStorage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = {
+	getItem: key => localStorage.getItem(prefix + key),
+	setItem: (key, value) => localStorage.setItem(prefix + key, value),
+	removeItem: key => localStorage.removeItem(prefix + key),
+};

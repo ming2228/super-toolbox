@@ -1,3 +1,5 @@
+import {randomId} from "../../utils/randomId.ts";
+import {reportBatchError, useBatchOutput} from './useBatchOutput.ts';
 import {useEffect,useRef,useState,type ChangeEvent,type DragEvent} from 'react';
 import {Alert,App,Button,Flex,Input,Progress,Table,Tag,Typography} from 'antd';
 import {DeleteOutlined,FolderOpenOutlined,UploadOutlined} from '@ant-design/icons';
@@ -13,8 +15,9 @@ type Row={id:string;name:string;size:number;status:BatchFileResult['status'];out
 const statuses:Record<Row['status'],{label:string;color:string}>={pending:{label:'等待处理',color:'default'},running:{label:'处理中',color:'processing'},completed:{label:'已保存',color:'success'},failed:{label:'失败',color:'error'},cancelled:{label:'已取消',color:'default'}};
 export default function ImageBatchPanel({visible}:{visible:boolean}) {
  const {message}=App.useApp();
- const [settings,setSettings]=useState(createBatchSettings),[files,setFiles]=useState<SelectedFile[]>([]),[directory,setDirectory]=useState('');
+ const [settings,setSettings]=useState(createBatchSettings),[files,setFiles]=useState<SelectedFile[]>([]);
  const [pickerOpen,setPickerOpen]=useState(false),[job,setJob]=useState<ImageBatchJob|null>(null),[busy,setBusy]=useState(false),[uploading,setUploading]=useState(false),[cancelling,setCancelling]=useState(false),[error,setError]=useState('');
+ const [directory, setDirectory] = useBatchOutput(job, '图片处理');
  const [uploaded,setUploaded]=useState(0),[filePercent,setFilePercent]=useState(0);
  const input=useRef<HTMLInputElement>(null),mounted=useRef(true),busyRef=useRef(false);
  const operation=useRef<{id?:string;cancelled:boolean;controller:AbortController}|null>(null);
@@ -22,7 +25,7 @@ export default function ImageBatchPanel({visible}:{visible:boolean}) {
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;operation.current?.controller.abort();};},[]);
  const finishBusy=()=>{busyRef.current=false;setBusy(false);setUploading(false);setCancelling(false);};
  useEffect(()=>{
-  if(!busy || uploading || !job?.id || !active) return;
+  if(!busy || uploading || !job?.id) return;
   let disposed=false,timer:ReturnType<typeof setTimeout>|undefined;
   const tick=async()=>{
    const result=await imageBatchApi.get(job.id);
@@ -31,7 +34,7 @@ export default function ImageBatchPanel({visible}:{visible:boolean}) {
     setJob(result.result);
     if(result.result.status==='completed'||result.result.status==='cancelled') {finishBusy();operation.current=null;return;}
    } else {setError(result.message);if(result.code===404){finishBusy();return;}}
-   timer=setTimeout(()=>void tick(),600);
+   timer=setTimeout(()=>void tick(),active ? 600 : 2500);
   };
   void tick();return()=>{disposed=true;if(timer)clearTimeout(timer);};
  },[active,busy,uploading,job?.id]);
@@ -40,7 +43,7 @@ export default function ImageBatchPanel({visible}:{visible:boolean}) {
   const valid=selected.filter(file=>/\.(jpe?g|png|webp|gif|tiff?)$/i.test(file.name) && file.size>0 && file.size<=64*1024*1024);
   if(valid.length!==selected.length) message.warning('已忽略不支持的文件、空文件或超过64 MiB的图片');
   if(files.length+valid.length>1000){message.warning('每个任务最多1000张图片');return;}
-  setFiles(current=>[...current,...valid.map(file=>({id:crypto.randomUUID(),file}))]);setJob(null);setError('');
+  setFiles(current=>[...current,...valid.map(file=>({id:randomId(),file}))]);setJob(null);setError('');
  };
  const start=async()=>{
   if(busyRef.current) return;
@@ -70,7 +73,7 @@ export default function ImageBatchPanel({visible}:{visible:boolean}) {
    let cancelledJob:ImageBatchJob|null=null;
    if(op.id) {const cancelled=await imageBatchApi.cancel(op.id);if(cancelled.success)cancelledJob=cancelled.result;if(isCurrent() && cancelledJob)setJob(cancelledJob);}
    if(isCurrent()) {
-    if(!op.cancelled)setError(reason instanceof Error?reason.message:'批量处理失败');
+    if(!op.cancelled){const detail=reason instanceof Error?reason.message:'批量处理失败';setError(detail);reportBatchError(detail);}
     if(cancelledJob && cancelledJob.status!=='cancelled' && cancelledJob.status!=='completed') {setUploading(false);setCancelling(true);}
     else finishBusy();
    }

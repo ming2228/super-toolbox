@@ -1,0 +1,9 @@
+/dist/
+/.dist-*/
+/src-tauri/target/
+/src-tauri/gen/
+
+/release/
+/.cef/
+
+/.macos-signing-identity

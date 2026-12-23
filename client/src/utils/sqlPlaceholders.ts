@@ -1,3 +1,4 @@
+import {userStorage} from "./userStorage.ts";
 export type SqlPlaceholderDialect = "mysql" | "pgsql" | "sqlite";
 
 export type SqlPlaceholder = {
@@ -371,7 +372,7 @@ const PARAM_STORE_PREFIX = "quick-sql-param-values:";
 
 export function loadParamValues(snippetId: string): Record<string, string> {
 	try {
-		const raw = localStorage.getItem(PARAM_STORE_PREFIX + snippetId);
+		const raw = userStorage.getItem(PARAM_STORE_PREFIX + snippetId);
 		if (!raw) return {};
 		const parsed = JSON.parse(raw) as unknown;
 		if (!parsed || typeof parsed !== "object") return {};
@@ -387,7 +388,7 @@ export function loadParamValues(snippetId: string): Record<string, string> {
 
 export function saveParamValues(snippetId: string, values: Record<string, string>): void {
 	try {
-		localStorage.setItem(PARAM_STORE_PREFIX + snippetId, JSON.stringify(values));
+		userStorage.setItem(PARAM_STORE_PREFIX + snippetId, JSON.stringify(values));
 	} catch {
 		/* ignore quota / missing localStorage */
 	}

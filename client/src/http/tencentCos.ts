@@ -1,4 +1,4 @@
-import axios from "axios";
+import axios from "./rawInstance.ts";
 import defaultInstance from "./defaultInstance.ts";
 
 import {apiUrl} from "./apiBase.ts";

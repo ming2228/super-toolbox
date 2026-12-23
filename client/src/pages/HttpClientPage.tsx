@@ -1,3 +1,11 @@
+import {guardDraft} from "../utils/draftGuard.ts";
+import {randomId} from "../utils/randomId.ts";
+import {Collaboration} from "../components/httpClient/Collaboration.tsx";
+import {canAddHttpChild, sharedPatch} from "../components/httpClient/httpChanges.ts";
+import {useDataImportSuccess} from "../utils/dataImport.ts";
+import {hasPendingHttpSave, scheduleHttpSave, trackHttpSave} from "../components/httpClient/workspaceSave.ts";
+import {ActionButton} from "../components/PanelControls.tsx";
+import {saveDownload} from "../utils/saveDownload.ts";
 import {LoopExecutionModal} from "../components/httpClient/LoopExecutionModal.tsx";
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type Key} from "react";
 import {createPortal} from "react-dom";
@@ -29,15 +37,15 @@ import type {DataNode} from "antd/es/tree";
 import type {MenuProps} from "antd";
 import type {UploadFile} from "antd/es/upload/interface";
 import {
-	AimOutlined,
+
 	DeleteOutlined,
-	ExportOutlined,
-	ImportOutlined,
+
+
 	LoadingOutlined,
 	PlusOutlined,
 	SendOutlined,
 	SettingOutlined,
-	ShrinkOutlined,
+
 	UploadOutlined
 } from "@ant-design/icons";
 import httpClient, {
@@ -45,6 +53,7 @@ import httpClient, {
 	type HttpAssertion,
 	type HttpAuthMode,
 	type HttpBodyMode,
+	type HttpAccess,
 	type HttpCollection,
 	type HttpCookie,
 	type HttpEnvironment,
@@ -121,7 +130,6 @@ import {
 	type RequestTabCloseScope
 } from "../components/httpClient/requestTabs.ts";
 import {LoadtestPanel} from "../components/httpClient/LoadtestPanel.tsx";
-import {isVaultLockedMessage} from "../utils/vaultLocked.ts";
 import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
 
 const {DirectoryTree} = Tree;
@@ -144,6 +152,7 @@ type EditorDraft = HttpRequest & {
 };
 
 type ScopeDraft = {
+	shared?: boolean;
 	kind: "collection" | "folder";
 	id: string;
 	collectionId: string;
@@ -290,8 +299,7 @@ function parseKey(key: string): {kind: NodeKind; id: string} {
 	return {kind: key.slice(0, idx) as NodeKind, id: key.slice(idx + 1)};
 }
 
-function showError(res: {message?: string; vaultLocked?: boolean}, fallback: string) {
-	if (res.vaultLocked || isVaultLockedMessage(res.message || fallback)) return;
+function showError(res: {message?: string}, fallback: string) {
 	message.error(res.message || fallback);
 }
 
@@ -314,7 +322,7 @@ function snapshotToDraft(snap: HttpSendSnapshot): EditorDraft {
 	const formItems =
 		snap.bodyMode === "urlencoded" && snap.body
 			? [...new URLSearchParams(snap.body).entries()].map(([key, value]) => ({
-					id: crypto.randomUUID(),
+					id: randomId(),
 					key,
 					value,
 					enabled: true,
@@ -365,12 +373,7 @@ function downloadBase64Zip(base64: string, filename: string) {
 	const bytes = new Uint8Array(binary.length);
 	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
 	const blob = new Blob([bytes], {type: "application/zip"});
-	const url = URL.createObjectURL(blob);
-	const a = document.createElement("a");
-	a.href = url;
-	a.download = filename;
-	a.click();
-	URL.revokeObjectURL(url);
+	return saveDownload(blob, filename);
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -425,6 +428,38 @@ function buildParentFolderOptions(folders: HttpFolder[], collectionName: string)
 }
 
 export default function HttpClientPage() {
+	const [revision, setRevision] = useState(0);
+	useDataImportSuccess("http", () => setRevision(previous => previous + 1));
+	const refresh = useCallback(() => setRevision(previous => previous + 1), []);
+	return <HttpClientSession key={revision} refresh={refresh} />;
+}
+
+function HttpClientSession({refresh}: {refresh: () => void}) {
+	const [collab, setCollab] = useState<{resource?: string}>();
+	const [newVersion, setNewVersion] = useState(false);
+	useEffect(() => {
+		let stamp: {stamp: string; latest: string} | undefined;
+		let stopped = false;
+		let timer: number;
+		async function check() {
+			const res = await httpClient.collab<{stamp: string; latest: string}>({action: "stamp"});
+			if (stopped) return;
+			if (res.code === 200 && res.result) {
+				if (stamp && stamp.stamp !== res.result.stamp && !hasPendingHttpSave() && !hasUnsavedEditor()) {
+					message.info("HTTP 集合权限或上下架状态有变化，已刷新工作区");
+					refresh();
+					return;
+				}
+				if (!stamp || (stamp.stamp === res.result.stamp && stamp.latest !== res.result.latest)) {
+					if (stamp) setNewVersion(true);
+					stamp = res.result;
+				}
+			}
+			timer = window.setTimeout(check, 15000);
+		}
+		void check();
+		return () => {stopped = true; window.clearTimeout(timer);};
+	}, [refresh]);
 	const [collections, setCollections] = useState<HttpCollection[]>([]);
 	const [trees, setTrees] = useState<Record<string, CollectionTree>>({});
 	const [environments, setEnvironments] = useState<HttpEnvironment[]>([]);
@@ -460,6 +495,7 @@ export default function HttpClientPage() {
 	const [loopRunning, setLoopRunning] = useState(false);
 	useEffect(() => { setLoopOpen(false); setLoopRunning(false); }, [draft?.id, draft?.caseId]);
 	const sendAbortRef = useRef<AbortController | null>(null);
+	useEffect(() => () => sendAbortRef.current?.abort(), []);
 	const [responseEntry, setResponseEntry] = useState<{key: string; value: HttpSendResult} | null>(null);
 	const [responseTabsKey, setResponseTabsKey] = useState(0);
 	const [filesByTab, setFilesByTab] = useState<Record<string, Record<string, File>>>({});
@@ -664,7 +700,9 @@ export default function HttpClientPage() {
 		return () => controller.abort();
 	}, [historyRequestId, historyCaseId, responseKey]);
 
-	const hintCollectionId = draft?.collectionId ?? scopeDraft?.collectionId ?? selectedCollectionId ?? null;
+	const activeCollectionId = draft?.collectionId ?? scopeDraft?.collectionId ?? selectedCollectionId ?? null;
+	const sharedCollection = collections.some(c => c.id === activeCollectionId && c.shared);
+	const hintCollectionId = sharedCollection ? null : activeCollectionId;
 	const varNames = useMemo(() => mergeVarNames(envVarKeys, collectionVarKeys), [envVarKeys, collectionVarKeys]);
 
 	const refreshEnvVarKeys = useCallback(async () => {
@@ -767,7 +805,7 @@ export default function HttpClientPage() {
 	}, [treeCtx]);
 
 	const applyingRemote = useRef(false);
-	const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const saveTimer = useRef<(() => void) | null>(null);
 	const pendingDraftSave = useRef(Promise.resolve());
 	const lastSavedRef = useRef("");
 	const draftRef = useRef<EditorDraft | null>(null);
@@ -803,9 +841,10 @@ export default function HttpClientPage() {
 						skipInheritHeaders: d.skipInheritHeaders ?? []
 					})
 		};
+		const changes = d.shared ? sharedPatch(patch, lastSavedRef.current) : patch;
 		const res = d.caseId
-			? await httpClient.updateCase(d.caseId, patch)
-			: await httpClient.updateRequest(d.id, patch);
+			? await httpClient.updateCase(d.caseId, changes)
+			: await httpClient.updateRequest(d.id, changes);
 		if (res.code !== 200) {
 			showError(res, "保存失败");
 			return;
@@ -841,24 +880,28 @@ export default function HttpClientPage() {
 			.catch(() => {
 				message.error("保存失败");
 			});
-		return pendingDraftSave.current;
+		return trackHttpSave(pendingDraftSave.current);
 	}, [saveDraft]);
 
-	const scopeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const scopeTimer = useRef<(() => void) | null>(null);
 	const lastScopeKey = useRef("");
 	const scopeRef = useRef<ScopeDraft | null>(null);
 	scopeRef.current = scopeDraft;
 	const applyingScope = useRef(false);
+	function hasUnsavedEditor() {
+		const request = draftRef.current;
+		const scope = scopeRef.current;
+		return Boolean((request && !request.historyScratch && persistKey(request) !== lastSavedRef.current)
+			|| (scope && JSON.stringify(scope) !== lastScopeKey.current));
+	}
+	useEffect(() => guardDraft(() => hasPendingHttpSave() || hasUnsavedEditor()), []);
 
-	const persistScope = useCallback(async (d: ScopeDraft) => {
+	const saveScope = useCallback(async (d: ScopeDraft) => {
 		const key = JSON.stringify(d);
 		if (key === lastScopeKey.current) return;
+		const patch = {preOps: d.preOps, postOps: d.postOps, headers: d.headers};
 		if (d.kind === "collection") {
-			const res = await httpClient.patchCollection(d.id, {
-				preOps: d.preOps,
-				postOps: d.postOps,
-				headers: d.headers
-			});
+			const res = await httpClient.patchCollection(d.id, d.shared ? sharedPatch(patch, lastScopeKey.current) : patch);
 			if (res.code !== 200 || !res.result) {
 				showError(res, "保存失败");
 				return;
@@ -867,14 +910,13 @@ export default function HttpClientPage() {
 			setCollections((prev) => prev.map((c) => (c.id === d.id ? res.result! : c)));
 			return;
 		}
-		const res = await httpClient.patchFolder(d.id, {
-			preOps: d.preOps,
-			postOps: d.postOps,
-			headers: d.headers,
+		const folder = {
+			...patch,
 			skipInheritPre: d.skipInheritPre ?? [],
 			skipInheritPost: d.skipInheritPost ?? [],
 			skipInheritHeaders: d.skipInheritHeaders ?? []
-		});
+		};
+		const res = await httpClient.patchFolder(d.id, d.shared ? sharedPatch(folder, lastScopeKey.current) : folder);
 		if (res.code !== 200 || !res.result) {
 			showError(res, "保存失败");
 			return;
@@ -893,9 +935,17 @@ export default function HttpClientPage() {
 		});
 	}, []);
 
+	const scopeQueue = useRef(Promise.resolve());
+	const persistScope = useCallback((d: ScopeDraft) => {
+		scopeQueue.current = scopeQueue.current.then(() => saveScope(d)).catch(() => {
+			message.error("保存失败");
+		});
+		return trackHttpSave(scopeQueue.current);
+	}, [saveScope]);
+
 	const flushScope = useCallback(async () => {
 		if (scopeTimer.current) {
-			clearTimeout(scopeTimer.current);
+			scopeTimer.current();
 			scopeTimer.current = null;
 		}
 		const d = scopeRef.current;
@@ -905,7 +955,7 @@ export default function HttpClientPage() {
 
 	const flushDraft = useCallback(async () => {
 		if (saveTimer.current) {
-			clearTimeout(saveTimer.current);
+			saveTimer.current();
 			saveTimer.current = null;
 		}
 		const d = draftRef.current;
@@ -924,11 +974,11 @@ export default function HttpClientPage() {
 		}
 		if (!draft) return;
 		if (persistKey(draft) === lastSavedRef.current) return;
-		saveTimer.current = setTimeout(() => {
+		saveTimer.current = scheduleHttpSave(() => {
 			void persistDraft(draft);
 		}, 400);
 		return () => {
-			if (saveTimer.current) clearTimeout(saveTimer.current);
+			if (saveTimer.current) saveTimer.current();
 		};
 	}, [draft, persistDraft]);
 
@@ -939,11 +989,11 @@ export default function HttpClientPage() {
 		}
 		if (!scopeDraft) return;
 		if (JSON.stringify(scopeDraft) === lastScopeKey.current) return;
-		scopeTimer.current = setTimeout(() => {
+		scopeTimer.current = scheduleHttpSave(() => {
 			void persistScope(scopeDraft);
 		}, 400);
 		return () => {
-			if (scopeTimer.current) clearTimeout(scopeTimer.current);
+			if (scopeTimer.current) scopeTimer.current();
 		};
 	}, [scopeDraft, persistScope]);
 
@@ -1032,6 +1082,7 @@ export default function HttpClientPage() {
 
 	const flushBeforeTabSwitch = async (navigation: number) => {
 		await flushScope();
+		if (scopeRef.current && JSON.stringify(scopeRef.current) !== lastScopeKey.current) return false;
 		while (navigation === editorNavigationRef.current) {
 			const outgoing = draftRef.current;
 			await flushDraft();
@@ -1135,18 +1186,17 @@ export default function HttpClientPage() {
 		}
 	}, [tabCatalogReady, tabCatalog, requestTabKeys, responseKey, clearRequestEditor]);
 
-	const handleSelect = (_keys: Key[], info: {node: DataNode}) => {
+	const handleSelect = async (_keys: Key[], info: {node: DataNode}) => {
 		const {kind, id} = parseKey(String(info.node.key));
 		if (kind === "history") return;
 		if (kind === "historyItem" || kind === "case" || kind === "request") {
 			void selectRequestTab(String(info.node.key));
 			return;
 		}
-		editorNavigationRef.current += 1;
+		if (scopeRef.current?.kind === kind && scopeRef.current.id === id) return;
+		if (!await flushBeforeTabSwitch(++editorNavigationRef.current)) return;
 		setTabRestorePending(false);
 		if (kind === "loadtest") {
-			void flushDraft();
-			void flushScope();
 			setDraft(null);
 			setScopeDraft(null);
 			setSelectedRequestId(null);
@@ -1160,12 +1210,11 @@ export default function HttpClientPage() {
 			return;
 		}
 		if (kind === "collection") {
-			void flushDraft();
-			void flushScope();
 			const col = collections.find((c) => c.id === id);
 			applyingScope.current = true;
 			const next: ScopeDraft = {
 				kind: "collection",
+				shared: col?.shared,
 				id,
 				collectionId: id,
 				name: col?.name ?? "",
@@ -1188,8 +1237,6 @@ export default function HttpClientPage() {
 			cancelEditorSend();
 			setResponseEntry(null);
 		} else if (kind === "folder") {
-			void flushDraft();
-			void flushScope();
 			const folder = Object.values(trees)
 				.flatMap((t) => t.folders)
 				.find((f) => f.id === id);
@@ -1197,6 +1244,7 @@ export default function HttpClientPage() {
 				applyingScope.current = true;
 				const next: ScopeDraft = {
 					kind: "folder",
+					shared: folder.shared,
 					id: folder.id,
 					collectionId: folder.collectionId,
 					name: folder.name,
@@ -1228,11 +1276,27 @@ export default function HttpClientPage() {
 		return folders.some((f) => f.id === selectedFolderId) ? selectedFolderId : null;
 	}, [selectedCollectionId, selectedFolderId, trees]);
 
+	const access = useMemo(() => {
+		const index = new Map<string, HttpAccess>();
+		for (const c of collections) {
+			index.set(c.id, c);
+			for (const folder of trees[c.id]?.folders ?? []) index.set(folder.id, folder);
+			for (const req of trees[c.id]?.requests ?? []) {
+				index.set(req.id, req);
+				for (const item of req.cases ?? []) index.set(item.id, item);
+			}
+		}
+		return index;
+	}, [collections, trees]);
+	const owned = useMemo(() => collections.filter(c => !c.shared), [collections]);
+	const ownedTrees = useMemo(() => Object.fromEntries(owned.filter(c => trees[c.id]).map(c => [c.id, trees[c.id]])), [owned, trees]);
+	const canCreate = canAddHttpChild(access.get(contextParentId ?? selectedCollectionId ?? collections[0]?.id));
 	const parentFolderOptions = useMemo(() => {
 		const col = collections.find((c) => c.id === modalCollectionId);
 		if (!col) return [{value: PARENT_ROOT, label: "集合根目录", name: "集合根目录", depth: 0}];
-		return buildParentFolderOptions(trees[col.id]?.folders ?? [], col.name);
-	}, [collections, modalCollectionId, trees]);
+		return buildParentFolderOptions(trees[col.id]?.folders ?? [], col.name)
+			.map(option => ({...option, disabled: !canAddHttpChild(option.value === PARENT_ROOT ? col : access.get(option.value))}));
+	}, [collections, modalCollectionId, trees, access]);
 
 	const openCreateFolderModal = (collectionId: string, parentId: string | null) => {
 		setTreeCtx(null);
@@ -1258,6 +1322,11 @@ export default function HttpClientPage() {
 		if (!nameModal) return;
 		const {name, collectionId, parentId} = await nameForm.validateFields();
 		const parent = parentId === PARENT_ROOT || parentId == null ? null : parentId;
+		if ((nameModal.mode === "createRequest" || nameModal.mode === "createFolder") &&
+			!canAddHttpChild(access.get(parent ?? collectionId ?? nameModal.collectionId))) {
+			message.warning("请先选择有编辑权限的目录");
+			return;
+		}
 		setNameSubmitting(true);
 		try {
 			let res;
@@ -1331,7 +1400,8 @@ export default function HttpClientPage() {
 							? await httpClient.deleteLoadtest(id)
 							: await httpClient.deleteRequest(id);
 		if (res.code === 200) {
-			message.success("已删除");
+			message.success(kind === "loadtest" || access.get(id)?.personal ? "已删除" : "已移入回收站");
+			if (scopeDraft && (scopeDraft.id === id || scopeDraft.collectionId === id)) setScopeDraft(null);
 			setTreeCtx(null);
 			if (kind === "request" && id === selectedRequestId) {
 				setSelectedRequestId(null);
@@ -1467,7 +1537,7 @@ export default function HttpClientPage() {
 				const row = (draft.path ?? []).find((p) => p.key === key);
 				return !row?.value.trim();
 			});
-			if (emptyPathKey) {
+			if (emptyPathKey && !draft.shared) {
 				message.error(`路径参数 ${emptyPathKey} 未填写`);
 				return;
 			}
@@ -1497,7 +1567,14 @@ export default function HttpClientPage() {
 					return;
 				}
 			}
-			const res = await httpClient.send(payload, files, ac.signal);
+			// Shared sends resolve the saved values on the server, including hidden fields.
+			if (draft.shared && (draftRef.current !== draft || hasUnsavedEditor())) {
+				message.error("共享请求尚未保存，请检查后再发送");
+				return;
+			}
+			const res = await httpClient.send(draft.shared
+				? {id: payload.id, caseId: payload.caseId, environmentId: payload.environmentId}
+				: payload, files, ac.signal);
 			if (ac.signal.aborted) {
 				message.info("已终止请求");
 				return;
@@ -1552,8 +1629,9 @@ export default function HttpClientPage() {
 					environmentIds: values.platform === "openapi" ? [] : values.environmentIds
 				});
 				if (res.code === 200 && res.result?.base64) {
-					downloadBase64Zip(res.result.base64, zipFilename(values.platform));
-					message.success("已导出");
+					const status = await downloadBase64Zip(res.result.base64, zipFilename(values.platform));
+					if (status === "failed") return;
+					if (status === "browser") message.success("已导出");
 					setExportOpen(false);
 					exportForm.resetFields();
 				} else {
@@ -2223,14 +2301,14 @@ export default function HttpClientPage() {
 		{
 			key: "delete",
 			label: (
-				<Popconfirm title="删除该集合？" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("collection", col.id)}>
+				<Popconfirm title="将集合及下级内容移入回收站？已共享内容将立即下架。" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("collection", col.id)}>
 					<span className="tree-ctx-menu-delete" onClick={(e) => e.stopPropagation()}>删除</span>
 				</Popconfirm>
 			)
 		}
 	];
 
-	const treeContextItems = (kind: NodeKind, id: string, title: string): MenuProps["items"] => {
+	const allContextItems = (kind: NodeKind, id: string, title: string): MenuProps["items"] => {
 		if (kind === "history" || kind === "historyItem") return [];
 		if (kind === "loadtest") {
 			if (id === "root") return [];
@@ -2285,7 +2363,7 @@ export default function HttpClientPage() {
 				{
 					key: "delete",
 					label: (
-						<Popconfirm title="删除该文件夹？" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("folder", id)}>
+						<Popconfirm title={access.get(id)?.personal ? "删除个人新增的文件夹？" : "将文件夹及下级内容移入回收站？已共享内容将立即下架。同集合内相同地址的请求将暂停执行，不区分方法和查询参数。"} okButtonProps={{danger: true}} onConfirm={() => void handleDelete("folder", id)}>
 							<span className="tree-ctx-menu-delete" onClick={(e) => e.stopPropagation()}>删除</span>
 						</Popconfirm>
 					)
@@ -2306,7 +2384,7 @@ export default function HttpClientPage() {
 				{
 					key: "delete",
 					label: (
-						<Popconfirm title="删除该用例？" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("case", id)}>
+						<Popconfirm title={access.get(id)?.personal ? "删除个人新增的用例？" : "将用例移入回收站？已共享用例将立即下架。"} okButtonProps={{danger: true}} onConfirm={() => void handleDelete("case", id)}>
 							<span className="tree-ctx-menu-delete" onClick={(e) => e.stopPropagation()}>删除</span>
 						</Popconfirm>
 					)
@@ -2337,13 +2415,43 @@ export default function HttpClientPage() {
 			{
 				key: "delete",
 				label: (
-					<Popconfirm title="删除该请求？" okButtonProps={{danger: true}} onConfirm={() => void handleDelete("request", id)}>
+					<Popconfirm title={access.get(id)?.personal ? "删除个人新增的请求？" : "将请求及下级内容移入回收站？已共享内容将立即下架。同集合内相同地址的请求将暂停执行，不区分方法和查询参数。"} okButtonProps={{danger: true}} onConfirm={() => void handleDelete("request", id)}>
 						<span className="tree-ctx-menu-delete" onClick={(e) => e.stopPropagation()}>删除</span>
 					</Popconfirm>
 				)
 			}
 		];
 	};
+
+	const treeContextItems = (kind: NodeKind, id: string, title: string) => {
+		const node = access.get(id);
+		return allContextItems(kind, id, title)?.filter(item => {
+			if (!node?.shared || kind === "loadtest") return true;
+			if (!item || item.type === "divider" || node.pathOnly) return false;
+			switch (item.key) {
+				case "folder":
+				case "request": return canAddHttpChild(node);
+				case "case":
+				case "rename": return true;
+				case "delete": return node.personal;
+				default: return false;
+			}
+		});
+	};
+
+	async function openCollaboration(resource?: string) {
+		if (!await flushBeforeTabSwitch(++editorNavigationRef.current)) return;
+		if (hasUnsavedEditor()) return;
+		setCollab({resource});
+		setNewVersion(false);
+	}
+
+	const editorId = draft?.caseId ?? draft?.id ?? scopeDraft?.id;
+	const fieldSettings = editorId && !draft?.historyScratch && !access.get(editorId)?.personal && (
+		<Button type="link" size="small" onClick={() => void openCollaboration(editorId)}>
+			{sharedCollection ? "共享值与个人覆盖" : "字段可见性"}
+		</Button>
+	);
 
 	const docsTab = draft ? (
 		<div>
@@ -2380,6 +2488,7 @@ export default function HttpClientPage() {
 
 	return (
 		<div className="http-client-page">
+			{collab && <Collaboration initialId={activeCollectionId} initialResource={collab.resource} close={() => setCollab(undefined)} refresh={refresh} />}
 			<Flex className="http-client-page-body" gap={12}>
 				<div className="http-client-tree">
 					<div className="http-client-tree-header">
@@ -2414,7 +2523,7 @@ export default function HttpClientPage() {
 									)
 								}
 								options={[
-									...environments.map((e) => ({value: e.id, label: e.name})),
+									...environments.map((e) => ({value: e.id, label: e.shared ? "共享 · " + e.name : e.name})),
 									{value: ADD_ENVIRONMENT_VALUE, label: "添加环境"}
 								]}
 							/>
@@ -2447,7 +2556,7 @@ export default function HttpClientPage() {
 										{
 											key: "folder",
 											label: "文件夹",
-											disabled: collections.length === 0,
+											disabled: !canCreate,
 											onClick: () => {
 												const colId = selectedCollectionId ?? collections[0]?.id;
 												if (!colId) return;
@@ -2457,7 +2566,7 @@ export default function HttpClientPage() {
 										{
 											key: "request",
 											label: "请求",
-											disabled: collections.length === 0,
+											disabled: !canCreate,
 											onClick: () => {
 												const colId = selectedCollectionId ?? collections[0]?.id;
 												if (!colId) return;
@@ -2467,26 +2576,16 @@ export default function HttpClientPage() {
 									]
 								}}
 							>
-								<Button
-									size="small"
-									icon={<PlusOutlined />}
-									title="添加"
-									aria-label="添加"
-								/>
+								<ActionButton action="add" />
 							</Dropdown>
-							<Button
-								size="small"
-								icon={<ShrinkOutlined />}
-								disabled={expandedKeys.length === 0}
-								title="收起全部"
-								aria-label="收起全部"
+							<Button size="small" type={newVersion ? "primary" : "text"} title={newVersion ? "有新版本，点击查看" : "版本、合并与回收站"}
+								onClick={() => void openCollaboration()}>协作{newVersion ? " •" : ""}</Button>
+							<ActionButton action="collapse" disabled={expandedKeys.length === 0}
 								onClick={() => setExpandedKeys([])}
 							/>
 						</Space>
 						<Space size={4}>
-							<Button
-								size="small"
-								icon={<AimOutlined />}
+							<ActionButton action="locate"
 								disabled={!selectedFolderId && !selectedRequestId && !selectedCaseId && !selectedLoadtestId && !selectedHistoryId}
 								title="定位到选中项"
 								aria-label="定位到选中项"
@@ -2510,16 +2609,12 @@ export default function HttpClientPage() {
 									);
 								}}
 							/>
-							<Button
-								size="small"
-								icon={<ImportOutlined />}
+							<ActionButton action="import"
 								title="导入"
 								aria-label="导入 HTTP 数据"
 								onClick={() => setImportOpen(true)}
 							/>
-							<Button
-								size="small"
-								icon={<ExportOutlined />}
+							<ActionButton action="export"
 								title="导出"
 								aria-label="导出 HTTP 数据"
 								onClick={() => setExportOpen(true)}
@@ -2565,6 +2660,7 @@ export default function HttpClientPage() {
 							onRightClick={({event, node}) => {
 								const {kind, id} = parseKey(String(node.key));
 								if (kind === "history" || kind === "historyItem") return;
+								if (access.get(id)?.pathOnly) return;
 								setTreeCtx({
 									x: event.clientX,
 									y: event.clientY,
@@ -2600,8 +2696,11 @@ export default function HttpClientPage() {
 										</span>
 									);
 								}
-								if (kind !== "collection") {
-									return <TruncatedTextPopover text={title} className="http-client-tree-node-label" />;
+								const nodeAccess = access.get(id);
+								if (kind !== "collection" || nodeAccess?.shared) {
+									const prefix = nodeAccess?.personal ? "[个人] " : nodeAccess?.pathOnly ? "[路径] " :
+										kind === "collection" ? (nodeAccess?.editor ? "[共享·编辑] " : "[共享·使用] ") : "";
+									return <TruncatedTextPopover text={prefix + title} className="http-client-tree-node-label" />;
 								}
 								return (
 									<span className="http-client-tree-col-title">
@@ -2652,8 +2751,8 @@ export default function HttpClientPage() {
 								key={selectedLoadtestId}
 								id={selectedLoadtestId}
 								name={loadtests.find((item) => item.id === selectedLoadtestId)?.name}
-								collections={collections}
-								trees={trees}
+								collections={owned}
+								trees={ownedTrees}
 								environmentId={activeEnvId}
 								onDeleted={() => {
 									setSelectedLoadtestId("root");
@@ -2706,7 +2805,7 @@ export default function HttpClientPage() {
 											发送
 										</Button>
 									)}
-									{!draft.historyScratch && <Button disabled={sending} onClick={() => setLoopOpen(true)}>{loopRunning ? "循环执行中" : "循环执行"}</Button>}
+									{!sharedCollection && !draft.historyScratch && <Button disabled={sending} onClick={() => setLoopOpen(true)}>{loopRunning ? "循环执行中" : "循环执行"}</Button>}
 								</Flex>
 								<div className="http-client-request-scroll">
 								<Text type="secondary" style={{display: "block", marginBottom: 8}}>
@@ -2714,7 +2813,9 @@ export default function HttpClientPage() {
 										? "历史快照，未保存到集合。再次发送只用方法、URL、Headers 和 Body；Params / Auth / 前置后置不会带上。"
 										: draft.caseId
 											? `正在编辑用例「${draft.name}」。方法和 URL 跟随请求，不可修改。Query、Body 等可单独覆盖。`
-											: "正在编辑请求定义（共享）。发送时使用此处的 URL 与步骤；用例可单独覆盖 Query、Body 等，不能覆盖方法和 URL。"}
+											: sharedCollection ? "修改仅在个人工作区生效。隐藏的共享值可在此设置个人覆盖。"
+												: "正在编辑请求定义。用例可单独覆盖 Query、Body 等，不能覆盖方法和 URL。"}
+									{fieldSettings}
 								</Text>
 								<Tabs
 									size="small"
@@ -2971,12 +3072,15 @@ export default function HttpClientPage() {
 							</>
 						) : selectedLoadtestId === "root" ? (
 							<Empty description="选择或新建压测配置" />
+						) : scopeDraft && access.get(scopeDraft.id)?.pathOnly ? (
+							<Empty description="此目录仅用于定位共享内容，请选择已授权的下级项目" />
 						) : scopeDraft ? (
 							<>
 								<Text style={{display: "block", marginBottom: 8}}>
 									{scopeDraft.kind === "collection"
 										? `合集「${scopeDraft.name}」的前置、后置和 Headers，子文件夹和请求默认可继承。`
 										: `文件夹「${scopeDraft.name}」的前置、后置和 Headers。`}
+									{fieldSettings}
 								</Text>
 								<Tabs
 									size="small"
@@ -3108,9 +3212,9 @@ export default function HttpClientPage() {
 					)
 				: null}
 
-   {draft && !draft.historyScratch && <LoopExecutionModal
+   {draft && !sharedCollection && !draft.historyScratch && <LoopExecutionModal
     key={`${draft.id}:${draft.caseId ?? ""}`} open={loopOpen} source={draft}
-    environments={environments} environmentId={activeEnvId} onClose={() => setLoopOpen(false)}
+    environments={environments.filter(e => !e.shared)} environmentId={environments.some(e => e.shared && e.id === activeEnvId) ? null : activeEnvId} onClose={() => setLoopOpen(false)}
     beforeStart={async () => {
      await flushDraft();
      await flushScope();
@@ -3120,7 +3224,7 @@ export default function HttpClientPage() {
     inheritedAssertions={draft.caseId ? draft.requestLayer?.assertions : undefined}
     inheritedPreOps={buildInheritPreviewGroups(requestAncestors, "pre", skipFrom(draft)).filter(g => g.inherited).flatMap(g => g.ops ?? []).concat(draft.caseId && draft.requestLayer ? draft.requestLayer.preOps : [])}
     inheritedPostOps={buildInheritPreviewGroups(requestAncestors, "post", skipFrom(draft)).filter(g => g.inherited).flatMap(g => g.ops ?? []).concat(draft.caseId && draft.requestLayer ? draft.requestLayer.postOps : [])}
-    requests={allRequests} varNames={varNames} sending={sending}
+    requests={allRequests.filter(r => !r.shared)} varNames={varNames} sending={sending}
    />}
 
 			<Modal
@@ -3157,8 +3261,9 @@ export default function HttpClientPage() {
 									rules={[{required: true, message: "请选择集合"}]}
 								>
 									<Select
-										options={collections.map((c) => ({value: c.id, label: c.name}))}
-										onChange={() => nameForm.setFieldValue("parentId", PARENT_ROOT)}
+										options={collections.map((c) => ({value: c.id, label: c.name, disabled:
+											!canAddHttpChild(c) && !trees[c.id]?.folders.some(canAddHttpChild)}))}
+										onChange={id => nameForm.setFieldValue("parentId", canAddHttpChild(access.get(id)) ? PARENT_ROOT : trees[id]?.folders.find(canAddHttpChild)?.id)}
 									/>
 								</Form.Item>
 								<Form.Item name="parentId" label="父文件夹">
@@ -3189,8 +3294,8 @@ export default function HttpClientPage() {
 				afterOpenChange={(open) => {
 					if (open) {
 						exportForm.setFieldsValue({
-							collectionIds: selectedCollectionId ? [selectedCollectionId] : [],
-							environmentIds: activeEnvId ? [activeEnvId] : []
+							collectionIds: selectedCollectionId && !sharedCollection ? [selectedCollectionId] : [],
+							environmentIds: activeEnvId && environments.some(e => e.id === activeEnvId && !e.shared) ? [activeEnvId] : []
 						});
 					}
 				}}
@@ -3213,14 +3318,14 @@ export default function HttpClientPage() {
 					<Form.Item name="collectionIds" label="集合">
 						<Select
 							mode="multiple"
-							options={collections.map((c) => ({value: c.id, label: c.name}))}
+							options={owned.map((c) => ({value: c.id, label: c.name}))}
 						/>
 					</Form.Item>
 					{exportPlatform !== "openapi" && (
 						<Form.Item name="environmentIds" label="环境">
 							<Select
 								mode="multiple"
-								options={environments.map((e) => ({value: e.id, label: e.name}))}
+								options={environments.filter(e => !e.shared).map((e) => ({value: e.id, label: e.name}))}
 							/>
 						</Form.Item>
 					)}

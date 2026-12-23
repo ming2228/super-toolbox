@@ -1,3 +1,4 @@
+import {copyToClipboard} from "../../utils/utils.ts";
 import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from "react";
 import {Alert, Button, Flex, InputNumber, Space, Typography, message} from "antd";
 import {CopyOutlined, DownloadOutlined, VerticalAlignMiddleOutlined} from "@ant-design/icons";
@@ -219,7 +220,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	const handleCopy = async () => {
 		const content = getContentFromEditor();
 		try {
-			await navigator.clipboard.writeText(content);
+			await copyToClipboard(content);
 			message.success("已复制到剪贴板");
 		} catch {
 			message.error("复制失败");

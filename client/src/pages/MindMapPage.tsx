@@ -1,3 +1,5 @@
+import {guardDraft} from "../utils/draftGuard.ts";
+import {userStorage} from "../utils/userStorage.ts";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {
 	ApartmentOutlined, BranchesOutlined, CheckOutlined, DeleteOutlined, EditOutlined, EllipsisOutlined, ExclamationCircleOutlined, ExportOutlined,
@@ -25,7 +27,7 @@ const exportFormats = ["json", "svg", "png", "webp", "pdf"] as const;
 
 function readLocal(key: string): string | null {
 	try {
-		return localStorage.getItem(key);
+		return userStorage.getItem(key);
 	} catch {
 		return null;
 	}
@@ -33,7 +35,7 @@ function readLocal(key: string): string | null {
 
 function remember(key: string, value: string): void {
 	try {
-		localStorage.setItem(key, value);
+		userStorage.setItem(key, value);
 	} catch {
 		// The document is already on the server.
 	}
@@ -164,17 +166,7 @@ export default function MindMapPage() {
 		void save();
 	}, [commitDraft, save]);
 
-	const dirty = Boolean(draft && draft.document !== draft.file);
-	useEffect(() => {
-		if (!dirty) return;
-		const preventLoss = (event: BeforeUnloadEvent) => {
-			if (draftRef.current?.document === draftRef.current?.file) return;
-			event.preventDefault();
-			event.returnValue = "";
-		};
-		window.addEventListener("beforeunload", preventLoss);
-		return () => window.removeEventListener("beforeunload", preventLoss);
-	}, [dirty]);
+	useEffect(() => guardDraft(() => draftRef.current?.document !== draftRef.current?.file), []);
 
 	const act = async (action: () => Promise<void>) => {
 		if (working.current) return;
@@ -225,7 +217,7 @@ export default function MindMapPage() {
 			if (!current) return;
 			const canvas = contentRef.current?.querySelector<HTMLElement>(".mind-map-canvas") ?? null;
 			const blob = await exportDiagram(current, canvas, format, attach);
-			downloadDiagramFile(blob, `${current.name}.${format}`);
+			if (await downloadDiagramFile(blob, `${current.name}.${format}`) === "failed") return;
 			setPdfOptions(false);
 		} catch (error) {
 			message.error(error instanceof Error ? error.message : "导出失败");

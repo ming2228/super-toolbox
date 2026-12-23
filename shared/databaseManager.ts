@@ -74,14 +74,23 @@ export type DatabaseConsoleHistoryItem = {
 	preview: string;
 };
 
+export type DatabaseColumnSource = {database: string; table: string; column: string; sourceSession?: string; temporary?: true};
+
+/** Original table columns in result order, including the full primary key in table order. */
+export type DatabaseRowSource = {database: string; table: string; schema: DatabaseTableSchema};
 export type DatabaseResultSet = {
+	rowSource?: DatabaseRowSource;
 	statement: number;
 	part: number;
 	summary: string;
+	sql?: string;
 	autoLimit?: number;
 	hasNext?: boolean;
+	refreshable?: boolean;
+	replayToken?: string;
 	readOnly?: boolean;
 	columns?: string[];
+	columnSources?: (DatabaseColumnSource | null)[];
 	rows?: DatabaseCell[][];
 	editableColumns?: number[];
 	editColumnTypes?: Record<number, DatabaseEditColumn>;
@@ -95,9 +104,17 @@ export type DatabaseResultSet = {
 };
 
 export const databaseQueryPageSize = 500;
-export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean; readOnly?: boolean};
+export type DatabaseSqlRange = {from: number; to: number};
+export type DatabaseSqlDiagnostic = DatabaseSqlRange & {message: string};
+export type DatabaseStatementProgress = DatabaseSqlRange & {
+	statement: number; status: "running" | "done" | "error"; elapsedMs?: number; message?: string;
+};
+export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean;
+	readOnly?: boolean; statementProgress?: DatabaseStatementProgress};
+export type DatabaseQueryReplay = {session: string; index: number; page: number; sql: string; replayToken: string};
+export type DatabaseQueryRefresh = {result: DatabaseResultSet; page: number; elapsedMs: number; pendingTransaction: boolean};
 export type DatabaseQueryPage = {rows: DatabaseCell[][]; total: number; readOnly?: boolean; editIds?: (string | null)[]; updateDeniedColumns?: number[]};
-export type DatabaseAutomaticQueryPage = {rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean; readOnly?: boolean; editIds?: (string | null)[]; editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};
+export type DatabaseAutomaticQueryPage = {rowSource?: DatabaseRowSource; columns: string[]; rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean; readOnly?: boolean; editIds?: (string | null)[]; editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};
 export type DatabaseCollation = {charset: string; collation: string};
 export type DatabaseDdlChange =
 	| {kind: "database"; collation: string}
@@ -108,6 +125,22 @@ export type DatabaseDdlChange =
 	| {kind: "dropIndex"; name: string};
 
 export type DatabaseDdl = {sql: string; comment: string; indexes: string[]};
-export type DatabaseDdlDefinition = {target: DatabaseTarget; kind: "table" | "view" | "temporary"; sql: string};
+export type DatabaseDdlDefinition = {target: DatabaseTarget; kind: "table" | "view" | "temporary"; sql: string; sourceSession?: string};
+export const databaseDdlFailureMessage = "查询DDL失败";
+export const databaseDdlBusyMessage = "会话忙碌中";
 export type DatabaseDdlReference = {sql: string; position: number; database?: string; session?: string};
+export type DatabaseDdlReferenceResult = {
+	definition: DatabaseDdlDefinition | null;
+	sessionDisconnected?: true;
+	unavailable?: string;
+};
+export type DatabaseSqlAliasKind = "table" | "column" | "cte" | "derivedColumn";
+export type DatabaseColumnDdl = {kind: "column"; target: DatabaseTarget; tableKind: DatabaseDdlDefinition["kind"]; sql?: string;
+	column: Pick<DatabaseColumn, "name" | "type" | "nullable" | "defaultValue" | "comment" | "extra">};
+export type DatabaseSqlHover = {from: number; to: number} & (
+	| {kind: "table"; definition: DatabaseDdlDefinition}
+	| DatabaseColumnDdl
+	| {kind: "alias"; aliasKind: DatabaseSqlAliasKind; name: string; sql: string}
+	| {kind: "unavailable"; message: string}
+);
 

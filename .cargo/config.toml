@@ -1,0 +1,14 @@
+[build]
+target-dir = "rust-server/target"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[env]
+# cef-dll-sys adds the CEF version and platform to this directory.
+CEF_PATH = { value = "app-client/.cef", relative = true }

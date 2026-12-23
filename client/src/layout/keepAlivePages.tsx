@@ -15,6 +15,7 @@ import DocumentViewerPage from "../pages/DocumentViewerPage";
 import LogAnalyzerPage from "../pages/LogAnalyzerPage";
 import QuickSqlPage from "../pages/QuickSqlPage";
 import HttpClientPage from "../pages/HttpClientPage";
+import ProjectRunnerPage from "../pages/ProjectRunnerPage";
 import McpSettingsPage from "../pages/McpSettingsPage";
 import GitPage from "../pages/GitPage";
 
@@ -50,6 +51,7 @@ export const KEEP_ALIVE_PAGES: Record<KeepAlivePath, ComponentType> = {
 	"/log-analyzer": keep(LogAnalyzerPage),
 	"/quick-sql": keep(QuickSqlPage),
 	"/http-client": keep(HttpClientPage),
+	"/project-runner": keep(ProjectRunnerPage),
 	"/mcp-settings": keep(McpSettingsPage),
 	"/git": keep(GitPage),
 };

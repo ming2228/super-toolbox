@@ -1,3 +1,4 @@
+import {saveDownload} from "../../utils/saveDownload.ts";
 import {BlobReader, BlobWriter, ZipWriter, configure} from "@zip.js/zip.js";
 import type {
 	HttpLoadtestReport,
@@ -228,27 +229,18 @@ export async function buildLoadtestReportZipBlob(
 	return writer.getData();
 }
 
-function triggerDownload(blob: Blob, filename: string): void {
-	const url = URL.createObjectURL(blob);
-	const link = document.createElement("a");
-	link.href = url;
-	link.download = filename;
-	link.click();
-	URL.revokeObjectURL(url);
-}
-
-export function downloadLoadtestReportJson(report: HttpLoadtestReport): void {
+export async function downloadLoadtestReportJson(report: HttpLoadtestReport): Promise<void> {
 	const payload = buildLoadtestReportExport(report);
 	const blob = new Blob([JSON.stringify(payload, null, 2)], {type: "application/json;charset=utf-8"});
-	triggerDownload(blob, loadtestReportExportFilename(report));
+	await saveDownload(blob, loadtestReportExportFilename(report));
 }
 
 export async function downloadLoadtestReports(reports: HttpLoadtestReport[]): Promise<void> {
 	if (reports.length === 0) return;
 	if (reports.length === 1) {
-		downloadLoadtestReportJson(reports[0]!);
+		await downloadLoadtestReportJson(reports[0]!);
 		return;
 	}
 	const blob = await buildLoadtestReportZipBlob(reports);
-	triggerDownload(blob, loadtestReportBatchExportFilename(reports));
+	await saveDownload(blob, loadtestReportBatchExportFilename(reports));
 }

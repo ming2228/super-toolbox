@@ -1,3 +1,5 @@
+import {copyToClipboard} from "../utils/utils.ts";
+import {saveDownload} from "../utils/saveDownload.ts";
 import {useCallback, useState} from "react";
 import {
 	Alert,
@@ -44,13 +46,13 @@ export default function CodeConvertPage() {
 		for (const file of javaFiles) {
 			loaded.push({name: file.name, content: await file.text()});
 		}
-		setSources((prev) => [...prev, ...loaded]);
+		setSources((prev) => prev.length || !input.trim() ? [...prev, ...loaded] : [{name: "input.java", content: input}, ...loaded]);
 		setInput((prev) => {
 			const chunk = loaded.map((f) => f.content).join("\n\n");
 			return prev.trim() ? `${prev.trim()}\n\n${chunk}` : chunk;
 		});
 		message.success(`已加载 ${javaFiles.length} 个文件`);
-	}, []);
+	}, [input]);
 
 	const handleConvert = async () => {
 		const content = input.trim();
@@ -98,7 +100,7 @@ export default function CodeConvertPage() {
 			return;
 		}
 		try {
-			await navigator.clipboard.writeText(output);
+			await copyToClipboard(output);
 			message.success("已复制到剪贴板");
 		} catch {
 			message.error("复制失败");
@@ -111,12 +113,7 @@ export default function CodeConvertPage() {
 			return;
 		}
 		const blob = new Blob([output], {type: "text/plain;charset=utf-8"});
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = "types.d.ts";
-		a.click();
-		URL.revokeObjectURL(url);
+		void saveDownload(blob, "types.d.ts");
 	};
 
 	const menuItems: MenuProps["items"] = CONVERT_MENU.map((item) => ({
@@ -126,12 +123,6 @@ export default function CodeConvertPage() {
 
 	return (
 		<div className="code-convert-page">
-			<Flex align="center" gap="middle" className="code-convert-page-header shrink-0">
-				<Typography.Title level={4} style={{margin: 0}}>
-					代码转换
-				</Typography.Title>
-			</Flex>
-
 			<Flex className="code-convert-page-body flex-1" gap="middle">
 				<Menu
 					className="code-convert-menu shrink-0"
@@ -150,10 +141,9 @@ export default function CodeConvertPage() {
 							multiple
 							showUploadList={false}
 							accept=".java,text/plain"
-							beforeUpload={() => false}
-							onChange={({fileList}) => {
-								const files = fileList.map((f) => f.originFileObj).filter(Boolean) as File[];
-								if (files.length) void readFiles(files);
+							beforeUpload={(file, files) => {
+								if (file === files[0]) void readFiles(files).catch(() => message.error("读取文件失败"));
+								return Upload.LIST_IGNORE;
 							}}
 						>
 							<Button>选择 .java 文件</Button>

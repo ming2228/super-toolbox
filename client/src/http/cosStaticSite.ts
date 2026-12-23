@@ -1,6 +1,6 @@
 import defaultInstance from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
-import type {StaticSitePlan, StaticSiteResult} from "../../../server/src/shared/cosStaticSite.ts";
+import type {StaticSitePlan, StaticSiteResult} from "../../../shared/cosStaticSite.ts";
 
 export function uploadStaticSite(plan: StaticSitePlan, files: File[], signal: AbortSignal, onProgress: (percent: number) => void) {
 	const data = new FormData();

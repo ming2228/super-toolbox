@@ -1,4 +1,8 @@
+import {guardDraft} from "../utils/draftGuard.ts";
+import {randomId} from "../utils/randomId.ts";
+import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {useCallback, useEffect, useRef, useState} from "react";
+import {showImportDraft} from "../utils/showImportDraft.tsx";
 import {Flex, Spin, Typography, message} from "antd";
 import FileListPanel from "../components/jsonEditor/FileListPanel.tsx";
 import JsonEditorPanel, {type JsonEditorPanelHandle} from "../components/jsonEditor/JsonEditorPanel.tsx";
@@ -15,6 +19,7 @@ import {
 	deleteFile,
 	fetchFile,
 	loadEditorState,
+	listEditorFiles,
 	setActiveFileId,
 	updateFile
 } from "../utils/jsonEditorStorage.ts";
@@ -23,13 +28,18 @@ function useDebouncedCallback(fn: (file: JsonEditorFile) => void, ms: number) {
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const fnRef = useRef(fn);
 	fnRef.current = fn;
-	return useCallback(
+	const cancel = useCallback(() => {
+		if (timer.current) clearTimeout(timer.current);
+	}, []);
+	useEffect(() => cancel, [cancel]);
+	const schedule = useCallback(
 		(file: JsonEditorFile) => {
 			if (timer.current) clearTimeout(timer.current);
 			timer.current = setTimeout(() => fnRef.current(file), ms);
 		},
 		[ms]
 	);
+	return [schedule, cancel] as const;
 }
 
 export default function JsonEditorPage() {
@@ -38,14 +48,20 @@ export default function JsonEditorPage() {
 	const [files, setFiles] = useState<JsonEditorFile[]>([]);
 	const [activeFileId, setActiveId] = useState<string | null>(null);
 	const [dirtyIds, setDirtyIds] = useState<Set<string>>(new Set());
+	useEffect(() => guardDraft(() => dirtyIds.size > 0), [dirtyIds]);
 	const [importing, setImporting] = useState(false);
 	const [importLabel, setImportLabel] = useState("");
 
 	const activeFile = files.find((f) => f.id === activeFileId) ?? null;
 
+	const loadSeq = useRef(0);
+	const saves = useRef(new Map<string, JsonEditorFile>());
 	const persistFile = useCallback(async (file: JsonEditorFile) => {
 		try {
+			saves.current.set(file.id, file);
 			const saved = await updateFile(file.id, {content: file.content});
+			if (saves.current.get(file.id) !== file) return;
+			saves.current.delete(file.id);
 			setFiles((prev) => prev.map((f) => (f.id === saved.id ? {...f, ...saved} : f)));
 			setDirtyIds((prev) => {
 				const next = new Set(prev);
@@ -58,32 +74,64 @@ export default function JsonEditorPage() {
 		}
 	}, []);
 
-	const debouncedPersist = useDebouncedCallback((file: JsonEditorFile) => {
+	const [debouncedPersist, cancelPersist] = useDebouncedCallback((file: JsonEditorFile) => {
 		void persistFile(file).catch(() => {});
 	}, 300);
 
-	useEffect(() => {
-		void (async () => {
-			try {
-				const state = await loadEditorState();
-				setFiles(state.files);
-				setActiveId(state.activeFileId);
-			} catch (e) {
-				message.error(e instanceof Error ? e.message : "加载失败");
-			} finally {
-				setLoading(false);
-			}
-		})();
+	const restoreEditor = useCallback(async (preferredId?: string) => {
+		const seq = ++loadSeq.current;
+		try {
+			const state = await loadEditorState(preferredId);
+			if (seq !== loadSeq.current) return;
+			setFiles(state.files);
+			setActiveId(state.activeFileId);
+		} catch (e) {
+			if (seq === loadSeq.current) message.error(e instanceof Error ? e.message : "加载失败");
+		} finally {
+			if (seq === loadSeq.current) setLoading(false);
+		}
 	}, []);
+
+	useEffect(() => { void restoreEditor(); }, [restoreEditor]);
+
+	useDataImportSuccess("json", ({overwritten}) => {
+		if (activeFile && overwritten.json?.includes(activeFile.name)) {
+			cancelPersist();
+			saves.current.delete(activeFile.id);
+			if (dirtyIds.has(activeFile.id)) {
+				showImportDraft(activeFile.name, editorRef.current?.getContent() ?? activeFile.content);
+				setDirtyIds(prev => {
+					const next = new Set(prev);
+					next.delete(activeFile.id);
+					return next;
+				});
+			}
+			// 卸载只在初始化时读取内容的编辑器，防止切换文件时回写旧内容。
+			setLoading(true);
+			setActiveId(null);
+		} else if (activeFile) {
+			const seq = ++loadSeq.current;
+			void listEditorFiles().then(list => {
+				if (seq !== loadSeq.current) return;
+				setFiles(prev => {
+					const existing = new Map(prev.map(f => [f.id, f]));
+					return list.map(file => existing.get(file.id) ?? file);
+				});
+			}).catch(() => message.error("加载文件列表失败"));
+			return;
+		}
+		void restoreEditor(activeFile?.id);
+	});
 
 	const flushActiveEditor = useCallback(async (): Promise<JsonEditorFile | null> => {
 		if (!activeFile || !editorRef.current) return activeFile;
+		cancelPersist();
 		const content = editorRef.current.getContent();
 		const updated: JsonEditorFile = {...activeFile, content, updatedAt: Date.now()};
 		setFiles((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
 		await persistFile(updated);
 		return updated;
-	}, [activeFile, persistFile]);
+	}, [activeFile, persistFile, cancelPersist]);
 
 	const activateFile = async (id: string) => {
 		if (id === activeFileId) return;
@@ -93,9 +141,11 @@ export default function JsonEditorPage() {
 			return;
 		}
 		const previousId = activeFileId;
+		const seq = loadSeq.current;
 		try {
 			await setActiveFileId(id);
 			const full = await fetchFile(id);
+			if (seq !== loadSeq.current) return;
 			setFiles((prev) => prev.map((f) => (f.id === id ? full : f)));
 			setActiveId(id);
 		} catch (e) {
@@ -147,7 +197,7 @@ export default function JsonEditorPage() {
 				const name = resolveUniqueFileName(file.name, names);
 				names = [...names, name];
 				const item: JsonEditorFile = {
-					id: crypto.randomUUID(),
+					id: randomId(),
 					name,
 					content,
 					updatedAt: Date.now()
@@ -161,7 +211,11 @@ export default function JsonEditorPage() {
 		}
 		if (lastImportedId) {
 			setActiveId(lastImportedId);
-			await setActiveFileId(lastImportedId);
+			try {
+				await setActiveFileId(lastImportedId);
+			} catch (error) {
+				message.error(error instanceof Error ? error.message : "保存当前文件选择失败");
+			}
 		}
 		setImporting(false);
 		setImportLabel("");
@@ -171,8 +225,10 @@ export default function JsonEditorPage() {
 		if (!activeFile) return;
 		const updated: JsonEditorFile = {...activeFile, content, updatedAt: Date.now()};
 		setFiles((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+		saves.current.set(updated.id, updated);
 		setDirtyIds((prev) => new Set(prev).add(updated.id));
 		if (options?.immediate) {
+			cancelPersist();
 			void persistFile(updated).catch(() => {});
 		} else {
 			debouncedPersist(updated);
@@ -199,6 +255,9 @@ export default function JsonEditorPage() {
 	const handleDelete = async (id: string) => {
 		try {
 			await deleteFile(id);
+			if (activeFileId === id) cancelPersist();
+			saves.current.delete(id);
+			setDirtyIds(prev => { const next = new Set(prev); next.delete(id); return next; });
 			const next = files.filter((f) => f.id !== id);
 			setFiles(next);
 			if (activeFileId === id) {
@@ -237,7 +296,7 @@ export default function JsonEditorPage() {
 			} else {
 				file = await fetchFile(id);
 			}
-			downloadJsonFile(file.name, file.content);
+			await downloadJsonFile(file.name, file.content);
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "导出失败");
 		}
@@ -246,6 +305,8 @@ export default function JsonEditorPage() {
 	const handleClearAll = async () => {
 		try {
 			await clearAll();
+			cancelPersist();
+			saves.current.clear();
 			setFiles([]);
 			setActiveId(null);
 			setDirtyIds(new Set());
@@ -264,11 +325,6 @@ export default function JsonEditorPage() {
 
 	return (
 		<div className="json-editor-page">
-			<Flex align="center" gap="middle" className="json-editor-page-header shrink-0">
-				<Typography.Title level={4} style={{margin: 0}}>
-					JSON 编辑器
-				</Typography.Title>
-			</Flex>
 			<Flex className="json-editor-page-body flex-1" gap="middle">
 				<FileListPanel
 					files={files}

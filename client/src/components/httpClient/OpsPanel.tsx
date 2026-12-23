@@ -1,5 +1,6 @@
-import {createContext, useContext} from "react";
-import {Button, ConfigProvider, Dropdown, Flex, Input, InputNumber, AutoComplete, Select, Typography, message} from "antd";
+import {copyToClipboard} from "../../utils/utils.ts";
+import {createContext, useContext, useState} from "react";
+import {Button, Modal, ConfigProvider, Dropdown, Flex, Input, InputNumber, AutoComplete, Select, Typography, message} from "antd";
 import {
 	ArrowDownOutlined,
 	ArrowUpOutlined,
@@ -939,10 +940,11 @@ export function OpsEditor({
 	allowCollectionScope = true
 }: Props) {
 	const pasteSource = pasteRequests ?? requests;
+	const [manualPaste, setManualPaste] = useState<string | null>(null);
 
 	const copyOp = async (op: HttpOp) => {
 		try {
-			await navigator.clipboard.writeText(encodeOpsClipboard([op], requests));
+			await copyToClipboard(encodeOpsClipboard([op], requests));
 			message.success("已复制步骤");
 		} catch {
 			message.error("无法写入剪贴板");
@@ -954,14 +956,19 @@ export function OpsEditor({
 		try {
 			text = await navigator.clipboard.readText();
 		} catch {
-			message.error("无法读取剪贴板，请允许浏览器权限");
+			setManualPaste("");
 			return;
 		}
+		insertSteps(text);
+	};
+
+	const insertSteps = (text: string) => {
 		try {
 			const parsed = parseOpsClipboard(text);
 			const resolved = resolvePastedSendRequests(parsed.ops, parsed.sendRefs, requests, pasteSource);
 			validatePastedOps(resolved.ops, {phase, requests}, inIfBlock);
 			onChange([...ops, ...resolved.ops]);
+			setManualPaste(null);
 			if (resolved.unbound.length) {
 				message.warning(`已粘贴。未匹配到请求：${resolved.unbound.join("、")}，请重新选择`);
 			}
@@ -1075,6 +1082,10 @@ export function OpsEditor({
 							添加步骤
 						</Button>
 					</Dropdown>
+					<Modal title="请手动粘贴步骤" open={manualPaste !== null} onCancel={() => setManualPaste(null)}
+						okText="插入步骤" onOk={() => insertSteps(manualPaste ?? "")} okButtonProps={{disabled: !manualPaste?.trim()}}>
+						<Input.TextArea rows={5} value={manualPaste ?? ""} onChange={e => setManualPaste(e.target.value)} />
+					</Modal>
 					<Button type="dashed" icon={<SnippetsOutlined />} onClick={() => void pasteOps()}>
 						粘贴
 					</Button>

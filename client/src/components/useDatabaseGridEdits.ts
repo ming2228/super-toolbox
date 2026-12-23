@@ -102,10 +102,12 @@ export function useDatabaseGridEdits<Row extends GridRow>({
 		};
 	};
 	const bounds = range(selection);
-	const includes = ({row, column}: Address<Row>) => {
+	const includesRow = (row: Row) => {
 		const index = rowNumbers.get(row);
-		return bounds !== undefined && index !== undefined &&
-			index >= bounds.top && index <= bounds.bottom && column >= bounds.left && column <= bounds.right;
+		return bounds !== undefined && index !== undefined && index >= bounds.top && index <= bounds.bottom;
+	};
+	const includes = ({row, column}: Address<Row>) => {
+		return bounds !== undefined && includesRow(row) && column >= bounds.left && column <= bounds.right;
 	};
 	const addresses = (value = bounds): Address<Row>[] => {
 		if (!value || !rows) return [];
@@ -334,7 +336,7 @@ export function useDatabaseGridEdits<Row extends GridRow>({
 
 	const menuSelection = menu ? addresses() : [];
 	return {
-		draft, clearDrafts, stage, columnAt, valueAt, select, includes,
+		draft, clearDrafts, stage, columnAt, valueAt, select, includes, includesRow,
 		hasFocusCell: ({row, column}: Address<Row>) => selection?.end.row === row && selection.end.column === column,
 		menu, setMenu, openMenu, onCopy, onPaste, onKeyDown,
 		menuItems: [

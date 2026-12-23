@@ -1,6 +1,7 @@
+import {ActionButton} from "../PanelControls.tsx";
 import {useMemo, useState} from "react";
 import {Button, Checkbox, Collapse, Empty, Input, Popconfirm, Select, Space, Table, Typography} from "antd";
-import {DeleteOutlined, PlusOutlined, ShrinkOutlined} from "@ant-design/icons";
+import {DeleteOutlined, PlusOutlined} from "@ant-design/icons";
 import type {SqlColumn, SqlForeignKey, SqlForeignKeyAction, SqlIndex, SqlSchema, SqlTable} from "../../http/quickSql.ts";
 
 const FK_ACTIONS: SqlForeignKeyAction[] = ["CASCADE", "RESTRICT", "SET NULL", "NO ACTION", "SET DEFAULT"];
@@ -394,14 +395,7 @@ export default function SchemaForm({schema, readOnly, onChange}: SchemaFormProps
 						value={tableQuery}
 						onChange={(e) => setTableQuery(e.target.value)}
 					/>
-					<Button
-						size="small"
-						icon={<ShrinkOutlined />}
-						disabled={activeKeys.length === 0}
-						onClick={() => setActiveKeys([])}
-					>
-						收起全部
-					</Button>
+					<ActionButton action="collapse" disabled={activeKeys.length === 0} onClick={() => setActiveKeys([])} />
 				</div>
 			)}
 			{visibleTables.length === 0 ? (

@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import {buildDbSelectOptions, hitRateText} from "./redisOverview.ts";
 
 describe("buildDbSelectOptions", () => {
+	it("keeps configured or selected DBs with unknown counts when INFO is unavailable", () => {
+		const partial = {keyspaceAvailable: false, keyspace: []};
+		assert.deepEqual(buildDbSelectOptions({...partial, databases: 2}, 0).map(o => o.label), ["0（—）", "1（—）"]);
+		assert.deepEqual(buildDbSelectOptions({...partial, databases: null}, 5).map(o => o.label), ["0（—）", "5（—）"]);
+	});
 	it("lists 0..databases-1 with keyspace counts", () => {
 		const opts = buildDbSelectOptions(
 			{databases: 4, keyspace: [{db: 0, keys: 1234, expires: 1}, {db: 2, keys: 5, expires: 0}]},

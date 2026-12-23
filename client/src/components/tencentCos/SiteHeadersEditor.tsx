@@ -1,6 +1,6 @@
 import {useState} from "react";
 import {Button, Checkbox, Input, Modal, Select, Space, Table, Typography, message} from "antd";
-import {normalizeSiteHeaders, SITE_HEADER_NAMES, type SiteHeaders} from "../../../../server/src/shared/cosStaticSite.ts";
+import {normalizeSiteHeaders, SITE_HEADER_NAMES, type SiteHeaders} from "../../../../shared/cosStaticSite.ts";
 
 export default function SiteHeadersEditor({value, onChange, disabled = false, allowOmit = false}: {
 	value: SiteHeaders; onChange: (next: SiteHeaders) => void; disabled?: boolean; allowOmit?: boolean;

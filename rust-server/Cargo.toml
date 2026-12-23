@@ -1,0 +1,60 @@
+[package]
+name = "super-toolbox-server"
+version = "0.3.15"
+edition = "2021"
+
+[lib]
+name = "node_tools_server"
+
+[dependencies]
+rsa={version="0.9",features=["pem"]}
+russh={version="0.54",default-features=false,features=["ring","rsa"]}
+brotli="8"
+encoding_rs="0.8"
+usvg={version="0.45",default-features=false}
+cfb="0.12"
+tempfile="3"
+roxmltree="0.20"
+quick-xml={version="0.42",features=["serialize"]}
+image={version="0.25",default-features=false,features=["png","jpeg","gif","webp","bmp","tiff"]}
+webp={version="0.3",default-features=false}
+ttf-parser="0.25"
+regex="1"
+time={version="0.3",features=["formatting"]}
+md-5="0.10"
+tokio-util={version="0.7",features=["io"]}
+libc="0.2"
+percent-encoding="2"
+zip = {version="6",default-features=false,features=["aes-crypto","deflate-flate2-zlib-rs"]}
+futures-util = {version="0.3",default-features=false,features=["std"]}
+axum = {version="0.8",features=["multipart"]}
+tokio = { version = "1", features = ["macros","rt-multi-thread","net","process","io-util","signal","fs","sync","time"] }
+tower-http = {version="0.6", features=["fs"]}
+serde_json = {version="1", features=["preserve_order"]}
+serde = {version="1",features=["derive"]}
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+base64 = "0.22"
+uuid = {version="1",features=["v4"]}
+rusqlite = { version="0.37", features=["bundled","backup"] }
+lru = "0.16"
+rquickjs = {version="0.11", features=["futures"]}
+sha1 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "stream"] }
+ring = "0.17"
+zeroize = "1"
+# Preserve whitespace for validation. Later key-by-key readers drop tabs.
+rpassword = "=7.3.1"
+scrypt = "0.11"
+subtle = "2"
+redis = { version = "0.32", default-features = false, features = ["tokio-rustls-comp"] }
+sqlx = { version = "0.8", default-features = false, features = ["mysql","postgres","runtime-tokio-rustls"] }
+sqlx-mysql={version="0.8",features=["time"]}
+
+[dev-dependencies]
+tower = {version="0.5", features=["util"]}
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }

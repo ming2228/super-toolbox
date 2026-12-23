@@ -17,7 +17,7 @@ import {
 	readLanReceiveToken,
 	writeLanReceiveToken
 } from "../utils/lanReceiveToken.ts";
-import {readLanUploadKey, stripLanUploadKey} from "../utils/lanReceiveUrl.ts";
+import {readLanUploadTicket} from "../utils/lanReceiveUrl.ts";
 import {INBOX_CHUNK_SIZE, chunkCountForSize, planInboxUploads} from "../utils/inboxUploadPlan.ts";
 import {
 	fillInboxWorkSlots,
@@ -139,7 +139,7 @@ export default function LanReceivePage() {
 	const queueRef = useRef<QueueItem[]>([]);
 	const abortRef = useRef<AbortController | null>(null);
 	const phaseRef = useRef<UploadPhase>("idle");
-	const urlKeyRef = useRef("");
+	const [ticket, setTicket] = useState(() => readLanUploadTicket(window.location.hash));
 	const autoLoginTriedRef = useRef(false);
 
 	const replaceQueue = (next: QueueItem[]) => {
@@ -198,17 +198,14 @@ export default function LanReceivePage() {
 	}, [loadStatus]);
 
 	useEffect(() => {
-		const key = readLanUploadKey(window.location.search);
-		if (!key) return;
-		urlKeyRef.current = key;
-		setPassword(key);
-		const nextSearch = stripLanUploadKey(window.location.search);
-		window.history.replaceState(null, "", `${window.location.pathname}${nextSearch}${window.location.hash}`);
-	}, []);
+		if (ticket) {
+			window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+		}
+	}, [ticket]);
 
 	const showPassword = Boolean(status?.enabled && status.hasPassword && needsPasswordGate(status));
 	const showUpload = Boolean(status?.enabled && !showPassword);
-	const canHeartbeat = Boolean(status?.enabled && status.hasPassword && !showPassword);
+	const canHeartbeat = Boolean(status?.enabled && status.hasPassword && !showPassword && !ticket);
 
 	useEffect(() => {
 		if (!canHeartbeat) return;
@@ -296,10 +293,10 @@ export default function LanReceivePage() {
 		addItems(collected);
 	};
 
-	const handleLogin = async (pwd = password) => {
+	const handleLogin = async (qrTicket?: string) => {
 		setLoginLoading(true);
 		try {
-			const res = await inboxLogin({password: pwd});
+			const res = await inboxLogin(qrTicket ? {ticket: qrTicket} : {password});
 			if (res.code === 200 && res.result) {
 				writeLanReceiveToken({token: res.result.token, expiresAt: res.result.expiresAt});
 				setPassword("");
@@ -311,18 +308,19 @@ export default function LanReceivePage() {
 				return;
 			}
 			message.error(res.message || "登录失败");
+		} catch {
+			message.error(qrTicket ? "扫码授权失败，请重新扫码或输入接收密钥" : "登录失败，请重试");
 		} finally {
+			if (qrTicket) setTicket("");
 			setLoginLoading(false);
 		}
 	};
 
 	useEffect(() => {
-		if (!status?.enabled || !status.hasPassword || !needsPasswordGate(status)) return;
-		const key = urlKeyRef.current;
-		if (!key || autoLoginTriedRef.current) return;
+		if (!status?.enabled || !status.hasPassword || !ticket || autoLoginTriedRef.current) return;
 		autoLoginTriedRef.current = true;
-		void handleLogin(key);
-	}, [status]);
+		void handleLogin(ticket);
+	}, [status, ticket]);
 
 	const rowVirtualizer = useVirtualizer({
 		count: queue.length,
@@ -754,7 +752,7 @@ export default function LanReceivePage() {
 				<Title level={3} style={{margin: 0, flexShrink: 0}}>
 					上传文件
 				</Title>
-				{loading && !status ? (
+				{(loading && !status) || (status?.enabled && status.hasPassword && ticket) ? (
 					<Flex justify="center" style={{padding: 48}}>
 						<Spin />
 					</Flex>

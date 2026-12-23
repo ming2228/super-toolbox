@@ -1,3 +1,4 @@
+import {userStorage} from "../utils/userStorage.ts";
 export const KEEP_ALIVE_PATHS = [
 	"/json-tools",
 	"/json-editor",
@@ -15,6 +16,7 @@ export const KEEP_ALIVE_PATHS = [
 	"/log-analyzer",
 	"/quick-sql",
 	"/http-client",
+	"/project-runner",
 	"/mcp-settings",
 	"/git",
 ] as const;
@@ -43,7 +45,7 @@ export function normalizeLastRoute(raw: string | null): KeepAlivePath {
 
 export function readLastRoute(): KeepAlivePath {
 	try {
-		return normalizeLastRoute(localStorage.getItem(LAST_ROUTE_KEY));
+		return normalizeLastRoute(userStorage.getItem(LAST_ROUTE_KEY));
 	} catch {
 		return DEFAULT_ROUTE;
 	}
@@ -51,7 +53,7 @@ export function readLastRoute(): KeepAlivePath {
 
 export function writeLastRoute(path: KeepAlivePath): void {
 	try {
-		localStorage.setItem(LAST_ROUTE_KEY, path);
+		userStorage.setItem(LAST_ROUTE_KEY, path);
 	} catch {
 		// quota / private mode
 	}
@@ -59,7 +61,7 @@ export function writeLastRoute(path: KeepAlivePath): void {
 
 export function readSiderCollapsed(): boolean {
 	try {
-		return localStorage.getItem(SIDER_COLLAPSED_KEY) === "1";
+		return userStorage.getItem(SIDER_COLLAPSED_KEY) === "1";
 	} catch {
 		return false;
 	}
@@ -67,8 +69,16 @@ export function readSiderCollapsed(): boolean {
 
 export function writeSiderCollapsed(collapsed: boolean): void {
 	try {
-		localStorage.setItem(SIDER_COLLAPSED_KEY, collapsed ? "1" : "0");
+		userStorage.setItem(SIDER_COLLAPSED_KEY, collapsed ? "1" : "0");
 	} catch {
 		// ignore
 	}
+}
+
+export function allowedToolPaths(features?: readonly string[]) {
+	return new Set(KEEP_ALIVE_PATHS.filter(path => !features || features.includes(path.slice(1))));
+}
+
+export function toolDestination(allowed: ReadonlySet<KeepAlivePath>, preferred: KeepAlivePath) {
+	return allowed.has(preferred) ? preferred : allowed.values().next().value ?? "/accounts";
 }

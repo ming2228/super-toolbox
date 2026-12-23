@@ -1,3 +1,4 @@
+import {randomId} from "../utils/randomId.ts";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {Alert, Button, ColorPicker, Flex, Input, InputNumber, Modal, Segmented, Typography, message} from "antd";
 import ImageBatchPanel from "../components/imageTools/ImageBatchPanel.tsx";
@@ -45,7 +46,7 @@ export default function ImageToolsPage() {
 				if (!validCanvasSize(result.buffer.width, result.buffer.height)) {
 					message.error(`${file.name}：图片单边最多 16384 像素，总像素最多 3200 万`); continue;
 				}
-				layers.push(createImageLayer(crypto.randomUUID(), file.name, result.kind, result.buffer));
+				layers.push(createImageLayer(randomId(), file.name, result.kind, result.buffer));
 			}
 			if (layers.length) {
 				const projects = createQuickImportProjects(layers);
@@ -58,7 +59,7 @@ export default function ImageToolsPage() {
 		if (width == null || height == null || !validCanvasSize(width, height)) {
 			message.warning("请填写有效的画布尺寸：单边最多 16384 像素，总像素最多 3200 万"); return;
 		}
-		const project = createCanvasProject(crypto.randomUUID(), name.trim() || `未命名画布 ${workspace.projects.length + 1}`, width, height, background);
+		const project = createCanvasProject(randomId(), name.trim() || `未命名画布 ${workspace.projects.length + 1}`, width, height, background);
 		setWorkspace(current => appendImageProjects(current, [project]));
 		setCreating(false);
 	};

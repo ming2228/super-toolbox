@@ -1,3 +1,4 @@
+import {saveDownload} from "./saveDownload.ts";
 import {diagramFile, type DiagramDocument, type FlowConnection, type FlowHandle} from "../../../shared/diagram.ts";
 
 export type DiagramExportFormat = "json" | "svg" | "png" | "webp" | "pdf";
@@ -177,10 +178,5 @@ export async function exportDiagram(
 }
 
 export function downloadDiagramFile(blob: Blob, name: string) {
-	const url = URL.createObjectURL(blob);
-	const link = document.createElement("a");
-	link.href = url;
-	link.download = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "-");
-	link.click();
-	setTimeout(() => URL.revokeObjectURL(url), 1000);
+	return saveDownload(blob, name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "-"));
 }

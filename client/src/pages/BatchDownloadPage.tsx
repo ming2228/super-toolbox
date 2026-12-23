@@ -1,3 +1,4 @@
+import {reportBatchError, useBatchOutput} from '../components/imageTools/useBatchOutput.ts';
 import {useDeferredValue, useEffect, useMemo, useRef, useState} from 'react';
 import {Alert, Button, Flex, Input, Progress, Select, Typography} from 'antd';
 import {DownloadOutlined, FolderOpenOutlined, StopOutlined} from '@ant-design/icons';
@@ -14,9 +15,10 @@ function bytes(value: number) {
 }
 
 export default function BatchDownloadPage() {
- const [input, setInput] = useState(''), [directory, setDirectory] = useState('');
+ const [input, setInput] = useState('');
  const [concurrency, setConcurrency] = useState(DEFAULT_DOWNLOAD_CONCURRENCY);
  const [job, setJob] = useState<DownloadJob | null>(null);
+ const [directory, setDirectory] = useBatchOutput(job, '批量下载');
  const [pickerOpen, setPickerOpen] = useState(false), [starting, setStarting] = useState(false);
  const [cancelling, setCancelling] = useState(false), [error, setError] = useState('');
  const startLock = useRef(false), logArea = useRef<HTMLDivElement>(null);
@@ -27,7 +29,7 @@ export default function BatchDownloadPage() {
  const busy = starting || running;
 
  useEffect(() => {
-  if (!active || !running || !job?.id) return;
+  if (!running || !job?.id) return;
   let disposed = false, timer: ReturnType<typeof setTimeout> | undefined;
   const tick = async () => {
    const result = await batchDownloadApi.get(job.id);
@@ -39,7 +41,7 @@ export default function BatchDownloadPage() {
     setError('读取下载进度失败：' + result.message);
     if (result.code === 404) {setJob(null); setCancelling(false); return;}
    }
-   timer = setTimeout(() => void tick(), 700);
+   timer = setTimeout(() => void tick(), active ? 700 : 2500);
   };
   void tick();
   return () => {disposed = true; if (timer) clearTimeout(timer);};
@@ -56,7 +58,7 @@ export default function BatchDownloadPage() {
   try {
    const result = await batchDownloadApi.create(input, directory.trim(), concurrency);
    if (result.success && result.result) {setJob(result.result); setCancelling(false);}
-   else setError(result.message);
+   else {setError(result.message); reportBatchError(result.message);}
   } finally {startLock.current = false; setStarting(false);}
  };
  const cancel = async () => {
@@ -66,7 +68,10 @@ export default function BatchDownloadPage() {
   if (result.success && result.result) {
    setJob(result.result);
    if (result.result.status === 'completed' || result.result.status === 'cancelled') setCancelling(false);
-  } else {setError(result.message); setCancelling(false);}
+  } else {
+   if (result.code === 404) setJob(null);
+   setError(result.message); setCancelling(false);
+  }
  };
  const currentFiles = job?.files.filter(file => file.status === 'running') ?? [];
  const percent = job ? Math.round(job.processed / job.total * 100) : 0;
@@ -75,7 +80,6 @@ export default function BatchDownloadPage() {
 
  return <Flex vertical gap={18} className="batch-download-page">
   <div>
-   <Typography.Title level={4} style={{margin: '0 0 6px'}}>批量下载</Typography.Title>
    <Typography.Text type="secondary">粘贴链接或 JSON，自动提取所有 HTTP / HTTPS 地址并发下载，单个失败不影响其他文件。</Typography.Text>
   </div>
   <Flex vertical gap={8}>

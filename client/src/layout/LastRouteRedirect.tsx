@@ -1,6 +1,6 @@
 import {Navigate} from "react-router-dom";
-import {readLastRoute} from "./keepAlivePaths";
+import {readLastRoute, toolDestination, type KeepAlivePath} from "./keepAlivePaths";
 
-export function LastRouteRedirect() {
-	return <Navigate to={readLastRoute()} replace />;
+export function LastRouteRedirect({allowed}: {allowed: ReadonlySet<KeepAlivePath>}) {
+	return <Navigate to={toolDestination(allowed, readLastRoute())} replace />;
 }

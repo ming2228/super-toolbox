@@ -36,7 +36,7 @@ export function flowNodePairKey({source, target}: Pick<FlowConnection, "source" 
 export function diagramFile(document: DiagramDocument) {
 	const {kind, name} = document;
 	const nodes = (document.kind === "flowchart" ? document.flow.nodes : document.topics)
-		.map(({label, comments = [], ...node}) => ({...node, title: label, comments}));
+		.map(({label, comments = [], ...node}: MindMapTopic | FlowNode) => ({...node, title: label, comments}));
 	return {
 		format: DIAGRAM_FORMAT, version: DIAGRAM_VERSION, kind, name, nodes,
 		...(document.kind === "flowchart" ? {edges: document.flow.edges} : {})

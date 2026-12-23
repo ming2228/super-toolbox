@@ -34,11 +34,6 @@ body {
   overflow: hidden;
 }
 
-.redis-page-header {
-  flex-shrink: 0;
-  margin-bottom: 12px;
-}
-
 .redis-page-body {
   flex: 1;
   min-height: 0;
@@ -59,58 +54,12 @@ body {
   overflow: hidden;
 }
 
-.redis-panel-card.redis-conn-card {
-  width: 300px;
-  flex-shrink: 0;
-}
 
 .redis-panel-card.redis-keys-card {
   width: 380px;
   flex-shrink: 0;
 }
 
-.redis-conn-card .ant-list-items .ant-list-item.redis-conn-item {
-  margin-bottom: 8px;
-  border-block-end: none;
-}
-
-.redis-conn-card .ant-list-items .ant-list-item.redis-conn-item:last-child {
-  margin-bottom: 0;
-}
-
-.redis-conn-item {
-  display: block !important;
-}
-
-.redis-conn-item .ant-list-item-action {
-  margin-top: 4px;
-}
-
-.redis-conn-item-body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  width: 100%;
-}
-
-.redis-conn-item-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.redis-conn-item-name {
-  min-width: 0;
-  flex: 1;
-}
-
-.redis-conn-item-addr {
-  font-size: 12px;
-  word-break: break-all;
-}
 
 .redis-panel-scroll {
   flex: 1;
@@ -229,11 +178,6 @@ body {
   font-size: 12px;
 }
 
-.redis-collapse-folders-icon {
-  width: 1em;
-  height: 1em;
-  display: block;
-}
 
 .redis-keys-tree {
   font-size: 13px;
@@ -499,10 +443,6 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.json-editor-page-header {
-  margin-bottom: 12px;
 }
 
 .json-editor-page-body {
@@ -1183,11 +1123,6 @@ body {
   overflow: hidden;
 }
 
-.quick-sql-page-header {
-  flex-shrink: 0;
-  margin-bottom: 12px;
-}
-
 .quick-sql-page-body {
   flex: 1;
   min-height: 0;
@@ -1611,10 +1546,6 @@ body {
 
 .app-sider.ant-layout-sider-collapsed .app-sider-footer {
 	padding: 12px 8px;
-}
-
-.app-sider-vault-trigger {
-	display: block;
 }
 
 .app-sider-share {

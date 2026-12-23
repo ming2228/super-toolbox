@@ -1,3 +1,4 @@
+import {userStorage} from "./userStorage.ts";
 export type PlayerPreferences = {volume: number; muted: boolean; speed: number};
 type PreferencesStorage = Pick<Storage, "getItem" | "setItem">;
 export const PLAYER_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 4];
@@ -27,6 +28,6 @@ export function createPlayerPreferences(storage: PreferencesStorage) {
 }
 
 export const playerPreferences = createPlayerPreferences({
-	getItem: key => localStorage.getItem(key),
-	setItem: (key, value) => localStorage.setItem(key, value)
+	getItem: key => userStorage.getItem(key),
+	setItem: (key, value) => userStorage.setItem(key, value)
 });

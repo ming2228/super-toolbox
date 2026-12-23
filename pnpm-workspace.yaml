@@ -1,16 +1,12 @@
 packages:
   - client
+  - app-client
 allowBuilds:
-  # v13 ships prebuilds and sets gypfile:false. Approving the build runs node-gyp
-  # and fails on machines without Python and a C++ toolchain.
-  better-sqlite3: false
-  core-js: true
   # SSH uses ssh2's JavaScript implementation.
   cpu-features: false
   esbuild: true
   ffmpeg-static: true
   ssh2: false
-  ttf2woff2: true
 minimumReleaseAgeExclude:
   - '@ant-design/icons-svg@4.6.0'
   - '@ant-design/icons@6.3.4'

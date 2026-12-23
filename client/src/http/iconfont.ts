@@ -1,4 +1,4 @@
-import axios from "axios";
+import axios from "./rawInstance.ts";
 
 import {apiUrl} from "./apiBase.ts";
 
@@ -94,9 +94,6 @@ export interface BundledFontItem {
 export interface BundledFontsResult {
 	fonts: BundledFontItem[];
 	defaultFontId: string | null;
-	fontsDir: string;
-	/** HTTP 挂载前缀，如 /static → 字体 URL /static/fonts/&lt;filename&gt; */
-	assetsUrlPrefix?: string;
 }
 
 export interface TextToSvgStatus {

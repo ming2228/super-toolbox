@@ -1,0 +1,513 @@
+import Redis, {idleTimer, cancelIdle} from "../../storage/redis.js";
+import {getRedisAccountForConnect} from "./redisAccountStore.js";
+import {getBaseRedisConnectionId, parseRedisConnectionScope} from "./redisConnectionScope.js";
+import {parseDatabasesConfig, parseRedisOverview, type RedisOverview} from "./redisInfoParse.js";
+
+interface PooledClient {
+	client: Redis;
+	timer: () => void;
+}
+
+const pool = new Map<string, PooledClient>();
+
+function poolKey(connectionId: string) {
+	return connectionId;
+}
+
+export type RedisKeyType = "string" | "hash" | "list" | "set" | "zset";
+
+export interface ScanResult {
+	cursor: string;
+	keys: string[];
+	hasMore: boolean;
+}
+
+export interface KeyDetailBase {
+	key: string;
+	type: RedisKeyType;
+	ttl: number;
+}
+
+export type KeyDetail =
+	| (KeyDetailBase & {type: "string"; value: string; encoding: "utf8" | "binary"})
+	| (KeyDetailBase & {type: "hash"; value: Record<string, string>})
+	| (KeyDetailBase & {type: "list"; value: string[]})
+	| (KeyDetailBase & {type: "set"; value: string[]})
+	| (KeyDetailBase & {type: "zset"; value: {member: string; score: number}[]});
+
+function scheduleIdleDisconnect(connectionId: string, entry: PooledClient) {
+	cancelIdle(entry.timer);
+	entry.timer = idleTimer(() => {
+		entry.client.disconnect();
+		pool.delete(connectionId);
+	});
+}
+
+export function evictConnection(connectionId: string) {
+	const prefix = `${connectionId}::db:`;
+	for (const [key, entry] of pool) {
+		if (key !== connectionId && !key.startsWith(prefix)) continue;
+		cancelIdle(entry.timer);
+		entry.client.disconnect();
+		pool.delete(key);
+	}
+}
+
+function buildRedisOptions(cfg: {
+	host: string;
+	port: number;
+	db: number;
+	username: string;
+	password: string;
+	tls: boolean;
+}) {
+	return {
+		host: cfg.host,
+		port: cfg.port,
+		db: cfg.db,
+		username: cfg.username || undefined,
+		password: cfg.password || undefined,
+		tls: cfg.tls
+	};
+}
+
+async function getClient(connectionId: string): Promise<Redis> {
+	const key = poolKey(connectionId);
+	const existing = pool.get(key);
+	if (existing) {
+		scheduleIdleDisconnect(key, existing);
+		return existing.client;
+	}
+	const {connectionId: id, db} = parseRedisConnectionScope(connectionId);
+	const cfg = getRedisAccountForConnect(id);
+	const client = new Redis(buildRedisOptions({...cfg, db: db ?? cfg.db}));
+	await client.connect();
+	await client.ping();
+	const entry: PooledClient = {client, timer: idleTimer(() => {})};
+	pool.set(key, entry);
+	scheduleIdleDisconnect(key, entry);
+	return client;
+}
+
+export async function readRedisOverview(
+	client: {info: () => Promise<string>; config: (op: "GET", key: string) => Promise<unknown>}
+): Promise<RedisOverview> {
+	const info = await client.info();
+	let databases: number | null = null;
+	try {
+		databases = parseDatabasesConfig(await client.config("GET", "databases"));
+	} catch {
+		databases = null;
+	}
+	return parseRedisOverview(info, databases);
+}
+
+export async function getOverview(connectionId: string): Promise<RedisOverview> {
+	return readRedisOverview(await getClient(getBaseRedisConnectionId(connectionId)));
+}
+
+export async function testConnection(connectionId: string) {
+	const client = await getClient(connectionId);
+	return client.ping();
+}
+
+export async function testEphemeralConnection(input: {
+	host: string;
+	port: number;
+	db?: number;
+	username?: string;
+	password?: string;
+	tls?: boolean;
+}) {
+	const client = new Redis(buildRedisOptions({
+		host: input.host,
+		port: input.port,
+		db: input.db ?? 0,
+		username: input.username || "",
+		password: input.password || "",
+		tls: Boolean(input.tls)
+	}));
+	try {
+		await client.connect();
+		return await client.ping();
+	} finally {
+		client.disconnect();
+	}
+}
+
+export {normalizeScanPattern} from "./redisPattern.js";
+import {normalizeScanPattern} from "./redisPattern.js";
+import {assertMemoryKeysLimit, foldMemoryUsagePipeline} from "./redisKeyMeta.js";
+
+export async function scanKeys(connectionId: string, pattern = "*", cursor = "0", count = 50): Promise<ScanResult> {
+	const client = await getClient(connectionId);
+	const matchPattern = normalizeScanPattern(pattern);
+	const matched: string[] = [];
+	let nextCursor = String(cursor);
+	const maxLoops = 500;
+
+	for (let i = 0; i < maxLoops && matched.length < count; i++) {
+		const [c, batch] = await client.scan(nextCursor, "MATCH", matchPattern, "COUNT", Math.max(count, 100));
+		nextCursor = String(c);
+		for (const key of batch) {
+			matched.push(key);
+			if (matched.length >= count) break;
+		}
+		if (nextCursor === "0") break;
+	}
+
+	return {
+		cursor: nextCursor,
+		keys: matched,
+		hasMore: nextCursor !== "0"
+	};
+}
+
+export async function scanKeyPage(connectionId: string, pattern: string, cursor: string, count: number): Promise<ScanResult> {
+	const client = await getClient(connectionId);
+	// Preserve the entire SCAN reply. Redis may return more keys than its COUNT hint.
+	const [next, keys] = await client.scan(cursor, "MATCH", normalizeScanPattern(pattern), "COUNT", count);
+	return {cursor: next, keys, hasMore: next !== "0"};
+}
+
+export async function getKeyDetail(connectionId: string, key: string): Promise<KeyDetail> {
+	const client = await getClient(connectionId);
+	const [type, ttl] = await Promise.all([client.type(key), client.ttl(key)]);
+	if (type === "none") throw Object.assign(new Error("Key 不存在"), {statusCode: 404});
+	const base = {key, ttl, type: type as RedisKeyType};
+	switch (type) {
+		case "string": {
+			const buf = await client.getBuffer(key);
+			if (!buf) return {...base, type: "string", value: "", encoding: "utf8"};
+			// Rust has already decoded UTF-8 or encoded binary data as hex.
+			return {
+				...base,
+				type: "string",
+				value: buf.toString(),
+				encoding: buf.valid ? "utf8" : "binary"
+			};
+		}
+		case "hash": {
+			const value = await client.hgetall(key);
+			return {...base, type: "hash", value};
+		}
+		case "list": {
+			const value = await client.lrange(key, 0, -1);
+			return {...base, type: "list", value};
+		}
+		case "set": {
+			const value = await client.smembers(key);
+			return {...base, type: "set", value};
+		}
+		case "zset": {
+			const raw = await client.zrange(key, 0, -1, "WITHSCORES");
+			const value: {member: string; score: number}[] = [];
+			for (let i = 0; i < raw.length; i += 2) {
+				value.push({member: raw[i], score: Number(raw[i + 1])});
+			}
+			return {...base, type: "zset", value};
+		}
+		default:
+			throw new Error(`不支持的数据类型: ${type}`);
+	}
+}
+
+async function applyTtl(client: Redis, key: string, ttl?: number) {
+	if (ttl === undefined) return;
+	const ttlSec = Math.floor(Number(ttl));
+	if (!Number.isFinite(ttlSec)) {
+		throw Object.assign(new Error("TTL 无效"), {statusCode: 400});
+	}
+	if (ttlSec > 0) await client.expire(key, Math.min(ttlSec, 2147483647));
+	else await client.persist(key);
+}
+
+export async function getKeyTtl(connectionId: string, key: string) {
+	if (!key?.trim()) throw Object.assign(new Error("缺少 key"), {statusCode: 400});
+	const client = await getClient(connectionId);
+	const exists = await client.exists(key);
+	if (!exists) return {key, exists: false, ttl: -2};
+	const ttl = await client.ttl(key);
+	return {key, exists: true, ttl};
+}
+
+/** 仅更新 TTL，不触碰 key 的值 */
+export async function updateKeyTtl(connectionId: string, key: string, ttl: number) {
+	if (!key?.trim()) throw Object.assign(new Error("缺少 key"), {statusCode: 400});
+	const client = await getClient(connectionId);
+	const n = await client.exists(key);
+	if (!n) throw Object.assign(new Error("Key 不存在"), {statusCode: 404});
+	await applyTtl(client, key, ttl);
+}
+
+function isTtlOnlyUpdate(body: {value?: unknown; ttl?: number}) {
+	return body.ttl !== undefined && (body.value === undefined || body.value === null);
+}
+
+export async function createKey(connectionId: string, body: {
+	key: string;
+	type: RedisKeyType;
+	value?: unknown;
+	ttl?: number;
+}) {
+	const client = await getClient(connectionId);
+	const {key, type} = body;
+	if (await client.exists(key)) throw new Error("Key 已存在");
+	switch (type) {
+		case "string":
+			await client.set(key, String(body.value ?? ""));
+			break;
+		case "hash": {
+			const obj = (body.value || {}) as Record<string, string>;
+			if (Object.keys(obj).length) await client.hset(key, obj);
+			else await client.hset(key, "_placeholder", "");
+			break;
+		}
+		case "list": {
+			const arr = (body.value || []) as string[];
+			if (arr.length) await client.rpush(key, ...arr);
+			else await client.rpush(key, "");
+			break;
+		}
+		case "set": {
+			const arr = (body.value || []) as string[];
+			if (arr.length) await client.sadd(key, ...arr);
+			else await client.sadd(key, "_placeholder");
+			break;
+		}
+		case "zset": {
+			const arr = (body.value || []) as {member: string; score: number}[];
+			for (const item of arr) await client.zadd(key, item.score, item.member);
+			if (!arr.length) await client.zadd(key, 0, "_placeholder");
+			break;
+		}
+	}
+	await applyTtl(client, key, body.ttl);
+}
+
+export async function updateKey(connectionId: string, body: {
+	key: string;
+	value?: unknown;
+	ttl?: number;
+}) {
+	const client = await getClient(connectionId);
+	const exists = await client.exists(body.key);
+	if (!exists) throw Object.assign(new Error("Key 不存在"), {statusCode: 404});
+	if (isTtlOnlyUpdate(body)) {
+		await applyTtl(client, body.key, body.ttl);
+		return;
+	}
+	const detail = await getKeyDetail(connectionId, body.key);
+	switch (detail.type) {
+		case "string":
+			await client.set(body.key, String(body.value ?? ""));
+			break;
+		case "hash": {
+			await client.del(body.key);
+			const obj = (body.value || {}) as Record<string, string>;
+			if (Object.keys(obj).length) await client.hset(body.key, obj);
+			break;
+		}
+		case "list": {
+			const arr = (body.value || []) as string[];
+			await client.del(body.key);
+			if (arr.length) await client.rpush(body.key, ...arr);
+			break;
+		}
+		case "set": {
+			const arr = (body.value || []) as string[];
+			await client.del(body.key);
+			if (arr.length) await client.sadd(body.key, ...arr);
+			break;
+		}
+		case "zset": {
+			const arr = (body.value || []) as {member: string; score: number}[];
+			await client.del(body.key);
+			for (const item of arr) await client.zadd(body.key, item.score, item.member);
+			break;
+		}
+	}
+	if (body.ttl !== undefined) await applyTtl(client, body.key, body.ttl);
+}
+
+export async function deleteKey(connectionId: string, key: string) {
+	const client = await getClient(connectionId);
+	const n = await client.del(key);
+	if (!n) throw Object.assign(new Error("Key 不存在"), {statusCode: 404});
+}
+
+export interface DeleteFolderKeysRequest {
+	prefixPath: string[];
+	filterPattern?: string;
+}
+
+export interface DeleteFolderKeysResult {
+	deleted: number;
+}
+
+export async function deleteKeysByFolderPrefix(
+	connectionId: string,
+	body: DeleteFolderKeysRequest
+): Promise<DeleteFolderKeysResult> {
+	const {connectionId: id} = parseRedisConnectionScope(connectionId);
+	const cfg = getRedisAccountForConnect(id);
+	const delimiter = resolveDelimiter(cfg.keyDelimiter);
+	const prefixPath = body.prefixPath ?? [];
+	if (prefixPath.length === 0) {
+		throw Object.assign(new Error("无效的文件夹路径"), {statusCode: 400});
+	}
+	const rawPrefix = buildRawPrefix(prefixPath, delimiter);
+	const filterInput = body.filterPattern ?? "";
+	const matchPattern = buildScanMatchForLayer(filterInput, prefixPath, delimiter);
+	const filterPattern = normalizeScanPattern(filterInput.trim() || "*");
+
+	const client = await getClient(connectionId);
+	let cursor = "0";
+	let deleted = 0;
+	const maxLoops = 10000;
+	const delBatch = 500;
+
+	for (let loop = 0; loop < maxLoops; loop++) {
+		const [nextCursor, batch] = await client.scan(cursor, "MATCH", matchPattern, "COUNT", 500);
+		cursor = String(nextCursor);
+
+		const toDelete = filterKeysForFolderDelete(batch, rawPrefix, filterPattern);
+		for (let i = 0; i < toDelete.length; i += delBatch) {
+			const chunk = toDelete.slice(i, i + delBatch);
+			if (chunk.length) deleted += await client.del(...chunk);
+		}
+
+		if (cursor === "0") break;
+	}
+
+	return {deleted};
+}
+
+async function assertKeyType(client: Redis, key: string, expected: RedisKeyType) {
+	const type = await client.type(key);
+	if (type === "none") throw Object.assign(new Error("Key 不存在"), {statusCode: 404});
+	if (type !== expected) throw new Error(`Key 类型不是 ${expected}`);
+}
+
+export async function upsertHashField(connectionId: string, key: string, field: string, value: string) {
+	const client = await getClient(connectionId);
+	await assertKeyType(client, key, "hash");
+	await client.hset(key, field, value);
+}
+
+export async function deleteHashField(connectionId: string, key: string, field: string) {
+	const client = await getClient(connectionId);
+	await assertKeyType(client, key, "hash");
+	await client.hdel(key, field);
+}
+
+export async function pushListItem(connectionId: string, key: string, value: string, position: "left" | "right" = "right") {
+	const client = await getClient(connectionId);
+	await assertKeyType(client, key, "list");
+	if (position === "left") await client.lpush(key, value);
+	else await client.rpush(key, value);
+}
+
+export async function deleteListItem(connectionId: string, key: string, opts: {value?: string; index?: number}) {
+	const client = await getClient(connectionId);
+	await assertKeyType(client, key, "list");
+	if (opts.value !== undefined) {
+		await client.lrem(key, 1, opts.value);
+	} else if (opts.index !== undefined) {
+		const val = await client.lindex(key, opts.index);
+		if (val !== null) await client.lrem(key, 1, val);
+	}
+}
+
+export async function addSetMember(connectionId: string, key: string, member: string) {
+	const client = await getClient(connectionId);
+	await assertKeyType(client, key, "set");
+	await client.sadd(key, member);
+}
+
+export async function deleteSetMember(connectionId: string, key: string, member: string) {
+	const client = await getClient(connectionId);
+	await assertKeyType(client, key, "set");
+	await client.srem(key, member);
+}
+
+export async function upsertZSetMember(connectionId: string, key: string, member: string, score: number) {
+	const client = await getClient(connectionId);
+	await assertKeyType(client, key, "zset");
+	await client.zadd(key, score, member);
+}
+
+export async function deleteZSetMember(connectionId: string, key: string, member: string) {
+	const client = await getClient(connectionId);
+	await assertKeyType(client, key, "zset");
+	await client.zrem(key, member);
+}
+
+export type {ScanTreeRequest, ScanTreeResponse} from "./redisKeyTreeScan.js";
+import {
+	scanKeyTree as scanKeyTreeImpl,
+	buildRawPrefix,
+	buildScanMatchForLayer,
+	filterKeysForFolderDelete,
+	resolveDelimiter,
+	type ScanTreeRequest,
+	type ScanTreeResponse
+} from "./redisKeyTreeScan.js";
+
+export function scanKeyTree(connectionId: string, body: ScanTreeRequest): Promise<ScanTreeResponse> {
+	return scanKeyTreeImpl(getClient, connectionId, body);
+}
+
+export interface KeysMemoryItem {
+	key: string;
+	bytes: number | null;
+}
+
+export interface KeysMemoryResult {
+	items: KeysMemoryItem[];
+}
+
+export async function getKeysMemory(connectionId: string, keys: string[]): Promise<KeysMemoryResult> {
+	assertMemoryKeysLimit(keys);
+	if (keys.length === 0) return {items: []};
+	const client = await getClient(connectionId);
+	const pipeline = client.pipeline();
+	for (const key of keys) {
+		pipeline.call("MEMORY", "USAGE", key);
+	}
+	try {
+		const rows = await pipeline.exec();
+		return {items: foldMemoryUsagePipeline(keys, rows)};
+	} catch {
+		return {items: keys.map((key) => ({key, bytes: null}))};
+	}
+}
+
+import {
+	executeRedisBatch,
+	forceRedisBatchWrites,
+	type BatchRedisClient,
+	type RedisBatchRequest,
+	type RedisBatchWrite
+} from "./redisBatch.js";
+
+export type {
+	RedisBatchMismatch,
+	RedisBatchRequest,
+	RedisBatchResponse,
+	RedisBatchTargetResult,
+	RedisBatchWrite,
+	RedisBatchWriteType
+} from "./redisBatch.js";
+
+function batchClient(scope: string): Promise<BatchRedisClient> {
+	return getClient(scope) as unknown as Promise<BatchRedisClient>;
+}
+
+export function executeBatch(body: RedisBatchRequest) {
+	return executeRedisBatch(batchClient, body);
+}
+
+export function forceBatch(items: {connectionId: string; db: number; write: RedisBatchWrite}[]) {
+	return forceRedisBatchWrites(batchClient, items);
+}

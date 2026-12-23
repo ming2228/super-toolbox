@@ -1,3 +1,4 @@
+import {saveDownload} from "../utils/saveDownload.ts";
 import {useEffect, useState} from "react";
 import {
 	Tabs,
@@ -27,21 +28,8 @@ import {
 import axios from "axios";
 import {iconfont} from "../http";
 
-const {Text, Title, Paragraph} = Typography;
+const {Text, Paragraph} = Typography;
 const {Dragger} = Upload;
-
-function triggerDownload(blob: Blob, filename: string) {
-	const url = URL.createObjectURL(blob);
-	const a = document.createElement("a");
-	a.href = url;
-	a.download = filename;
-	a.click();
-	URL.revokeObjectURL(url);
-}
-
-function triggerTextDownload(svg: string, filename: string) {
-	triggerDownload(new Blob([svg], {type: "image/svg+xml"}), filename);
-}
 
 /** SVG 批量 → iconfont */
 function IconfontBuildPanel() {
@@ -109,8 +97,7 @@ function IconfontBuildPanel() {
 				prefix,
 				startUnicode
 			});
-			triggerDownload(blob, filename);
-			message.success("iconfont 包已下载");
+			if (await saveDownload(blob, filename, "download") === "browser") message.success("iconfont 包已下载");
 		} catch (e) {
 			setError(getErrorMessage(e));
 		} finally {
@@ -215,7 +202,7 @@ function IconfontBuildPanel() {
 	);
 }
 
-/** 文字 → SVG path（opentype.js） */
+/** 文字 → SVG path */
 function TextToSvgPanel() {
 	const {message} = App.useApp();
 	const [text, setText] = useState("煲珠公");
@@ -269,7 +256,7 @@ function TextToSvgPanel() {
 			return;
 		}
 		if (fontSource === "bundled" && !selectedBundledFont) {
-			setError("请选择项目内置字体，或将字体放入 server/src/assets/fonts/");
+			setError("请选择项目字体或上传字体文件");
 			return;
 		}
 
@@ -321,10 +308,10 @@ function TextToSvgPanel() {
 		}
 	};
 
-	const handleDownloadSvg = () => {
+	const handleDownloadSvg = async () => {
 		if (!svgOutput) return;
-		triggerTextDownload(svgOutput, "text-icon.svg");
-		message.success("SVG 已下载");
+		const blob = new Blob([svgOutput], {type: "image/svg+xml"});
+		if (await saveDownload(blob, "text-icon.svg", "download") === "browser") message.success("SVG 已下载");
 	};
 
 	return (
@@ -346,7 +333,7 @@ function TextToSvgPanel() {
 
 					{fontSource === "bundled" && bundledFonts.length > 0 && (
 						<Flex vertical gap={4}>
-							<Text type="secondary">目录：server/src/assets/fonts；HTTP：/assets/fonts/</Text>
+							<Text type="secondary">可通过服务端环境变量 SUPER_TOOLBOX_FONTS 指定字体目录</Text>
 							<Select
 								style={{width: "100%", maxWidth: 480}}
 								placeholder="选择内置字体"
@@ -365,7 +352,7 @@ function TextToSvgPanel() {
 							type="info"
 							showIcon
 							title="暂无内置字体"
-							description="请将 .ttf/.otf 放入 server/src/assets/fonts/（见该目录 README），或通过 /static/fonts/ 引用；亦可上传字体文件"
+							description="请上传 .ttf 或 .otf 文件，或在服务端设置 SUPER_TOOLBOX_FONTS 指向字体目录"
 						/>
 					)}
 
@@ -550,7 +537,6 @@ export default function IconfontPage() {
 	return (
 		<div className="page-container">
 			<Flex vertical gap="large">
-				<Title level={3}>SVG / Iconfont 工具</Title>
 				<Paragraph type="secondary">
 					批量 SVG 转 iconfont，或将中文文字转为 path 版 SVG 后再参与打包。
 				</Paragraph>

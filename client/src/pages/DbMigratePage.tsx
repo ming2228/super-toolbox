@@ -1,3 +1,6 @@
+import {copyToClipboard} from "../utils/utils.ts";
+import {useDataImportSuccess} from "../utils/dataImport.ts";
+import {saveDownload} from "../utils/saveDownload.ts";
 import {useEffect, useMemo, useRef, useState} from "react";
 import {
 	Alert,
@@ -38,10 +41,8 @@ import dbMigrate, {
 	type TableSelection
 } from "../http/dbMigrate.ts";
 import MysqlConnSelectModal from "../components/dbMigrate/MysqlConnSelectModal.tsx";
-import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
-import {useVaultUnlockSync} from "../utils/useVaultUnlockSync.ts";
 
-const {Title, Text} = Typography;
+const {Text} = Typography;
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
 
@@ -736,8 +737,6 @@ export default function DbMigratePage() {
 	const [testingSide, setTestingSide] = useState<ConnSide | null>(null);
 	const [sourceSelectOpen, setSourceSelectOpen] = useState(false);
 	const [targetSelectOpen, setTargetSelectOpen] = useState(false);
-	const [vaultUnlockOpen, setVaultUnlockOpen] = useState(false);
-	const pendingUnlockRetryRef = useRef<(() => Promise<void>) | null>(null);
 
 	const [sourceDatabases, setSourceDatabases] = useState<string[]>([]);
 	const [targetDatabases, setTargetDatabases] = useState<string[]>([]);
@@ -759,17 +758,6 @@ export default function DbMigratePage() {
 	const lastLogIndexRef = useRef(-1);
 	const logBoxRef = useRef<HTMLDivElement>(null);
 
-	const handleVaultUnlocked = () => {
-		setVaultUnlockOpen(false);
-		const retry = pendingUnlockRetryRef.current;
-		pendingUnlockRetryRef.current = null;
-		if (retry) void retry();
-	};
-	useVaultUnlockSync({
-		setUnlockOpen: setVaultUnlockOpen,
-		onUnlocked: handleVaultUnlocked,
-	});
-
 	const updateSource = (next: MysqlServerConfig) => {
 		setSource(next);
 		setSourceConnName("");
@@ -786,10 +774,29 @@ export default function DbMigratePage() {
 		setTargetDatabases([]);
 	};
 
-	const requestVaultUnlock = (retry: () => Promise<void>) => {
-		pendingUnlockRetryRef.current = retry;
-		setVaultUnlockOpen(true);
-	};
+	const testSeq = useRef({source: 0, target: 0});
+	useDataImportSuccess("mysql", ({overwritten}) => {
+		const changedSource = source.connId && overwritten.mysql?.includes(sourceConnName);
+		const changedTarget = target.connId && overwritten.mysql?.includes(targetConnName);
+		if (!changedSource && !changedTarget) return;
+		if (changedSource) {
+			testSeq.current.source++;
+			setSourceTested(false);
+			setSourceDatabases([]);
+			for (const db of Object.keys(loadObjectsGenRef.current)) loadObjectsGenRef.current[db]++;
+			setByDb({});
+			setActiveSourceDb("");
+			setMappings([]);
+		}
+		if (changedTarget) {
+			testSeq.current.target++;
+			setTargetTested(false);
+			setTargetDatabases([]);
+		}
+		if (testingSide === "source" ? changedSource : changedTarget) setTestingSide(null);
+		if (current !== 4) setCurrent(0);
+		message.warning("已选 MySQL 连接被导入覆盖，请重新测试连接");
+	});
 
 	const handleTest = async (side: ConnSide) => {
 		const conn = side === "source" ? source : target;
@@ -797,14 +804,17 @@ export default function DbMigratePage() {
 			message.warning("请填写完整的连接信息（主机、端口、用户）");
 			return;
 		}
+		const seq = ++testSeq.current[side];
 		setTestingSide(side);
 		try {
 			const normalized = normalizeServer(conn);
 			const res = await dbMigrate.testConnection(normalized);
+			if (seq !== testSeq.current[side]) return;
 			if (res.code === 200 && res.result) {
 				message.success(`${side === "source" ? "源" : "目标"}连接成功：${res.result.version}`);
 				try {
 					const dbsRes = await dbMigrate.listDatabases(normalized);
+					if (seq !== testSeq.current[side]) return;
 					if (dbsRes.code === 200 && dbsRes.result) {
 						if (side === "source") {
 							setSourceDatabases(dbsRes.result);
@@ -830,6 +840,7 @@ export default function DbMigratePage() {
 						else setTargetTested(true);
 					}
 				} catch {
+					if (seq !== testSeq.current[side]) return;
 					message.error("获取数据库列表失败");
 					if (side === "source") setSourceTested(true);
 					else setTargetTested(true);
@@ -838,9 +849,9 @@ export default function DbMigratePage() {
 				message.error(res.message || "连接失败");
 			}
 		} catch {
-			message.error("请求失败");
+			if (seq === testSeq.current[side]) message.error("请求失败");
 		} finally {
-			setTestingSide(null);
+			if (seq === testSeq.current[side]) setTestingSide(null);
 		}
 	};
 
@@ -1130,7 +1141,7 @@ export default function DbMigratePage() {
 			return;
 		}
 		try {
-			await navigator.clipboard.writeText(logText);
+			await copyToClipboard(logText);
 			message.success(hasLogFilter ? "已复制筛选后的日志" : "已复制日志");
 		} catch {
 			message.error("复制失败");
@@ -1147,12 +1158,7 @@ export default function DbMigratePage() {
 			return;
 		}
 		const blob = new Blob([logText], {type: "text/plain;charset=utf-8"});
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = `db-migrate-${jobId ?? "logs"}.txt`;
-		a.click();
-		URL.revokeObjectURL(url);
+		void saveDownload(blob, `db-migrate-${jobId ?? "logs"}.txt`);
 	};
 
 	const progressPercent =
@@ -1197,12 +1203,6 @@ export default function DbMigratePage() {
 	return (
 		<div className="page-container">
 			<Flex vertical gap="large" style={{flex: 1, minHeight: 0}}>
-				<Flex align="center" gap="middle">
-					<Title level={4} style={{margin: 0}}>
-						数据库迁移
-					</Title>
-				</Flex>
-
 				<Steps
 					current={current}
 					items={[
@@ -1600,7 +1600,6 @@ export default function DbMigratePage() {
 			<MysqlConnSelectModal
 				open={sourceSelectOpen}
 				onCancel={() => setSourceSelectOpen(false)}
-				onNeedVaultUnlock={requestVaultUnlock}
 				onSelect={(connId, connName) => {
 					setSource({host: "", port: 3306, user: "", password: "", connId});
 					setSourceConnName(connName);
@@ -1611,21 +1610,12 @@ export default function DbMigratePage() {
 			<MysqlConnSelectModal
 				open={targetSelectOpen}
 				onCancel={() => setTargetSelectOpen(false)}
-				onNeedVaultUnlock={requestVaultUnlock}
 				onSelect={(connId, connName) => {
 					setTarget({host: "", port: 3306, user: "", password: "", connId});
 					setTargetConnName(connName);
 					setTargetTested(false);
 					setTargetSelectOpen(false);
 				}}
-			/>
-			<VaultUnlockModal
-				open={vaultUnlockOpen}
-				onCancel={() => {
-					setVaultUnlockOpen(false);
-					pendingUnlockRetryRef.current = null;
-				}}
-				onUnlocked={handleVaultUnlocked}
 			/>
 		</div>
 	);

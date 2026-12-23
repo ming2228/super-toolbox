@@ -1,0 +1,1347 @@
+use super::{
+    build::{self, Cache, Goal},
+    logs::{drain, LogText, Mode, Redactor},
+    Snapshot,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::VecDeque,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    process::Command,
+    sync::{oneshot, watch},
+};
+
+// Track only process groups created here. Desktop exit may terminate the async
+// runtime before a future is dropped, so the App also invokes shutdown().
+static CHILDREN: Mutex<std::collections::BTreeSet<u32>> =
+    Mutex::new(std::collections::BTreeSet::new());
+struct OwnedChild(u32);
+impl OwnedChild {
+    fn register(pid: u32) -> Self {
+        CHILDREN.lock().unwrap().insert(pid);
+        Self(pid)
+    }
+}
+#[cfg(unix)]
+fn terminate_tree(pid: u32) {
+    // A process group can outlive its leader (e.g. a Maven wrapper).
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+}
+#[cfg(windows)]
+fn terminate_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    if let Some(root) = env::var_os("SystemRoot") {
+        let _ = std::process::Command::new(PathBuf::from(root).join("System32/taskkill.exe"))
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x08000000)
+            .output();
+    }
+}
+// Start the guard BEFORE spawning the workload. Its PID pins the process group,
+// so even a crash during spawn cannot leave an unregistered child running.
+// The parent alone holds the pipe writer (close-on-exec). On EOF the guard
+// kills its own isolated group, including itself. No PID or project input
+// is ever interpolated into the shell program.
+#[cfg(unix)]
+fn start_guard(cmd: &mut Command) -> std::io::Result<tokio::process::Child> {
+    let guard = Command::new("/bin/sh")
+        .env_clear()
+        .args(["-c", r#"trap '' TERM INT HUP; read -r line; kill -KILL 0"#])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    let group = guard
+        .id()
+        .ok_or_else(|| std::io::Error::other("guard exited"))?;
+    cmd.process_group(group as i32);
+    Ok(guard)
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        if CHILDREN.lock().unwrap().remove(&self.0) {
+            #[cfg(unix)]
+            terminate_tree(self.0);
+        }
+    }
+}
+pub fn shutdown() {
+    let mut children = CHILDREN.lock().unwrap();
+    for pid in std::mem::take(&mut *children) {
+        terminate_tree(pid);
+    }
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Run(Arc<Mutex<Live>>, pub(super) super::debug::Control);
+// The Maven process belongs to the build, not to the first launch.
+// Each mode keeps its own launch snapshot, cancellation channel and JVM.
+pub(super) struct SharedBuild {
+    worker: Run,
+    inputs: [u8; 32],
+    waiters: AtomicUsize,
+    result: watch::Receiver<Option<Result<String, &'static str>>>,
+}
+
+impl SharedBuild {
+    fn start(project: Arc<Snapshot>, cache: Cache) -> Arc<Self> {
+        let worker = Run::default();
+        let mut cancel = worker.0.lock().unwrap().prepare(true);
+        let (tx, result) = watch::channel(None);
+        let job = Arc::new(Self {
+            worker: worker.clone(),
+            inputs: cache.inputs,
+            waiters: AtomicUsize::new(1),
+            result,
+        });
+        tokio::spawn(async move {
+            let mask = Arc::new(Redactor::new(&project.config));
+            let outcome = worker
+                .cycle(&project, Goal::Compile, &cache, false, &mut cancel, mask)
+                .await
+                .and_then(|_| {
+                    worker
+                        .0
+                        .lock()
+                        .unwrap()
+                        .classpath
+                        .take()
+                        .ok_or("未生成启动类路径")
+                });
+            let _ = tx.send(Some(outcome));
+        });
+        job
+    }
+
+    async fn wait(&self, run: &Run, stop: &mut oneshot::Receiver<()>) -> Result<(), &'static str> {
+        let mut result = self.result.clone();
+        // Replay the existing tail once, then forward each line as it arrives.
+        // Lock order is worker -> subscriber. A cancelled subscriber may later
+        // reuse the same Live, so delivery is bound to this launch generation.
+        {
+            let mut worker = self.worker.0.lock().unwrap();
+            let mut s = run.0.lock().unwrap();
+            for (_, stream, line) in &worker.buffer {
+                s.push_log(stream, line.clone());
+            }
+            worker
+                .listeners
+                .push((Arc::downgrade(&run.0), s.generation.clone()));
+        }
+        loop {
+            let done = result.borrow_and_update().clone();
+            let (pid, code) = {
+                let worker = self.worker.0.lock().unwrap();
+                (worker.pid, worker.code)
+            };
+            {
+                let mut s = run.0.lock().unwrap();
+                s.pid = pid;
+                s.code = code;
+                if let Some(outcome) = done {
+                    if s.status == Some("stopping") {
+                        return Err("已停止");
+                    }
+                    s.classpath = Some(outcome?);
+                    s.status = Some("starting");
+                    s.operation = None;
+                    s.build = None;
+                    return Ok(());
+                }
+            }
+            tokio::select! {
+                _ = &mut *stop => {
+                    if self.waiters.fetch_sub(1, Ordering::AcqRel) == 1 {
+                        let _ = self.worker.stop();
+                        // Keep the project busy until the process group exits.
+                        let _ = result.wait_for(Option::is_some).await;
+                    }
+                    return Err("已停止");
+                }
+                changed = result.changed() => changed.map_err(|_| "编译任务异常退出")?,
+                _ = tokio::time::sleep(Duration::from_millis(80)) => {}
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Live {
+    listeners: Vec<(std::sync::Weak<Mutex<Live>>, String)>,
+    writer: Option<super::journal::Journal>,
+    memory_only: bool,
+    generation: String,
+    disk_error: Option<&'static str>,
+    force: Option<oneshot::Sender<()>>,
+    forcing: bool,
+    stopping_since: Option<Instant>,
+    build: Option<Arc<SharedBuild>>,
+    status: Option<&'static str>,
+    pid: Option<u32>,
+    ready: bool,
+    spawned_at: Option<Instant>,
+    spring_boot: bool,
+    code: Option<i32>,
+    seq: u64,
+    buffer: VecDeque<(u64, &'static str, LogText)>,
+    bytes: usize,
+    classpath: Option<String>,
+    operation: Option<&'static str>,
+    artifacts: Vec<PathBuf>,
+    cancel: Option<oneshot::Sender<()>>,
+    active_snapshot: Option<Arc<Snapshot>>,
+    restart: Option<(Arc<Snapshot>, Goal, Cache)>,
+    debug: bool,
+}
+impl Live {
+    fn new_log(&mut self, project: &Snapshot, debug: bool) -> Result<(), &'static str> {
+        self.writer = None;
+        let writer = super::journal::Journal::start(&project.root, debug, &project.id)?;
+        self.reset_log(writer.generation().to_owned(), false);
+        self.writer = Some(writer);
+        Ok(())
+    }
+    fn reset_log(&mut self, generation: String, memory_only: bool) {
+        self.generation = generation;
+        self.memory_only = memory_only;
+        self.disk_error = None;
+        self.seq = 0;
+        self.bytes = 0;
+        self.buffer.clear();
+    }
+
+    fn push(&mut self, stream: &'static str, text: String) {
+        self.push_log(stream, text.into());
+    }
+    fn push_log(&mut self, stream: &'static str, log: LogText) {
+        let text = log.get(Mode::Raw);
+        if self.status == Some("running")
+            && (text.contains(":: Spring Boot ::") || text.contains("org.springframework.boot."))
+        {
+            self.spring_boot = true;
+        }
+        if self.status == Some("running")
+            && text.contains("Started ")
+            && text.contains(" in ")
+            && text.contains(" seconds")
+        {
+            self.ready = true;
+        }
+        self.listeners.retain(|(listener, generation)| {
+            let Some(listener) = listener.upgrade() else {
+                return false;
+            };
+            let mut live = listener.lock().unwrap();
+            if live.generation != *generation || live.status != Some("compiling") {
+                return false;
+            }
+            live.push_log(stream, log.clone());
+            true
+        });
+        self.seq += 1;
+        if let Some(writer) = self.writer.as_mut() {
+            if let Err(reason) = writer.append(self.seq, stream, &log) {
+                self.disk_error = Some(reason);
+                self.writer = None;
+            }
+        }
+        self.bytes += log.bytes();
+        self.buffer.push_back((self.seq, stream, log));
+        while self.buffer.len() > 3000 {
+            if let Some((_, _, s)) = self.buffer.pop_front() {
+                self.bytes -= s.bytes();
+            }
+        }
+    }
+    // The JVM may already have a PID while Spring is initializing. A plain
+    // main() has no readiness protocol, so only show its initial spawn phase.
+    fn launching(&self) -> bool {
+        self.status == Some("starting")
+            || (self.status == Some("running")
+                && !self.ready
+                && self.spawned_at.is_some_and(|t| {
+                    t.elapsed() < Duration::from_secs(if self.spring_boot { 120 } else { 1 })
+                }))
+    }
+    fn busy(&self) -> bool {
+        matches!(
+            self.status,
+            Some("compiling" | "starting" | "running" | "stopping")
+        )
+    }
+    fn prepare(&mut self, build: bool) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        self.cancel = Some(tx);
+        self.forcing = false;
+        self.stopping_since = None;
+        self.status = Some(if build { "compiling" } else { "starting" });
+        self.ready = false;
+        self.spawned_at = None;
+        self.spring_boot = false;
+        self.code = None;
+        if build {
+            self.classpath = None;
+        }
+        rx
+    }
+}
+impl Run {
+    pub(super) fn active(&self) -> bool {
+        self.0.lock().unwrap().busy()
+    }
+    pub(super) fn invalidate(&self) {
+        let mut s = self.0.lock().unwrap();
+        s.classpath = None;
+        s.artifacts.clear();
+    }
+    pub(super) fn building(&self) -> bool {
+        let s = self.0.lock().unwrap();
+        matches!(s.status, Some("compiling" | "stopping"))
+    }
+    pub(super) fn active_snapshot(&self) -> Option<Arc<Snapshot>> {
+        self.0.lock().unwrap().active_snapshot.clone()
+    }
+    pub(super) fn describe(&self, data: &mut Value, saved: &Snapshot) {
+        let s = self.0.lock().unwrap();
+        data["generation"] = json!(s.generation);
+        data["stoppingMs"] = json!(s.stopping_since.map(|t| t.elapsed().as_millis() as u64));
+        data["forcing"] = json!(s.forcing);
+        data["logError"] = json!(s.disk_error);
+        data["launchRequested"] = json!(s.active_snapshot.is_some());
+        if let Some(active) = &s.active_snapshot {
+            data["activePort"] = json!(active.port);
+            data["activeMainClass"] = json!(active.config.main_class);
+            data["configChanged"] = json!(
+                active.revision != saved.revision && active.differs_from_saved(saved, s.debug)
+            );
+        }
+        data["debug"] = json!(s.debug && s.busy());
+        data["status"] = json!(s.status.unwrap_or("idle"));
+        data["pid"] = json!(s.pid);
+        data["ready"] = json!(s.status == Some("running") && s.ready);
+        let paused = s.debug && self.1.paused();
+        data["paused"] = json!(paused);
+        data["springBoot"] = json!(s.spring_boot);
+        data["launching"] = json!(s.launching() && !paused);
+        data["restarting"] = json!(s.restart.is_some());
+        data["exitCode"] = json!(s.code);
+        data["operation"] = json!(s.operation);
+        data["artifacts"] = json!(s.artifacts);
+        data["compiled"] = json!(s.classpath.is_some());
+    }
+    pub(super) fn page(
+        &self,
+        root: &Path,
+        debug: bool,
+        input: &super::Input,
+    ) -> Result<Value, String> {
+        let after = input.after.unwrap_or(0);
+        let limit = input.limit.unwrap_or(1000).clamp(1, 1000);
+        let before = input
+            .before
+            .or_else(|| input.after.is_none().then_some(u64::MAX));
+        let until = input.until.unwrap_or(u64::MAX);
+        let mode = input.log_mode;
+        let query = input.query.trim().to_lowercase();
+        let memory = |s: &Live| {
+            let matches = s.buffer.iter().filter(|(seq, _, line)| {
+                *seq <= until
+                    && (query.is_empty() || line.get(mode).to_lowercase().contains(&query))
+            });
+            let mut lines = VecDeque::new();
+            let mut older = false;
+            let mut newer = false;
+            for (seq, stream, text) in matches {
+                if *seq <= after {
+                    older = true;
+                    continue;
+                }
+                if before.is_some_and(|end| *seq >= end) {
+                    newer = true;
+                    break;
+                }
+                if lines.len() == limit {
+                    if before.is_none() {
+                        newer = true;
+                        break;
+                    }
+                    older = true;
+                    lines.pop_front();
+                }
+                lines.push_back((*seq, stream, text));
+            }
+            if query.is_empty()
+                && !s.memory_only
+                && s.disk_error.is_none()
+                && !s.generation.is_empty()
+                && lines.front().is_some_and(|l| l.0 > 1)
+            {
+                older = true;
+            }
+            let lines = lines
+                .into_iter()
+                .map(|(seq, stream, text)| json!({"seq":seq,"stream":stream,"text":text.get(mode)}))
+                .collect::<Vec<_>>();
+            json!({"generation":s.generation,"latest":s.seq,"lines":lines,"hasOlder":older,"hasNewer":newer})
+        };
+        {
+            let s = self.0.lock().unwrap();
+            let first = s.buffer.front().map_or(1, |l| l.0);
+            let end = before
+                .unwrap_or(u64::MAX)
+                .saturating_sub(1)
+                .min(until)
+                .min(s.seq);
+            let covered = if before.is_some() {
+                end >= first && end - first + 1 >= limit as u64
+            } else {
+                after >= first - 1
+            };
+            if s.memory_only
+                || s.disk_error.is_some()
+                || (s.seq > 0 && (first == 1 || query.is_empty() && covered))
+            {
+                return Ok(memory(&s));
+            }
+        }
+        if let Some(page) = super::journal::read(
+            root,
+            debug,
+            &input.id,
+            after,
+            before,
+            input.until,
+            &query,
+            mode,
+            limit,
+        )? {
+            return serde_json::to_value(page).map_err(|_| "读取日志失败".into());
+        }
+        Ok(memory(&self.0.lock().unwrap()))
+    }
+
+    pub(super) fn lines(&self, after: u64) -> Vec<Value> {
+        self.view_lines(after, None, Mode::Strict)
+    }
+    pub(super) fn view_lines(&self, after: u64, until: Option<u64>, mode: Mode) -> Vec<Value> {
+        let s = self.0.lock().unwrap();
+        s.buffer
+            .iter()
+            .filter(|(seq, _, _)| *seq > after && until.is_none_or(|last| *seq <= last))
+            .take(1000)
+            .map(|(seq, stream, text)| json!({"seq":seq,"stream":stream,"text":text.get(mode)}))
+            .collect()
+    }
+    fn log(&self, text: &str) {
+        self.0.lock().unwrap().push("system", text.to_owned())
+    }
+
+    pub(super) fn stop(&self) -> Result<(), String> {
+        let mut s = self.0.lock().unwrap();
+        if !s.busy() {
+            return Err("项目未运行".into());
+        }
+        if s.status == Some("stopping") {
+            return Err("已请求停止，如需立即终止请使用强制停止".into());
+        }
+        s.restart = None;
+        s.stopping_since = Some(Instant::now());
+        s.status = Some("stopping");
+        if let Some(tx) = s.cancel.take() {
+            let _ = tx.send(());
+        }
+        Ok(())
+    }
+    pub(super) fn force_stop(&self) -> Result<(), String> {
+        let job = {
+            let mut s = self.0.lock().unwrap();
+            if s.status != Some("stopping") || s.forcing {
+                return Err("当前没有等待停止的进程".into());
+            }
+            if let Some(tx) = s.force.take() {
+                tx.send(()).map_err(|_| "进程已退出")?;
+                s.forcing = true;
+                return Ok(());
+            }
+            s.build.clone()
+        };
+        // Only the last cancelled subscriber may escalate a shared Maven stop.
+        let job = job
+            .filter(|j| j.waiters.load(Ordering::Acquire) == 0)
+            .ok_or("进程正在退出")?;
+        job.worker.force_stop()?;
+        self.0.lock().unwrap().forcing = true;
+        Ok(())
+    }
+
+    pub(super) fn shared_build(
+        &self,
+        cache: &Cache,
+        project: &Snapshot,
+    ) -> Option<Arc<SharedBuild>> {
+        let s = self.0.lock().unwrap();
+        let job = s.build.as_ref()?;
+        (s.status == Some("compiling")
+            && job.inputs == cache.inputs
+            && s.active_snapshot.as_ref()?.config.main_class == project.config.main_class)
+            .then(|| job.clone())
+    }
+
+    pub(super) fn begin(
+        &self,
+        project: Arc<Snapshot>,
+        action: &str,
+        goal: Goal,
+        cache: Cache,
+        cached: Result<String, &'static str>,
+        shared: Option<Arc<SharedBuild>>,
+    ) -> Result<(), String> {
+        let build = goal != Goal::Cached;
+        let mut s = self.0.lock().unwrap();
+        if action == "restart" && s.status != Some("running") {
+            return Err("只能重启运行中的项目".into());
+        }
+        if action != "restart" && s.busy() {
+            return Err("项目正在运行或编译".into());
+        }
+        if action == "startDebug" {
+            self.1.prepare(&project)?;
+        }
+        if matches!(action, "start" | "startDebug") {
+            if let Err(reason) = s.new_log(&project, action == "startDebug") {
+                if action == "startDebug" {
+                    self.1.finish(Some(reason));
+                }
+                return Err(reason.into());
+            }
+        } else if action != "restart" {
+            s.reset_log(super::new_revision(), true);
+        }
+        if shared.is_none() && matches!(action, "start" | "startDebug") {
+            if let Err(reason) = cached {
+                s.push("system", format!("编译缓存未命中 · {reason}"));
+            }
+        }
+        let cached = cached.ok();
+        if action == "restart" {
+            s.classpath = cached;
+            s.restart = Some((project, goal, cache));
+            s.stopping_since = Some(Instant::now());
+            s.status = Some("stopping");
+            if let Some(tx) = s.cancel.take() {
+                let _ = tx.send(());
+            }
+            return Ok(());
+        }
+        s.debug = action == "startDebug";
+        if let Some(job) = shared {
+            job.waiters.fetch_add(1, Ordering::AcqRel);
+            s.build = Some(job);
+            s.push("system", "共享同一启动配置正在执行的 Maven 编译".into());
+        } else if build && matches!(action, "start" | "startDebug") {
+            s.build = Some(SharedBuild::start(project.clone(), cache.clone()));
+        }
+        s.classpath = cached;
+        s.operation = goal.name();
+        if build {
+            s.artifacts.clear();
+        }
+        let rx = s.prepare(build);
+        let run = self.clone();
+        let launch = action == "start" || s.debug;
+        s.active_snapshot = launch.then(|| project.clone());
+        tokio::spawn(async move {
+            run.drive(project, goal, cache, launch, rx).await;
+        });
+        Ok(())
+    }
+
+    async fn drive(
+        self,
+        mut project: Arc<Snapshot>,
+        mut goal: Goal,
+        mut cache: Cache,
+        launch: bool,
+        mut cancel: oneshot::Receiver<()>,
+    ) {
+        loop {
+            let guard = Arc::new(Redactor::new(&project.config));
+            let job = self.0.lock().unwrap().build.clone();
+            let outcome = async {
+                if let Some(job) = job {
+                    job.wait(&self, &mut cancel).await?;
+                    goal = Goal::Cached;
+                } else if goal == Goal::Cached {
+                    self.log("编译缓存命中 · 复用编译缓存，跳过 Maven 编译");
+                }
+                self.cycle(&project, goal, &cache, launch, &mut cancel, guard)
+                    .await
+            }
+            .await;
+            let mut s = self.0.lock().unwrap();
+            if s.debug {
+                // Cancellation is an expected process exit on stop or restart.
+                let failure = outcome
+                    .as_ref()
+                    .err()
+                    .copied()
+                    .filter(|_| s.status != Some("stopping"));
+                self.1.finish(failure);
+            }
+            s.operation = None;
+            s.pid = None;
+            s.ready = false;
+            s.cancel = None;
+            s.force = None;
+            s.forcing = false;
+            s.stopping_since = None;
+            s.active_snapshot = None;
+            s.build = None;
+            if s.status == Some("stopping") {
+                s.push("system", "进程已停止".into());
+                if let Some((next_project, next_goal, next_cache)) = s.restart.take() {
+                    project = next_project;
+                    goal = next_goal;
+                    cache = next_cache;
+                    let debug = s.debug;
+                    if let Err(reason) = s.new_log(&project, debug) {
+                        s.status = Some("failed");
+                        s.push("system", reason.into());
+                        break;
+                    }
+                    if s.debug && self.1.prepare(&project).is_err() {
+                        s.writer = None;
+                        s.status = Some("failed");
+                        break;
+                    }
+                    s.active_snapshot = Some(project.clone());
+                    s.operation = goal.name();
+                    if goal == Goal::Compile {
+                        s.build = Some(SharedBuild::start(project.clone(), cache.clone()));
+                    }
+                    cancel = s.prepare(goal != Goal::Cached);
+                    continue;
+                }
+                s.status = Some("stopped");
+            } else if let Err(message) = outcome {
+                s.status = Some("failed");
+                s.push("system", message.into());
+            } else {
+                s.status = Some("stopped");
+                if launch {
+                    s.push("system", "Java 进程正常退出".into());
+                }
+            }
+            s.writer = None;
+            break;
+        }
+    }
+
+    async fn cycle(
+        &self,
+        p: &Snapshot,
+        goal: Goal,
+        cache: &Cache,
+        launch: bool,
+        stop: &mut oneshot::Receiver<()>,
+        mask: Arc<Redactor>,
+    ) -> Result<(), &'static str> {
+        let c = &p.config;
+        if p.root.canonicalize().ok().as_ref() != Some(&p.root)
+            || ![p.root.join(&c.module), PathBuf::from(&c.work_dir)]
+                .iter()
+                .all(|d| d.canonicalize().is_ok_and(|d| d.starts_with(&p.root)))
+        {
+            return Err("项目路径已变更，请检查运行配置");
+        }
+        let jdk = &cache.jdk;
+        let mode = if launch {
+            c.shorten_command_line.resolve(jdk_major(jdk))?
+        } else {
+            c.shorten_command_line
+        };
+        let classes = p.root.join(&c.module).join("target/classes");
+        let main = classes.join(c.main_class.replace('.', "/") + ".class");
+        if goal != Goal::Cached {
+            cache.clear()?;
+            self.log(match goal {
+                Goal::Clean => "开始 Maven clean · 清除编译缓存",
+                Goal::Recompile => "开始 Maven clean compile · 重新编译",
+                Goal::Package => "开始 Maven package · 跳过测试",
+                Goal::PackageTest => "开始 Maven package · 运行测试",
+                _ => "开始 Maven 编译 · 使用独立的构建环境",
+            });
+            let mvn = find_maven().ok_or("未找到 Maven，请配置 PATH 或 MAVEN_HOME")?;
+            let mut cmd = command(&mvn, jdk);
+            cmd.current_dir(&p.root)
+                .envs(&c.build_env)
+                .env("MAVEN_SKIP_RC", "1")
+                .args(["-B", "-ntp", "-Dstyle.color=never"]);
+            if goal == Goal::PackageTest {
+                cmd.args(["-DskipTests=false", "-Dmaven.test.skip=false"]);
+            } else {
+                cmd.arg("-DskipTests");
+            }
+            if goal != Goal::Clean {
+                cmd.args([
+                    "-Dmaven.compiler.debug=true",
+                    "-Dmaven.compiler.debuglevel=lines,vars,source",
+                ]);
+            }
+            if !c.settings.is_empty() {
+                cmd.arg("-s").arg(&c.settings);
+            }
+            if c.module != "." {
+                cmd.args(["-pl", &c.module, "-am"]);
+            }
+            if !c.profile.is_empty() {
+                cmd.arg("-P").arg(&c.profile);
+            }
+            if goal.cleans() {
+                cmd.arg("clean");
+            }
+            if goal == Goal::Clean {
+                self.child(cmd, true, stop, mask).await?;
+                self.log("编译缓存已清除");
+                return Ok(());
+            }
+            // The reactor resolves sibling modules from target/classes without
+            // installing private artifacts into the user's repository.
+            cmd.args([
+                if goal.package() { "package" } else { "compile" },
+                "org.apache.maven.plugins:maven-dependency-plugin:3.1.2:build-classpath",
+                "-DincludeScope=runtime",
+                "-Dmdep.outputFile=target/node-tools-classpath.txt",
+            ]);
+            self.child(cmd, true, stop, mask.clone()).await?;
+            if goal.package() {
+                let files = build::artifacts(&p.root.join(&c.module).join("target"));
+                self.log(if files.is_empty() {
+                    "构建成功，默认 target 下未发现 JAR、WAR 或 EAR，请查看 Maven 日志"
+                } else {
+                    "构建成功"
+                });
+                self.0.lock().unwrap().artifacts = files;
+            }
+            let cp = match build::classpath(p) {
+                Ok(cp) => cp,
+                Err(_) if goal.package() => {
+                    self.log("未生成可启动的编译缓存");
+                    return Ok(());
+                }
+                Err(err) => return Err(err),
+            };
+            match cache.save(&p.root, &cp) {
+                Ok(0) => {}
+                Ok(count) => self.log(&format!(
+                    "编译缓存已保存 · {count} 个模块未生成 classes 目录"
+                )),
+                Err(reason) => self.log(&format!("未保存编译缓存 · {reason}，下次启动将重新编译")),
+            }
+            self.0.lock().unwrap().classpath = Some(cp);
+            if !goal.package() {
+                self.log("编译完成");
+            }
+        }
+        if !launch {
+            return Ok(());
+        }
+        cache.check_revision(&p.root)?;
+        if !main.is_file() {
+            return Err("启动类已被清理，请重新编译");
+        }
+        let mut cmd = command(&jdk.join("bin").join(exe("java")), jdk);
+        cmd.current_dir(&c.work_dir)
+            .envs(&c.run_env)
+            .args(&c.vm_options);
+        if self.0.lock().unwrap().debug {
+            let port = self
+                .1
+                .listen(p, mask.clone())
+                .map_err(|_| "无法启动本机调试监听")?;
+            cmd.arg(format!(
+                "-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address=127.0.0.1:{port}"
+            ));
+        }
+        if !c.spring_profile.is_empty() {
+            cmd.arg(format!("-Dspring.profiles.active={}", c.spring_profile));
+        }
+        let cp = self.0.lock().unwrap().classpath.clone().ok_or("请先编译")?;
+        let _classpath_files = mode.attach(&mut cmd, &cp)?;
+        cmd.arg(&c.main_class)
+            .args(program_args(&c.args, p.port, &c.spring_profile));
+        self.log(mode.label());
+        self.child(cmd, false, stop, mask).await
+    }
+
+    async fn child(
+        &self,
+        mut cmd: Command,
+        build: bool,
+        stop: &mut oneshot::Receiver<()>,
+        mask: Arc<Redactor>,
+    ) -> Result<(), &'static str> {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        let mut guard = start_guard(&mut cmd).map_err(|_| "无法启动项目进程守护")?;
+        #[cfg(unix)]
+        let group_id = guard.id().ok_or("项目进程守护不可用")?;
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        #[cfg(windows)]
+        let _job;
+        let (force_tx, force_rx) = oneshot::channel();
+        let mut child = {
+            let mut s = self.0.lock().unwrap();
+            if s.status == Some("stopping") {
+                return Ok(());
+            }
+            let child = cmd
+                .spawn()
+                .map_err(|_| "无法创建子进程，请检查 JDK、Maven 和工作目录")?;
+            #[cfg(windows)]
+            {
+                _job = super::windows_job::attach(&child).map_err(|_| {
+                    if let Some(pid) = child.id() {
+                        terminate_tree(pid);
+                    }
+                    "无法建立项目进程守护"
+                })?;
+            }
+            s.force = Some(force_tx);
+            s.pid = child.id();
+            if !build {
+                s.operation = None;
+                s.spawned_at = Some(Instant::now());
+                s.spring_boot = s.classpath.as_ref().is_some_and(|cp| {
+                    env::split_paths(cp).any(|path| {
+                        path.file_name()
+                            .and_then(|name| name.to_str())
+                            .and_then(|name| name.strip_prefix("spring-boot-"))
+                            .is_some_and(|tail| {
+                                tail.ends_with(".jar")
+                                    && tail.starts_with(|c: char| c.is_ascii_digit())
+                            })
+                    })
+                });
+            }
+            s.status = Some(if build { "compiling" } else { "running" });
+            s.code = None;
+            child
+        };
+        #[cfg(windows)]
+        let group_id = child.id().ok_or("子进程不可用")?;
+        let group = OwnedChild::register(group_id);
+        let a = self.clone();
+        let b = self.clone();
+        let mut out = tokio::spawn(drain(
+            child.stdout.take().unwrap(),
+            mask.clone(),
+            move |line| a.0.lock().unwrap().push_log("out", line),
+        ));
+        let mut err = tokio::spawn(drain(child.stderr.take().unwrap(), mask, move |line| {
+            b.0.lock().unwrap().push_log("err", line)
+        }));
+        let result = tokio::select! {
+            res=child.wait()=>res,
+            _=stop=>{
+                self.log("正在停止进程…");
+                #[cfg(unix)]
+                unsafe { libc::kill(-(group_id as i32),libc::SIGTERM); }
+                #[cfg(windows)]
+                if let Some(root) = env::var_os("SystemRoot") {
+                    let _ = Command::new(PathBuf::from(root).join("System32/taskkill.exe"))
+                        .args(["/PID", &group_id.to_string(), "/T"])
+                        .creation_flags(0x08000000).output().await;
+                }
+                tokio::select! {
+                    res = child.wait() => res,
+                    Ok(()) = force_rx => {
+                        self.log("已请求强制停止");
+                        terminate_tree(group_id);
+                        let _ = child.start_kill();
+                        child.wait().await
+                    }
+                }
+            }
+        };
+        drop(group);
+        #[cfg(unix)]
+        let _ = guard.wait().await;
+        #[cfg(windows)]
+        drop(_job);
+        // The child has already exited. A detached descendant can keep an
+        // inherited pipe open, so bound only the final drain, never JVM exit.
+        if tokio::time::timeout(Duration::from_secs(5), async {
+            let _ = tokio::join!(&mut out, &mut err);
+        })
+        .await
+        .is_err()
+        {
+            out.abort();
+            err.abort();
+            self.log("进程已退出，日志管道未关闭，已停止读取");
+        }
+        let status = result.map_err(|_| "进程状态读取失败")?;
+        let mut s = self.0.lock().unwrap();
+        s.force = None;
+        s.pid = None;
+        s.code = status.code();
+        if s.status == Some("stopping") {
+            return Err("已停止");
+        }
+        if status.success() {
+            Ok(())
+        } else if build {
+            Err("Maven 执行失败，请检查上方日志")
+        } else {
+            Err("Java 进程异常退出，请检查上方日志")
+        }
+    }
+}
+
+fn exe(name: &str) -> String {
+    format!("{name}{}", env::consts::EXE_SUFFIX)
+}
+
+fn find_maven() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "mvn.cmd" } else { "mvn" };
+    let mut dirs = Vec::new();
+    if let Some(home) = env::var_os("MAVEN_HOME") {
+        dirs.push(PathBuf::from(home).join("bin"))
+    }
+    dirs.extend(
+        env::split_paths(&env::var_os("PATH").unwrap_or_default()).filter(|p| p.is_absolute()),
+    );
+    #[cfg(unix)]
+    dirs.extend([
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/bin"),
+    ]);
+    dirs.into_iter().map(|p| p.join(name)).find(|p| p.is_file())
+}
+fn version(s: &str) -> Option<u32> {
+    let v = s.trim_start_matches(|c: char| !c.is_ascii_digit());
+    v.strip_prefix("1.")
+        .unwrap_or(v)
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+// Explicit fields override imported Spring switches without duplicating them.
+fn program_args(args: &[String], port: Option<u16>, profile: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    for arg in args {
+        let key = arg.split_once('=').map_or(arg.as_str(), |(k, _)| k);
+        if (port.is_some() && key == "--server.port")
+            || (!profile.is_empty() && key == "--spring.profiles.active")
+        {
+            continue;
+        }
+        result.push(arg.clone());
+    }
+    if let Some(port) = port {
+        result.push(format!("--server.port={port}"));
+    }
+    if !profile.is_empty() {
+        result.push(format!("--spring.profiles.active={profile}"));
+    }
+    result
+}
+
+fn jdk_major(home: &Path) -> Option<u32> {
+    fs::read_to_string(home.join("release"))
+        .ok()
+        .and_then(|r| {
+            r.lines()
+                .find_map(|line| line.strip_prefix("JAVA_VERSION=").and_then(version))
+        })
+        .or_else(|| {
+            fs::read_to_string(home.join("version.txt"))
+                .ok()
+                .and_then(|r| version(&r))
+        })
+}
+
+pub(super) fn find_jdk(name: &str) -> Result<PathBuf, &'static str> {
+    let requested = version(name);
+    let mut homes = Vec::new();
+    if let Some(h) = env::var_os("JAVA_HOME") {
+        homes.push(PathBuf::from(h));
+    }
+    let mut bases = vec![
+        PathBuf::from("/Library/Java/JavaVirtualMachines"),
+        PathBuf::from("/usr/lib/jvm"),
+    ];
+    if let Some(home) = env::var_os("HOME") {
+        bases.push(PathBuf::from(home).join("Library/Java/JavaVirtualMachines"));
+    }
+    #[cfg(windows)]
+    if let Some(p) = env::var_os("ProgramFiles") {
+        bases.push(PathBuf::from(p).join("Java"))
+    }
+    for base in bases {
+        if let Ok(list) = fs::read_dir(base) {
+            for dir in list.flatten() {
+                let h = dir.path();
+                homes.push(if h.join("Contents/Home").is_dir() {
+                    h.join("Contents/Home")
+                } else {
+                    h
+                });
+            }
+        }
+    }
+    let vendor = name
+        .split('-')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    homes.sort_by_key(|h| !h.to_string_lossy().to_ascii_lowercase().contains(&vendor));
+    homes
+        .into_iter()
+        .find(|home| {
+            home.is_absolute()
+                && home.join("bin").join(exe("javac")).is_file()
+                && home.join("bin").join(exe("java")).is_file()
+                && requested.is_none_or(|v| jdk_major(home) == Some(v))
+        })
+        .ok_or("未找到匹配项目的 JDK，请安装对应版本并配置 JAVA_HOME")
+}
+
+fn command(program: &Path, jdk: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_clear();
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "SystemRoot",
+        "WINDIR",
+        "PATHEXT",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ] {
+        if let Some(v) = env::var_os(key) {
+            cmd.env(key, v);
+        }
+    }
+    let path = env::var_os("PATH").unwrap_or_default();
+    let dirs =
+        std::iter::once(jdk.join("bin")).chain(env::split_paths(&path).filter(|p| p.is_absolute()));
+    cmd.env("JAVA_HOME", jdk)
+        .env("PATH", env::join_paths(dirs).unwrap_or(path));
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn shared_compile_cancellation_keeps_the_other_launch_alive() {
+        let worker = Run::default();
+        let mut killed = worker.0.lock().unwrap().prepare(true);
+        let (tx, result) = watch::channel(None);
+        let job = SharedBuild {
+            worker,
+            inputs: [0; 32],
+            waiters: AtomicUsize::new(2),
+            result,
+        };
+        let first = Run::default();
+        let second = Run::default();
+        let mut a = first.0.lock().unwrap().prepare(true);
+        let mut b = second.0.lock().unwrap().prepare(true);
+        first.stop().unwrap();
+        assert_eq!(job.wait(&first, &mut a).await, Err("已停止"));
+        assert_eq!(killed.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        job.worker.log("compiled");
+        tx.send(Some(Ok("cp".into()))).unwrap();
+        job.wait(&second, &mut b).await.unwrap();
+        assert_eq!(second.0.lock().unwrap().classpath.as_deref(), Some("cp"));
+        assert_eq!(second.lines(0)[0]["text"], "compiled");
+        assert!(first.0.lock().unwrap().classpath.is_none());
+    }
+
+    #[tokio::test]
+    async fn last_waiter_stops_worker_and_waits_for_exit() {
+        let worker = Run::default();
+        let killed = worker.0.lock().unwrap().prepare(true);
+        let (tx, result) = watch::channel(None);
+        let job = SharedBuild {
+            worker,
+            inputs: [0; 32],
+            waiters: AtomicUsize::new(1),
+            result,
+        };
+        let run = Run::default();
+        let mut cancel = run.0.lock().unwrap().prepare(true);
+        run.stop().unwrap();
+        let mut waiting = Box::pin(job.wait(&run, &mut cancel));
+        tokio::select! {
+            _ = &mut waiting => panic!("returned before Maven exited"),
+            signal = killed => signal.unwrap(),
+            _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("missing cancellation"),
+        }
+        tx.send(Some(Err("已停止"))).unwrap();
+        assert_eq!(waiting.await, Err("已停止"));
+    }
+
+    #[tokio::test]
+    async fn editing_during_launch_preserves_both_instances_and_restart_uses_latest() {
+        use super::super::{Input, Key, Manager};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(
+            root.join("pom.xml"),
+            "<project><artifactId>demo</artifactId></project>",
+        )
+        .unwrap();
+        let manager = Manager {
+            desktop: true,
+            key: Key::new([3; 32]),
+            file: root.join("run.enc"),
+            projects: tokio::sync::Mutex::new(None),
+        };
+        manager.execute("list", Input::default()).await.unwrap();
+        manager
+            .projects
+            .lock()
+            .await
+            .as_mut()
+            .unwrap()
+            .roots
+            .insert(root.clone());
+        let mut body = json!({"root":root,"port":8091,"debugPort":8092,"config":{"name":"one","module":".","mainClass":"sample.Main","jdk":"","settings":"","workDir":"","profile":"","springProfile":"dev","buildEnv":{},"runEnv":{}}});
+        let input = |data: &Value| serde_json::from_value(data.clone()).unwrap();
+        let saved = manager.execute("saveConfig", input(&body)).await.unwrap();
+        let id = saved["id"].as_str().unwrap();
+        let (normal, debug) = {
+            let guard = manager.projects.lock().await;
+            let e = &guard.as_ref().unwrap().entries[id];
+            for (run, is_debug) in [(&e.run, false), (&e.debug_run, true)] {
+                let mut state = run.0.lock().unwrap();
+                state.active_snapshot = Some(e.launch_snapshot(is_debug));
+                state.status = Some(if is_debug { "running" } else { "compiling" });
+                state.debug = is_debug;
+                state.push("system", "before".into());
+            }
+            (e.run.clone(), e.debug_run.clone())
+        };
+        body["id"] = saved["id"].clone();
+        body["revision"] = saved["revision"].clone();
+        body["port"] = json!(8100);
+        let updated = manager.execute("saveConfig", input(&body)).await.unwrap();
+        assert_eq!(updated["logRevision"], saved["logRevision"]);
+        assert_eq!(updated["normalRun"]["activePort"], 8091);
+        assert_eq!(updated["normalRun"]["launchRequested"], true);
+        assert_eq!(updated["normalRun"]["configChanged"], true);
+        assert_eq!(updated["debugRun"]["configChanged"], false);
+        assert!(manager.execute("saveConfig", input(&body)).await.is_err());
+        assert!(manager
+            .execute("remove", input(&json!({"id":id})))
+            .await
+            .is_err());
+        let guard = manager.projects.lock().await;
+        let e = &guard.as_ref().unwrap().entries[id];
+        assert!(Arc::ptr_eq(&normal.0, &e.run.0) && Arc::ptr_eq(&debug.0, &e.debug_run.0));
+        assert_eq!(e.run.lines(0).len(), 1);
+        assert_eq!(e.debug_run.lines(0).len(), 1);
+        normal.0.lock().unwrap().status = Some("running");
+        let cache = Cache::new(&manager.file, &e.snapshot, &manager.key, root.clone());
+        normal
+            .begin(
+                e.launch_snapshot(false),
+                "restart",
+                Goal::Cached,
+                cache,
+                Ok("cp".into()),
+                None,
+            )
+            .unwrap();
+        normal.0.lock().unwrap().ready = true;
+        let mut description = json!({});
+        normal.describe(&mut description, &e.snapshot);
+        assert_eq!(description["status"], "stopping");
+        assert_eq!(description["ready"], false);
+        let state = normal.0.lock().unwrap();
+        assert_eq!(state.restart.as_ref().unwrap().0.port, Some(8100));
+        assert_eq!(state.active_snapshot.as_ref().unwrap().port, Some(8091));
+        assert_eq!(debug.active_snapshot().unwrap().port, Some(8092));
+    }
+
+    #[test]
+    fn startup_window_ends_on_ready_stop_or_timeout() {
+        let mut s = Live::default();
+        let _rx = s.prepare(false);
+        assert!(s.launching());
+        s.status = Some("running");
+        s.spawned_at = Some(Instant::now() - Duration::from_secs(2));
+        assert!(!s.launching());
+        s.push("out", ":: Spring Boot ::".into());
+        assert!(s.launching());
+        s.push("out", "Started Demo in 2.5 seconds".into());
+        assert!(s.ready && !s.launching());
+        s.ready = false;
+        s.status = Some("stopping");
+        assert!(!s.launching());
+        s.status = Some("running");
+        s.spawned_at = Some(Instant::now() - Duration::from_secs(121));
+        assert!(!s.launching() && !s.ready);
+    }
+
+    #[test]
+    fn bounded_output_and_ready_status() {
+        assert_eq!(version("corretto-1.8"), Some(8));
+        assert_eq!(version("17.0.1"), Some(17));
+        let run = Run::default();
+        let mut live = run.0.lock().unwrap();
+        live.status = Some("running");
+        for _ in 0..3500 {
+            live.push("out", "x".repeat(1024));
+        }
+        live.push("out", "Started Demo in 1.5 seconds".into());
+        assert!(live.ready);
+        assert_eq!(live.buffer.len(), 3000);
+        drop(live);
+        let latest = run.lines(3500);
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0]["seq"], 3501);
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guard_pipe_eof_is_scoped_to_one_workload() {
+        use std::os::unix::process::ExitStatusExt;
+        let launch = || {
+            let mut cmd = Command::new("/bin/sleep");
+            cmd.arg("20").kill_on_drop(true);
+            let guard = start_guard(&mut cmd).unwrap();
+            let child = cmd.spawn().unwrap();
+            (guard, child)
+        };
+        let (mut first, child) = launch();
+        let (mut second, mut survivor) = launch();
+        // Simulate losing the only writer without running shutdown or OwnedChild::drop.
+        drop(first.stdin.take());
+        let wait = |mut p: tokio::process::Child| async move {
+            let status = tokio::time::timeout(Duration::from_secs(4), p.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(status.signal(), Some(libc::SIGKILL));
+        };
+        wait(child).await;
+        wait(first).await;
+        assert!(survivor.try_wait().unwrap().is_none());
+        drop(second.stdin.take());
+        wait(survivor).await;
+        wait(second).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn force_requires_a_pending_stop_and_is_single_use() {
+        let run = Run::default();
+        let mut rx = run.0.lock().unwrap().prepare(false);
+        let task = run.clone();
+        let join = tokio::spawn(async move {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "trap '' TERM; echo ready; exec /bin/sleep 30"]);
+            task.child(cmd, false, &mut rx, Arc::new(Redactor::default()))
+                .await
+        });
+        for _ in 0..100 {
+            if !run.lines(0).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(run.force_stop().is_err());
+        run.stop().unwrap();
+        assert!(run.stop().is_err());
+        run.force_stop().unwrap();
+        assert!(run.force_stop().is_err());
+        assert!(tokio::time::timeout(Duration::from_secs(3), join)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_cleans_child_group_and_drains_logs() {
+        let run = Run::default();
+        let mut rx = run.0.lock().unwrap().prepare(false);
+        let task = run.clone();
+        let join = tokio::spawn(async move {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                r#"trap 'exit' TERM; (trap '' TERM; exec /bin/sleep 20) & echo $!; wait"#,
+            ]);
+            task.child(cmd, false, &mut rx, Arc::new(Redactor::default()))
+                .await
+        });
+        for _ in 0..100 {
+            if !run.lines(0).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let pid: i32 = run.lines(0)[0]["text"].as_str().unwrap().parse().unwrap();
+        run.stop().unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(5), join)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+        for _ in 0..100 {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("descendant survived stop");
+    }
+}
+
+#[test]
+fn explicit_spring_options_replace_imported_switches() {
+    let options = vec![
+        "--server.port=1".to_string(),
+        "--spring.profiles.active=test".to_string(),
+        "--other=2".to_string(),
+    ];
+    assert_eq!(program_args(&options, None, ""), options);
+    assert_eq!(
+        program_args(&options, Some(8091), "dev"),
+        [
+            "--other=2",
+            "--server.port=8091",
+            "--spring.profiles.active=dev"
+        ]
+    );
+}

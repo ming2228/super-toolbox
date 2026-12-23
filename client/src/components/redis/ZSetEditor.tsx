@@ -12,10 +12,9 @@ interface Props {
 	value: {member: string; score: number}[];
 	readOnly?: boolean;
 	onRefresh: () => void;
-	withVaultUnlock?: (action: () => void | Promise<void>) => Promise<boolean>;
 }
 
-export default function ZSetEditor({connectionId, redisKey, value, readOnly, onRefresh, withVaultUnlock}: Props) {
+export default function ZSetEditor({connectionId, redisKey, value, readOnly, onRefresh}: Props) {
 	const valueRef = useRef<Record<string, string>>({});
 	const scoresRef = useRef<Record<string, number>>({});
 
@@ -36,57 +35,45 @@ export default function ZSetEditor({connectionId, redisKey, value, readOnly, onR
 
 	const upsertMember = useCallback(
 		async (member: string, score: number) => {
-			const run = async () => {
-				const res = await redis.upsertZSetMember(connectionId, {key: redisKey, member, score});
-				if (res.code === 200) {
-					message.success("已保存");
-					onRefresh();
-				} else message.error(res.message);
-			};
-			if (withVaultUnlock) await withVaultUnlock(run);
-			else await run();
+			const res = await redis.upsertZSetMember(connectionId, {key: redisKey, member, score});
+			if (res.code === 200) {
+				message.success("已保存");
+				onRefresh();
+			} else message.error(res.message);
 		},
-		[connectionId, redisKey, onRefresh, withVaultUnlock]
+		[connectionId, redisKey, onRefresh]
 	);
 
 	const removeMember = useCallback(
 		async (member: string) => {
-			const run = async () => {
-				const res = await redis.deleteZSetMember(connectionId, {key: redisKey, member});
-				if (res.code === 200) {
-					message.success("已删除");
-					onRefresh();
-				} else message.error(res.message);
-			};
-			if (withVaultUnlock) await withVaultUnlock(run);
-			else await run();
+			const res = await redis.deleteZSetMember(connectionId, {key: redisKey, member});
+			if (res.code === 200) {
+				message.success("已删除");
+				onRefresh();
+			} else message.error(res.message);
 		},
-		[connectionId, redisKey, onRefresh, withVaultUnlock]
+		[connectionId, redisKey, onRefresh]
 	);
 
 	const submitEdit = async (nextMember: string, score: number) => {
 		if (!editMember) return;
 		setSaving(true);
 		try {
-			const run = async () => {
-				if (nextMember !== editMember) {
-					const del = await redis.deleteZSetMember(connectionId, {key: redisKey, member: editMember});
-					if (del.code !== 200) {
-						message.error(del.message);
-						throw new Error(del.message);
-					}
+			if (nextMember !== editMember) {
+				const del = await redis.deleteZSetMember(connectionId, {key: redisKey, member: editMember});
+				if (del.code !== 200) {
+					message.error(del.message);
+					throw new Error(del.message);
 				}
-				const res = await redis.upsertZSetMember(connectionId, {key: redisKey, member: nextMember, score});
-				if (res.code === 200) {
-					message.success("已保存");
-					onRefresh();
-				} else {
-					message.error(res.message);
-					throw new Error(res.message);
-				}
-			};
-			if (withVaultUnlock) await withVaultUnlock(run);
-			else await run();
+			}
+			const res = await redis.upsertZSetMember(connectionId, {key: redisKey, member: nextMember, score});
+			if (res.code === 200) {
+				message.success("已保存");
+				onRefresh();
+			} else {
+				message.error(res.message);
+				throw new Error(res.message);
+			}
 		} catch {
 			throw new Error("save failed");
 		} finally {

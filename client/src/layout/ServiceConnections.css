@@ -1,0 +1,40 @@
+.service-login {
+	height: 100dvh;
+	display: flex;
+	flex-direction: column;
+}
+
+.service-spinner {
+	margin: auto;
+}
+
+.service-login-header {
+	flex: none;
+	padding: 16px;
+	text-align: center;
+	overflow-wrap: anywhere;
+}
+
+.service-login-header .ant-btn {
+	max-width: 100%;
+}
+
+.service-list {
+	max-height: 60dvh;
+	overflow-y: auto;
+}
+
+.service-row {
+	padding: 16px 0;
+	border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.service-info {
+	flex: 1 1 230px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.service-info .ant-typography {
+	white-space: normal;
+}

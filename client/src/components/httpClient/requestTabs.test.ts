@@ -53,3 +53,11 @@ test("closing all tabs clears selection and commands for a missing tab do nothin
 	assert.equal(nextRequestTabAfterClose(keys, new Set(closed), "case:b"), null);
 	assert.deepEqual(getRequestTabCloseKeys(keys, "request:missing", "all"), []);
 });
+
+test("closing other tabs keeps and selects the tab that opened the menu", () => {
+	const keys = ["request:a", "case:b", "historyItem:c"];
+	const closed = getRequestTabCloseKeys(keys, "case:b", "others");
+	assert.deepEqual(closed, ["request:a", "historyItem:c"]);
+	for (const active of keys) assert.equal(nextRequestTabAfterClose(keys, new Set(closed), active), "case:b");
+	assert.deepEqual(getRequestTabCloseKeys(["case:b"], "case:b", "others"), []);
+});

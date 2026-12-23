@@ -16,20 +16,21 @@ function fromFull(f: {id: string; name: string; update_at: number; json_text: st
 	return fromMeta(f, f.json_text);
 }
 
-export async function loadEditorState(): Promise<{
+export async function listEditorFiles(): Promise<JsonEditorFile[]> {
+	return unwrap(await jsonEditorApi.listFiles(), "加载文件列表失败").map(m => fromMeta(m));
+}
+
+export async function loadEditorState(preferredId?: string): Promise<{
 	files: JsonEditorFile[];
 	activeFileId: string | null;
 }> {
-	const listRes = await jsonEditorApi.listFiles();
-	const activeRes = await jsonEditorApi.getActive();
-	const metas = unwrap(listRes, "加载文件列表失败");
-	let activeFileId = unwrap(activeRes, "加载当前文件失败").activeFileId;
-	if (activeFileId && !metas.some((m) => m.id === activeFileId)) {
-		activeFileId = metas[0]?.id ?? null;
+	const files = await listEditorFiles();
+	let activeFileId = preferredId ?? unwrap(await jsonEditorApi.getActive(), "加载当前文件失败").activeFileId;
+	if (activeFileId && !files.some((m) => m.id === activeFileId)) {
+		activeFileId = files[0]?.id ?? null;
 	}
-	if (!activeFileId && metas[0]) activeFileId = metas[0].id;
+	if (!activeFileId && files[0]) activeFileId = files[0].id;
 
-	const files: JsonEditorFile[] = metas.map((m) => fromMeta(m));
 	if (activeFileId) {
 		const fullRes = await jsonEditorApi.getFile(activeFileId);
 		const full = fromFull(unwrap(fullRes, "加载文件内容失败"));

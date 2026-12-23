@@ -2,6 +2,7 @@ import type {IncomingMessage} from "node:http";
 
 /** 浏览器地址栏打开的前端路由，勿转发到 API（勿与 /json API 前缀混淆） */
 const SPA_HTML_ROUTES = new Set([
+	"/accounts",
 	"/iconfont",
 	"/redis",
 	"/json-tools",
@@ -25,10 +26,10 @@ function isBrowserPageNavigation(req: IncomingMessage): boolean {
 }
 
 /** Vite 代理：API 请求走后端，直接访问 /redis 等前端路由仍由 SPA 处理 */
-export function apiProxy(target = "http://localhost:3000") {
+export function apiProxy(target = "http://127.0.0.1:47864") {
 	return {
 		target,
-		changeOrigin: true,
+		changeOrigin: false,
 		xfwd: true,
 		bypass(req: IncomingMessage) {
 			const url = (req.url ?? "").split("?")[0];

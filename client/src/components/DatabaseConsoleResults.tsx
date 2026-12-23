@@ -1,58 +1,71 @@
 import {useCallback, useMemo, useState} from "react";
-import {Alert, Flex, Tabs, Tag, Tooltip, Typography} from "antd";
-import {databaseQueryPageSize, type DatabaseCell, type DatabaseCellEditsResult, type DatabaseQueryResult, type DatabaseResultSet} from "../../../shared/databaseManager.ts";
+import {Alert, App, Flex, Tabs, Tag, Tooltip, Typography} from "antd";
+import {databaseQueryPageSize, type DatabaseCell, type DatabaseCellEditsResult, type DatabaseQueryRefresh, type DatabaseQueryResult, type DatabaseResultSet} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
 import {createGridDraftHistory, type GridDraftHistory} from "../utils/databaseGridDraftHistory.ts";
+import type {DatabaseRowActions} from "./DatabaseRowActions.tsx";
 import DatabaseGrid from "./DatabaseGrid.tsx";
-import type {DatabaseGridEditing} from "./DatabaseGridToolbar.tsx";
+import DatabaseDdlCode from "./DatabaseDdlCode.tsx";
+import DatabaseFieldDdl from "./DatabaseFieldDdl.tsx";
+import type {DatabaseGridEditing, DatabaseGridRefresh} from "./DatabaseGridToolbar.tsx";
 import type {LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 import DatabasePagination from "./DatabasePagination.tsx";
 import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
 import type {GridDraftHistoryControl} from "./useDatabaseGridEdits.ts";
 
-type Page = {page: number; rows: DatabaseCell[][]; editIds?: (string | null)[]; truncated?: boolean; readOnly?: boolean;
+type Page = {rowSource?: DatabaseResultSet["rowSource"]; page: number; rows: DatabaseCell[][]; editIds?: (string | null)[]; truncated?: boolean; readOnly?: boolean;
 	editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};
 type DiscoveredPages = {count: number; hasNext: boolean};
-type QueryRow = {index: number; cells: DatabaseCell[]; editId?: string};
+type QueryRow = {index: number; key?: string[]; cells: DatabaseCell[]; editId?: string};
 type AppliedEdits = ReadonlyMap<string, ReadonlyMap<number, DatabaseCell> | null>;
 type ChangePage = (page: number, fetchNext?: boolean) => void;
 const emptyDraftHistory = createGridDraftHistory();
 
-function QueryRows({item, current, confirmedPages, canFetchNext, busy, error, onPage, loadCellText, editing, applied, draftHistory}: {
+function QueryRows({item, connectionId, connectionName, session, current, confirmedPages, canFetchNext, busy, onPage, loadCellText, editing, applied, draftHistory, refresh, rowActions}: {
 	item: DatabaseResultSet; current?: Page; confirmedPages: number; canFetchNext: boolean;
-	busy: boolean; error?: string; onPage: ChangePage;
+	connectionId: string; connectionName: string; session: string;
+	busy: boolean; onPage: ChangePage;
 	loadCellText: LoadDatabaseCellText; editing?: DatabaseGridEditing; applied: AppliedEdits; draftHistory: GridDraftHistoryControl;
+	refresh: DatabaseGridRefresh; rowActions?: DatabaseRowActions;
 }) {
-	const columns = useMemo(() => (item.columns ?? []).map((name, column) => ({
-		filterName: name,
-		title: name, key: column, render: (_: unknown, {cells}: QueryRow) => {
-			const value = cells[column];
-			const text = databaseCellText(value);
-			return value == null ? <Typography.Text type="secondary">NULL</Typography.Text>
-				: <span className="database-cell">{databaseCellSingleLine(text)}</span>;
-		}
-	})), [item.columns]);
+	const columns = useMemo(() => (item.columns ?? []).map((name, column) => {
+		const source = item.columnSources?.[column];
+		const title = source ? <DatabaseFieldDdl name={name} connectionId={connectionId} connectionName={connectionName} source={source} session={session} />
+			: source === null ? <Tooltip title="无对应字段定义"><span>{name}</span></Tooltip> : name;
+		return {
+			filterName: name, title, key: column, render: (_: unknown, {cells}: QueryRow) => {
+				const value = cells[column];
+				const text = databaseCellText(value);
+				return value == null ? <Typography.Text type="secondary">NULL</Typography.Text>
+					: <span className="database-cell">{databaseCellSingleLine(text)}</span>;
+			}
+		};
+	}), [item.columns, item.columnSources, connectionId, connectionName, session]);
 	const page = current?.page ?? 1;
 	const visible = current?.rows ?? item.rows;
 	const editIds = current ? current.editIds : item.editIds;
+	const rowSource = current ? current.rowSource : item.rowSource;
+	const keyIndexes = useMemo(() => rowSource?.schema.primaryKey.map(key =>
+		rowSource.schema.columns.findIndex(column => column.name === key)), [rowSource]);
 	const rows = useMemo(() => (visible ?? []).map((cells, index) => {
 		const editId = editIds?.[index] ?? undefined;
 		const edit = editId ? applied.get(editId) : undefined;
+		const key = editId && edit === undefined && keyIndexes?.map(position => cells[position]);
 		return {
 			cells: edit ? cells.map((cell, column) => edit.has(column) ? edit.get(column)! : cell) : cells,
+			key: key && key.length && key.every(value => typeof value === "string") ? key : undefined,
 			index: (page - 1) * databaseQueryPageSize + index,
 			editId: edit === undefined ? editId : undefined,
 		};
-	}), [page, visible, editIds, applied]);
+	}), [page, visible, editIds, applied, keyIndexes]);
 	const total = item.rowCount ?? item.rows?.length ?? 0;
 	const automatic = item.hasNext !== undefined;
 
 	return <>
 		{(current?.truncated ?? item.truncated) && <Alert type="info" title="结果读取中断或超出缓存上限，当前显示已保存的部分" />}
-		{error && <Alert showIcon type="error" title={error} />}
-		<DatabaseGrid<QueryRow> page={page} rowKey="index" loading={busy} dataSource={rows} columns={columns} loadCellText={loadCellText}
+		<DatabaseGrid<QueryRow> rowSource={rowSource} rowActions={rowActions} page={page} rowKey="index" loading={busy && !refresh.loading} dataSource={rows} columns={columns} loadCellText={loadCellText}
 			editing={editing} draftHistory={draftHistory} updateDeniedColumns={current ? current.updateDeniedColumns : item.updateDeniedColumns}
-			exportName={`查询结果-${item.statement}`} />
+			exportName={`查询结果-${item.statement}`} refresh={refresh} />
 		<Flex className="database-table-footer database-query-pagination" align="center" justify="space-between" gap={8} wrap>
 			<Typography.Text type="secondary">{automatic ? `本页 ${rows.length.toLocaleString()} 行`
 				: `${item.autoLimit === undefined ? "共" : "已返回"} ${total.toLocaleString()} 行`}</Typography.Text>
@@ -62,19 +75,26 @@ function QueryRows({item, current, confirmedPages, canFetchNext, busy, error, on
 	</>;
 }
 
-export default function DatabaseConsoleResults({result, connectionId, session, busy, onBusyChange, onPendingChange}: {
-	result: DatabaseQueryResult; connectionId: string; session: string; busy: boolean;
+export default function DatabaseConsoleResults({result, connectionId, connectionName, session, busy, onBusyChange, onPendingChange, onRefreshed}: {
+	result: DatabaseQueryResult; connectionId: string; connectionName: string; session: string; busy: boolean;
+	onRefreshed: () => void;
 	onBusyChange: (busy: boolean) => void; onPendingChange: (pending: boolean) => void;
 }) {
+	const {modal, notification, message} = App.useApp();
 	const [activeIndex, setActiveIndex] = useState(0);
+	const [refreshed, setRefreshed] = useState<Partial<Record<number, DatabaseQueryRefresh>>>({});
+	const [refreshingIndex, setRefreshingIndex] = useState<number>();
 	const [applied, setApplied] = useState<AppliedEdits>(() => new Map());
 	const [pages, setPages] = useState<Partial<Record<number, Page>>>({});
 	const [histories, setHistories] = useState<Partial<Record<number, GridDraftHistory>>>({});
 	const [discoveries, setDiscoveries] = useState<Partial<Record<number, DiscoveredPages>>>({});
-	const [pageError, setPageError] = useState<{index: number; message: string}>();
+	const noticeKey = `query-result-${result.batchId}-${activeIndex}`;
+	const showError = (title: string, description: string) =>
+		notification.error({key: noticeKey, placement: "topRight", title, description});
 	const loadCellText = useCallback((id: string, signal: AbortSignal) =>
 		manager.cellText(connectionId, id, session, signal), [connectionId, session]);
-	const item = result.results[activeIndex];
+	const activeRefresh = refreshed[activeIndex];
+	const item = activeRefresh?.result ?? result.results[activeIndex];
 	if (!item) return <Typography.Text className="database-console-timing" type="secondary">没有可执行的 SQL</Typography.Text>;
 	const current = pages[activeIndex];
 	const currentPage = current?.page ?? 1;
@@ -113,40 +133,120 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 			});
 		},
 	};
+	// Replay the selected result, even if the editor or selected database has since changed.
+	const replay = item.refreshable && item.sql && item.replayToken
+		? {session, index: activeIndex, sql: item.sql, replayToken: item.replayToken} : undefined;
+	const refreshResult = async (targetPage = currentPage) => {
+		if (busy || !replay) return;
+		onBusyChange(true);
+		setRefreshingIndex(activeIndex);
+		try {
+			const response = await manager.refreshQueryResult(connectionId, result.batchId, {...replay, page: targetPage});
+			if (!response.success) {
+				showError(targetPage === currentPage ? "刷新结果失败" : "翻页失败", response.message);
+				return;
+			}
+			notification.destroy(noticeKey);
+			const {result: data, page} = response.result;
+			setRefreshed((previous) => ({...previous, [activeIndex]: response.result}));
+			setResultPage({page, rowSource: data.rowSource, rows: data.rows ?? [], editIds: data.editIds, readOnly: data.readOnly,
+				truncated: data.truncated, editColumnTypes: data.editColumnTypes, updateDeniedColumns: data.updateDeniedColumns});
+			if (data.hasNext !== undefined) {
+				const hasNext = data.hasNext;
+				setDiscoveries((previous) => ({...previous, [activeIndex]: {count: page, hasNext}}));
+			}
+			onPendingChange(response.result.pendingTransaction);
+			onRefreshed();
+		} finally {
+			setRefreshingIndex(undefined);
+			onBusyChange(false);
+		}
+	};
+	const source = current ? current.rowSource : item.rowSource;
+	const afterMutation = async (editId: string, pending: boolean, operation: string) => {
+		onPendingChange(pending);
+		// A consumed snapshot cannot be reused if the subsequent refresh fails.
+		setApplied(previous => new Map(previous).set(editId, null));
+		if (pending) {
+			void message.success(operation + "已加入事务，提交或回滚后请刷新结果");
+			return;
+		}
+		void message.success("已" + operation + "记录");
+		await refreshResult();
+	};
+	const rowActions: DatabaseRowActions | undefined = !readOnly && source && replay && (current ? current.editIds : item.editIds)?.some(Boolean) ? {
+		onBusyChange,
+		async onSave(row, fields) {
+			if (!row.editId) return "记录已过期，请刷新结果";
+			const changes = fields.map(field => ({
+				column: source.schema.columns.findIndex(column => column.name === field.column), value: field.value
+			}));
+			const response = await manager.applyCellEdits(connectionId, {session, rows: [{editId: row.editId, changes}]});
+			if (!response.success) return response.message;
+			await afterMutation(row.editId, response.result.pendingTransaction, "修改");
+		},
+		async onDelete(row) {
+			if (!row.editId) return;
+			const response = await manager.deleteQueryRow(connectionId, session, row.editId);
+			if (!response.success) return showError("删除失败", response.message);
+			await afterMutation(row.editId, response.result.pendingTransaction, "删除");
+		}
+	} : undefined;
+	const requestRefresh = () => {
+		if (!draftHistory.value.drafts.size) {
+			void refreshResult();
+			return;
+		}
+		modal.confirm({
+			title: "放弃暂存修改并刷新结果？",
+			okText: "刷新结果", cancelText: "取消",
+			onOk: () => refreshResult()
+		});
+	};
 	const loadPage = async (page: number, fetchNext = false) => {
 		if (busy || !Number.isInteger(page) || page < 1 || page === currentPage) return;
 		if (page > confirmedPages && !(fetchNext && canFetchNext && page === confirmedPages + 1)) return;
-		setPageError(undefined);
-		if (page === 1) {
+		// A manual LIMIT applies to the whole query. Let the server slice that result.
+		if (replay && !automatic) return refreshResult(page);
+		if (!replay && page === 1 && !activeRefresh) {
 			setResultPage();
 			return;
 		}
 		onBusyChange(true);
 		try {
-			const response = automatic
-				? await manager.automaticQueryPage(connectionId, session, result.batchId, activeIndex, page)
+			const response = automatic && replay
+				? await manager.automaticQueryPage(connectionId, result.batchId, {...replay, page})
 				: await manager.queryPage(connectionId, session, result.batchId, activeIndex, page, databaseQueryPageSize);
 			if (!response.success) {
-				setPageError({index: activeIndex, message: response.message});
+				showError("翻页失败", response.message);
 				return;
 			}
 			const data = response.result;
 			const next: Page = {page, rows: data.rows, editIds: data.editIds, readOnly: data.readOnly, updateDeniedColumns: data.updateDeniedColumns};
 			if ("hasNext" in data) {
+				next.rowSource = data.rowSource;
 				next.truncated = data.truncated;
 				next.editColumnTypes = data.editColumnTypes;
 				onPendingChange(data.pendingTransaction);
+				onRefreshed();
+				// A new query can see a changed SELECT * projection after a schema update.
+				if (data.rows.length && (data.columns.length !== item.columns?.length ||
+					data.columns.some((column, index) => column !== item.columns?.[index]))) {
+					showError("翻页失败", "查询结果列已变化，请刷新结果后再翻页");
+					return;
+				}
 				if (page > confirmedPages) {
 					const hasRows = data.rows.length > 0;
 					setDiscoveries((previous) => ({...previous, [activeIndex]: {
 						count: hasRows ? page : confirmedPages, hasNext: hasRows && data.hasNext
 					}}));
 					if (!hasRows) {
-						if (data.truncated) setPageError({index: activeIndex, message: "下一页结果超出缓存上限"});
+						if (data.truncated) showError("翻页失败", "下一页结果超出缓存上限");
 						return;
 					}
 				}
 			}
+			notification.destroy(noticeKey);
 			setResultPage(next);
 		} finally {
 			onBusyChange(false);
@@ -154,25 +254,28 @@ export default function DatabaseConsoleResults({result, connectionId, session, b
 	};
 
 	return <>
-		<Flex className="database-console-timing" align="center" gap={8}>
-			<Typography.Text type="secondary">{result.elapsedMs} ms</Typography.Text>
+		{(replay || item.autoLimit !== undefined) && <Flex className="database-console-timing" align="center" gap={8}>
+			<Typography.Text type="secondary" title={activeRefresh ? "刷新耗时" : "批次执行耗时"}>{activeRefresh?.elapsedMs ?? result.elapsedMs} ms</Typography.Text>
 			{item.autoLimit !== undefined && <Tag>自动 LIMIT {item.autoLimit}</Tag>}
-			{item.columns && readOnly && <Tag>只读</Tag>}
-		</Flex>
+		</Flex>}
 		<Tabs className="database-console-results" activeKey={String(activeIndex)} onChange={(key) => setActiveIndex(Number(key))}
-			items={result.results.map((entry, index) => {
+			items={result.results.map((initial, index) => {
+				const entry = refreshed[index]?.result ?? initial;
 				const number = entry.part > 1 ? `${entry.statement}.${entry.part}` : String(entry.statement);
 				const text = entry.error ? `语句 ${number} · 失败`
 					: `${entry.columns ? "结果" : "语句"} ${number} · ${entry.summary}`;
-				return {key: String(index), label: <Tooltip title={entry.summary}>
+					const preview = entry.sql ? <DatabaseDdlCode className="database-query-sql-preview" value={entry.sql} /> : entry.summary;
+					return {key: String(index), label: <Tooltip title={preview} styles={{root: {maxWidth: "min(680px, 90vw)"}}}>
 					<span className="database-query-result-label">{text}</span>
 				</Tooltip>};
 			})} />
 		<section className="database-result-set" aria-label={`语句 ${item.statement} 的结果`}>
 			{item.error ? <Alert type="error" showIcon title={`第 ${item.statement} 条语句执行失败`} description={item.error} />
-				: item.columns ? <QueryRows key={activeIndex} item={item} current={current} busy={busy} loadCellText={loadCellText}
-					confirmedPages={confirmedPages} canFetchNext={canFetchNext} editing={editing} applied={applied} draftHistory={draftHistory}
-					error={pageError?.index === activeIndex ? pageError.message : undefined} onPage={(page, fetchNext) => void loadPage(page, fetchNext)} />
+				: item.columns ? <QueryRows key={activeIndex} item={item} connectionId={connectionId} connectionName={connectionName}
+					session={session} current={current} busy={busy} loadCellText={loadCellText}
+					confirmedPages={confirmedPages} canFetchNext={canFetchNext} editing={editing} rowActions={rowActions} applied={applied} draftHistory={draftHistory}
+					refresh={{enabled: Boolean(replay), loading: refreshingIndex === activeIndex, onRefresh: requestRefresh}}
+					onPage={(page, fetchNext) => void loadPage(page, fetchNext)} />
 					: <Typography.Text className="database-console-timing">{item.affectedRows ?? 0} 行受影响 {item.message}</Typography.Text>}
 		</section>
 	</>;

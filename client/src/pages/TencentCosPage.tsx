@@ -1,3 +1,7 @@
+import {ReloadOutlined, ShareAltOutlined} from "@ant-design/icons";
+import {useConnectionSharing, sharedName, useRefreshOnReturn} from "./connectionSharing";
+import {useDataImportSuccess} from "../utils/dataImport.ts";
+import {userStorage} from "../utils/userStorage.ts";
 import {useState, useRef, useEffect, useCallback, useMemo} from "react";
 import {
 	notification,
@@ -35,11 +39,7 @@ import {
 	EyeOutlined
 } from "@ant-design/icons";
 import {useVirtualizer} from "@tanstack/react-virtual";
-import {tencentCos, vault} from "../http";
-import type {VaultStatus} from "../http/vault.ts";
-import VaultUnlockModal from "../components/VaultUnlockModal.tsx";
-import {needsVaultUnlock} from "../utils/vaultLocked.ts";
-import {useVaultUnlockSync} from "../utils/useVaultUnlockSync.ts";
+import {tencentCos} from "../http";
 import {utils} from "../utils";
 import {
 	DEFAULT_IMAGE_CONVERT_CONFIG,
@@ -81,11 +81,48 @@ function parseCustomDomainJson(text: string): TencentCos.CosCustomDomainMap {
 
 export default function TencentCosPage() {
 	const [pageLoading, setPageLoading] = useState(true);
+	const share = useConnectionSharing("cos");
 	const [connections, setConnections] = useState<TencentCos.CosConnection[]>([]);
 	const [activeId, setActiveId] = useState("");
-	const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
-	const [vaultUnlockOpen, setVaultUnlockOpen] = useState(false);
-	const pendingActionRef = useRef<(() => void | Promise<void>) | null>(null);
+	const connectionSeq = useRef(0);
+	const refreshConnections = useCallback(async () => {
+		const seq = ++connectionSeq.current;
+		const res = await tencentCos.listConnections();
+		if (seq !== connectionSeq.current) return;
+		if (res.code === 200 && res.result) {
+			const list = res.result;
+			setConnections(list);
+			setActiveId(prev => list.some(c => c.id === prev) ? prev : list[0]?.id ?? "");
+		} else {
+			message.error(res.message || "加载 COS 连接失败");
+		}
+	}, []);
+
+	useRefreshOnReturn(refreshConnections);
+	useEffect(() => {
+		refreshConnections().finally(() => setPageLoading(false));
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
+	}, []);
+
+	if (pageLoading) {
+		return <Flex justify="center" style={{padding: 48}}><Spin size="large" /></Flex>;
+	}
+
+	const active = connections.find(item => item.id === activeId);
+	// Pending actions and async callbacks belong to one connection version only.
+	const key = active && share.received(active) ? [active.id, active.updateAt] : [activeId];
+	return <CosWorkspace key={JSON.stringify(key)} connections={connections} activeId={activeId}
+		setActiveId={setActiveId} refreshConnections={refreshConnections} />;
+}
+
+function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: {
+	connections: TencentCos.CosConnection[];
+	activeId: string;
+	setActiveId: (id: string) => void;
+	refreshConnections: () => Promise<void>;
+}) {
+	const share = useConnectionSharing("cos");
+	const browseSeq = useRef(0);
 	const [connModalOpen, setConnModalOpen] = useState(false);
 	const [editingConn, setEditingConn] = useState<TencentCos.CosConnection | null>(null);
 	const [connForm] = Form.useForm<{
@@ -95,54 +132,9 @@ export default function TencentCosPage() {
 		customDomainJson?: string;
 	}>();
 
-	const refreshVaultStatus = useCallback(async () => {
-		const res = await vault.getStatus();
-		if (res.code === 200 && res.result) {
-			setVaultStatus(res.result);
-			return res.result;
-		}
-		return null;
-	}, []);
-
-	useVaultUnlockSync({
-		setUnlockOpen: setVaultUnlockOpen,
-		refreshStatus: refreshVaultStatus,
-	});
-
-	const withVaultUnlock = useCallback(async (action: () => void | Promise<void>) => {
-		const status = vaultStatus ?? await refreshVaultStatus();
-		if (needsVaultUnlock(status)) {
-			pendingActionRef.current = action;
-			setVaultUnlockOpen(true);
-			return false;
-		}
-		await action();
-		return true;
-	}, [vaultStatus, refreshVaultStatus]);
-
-	const refreshConnections = useCallback(async () => {
-		const res = await tencentCos.listConnections();
-		if (res.code === 200 && res.result) {
-			const list = res.result;
-			setConnections(list);
-			if (list.length === 0) {
-				setActiveId("");
-			} else if (!activeId || !list.some((c) => c.id === activeId)) {
-				setActiveId(list[0].id);
-			}
-		}
-	}, [activeId]);
-
-	const handleVaultUnlocked = useCallback(async () => {
-		setVaultUnlockOpen(false);
-		await refreshVaultStatus();
-		await refreshConnections();
-		const action = pendingActionRef.current;
-		pendingActionRef.current = null;
-		if (action) await action();
-	}, [refreshVaultStatus, refreshConnections]);
-
 	const resetCosBrowseState = useCallback(() => {
+		browseSeq.current++;
+		setLoadingMore(false);
 		setBuckets([]);
 		setCurrentBucket("");
 		setCurrentRegion("");
@@ -152,11 +144,6 @@ export default function TencentCosPage() {
 		setFiles([]);
 		setNextMarker("");
 		setHasMore(false);
-	}, []);
-
-	useEffect(() => {
-		Promise.all([refreshVaultStatus(), refreshConnections()]).finally(() => setPageLoading(false));
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
 	}, []);
 
 	const openConnModal = (conn?: TencentCos.CosConnection) => {
@@ -176,55 +163,51 @@ export default function TencentCosPage() {
 	};
 
 	const saveConnection = async () => {
-		await withVaultUnlock(async () => {
-			const values = await connForm.validateFields();
-			let customDomain: TencentCos.CosCustomDomainMap;
-			try {
-				customDomain = parseCustomDomainJson(values.customDomainJson ?? "{}");
-			} catch {
-				message.error("自定义域名 JSON 格式无效");
+		const values = await connForm.validateFields();
+		let customDomain: TencentCos.CosCustomDomainMap;
+		try {
+			customDomain = parseCustomDomainJson(values.customDomainJson ?? "{}");
+		} catch {
+			message.error("自定义域名 JSON 格式无效");
+			return;
+		}
+		const payload: TencentCos.CosConnectionInput = {
+			name: values.name,
+			customDomain
+		};
+		if (values.secretId?.trim()) payload.secretId = values.secretId.trim();
+		if (values.secretKey?.trim()) payload.secretKey = values.secretKey.trim();
+		if (!editingConn) {
+			if (!payload.secretId || !payload.secretKey) {
+				message.error("新建连接需填写 SecretId 与 SecretKey");
 				return;
 			}
-			const payload: TencentCos.CosConnectionInput = {
-				name: values.name,
-				customDomain
-			};
-			if (values.secretId?.trim()) payload.secretId = values.secretId.trim();
-			if (values.secretKey?.trim()) payload.secretKey = values.secretKey.trim();
-			if (!editingConn) {
-				if (!payload.secretId || !payload.secretKey) {
-					message.error("新建连接需填写 SecretId 与 SecretKey");
-					return;
-				}
-			}
-			const res = editingConn
-				? await tencentCos.updateConnection(editingConn.id, payload)
-				: await tencentCos.createConnection(payload);
-			if (res.code === 200) {
-				message.success("已保存");
-				setConnModalOpen(false);
-				await refreshConnections();
-				if (res.result) setActiveId(res.result.id);
-			} else {
-				message.error(res.message);
-			}
-		});
+		}
+		const res = editingConn
+			? await tencentCos.updateConnection(editingConn.id, payload)
+			: await tencentCos.createConnection(payload);
+		if (res.code === 200) {
+			message.success("已保存");
+			setConnModalOpen(false);
+			await refreshConnections();
+			if (res.result) setActiveId(res.result.id);
+		} else {
+			message.error(res.message);
+		}
 	};
 
 	const removeConnection = async (id: string) => {
-		await withVaultUnlock(async () => {
-			const res = await tencentCos.deleteConnection(id);
-			if (res.code === 200) {
-				message.success("已删除");
-				if (activeId === id) {
-					resetCosBrowseState();
-					setActiveId("");
-				}
-				await refreshConnections();
-			} else {
-				message.error(res.message);
+		const res = await tencentCos.deleteConnection(id);
+		if (res.code === 200) {
+			message.success("已删除");
+			if (activeId === id) {
+				resetCosBrowseState();
+				setActiveId("");
 			}
-		});
+			await refreshConnections();
+		} else {
+			message.error(res.message);
+		}
 	};
 
 	// 存储桶相关
@@ -288,6 +271,20 @@ export default function TencentCosPage() {
 	const [convertPreviewUrl, setConvertPreviewUrl] = useState<string | null>(null);
 	const [convertPreviewingId, setConvertPreviewingId] = useState<string | null>(null);
 
+	const mounted = useRef(true);
+	const previews = useRef<string[]>([]);
+	useEffect(() => {
+		previews.current = [...uploadFiles.map(item => item.preview), convertPreviewUrl ?? ""].filter(Boolean);
+	}, [uploadFiles, convertPreviewUrl]);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+			browseSeq.current++;
+			previews.current.forEach(url => URL.revokeObjectURL(url));
+		};
+	}, []);
+
 	interface UploadFileItem {
 		id: string;
 		file: File;
@@ -328,7 +325,7 @@ export default function TencentCosPage() {
 	// 保存面包屑状态到 localStorage
 	const saveBreadcrumbCache = useCallback((bucket: string, region: string, prefixPath: string) => {
 		if (!activeId) return;
-		localStorage.setItem(breadcrumbCacheKey(activeId), JSON.stringify({
+		userStorage.setItem(breadcrumbCacheKey(activeId), JSON.stringify({
 			bucket,
 			region,
 			prefix: prefixPath
@@ -338,7 +335,7 @@ export default function TencentCosPage() {
 	// 清除面包屑缓存
 	const clearBreadcrumbCache = useCallback(() => {
 		if (!activeId) return;
-		localStorage.removeItem(breadcrumbCacheKey(activeId));
+		userStorage.removeItem(breadcrumbCacheKey(activeId));
 	}, [activeId]);
 
 	useEffect(() => {
@@ -346,14 +343,16 @@ export default function TencentCosPage() {
 			setDeleteLocked(true);
 			return;
 		}
-		setDeleteLocked(!(localStorage.getItem(deleteLockedStorageKey(activeId)) === "false"));
+		setDeleteLocked(!(userStorage.getItem(deleteLockedStorageKey(activeId)) === "false"));
 	}, [activeId]);
 
 	// 获取存储桶列表
 	const loadBuckets = useCallback(async (connId: string) => {
 		setLoading(true);
 
+		const seq = ++browseSeq.current;
 		const res = await tencentCos.getService(connId);
+		if (seq !== browseSeq.current) return;
 		const bucketList = res?.result?.Buckets || [];
 		setBuckets(bucketList);
 		setLoading(false);
@@ -368,7 +367,7 @@ export default function TencentCosPage() {
 
 		// 恢复面包屑缓存
 		try {
-			const cache = localStorage.getItem(breadcrumbCacheKey(connId));
+			const cache = userStorage.getItem(breadcrumbCacheKey(connId));
 			if (cache) {
 				const {bucket, region, prefix: cachedPrefix} = JSON.parse(cache);
 				// 验证缓存的桶是否存在于当前桶列表中
@@ -387,27 +386,38 @@ export default function TencentCosPage() {
 	}, [clearBreadcrumbCache]);
 
 	useEffect(() => {
-		if (!activeId) return;
 		resetCosBrowseState();
-		void withVaultUnlock(async () => {
-			await loadBuckets(activeId);
-		});
+		if (!activeId) return;
+		void loadBuckets(activeId);
 	}, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps -- reload on connection switch only
 
+	useDataImportSuccess("cos", ({overwritten}) => {
+		for (const connection of connections) {
+			if (share.received(connection) || !overwritten.cos?.includes(connection.name)) continue;
+			userStorage.removeItem(deleteLockedStorageKey(connection.id));
+			userStorage.removeItem(breadcrumbCacheKey(connection.id));
+		}
+		void refreshConnections();
+		const active = connections.find(c => c.id === activeId);
+		if (active && !share.received(active) && overwritten.cos?.includes(active.name)) {
+			resetCosBrowseState();
+			setDeleteLocked(true);
+			void loadBuckets(active.id);
+		}
+	});
+
 	// 选择存储桶
-	const selectBucket = (bucket: TencentCos.BucketItem) => {
-		void withVaultUnlock(async () => {
-			setCurrentBucket(bucket.Name);
-			setCurrentRegion(bucket.Location);
-			setPrefix("");
-			setFolders([]);
-			setFiles([]);
-			setNextMarker("");
-			setHasMore(false);
-			setSearchKeyword("");
-			saveBreadcrumbCache(bucket.Name, bucket.Location, "");
-			await loadFiles(activeId, bucket.Name, bucket.Location, "", true, undefined, "");
-		});
+	const selectBucket = async (bucket: TencentCos.BucketItem) => {
+		setCurrentBucket(bucket.Name);
+		setCurrentRegion(bucket.Location);
+		setPrefix("");
+		setFolders([]);
+		setFiles([]);
+		setNextMarker("");
+		setHasMore(false);
+		setSearchKeyword("");
+		saveBreadcrumbCache(bucket.Name, bucket.Location, "");
+		await loadFiles(activeId, bucket.Name, bucket.Location, "", true, undefined, "");
 	};
 
 	// 加载文件列表
@@ -430,6 +440,7 @@ export default function TencentCosPage() {
 			setLoadingMore(true);
 		}
 
+		const seq = ++browseSeq.current;
 		const res = await tencentCos.fileList({
 			connectionId: connId,
 			Bucket: bucket,
@@ -441,6 +452,7 @@ export default function TencentCosPage() {
 			SearchKeyword: keyword?.trim() || void 0
 		});
 
+		if (seq !== browseSeq.current) return;
 		if (res.success) {
 			const newFolders = res.result.CommonPrefixes || [];
 			const newFiles = res.result.Contents || [];
@@ -470,69 +482,61 @@ export default function TencentCosPage() {
 	// 加载更多
 	const loadMore = useCallback(() => {
 		if (hasMore && !loadingMore && !loading && currentBucket && activeId) {
-			void withVaultUnlock(async () => {
-				await loadFiles(activeId, currentBucket, currentRegion, prefix, false, nextMarker, searchKeyword);
-			});
+			void loadFiles(activeId, currentBucket, currentRegion, prefix, false, nextMarker, searchKeyword);
 		}
-	}, [hasMore, loadingMore, loading, currentBucket, currentRegion, prefix, nextMarker, searchKeyword, activeId, withVaultUnlock]);
+	}, [hasMore, loadingMore, loading, currentBucket, currentRegion, prefix, nextMarker, searchKeyword, activeId]);
 
-	const refreshList = () => {
-		void withVaultUnlock(async () => {
-			if (currentBucket && activeId) {
-				await loadFiles(activeId, currentBucket, currentRegion, prefix, true, undefined, searchKeyword);
-			} else if (activeId) {
-				setSearchKeyword("");
-				setCurrentBucket("");
-				setCurrentRegion("");
-				setPrefix("");
-				setFolders([]);
-				setFiles([]);
-				setNextMarker("");
-				setHasMore(false);
-				setBuckets([]);
-				await loadBuckets(activeId);
-			}
-		});
+	const refreshList = async () => {
+		if (currentBucket && activeId) {
+			await loadFiles(activeId, currentBucket, currentRegion, prefix, true, undefined, searchKeyword);
+		} else if (activeId) {
+			setSearchKeyword("");
+			setCurrentBucket("");
+			setCurrentRegion("");
+			setPrefix("");
+			setFolders([]);
+			setFiles([]);
+			setNextMarker("");
+			setHasMore(false);
+			setBuckets([]);
+			await loadBuckets(activeId);
+		}
 	};
 
 	// 进入文件夹
-	const enterFolder = (folderPrefix: string) => {
-		void withVaultUnlock(async () => {
-			setPrefix(folderPrefix);
-			setNextMarker("");
-			setHasMore(false);
-			setSearchKeyword("");
-			saveBreadcrumbCache(currentBucket, currentRegion, folderPrefix);
-			await loadFiles(activeId, currentBucket, currentRegion, folderPrefix, true, undefined, "");
-		});
+	const enterFolder = async (folderPrefix: string) => {
+		setPrefix(folderPrefix);
+		setNextMarker("");
+		setHasMore(false);
+		setSearchKeyword("");
+		saveBreadcrumbCache(currentBucket, currentRegion, folderPrefix);
+		await loadFiles(activeId, currentBucket, currentRegion, folderPrefix, true, undefined, "");
 	};
 
 	// 面包屑导航 - 返回指定层级
-	const navigateTo = (index: number) => {
-		void withVaultUnlock(async () => {
-			// 返回桶列表
-			if (index === -1) {
-				setSearchKeyword("");
-				setCurrentBucket("");
-				setCurrentRegion("");
-				setPrefix("");
-				setFolders([]);
-				setFiles([]);
-				setNextMarker("");
-				setHasMore(false);
-				clearBreadcrumbCache();
-			} else {
-				const parts = prefix.split("/").filter(Boolean);
-				let newPrefix = index === -2 ? "" : parts.slice(0, index + 1).join("/");
-				newPrefix = newPrefix ? newPrefix + "/" : newPrefix;
-				setPrefix(newPrefix);
-				setNextMarker("");
-				setHasMore(false);
-				setSearchKeyword("");
-				saveBreadcrumbCache(currentBucket, currentRegion, newPrefix);
-				await loadFiles(activeId, currentBucket, currentRegion, newPrefix, true, undefined, "");
-			}
-		});
+	const navigateTo = async (index: number) => {
+		// 返回桶列表
+		if (index === -1) {
+			setSearchKeyword("");
+			setCurrentBucket("");
+			setCurrentRegion("");
+			setPrefix("");
+			setFolders([]);
+			setFiles([]);
+			setNextMarker("");
+			setHasMore(false);
+			clearBreadcrumbCache();
+		} else {
+			const parts = prefix.split("/").filter(Boolean);
+			let newPrefix = index === -2 ? "" : parts.slice(0, index + 1).join("/");
+			newPrefix = newPrefix ? newPrefix + "/" : newPrefix;
+			setPrefix(newPrefix);
+			setNextMarker("");
+			setHasMore(false);
+			setSearchKeyword("");
+			saveBreadcrumbCache(currentBucket, currentRegion, newPrefix);
+			await loadFiles(activeId, currentBucket, currentRegion, newPrefix, true, undefined, "");
+		}
 	};
 
 	// 获取面包屑路径
@@ -552,49 +556,47 @@ export default function TencentCosPage() {
 
 	// 打开上传弹窗
 	const openUploadModal = async () => {
-		void withVaultUnlock(async () => {
-			setUploadFiles([]);
-			setUploadWithSignature(false);
-			setUploadExpireValue(30);
-			setUploadExpireUnit("minutes");
-			setUploadAttempted(false);
-			setUploadModalVisible(true);
+		setUploadFiles([]);
+		setUploadWithSignature(false);
+		setUploadExpireValue(30);
+		setUploadExpireUnit("minutes");
+		setUploadAttempted(false);
+		setUploadModalVisible(true);
 
-			try {
-				const cfgRes = await tencentCos.getImageConvertConfig();
-				if (cfgRes.success && cfgRes.result) {
-					applyGlobalConvert(cfgRes.result);
-				} else {
-					applyGlobalConvert(DEFAULT_IMAGE_CONVERT_CONFIG);
-					if (!cfgRes.success) {
-						notification.warning({title: "提示", description: cfgRes.message || "读取转换配置失败，已用默认值"});
-					}
-				}
-			} catch {
+		try {
+			const cfgRes = await tencentCos.getImageConvertConfig();
+			if (cfgRes.success && cfgRes.result) {
+				applyGlobalConvert(cfgRes.result);
+			} else {
 				applyGlobalConvert(DEFAULT_IMAGE_CONVERT_CONFIG);
-			}
-
-			// 获取域名列表
-			try {
-				const res = await tencentCos.getBucketDomain({
-					connectionId: activeId,
-					Bucket: currentBucket,
-					Region: currentRegion
-				});
-				if (res.result?.DomainRule) {
-					const domainList = res.result.DomainRule.filter((item: TencentCos.DomainRule) => item.Status === "ENABLED");
-					setUploadDomains(domainList);
-					const cacheDomain = localStorage.getItem(getSelectedDomainStorageKey());
-					if (cacheDomain && [...defaultDomains, ...domainList].some(item => item.Name === cacheDomain)) {
-						setUploadSelectedDomain(cacheDomain);
-					} else {
-						setUploadSelectedDomain(DomainNameMap.REST);
-					}
+				if (!cfgRes.success) {
+					notification.warning({title: "提示", description: cfgRes.message || "读取转换配置失败，已用默认值"});
 				}
-			} catch {
-				// ignore
 			}
-		});
+		} catch {
+			applyGlobalConvert(DEFAULT_IMAGE_CONVERT_CONFIG);
+		}
+
+		// 获取域名列表
+		try {
+			const res = await tencentCos.getBucketDomain({
+				connectionId: activeId,
+				Bucket: currentBucket,
+				Region: currentRegion
+			});
+			if (res.result?.DomainRule) {
+				const domainList = res.result.DomainRule.filter((item: TencentCos.DomainRule) => item.Status === "ENABLED");
+				setUploadDomains(domainList);
+				const cacheDomain = userStorage.getItem(getSelectedDomainStorageKey());
+				if (cacheDomain && [...defaultDomains, ...domainList].some(item => item.Name === cacheDomain)) {
+					setUploadSelectedDomain(cacheDomain);
+				} else {
+					setUploadSelectedDomain(DomainNameMap.REST);
+				}
+			}
+		} catch {
+			// ignore
+		}
 	};
 
 	// 关闭上传弹窗
@@ -649,6 +651,7 @@ export default function TencentCosPage() {
 		if (fileMatchesConvertFormat(item.file, item.convert.format)) return;
 		setConvertPreviewingId(item.id);
 		const res = await tencentCos.previewConvert(item.file, item.convert);
+		if (!mounted.current && res.ok) return URL.revokeObjectURL(res.url);
 		setConvertPreviewingId(null);
 		if (!res.ok) {
 			notification.error({title: "预览失败", description: res.message});
@@ -741,6 +744,10 @@ export default function TencentCosPage() {
 				convertCustomized: false
 			};
 		}));
+		if (!mounted.current) {
+			newFiles.forEach(item => { if (item.preview) URL.revokeObjectURL(item.preview); });
+			return;
+		}
 		setUploadFiles(prev => [...prev, ...newFiles]);
 	};
 
@@ -792,6 +799,7 @@ export default function TencentCosPage() {
 		setUploading(true);
 
 		for (const item of pendingFiles) {
+			if (!mounted.current) return;
 			// 更新状态为上传中
 			setUploadFiles(prev => prev.map(f =>
 				f.id === item.id ? {...f, status: "uploading", progress: 0} : f
@@ -810,12 +818,14 @@ export default function TencentCosPage() {
 					convert: item.convert
 				};
 				let res = await tencentCos.uploadFile(uploadParams);
+				if (!mounted.current) return;
 				if (!randomName && res.code === 409 && res.result?.conflict) {
 					const overwrite = await uploadConfirm.confirm({
 						title: "目标目录中已存在同名文件",
 						content: <div><p>{res.result.conflict.key}</p><p>是否覆盖该文件？取消将跳过此文件，继续上传其他文件。</p></div>,
 						okText: "覆盖上传", cancelText: "跳过此文件", okButtonProps: {danger: true}, mask: {closable: false}
 					});
+					if (!mounted.current) return;
 					if (!overwrite) {
 						setUploadFiles(prev => prev.map(f => f.id === item.id ? {...f, status: "pending", progress: 0} : f));
 						continue;
@@ -855,6 +865,7 @@ export default function TencentCosPage() {
 			}
 		}
 
+		if (!mounted.current) return;
 		setUploading(false);
 		await loadFiles(activeId, currentBucket, currentRegion, prefix, true, undefined, searchKeyword);
 	};
@@ -937,28 +948,26 @@ export default function TencentCosPage() {
 	// 删除文件
 	const handleDelete = async (key: string) => {
 		if (!activeId) return;
-		void withVaultUnlock(async () => {
-			setLoading(true);
-			const res = await tencentCos.deleteFile({
-				connectionId: activeId,
-				Bucket: currentBucket,
-				Region: currentRegion,
-				Key: key
-			});
-			if (res.code === 200) {
-				notification.success({
-					title: "提示",
-					description: "删除成功"
-				});
-				await loadFiles(activeId, currentBucket, currentRegion, prefix, true, undefined, searchKeyword);
-			} else {
-				notification.error({
-					title: "提示",
-					description: res.message || "删除失败"
-				});
-			}
-			setLoading(false);
+		setLoading(true);
+		const res = await tencentCos.deleteFile({
+			connectionId: activeId,
+			Bucket: currentBucket,
+			Region: currentRegion,
+			Key: key
 		});
+		if (res.code === 200) {
+			notification.success({
+				title: "提示",
+				description: "删除成功"
+			});
+			await loadFiles(activeId, currentBucket, currentRegion, prefix, true, undefined, searchKeyword);
+		} else {
+			notification.error({
+				title: "提示",
+				description: res.message || "删除失败"
+			});
+		}
+		setLoading(false);
 	};
 
 	// 打开创建文件夹弹窗
@@ -1021,37 +1030,35 @@ export default function TencentCosPage() {
 
 	// 打开获取URL弹窗
 	const openUrlModal = async (file: TencentCos.CosObject) => {
-		void withVaultUnlock(async () => {
-			setSelectedFile(file);
-			setDomains([]);
-			setWithSignature(false);
-			setExpireValue(30);
-			setExpireUnit("minutes");
-			setGeneratedUrl("");
-			setModalVisible(true);
+		setSelectedFile(file);
+		setDomains([]);
+		setWithSignature(false);
+		setExpireValue(30);
+		setExpireUnit("minutes");
+		setGeneratedUrl("");
+		setModalVisible(true);
 
-			// 获取域名列表
-			try {
-				const res = await tencentCos.getBucketDomain({
-					connectionId: activeId,
-					Bucket: currentBucket,
-					Region: currentRegion
-				});
-				if (res.result?.DomainRule) {
-					const domainList = res.result.DomainRule.filter((item: TencentCos.DomainRule) => item.Status === "ENABLED");
-					setDomains(domainList);
-					const cacheDomain = localStorage.getItem(getSelectedDomainStorageKey());
-					if (cacheDomain && domainList.some(item => item.Name === cacheDomain)) {
-						// @ts-ignore
-						setSelectedDomain(cacheDomain);
-					} else {
-						setSelectedDomain(DomainNameMap.REST);
-					}
+		// 获取域名列表
+		try {
+			const res = await tencentCos.getBucketDomain({
+				connectionId: activeId,
+				Bucket: currentBucket,
+				Region: currentRegion
+			});
+			if (res.result?.DomainRule) {
+				const domainList = res.result.DomainRule.filter((item: TencentCos.DomainRule) => item.Status === "ENABLED");
+				setDomains(domainList);
+				const cacheDomain = userStorage.getItem(getSelectedDomainStorageKey());
+				if (cacheDomain && domainList.some(item => item.Name === cacheDomain)) {
+					// @ts-ignore
+					setSelectedDomain(cacheDomain);
+				} else {
+					setSelectedDomain(DomainNameMap.REST);
 				}
-			} catch {
-				// ignore
 			}
-		});
+		} catch {
+			// ignore
+		}
 	};
 
 	// 关闭弹窗
@@ -1165,12 +1172,8 @@ export default function TencentCosPage() {
 	const handleDomainChange = (value: string) => {
 		// @ts-ignore
 		setSelectedDomain(value);
-		localStorage.setItem(getSelectedDomainStorageKey(), value);
+		userStorage.setItem(getSelectedDomainStorageKey(), value);
 	};
-
-	if (pageLoading) {
-		return <Flex justify="center" style={{padding: 48}}><Spin size="large" /></Flex>;
-	}
 
 	const cosBrowseContent = activeId ? (
 		<>
@@ -1214,7 +1217,7 @@ export default function TencentCosPage() {
 					</Button>
 				)}
 				{currentBucket && (
-					<Button type="primary" disabled={loading} onClick={() => void withVaultUnlock(async () => {setStaticSiteOpen(true);})}>
+					<Button type="primary" disabled={loading} onClick={() => setStaticSiteOpen(true)}>
 						上传静态网站
 					</Button>
 				)}
@@ -1230,7 +1233,7 @@ export default function TencentCosPage() {
 						icon={deleteLocked ? <LockOutlined/> : <UnlockOutlined/>}
 						onClick={() => {
 							if (!activeId) return;
-							localStorage.setItem(deleteLockedStorageKey(activeId), String(!deleteLocked));
+							userStorage.setItem(deleteLockedStorageKey(activeId), String(!deleteLocked));
 							setDeleteLocked(!deleteLocked);
 						}}
 					>
@@ -1301,15 +1304,10 @@ export default function TencentCosPage() {
 	return (
 		<div className="redis-page">
 			{uploadConfirmContext}
-			<Flex justify="space-between" align="center" className="redis-page-header">
-				<Space>
-					<Typography.Title level={4} style={{margin: 0}}>腾讯 COS</Typography.Title>
-				</Space>
-			</Flex>
-
 			<Flex gap={12} className="redis-page-body">
 				<Card
 					title="连接"
+					extra={<Button type="text" title="刷新连接" icon={<ReloadOutlined />} onClick={() => void refreshConnections()} />}
 					size="small"
 					className="redis-panel-card redis-conn-card"
 					styles={{body: {display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden"}}}
@@ -1335,12 +1333,16 @@ export default function TencentCosPage() {
 								>
 									<div className="redis-conn-item-body">
 										<div className="redis-conn-item-head">
-											<Typography.Text strong ellipsis className="redis-conn-item-name">{item.name}</Typography.Text>
+											<Typography.Text strong ellipsis className="redis-conn-item-name">{sharedName(item)}</Typography.Text>
 											<Space size={0} onClick={(e) => e.stopPropagation()}>
-												<Button type="text" size="small" icon={<EditOutlined />} onClick={() => openConnModal(item)} />
-												<Popconfirm title="删除连接?" onConfirm={() => removeConnection(item.id)}>
-													<Button type="text" size="small" danger icon={<DeleteOutlined />} />
-												</Popconfirm>
+												{share.canShare(item) && <Button type="text" size="small" icon={<ShareAltOutlined />}
+													title={share.label(item)} onClick={() => share.open(item)} />}
+												{!share.received(item) && <>
+													<Button type="text" size="small" icon={<EditOutlined />} onClick={() => openConnModal(item)} />
+													<Popconfirm title="删除连接?" onConfirm={() => removeConnection(item.id)}>
+														<Button type="text" size="small" danger icon={<DeleteOutlined />} />
+													</Popconfirm>
+												</>}
 											</Space>
 										</div>
 										<Typography.Text type="secondary" className="redis-conn-item-addr">
@@ -1364,14 +1366,6 @@ export default function TencentCosPage() {
 				</Card>
 			</Flex>
 
-			<VaultUnlockModal
-				open={vaultUnlockOpen}
-				onCancel={() => {
-					setVaultUnlockOpen(false);
-					pendingActionRef.current = null;
-				}}
-				onUnlocked={() => void handleVaultUnlocked()}
-			/>
 
 			<Modal
 				title={editingConn ? "编辑连接" : "新建连接"}
@@ -1527,7 +1521,7 @@ export default function TencentCosPage() {
 					<Button
 						key="upload"
 						type="primary"
-						onClick={() => void withVaultUnlock(doUpload)}
+						onClick={() => void doUpload()}
 						loading={uploading}
 						disabled={uploadFiles.filter(f => f.status === "pending").length === 0}
 					>
@@ -1576,7 +1570,7 @@ export default function TencentCosPage() {
 							value={uploadSelectedDomain}
 							onChange={(value) => {
 								setUploadSelectedDomain(value);
-								localStorage.setItem(getSelectedDomainStorageKey(), value);
+								userStorage.setItem(getSelectedDomainStorageKey(), value);
 							}}
 							style={{width: "100%"}}
 							options={[
@@ -2082,7 +2076,7 @@ export default function TencentCosPage() {
 				title="新建文件夹"
 				open={createFolderModalVisible}
 				onCancel={closeCreateFolderModal}
-				onOk={() => void withVaultUnlock(handleCreateFolder)}
+				onOk={() => void handleCreateFolder()}
 				confirmLoading={createFolderLoading}
 				okText="创建"
 				cancelText="取消"
@@ -2094,7 +2088,7 @@ export default function TencentCosPage() {
 						value={createFolderName}
 						onChange={e => setCreateFolderName(e.target.value)}
 						placeholder="请输入文件夹名称"
-						onKeyDown={e => e.keyCode === 13 && void withVaultUnlock(handleCreateFolder)}
+						onKeyDown={e => e.keyCode === 13 && void handleCreateFolder()}
 						autoFocus
 					/>
 				</div>

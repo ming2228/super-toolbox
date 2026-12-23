@@ -9,7 +9,6 @@ declare namespace AppClient {
     message: string;
     success: false;
     result?: T;
-    vaultLocked?: boolean;
   }
 
   export interface TreeNode {

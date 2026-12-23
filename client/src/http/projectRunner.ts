@@ -1,0 +1,104 @@
+import http from "./defaultInstance.ts";
+
+export type Profile = {
+	root: string;
+	name: string;
+	module: string;
+	mainClass: string;
+	jdk: string;
+	shortenCommandLine: "auto" | "none" | "manifest" | "argfile";
+	settings: string;
+	profile: string;
+	workDir: string;
+	springProfile: string;
+	buildEnv: string[];
+	runEnv: string[];
+	missing: string[];
+	vmOptions: number;
+	args: number;
+};
+
+export type BuildAction = "clean" | "compile" | "recompile" | "package" | "packageTest";
+export type RunMode = "normal" | "debug";
+export type Project = Profile & RunStatus & {
+	logRevision: string;
+	normalRun: RunStatus;
+	debugRun: RunStatus;
+	debugPort?: number | null;
+	debugSpringProfile?: string;
+	missingBuild: string[];
+	missingRun: string[];
+	port?: number | null;
+	id: string;
+	revision: string;
+};
+export type RunStatus = {
+	forcing?: boolean;
+	stoppingMs?: number;
+	generation?: string;
+	logError?: string | null;
+	launchRequested?: boolean;
+	configChanged?: boolean;
+	activePort?: number | null;
+	activeMainClass?: string;
+	status: "idle" | "compiling" | "starting" | "running" | "stopping" | "stopped" | "failed";
+	pid: number | null;
+	ready: boolean;
+	launching?: boolean;
+	restarting?: boolean;
+	compiled: boolean;
+	operation?: BuildAction | null;
+	artifacts?: string[];
+	debug: boolean;
+	exitCode: number | null;
+};
+
+export type Directory = {path: string; recursive: boolean; projects: string[]};
+export type DirectorySettings = {desktop: boolean; directories: Directory[]; revision: string};
+type DirectoryInput = Omit<Directory, "path"> & {revision: string; root: string; original?: string};
+export type Discovery = {modules: string[]; mains: {module: string; mainClass: string}[]; profile: string; required: string[]; suggested: string[]; optional: string[]; profiles: string[]};
+export type ConfigFields = Pick<Profile, "name" | "module" | "mainClass" | "jdk" | "shortenCommandLine" | "settings" | "profile" | "workDir" | "springProfile">;
+type ConfigInput = {
+	copyFrom?: string;
+	root: string;
+	id?: string;
+	revision?: string;
+	port?: number;
+	debugPort?: number | null;
+	debugSpringProfile?: string;
+	config: ConfigFields & {
+		buildEnv: Record<string, string | null>;
+		runEnv: Record<string, string | null>;
+		vmOptions?: string[];
+		args?: string[];
+	};
+};
+export type Grant = "query" | "full";
+export type Workspace = {grant?: Grant; warnings: string[]; issues?: {root: string; message: string; canRestore: boolean}[]; projects: Project[]; roots: string[]; desktop: boolean};
+export type LogMode = "raw" | "sensitive" | "strict";
+export type Line = {seq: number; text: string; stream: "out" | "err" | "system"};
+export type Action = BuildAction | "start" | "stop" | "forceStop" | "restart" | "remove";
+
+const path = "/projectRunner/";
+export type EditValues = {buildEnv: Record<string, string | null>; runEnv: Record<string, string | null>; vmOptions: string[]; args: string[]};
+export const runner = {
+	editValues: ({id, root, revision}: Project, readOnly?: boolean) => http.post<EditValues>(path + "editValues", {id, root, revision, readOnly}),
+	directories: () => http.post<DirectorySettings>(path + "directories", {}),
+	browse: (root: string) => http.post<{path: string; name: string}[]>(path + "browse", {root}),
+	scan: (root: string) => http.post<string[]>(path + "scan", {root}),
+	saveDirectory: (input: DirectoryInput) => http.post<DirectorySettings>(path + "saveDirectory", input),
+	deleteDirectory: (revision: string, original: string) => http.post<DirectorySettings>(path + "deleteDirectory", {revision, original}),
+	rescan: (root: string) => http.post<unknown>(path + "rescan", {root}),
+	restore: (root: string) => http.post<unknown>(path + "restore", {root}),
+	list: (reload = false) => http.post<Workspace>(path + (reload ? "reload" : "list"), {}),
+	pick: () => http.post<string | null>(path + "pick", {}, {timeout: 0}),
+	preview: (root: string) => http.post<Profile[]>(path + "preview", {root}),
+	discover: (root: string, profile?: string, module?: string) => http.post<Discovery>(path + "discover", {root, profile, module}),
+	saveConfig: (input: ConfigInput) => http.post<Project>(path + "saveConfig", input),
+	import: (root: string, name: string, port?: number, revision?: string) =>
+		http.post<Project>(path + "import", {root, name, port, overwrite: revision !== undefined, revision}),
+	run: (action: Action, id: string, mode?: RunMode) => http.post<boolean>(path + action, {id, mode}),
+	logs: (id: string, after: number | undefined, logMode: LogMode, mode?: RunMode, before?: number, query?: string) =>
+		http.post<{project: Project; lines: Line[]; generation: string; latest: number; hasOlder: boolean; hasNewer: boolean}>(
+			path + "logs", {id, after, logMode, mode, before, query}),
+};

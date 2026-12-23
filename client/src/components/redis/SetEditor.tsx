@@ -8,36 +8,27 @@ interface Props {
 	value: string[];
 	readOnly?: boolean;
 	onRefresh: () => void;
-	withVaultUnlock?: (action: () => void | Promise<void>) => Promise<boolean>;
 }
 
-export default function SetEditor({connectionId, redisKey, value, readOnly, onRefresh, withVaultUnlock}: Props) {
+export default function SetEditor({connectionId, redisKey, value, readOnly, onRefresh}: Props) {
 	const [member, setMember] = useState("");
 
 	const addMember = async () => {
 		if (!member) return;
-		const run = async () => {
-			const res = await redis.addSetMember(connectionId, {key: redisKey, member});
-			if (res.code === 200) {
-				message.success("已添加");
-				setMember("");
-				onRefresh();
-			} else message.error(res.message);
-		};
-		if (withVaultUnlock) await withVaultUnlock(run);
-		else await run();
+		const res = await redis.addSetMember(connectionId, {key: redisKey, member});
+		if (res.code === 200) {
+			message.success("已添加");
+			setMember("");
+			onRefresh();
+		} else message.error(res.message);
 	};
 
 	const removeMember = async (m: string) => {
-		const run = async () => {
-			const res = await redis.deleteSetMember(connectionId, {key: redisKey, member: m});
-			if (res.code === 200) {
-				message.success("已删除");
-				onRefresh();
-			} else message.error(res.message);
-		};
-		if (withVaultUnlock) await withVaultUnlock(run);
-		else await run();
+		const res = await redis.deleteSetMember(connectionId, {key: redisKey, member: m});
+		if (res.code === 200) {
+			message.success("已删除");
+			onRefresh();
+		} else message.error(res.message);
 	};
 
 	return (

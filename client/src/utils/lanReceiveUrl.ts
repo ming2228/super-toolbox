@@ -1,28 +1,17 @@
 export const LAN_UPLOAD_PATH = "/lan-upload";
-export const LAN_UPLOAD_KEY_PARAM = "key";
 
 export function buildLanUploadUrl(opts: {
 	protocol: string;
 	host: string;
 	port?: string;
-	key?: string;
+	ticket?: string;
 }): string {
 	const portPart = opts.port ? `:${opts.port}` : "";
 	const url = `${opts.protocol}//${opts.host}${portPart}${LAN_UPLOAD_PATH}`;
-	const key = opts.key?.trim();
-	if (!key) return url;
-	return `${url}?${LAN_UPLOAD_KEY_PARAM}=${encodeURIComponent(key)}`;
+	// Fragments stay out of the initial HTTP request and its access logs.
+	return opts.ticket ? `${url}#ticket=${encodeURIComponent(opts.ticket)}` : url;
 }
 
-export function readLanUploadKey(search: string): string {
-	const q = search.startsWith("?") ? search.slice(1) : search;
-	return new URLSearchParams(q).get(LAN_UPLOAD_KEY_PARAM)?.trim() ?? "";
-}
-
-export function stripLanUploadKey(search: string): string {
-	const q = search.startsWith("?") ? search.slice(1) : search;
-	const params = new URLSearchParams(q);
-	params.delete(LAN_UPLOAD_KEY_PARAM);
-	const next = params.toString();
-	return next ? `?${next}` : "";
+export function readLanUploadTicket(hash: string): string {
+	return new URLSearchParams(hash.replace(/^#/, "")).get("ticket") ?? "";
 }

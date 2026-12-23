@@ -1,0 +1,436 @@
+import {startStandalone} from "./standalone.mjs";
+import {test} from "node:test";
+import {spawn,execFileSync} from "node:child_process";
+import {once} from "node:events";
+import ssh2 from "ssh2";
+import {connect} from "node:net";
+import {createHash} from "node:crypto";
+import {readFile,mkdtemp,writeFile,rm} from "node:fs/promises";
+import {createServer} from "node:net";
+import {setTimeout as delay} from "node:timers/promises";
+import {join} from "node:path";
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+
+async function port(){
+    const s=createServer().listen(0,"127.0.0.1");
+    await once(s,"listening");
+    const value=s.address().port;s.close();await once(s,"close");return String(value);
+}
+test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
+    const dir=await mkdtemp("/tmp/node-tools-sql-");
+    const children=[];
+    const launch=(exe,args,env=process.env)=>{
+        const child=spawn(exe,args,{cwd:dir,env,stdio:["ignore","pipe","inherit"]});
+        children.push(child);return child;
+    };
+    t.after(async()=>{
+        for(const c of children.reverse()){
+            if(c.exitCode===null&&!c.signalCode){const done=once(c,"exit");c.kill();await done;}
+        }
+        await rm(dir,{recursive:true,force:true});
+    });
+    const mysql=await port(),redis=await port(),socket=join(dir,"mysql.sock");
+    const data="--datadir="+join(dir,"db");
+    const password=randomUUID();
+    execFileSync("mysqld",["--no-defaults","--initialize-insecure",data,"--log-error="+join(dir,"init.log")],{cwd:dir});
+    const init=join(dir,"seed.sql");
+    await writeFile(init,[
+        "ALTER USER 'root'@'localhost' IDENTIFIED BY '"+password+"';",
+        "CREATE DATABASE fixture;",
+        "CREATE TABLE fixture.items (id INT PRIMARY KEY, title VARCHAR(50));",
+        "INSERT INTO fixture.items VALUES (1,'sample'),(2,NULL);"
+    ].join("\n"),{mode:0o600});
+    const mysqld=launch("mysqld",["--no-defaults",data,"--bind-address=127.0.0.1","--mysqlx=OFF","--port="+mysql,"--socket="+socket,"--pid-file="+join(dir,"sql.pid"),"--init-file="+init]);
+    const cache=launch("redis-server",["--bind","127.0.0.1","--port",redis,"--save","","--appendonly","no"]);
+    const {service,base,request}=await startStandalone(dir);
+    children.push(service);
+    let cookie="";
+    async function api(path,body,method=body?"POST":"GET",expected=200){
+        const res=await request(base+path,{method,body:JSON.stringify(body),headers:{cookie,"content-type":"application/json","x-node-tools-database":"1","x-node-tools-mcp-settings":"1"}});
+        if(res.headers.has("set-cookie"))cookie=res.headers.get("set-cookie").split(";")[0];
+        const r=await res.json();assert.equal(r.code,expected,path+" "+r.message);return r.result;
+    }
+    for(let i=0;i<100;i++){
+        assert.equal(mysqld.exitCode,null);assert.equal(cache.exitCode,null);
+        try{
+            execFileSync("mysql",["--no-defaults","--socket="+socket,"-uroot","-e","select 1 from fixture.items"],{env:{...process.env,MYSQL_PWD:password},stdio:"ignore"});
+            break;
+        }catch{await delay(100);}
+    }
+    const host="127.0.0.1";
+    const db="/databaseManager/connections";
+    const serverPublicKey=await readFile(join(dir,"db","public_key.pem"),"utf8");
+    const login={host,port:+mysql,user:"root",password};
+    const baseline=await api(db+"/test",{...login,transport:{serverPublicKey}});
+    await t.test("MySQL accepts VARBINARY version and database names",async()=>{
+        // Only this connection requests a binary result from the isolated MySQL fixture.
+        const statements=new Map([
+            ["SELECT VERSION()", "SELECT CAST(VERSION() AS BINARY)"],
+            ["SHOW DATABASES", "SELECT CAST(SCHEMA_NAME AS BINARY) FROM information_schema.SCHEMATA"]
+        ]);
+        const rewritten=new Set();
+        const proxy=createServer(client=>{
+            const upstream=connect(+mysql,host);
+            upstream.pipe(client);
+            upstream.on("error",()=>client.destroy());
+            client.on("error",()=>upstream.destroy());
+            client.on("close",()=>upstream.destroy());
+            let pending=Buffer.alloc(0);
+            client.on("data",chunk=>{
+                pending=Buffer.concat([pending,chunk]);
+                // TCP chunks may split or combine MySQL packets (3-byte length + sequence).
+                while(pending.length>=4){
+                    const size=4+pending.readUIntLE(0,3);
+                    if(pending.length<size)return;
+                    let packet=pending.subarray(0,size);
+                    pending=pending.subarray(size);
+                    const sql=packet[4]===0x16 ? packet.toString("utf8",5) : null; // COM_STMT_PREPARE
+                    if(statements.has(sql)){
+                        packet=Buffer.concat([packet.subarray(0,5),Buffer.from(statements.get(sql))]);
+                        packet.writeUIntLE(packet.length-4,0,3);
+                        rewritten.add(sql);
+                    }
+                    upstream.write(packet);
+                }
+            });
+        });
+        proxy.listen(0,host);
+        await once(proxy,"listening");
+        try{
+            const result=await api(db+"/test",{...login,port:proxy.address().port});
+            assert.deepEqual(rewritten,new Set(statements.keys()));
+            assert.equal(result.version,baseline.version);
+            assert.ok(result.databases.includes("fixture"));
+        }finally{proxy.close();}
+    });
+    const pair=ssh2.utils.generateKeyPairSync("ed25519");
+    const fingerprint="SHA256:"+createHash("sha256").update(ssh2.utils.parseKey(pair.public).getPublicSSH()).digest("base64").replace(/=+$/,"");
+    const sshd=new ssh2.Server({hostKeys:[pair.private]},client=>{
+        client.on("error",()=>{}).on("authentication",ctx=>{
+            if(ctx.method==="password"&&ctx.password===password)ctx.accept();else ctx.reject();
+        }).on("tcpip",(accept,reject,info)=>{
+            if(info.destIP!==host||info.destPort!==+mysql)return reject();
+            const channel=accept(),socket=connect(+mysql,host);
+            socket.on("error",()=>channel.destroy());channel.on("error",()=>socket.destroy());
+            socket.pipe(channel).pipe(socket);
+        });
+    });
+    sshd.listen(0,host);await once(sshd,"listening");t.after(()=>sshd.close());
+    const ssh={auth:"password",host,port:sshd.address().port,user:"test",fingerprint};
+    const tunnel={...login,sshSecret:password,transport:{ssh}};
+    await api(db+"/test",tunnel);
+    await api(db+"/test",{...tunnel,transport:{ssh:{...ssh,fingerprint:"SHA256:"+"x".repeat(43)}}},"POST",400);
+    const mysqlId=(await api(db,{name:"mysql",host,port:+mysql,user:"root",password})).id;
+    const conn=db+"/"+mysqlId+"/";
+    assert.ok((await api(conn+"databases")).databases.includes("fixture"));
+    assert.equal((await api(conn+"tables?database=fixture"))[0].name,"items");
+    const target="?database=fixture&table=items";
+    assert.deepEqual((await api(conn+"schema"+target)).primaryKey,["id"]);
+    assert.match((await api(conn+"ddl"+target)).sql,/CREATE TABLE/);
+    assert.deepEqual((await api(conn+"rows"+target)).rows.map(r=>r.cells),[["1","sample"],["2",null]]);
+    assert.match((await api(conn+"ddl",{database:"fixture",table:"items",change:{kind:"comment",comment:"hello"},apply:false})).sql,/hello/);
+    await api("/databaseManager/query/diagnostics",{sql:"SELECT 1"});
+    await api("/databaseManager/clipboard",{cells:["a","b"]},"PUT");
+    assert.deepEqual(await api("/databaseManager/clipboard/resolve",{text:"a\nb"}),["a","b"]);
+    const ref={database:"fixture",sql:"SELECT title FROM items",position:20};
+    assert.equal((await api(conn+"ddl/reference",ref)).definition?.target.table,"items");
+    assert.equal((await api(conn+"query/hover",{...ref,position:9})).kind,"column");
+    assert.equal((await api(conn+"ddl/column"+target+"&column=title")).column.name,"title");
+    const access=await api("/mcpSettings/keys",{name:"sql",permissions:["database.read"]});
+    const execute=async sql=>(await (await fetch(base+"/mcp",{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+access.token},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"mysql_execute_sql",arguments:{connectionId:mysqlId,database:"fixture",sql}}})})).json()).result;
+    const output=await execute("SELECT * FROM items");
+    assert.match(JSON.stringify(output),/sample/);
+    assert.equal((await execute("DELETE FROM items")).isError,true);
+    const session=randomUUID().replaceAll("-","");
+    const query=sql=>api(conn+"query",{session,database:"fixture",sql});
+    const run=await query("SELECT 'a;b' AS x; SELECT * FROM items ORDER BY id");
+    assert.deepEqual(run.results.map(v=>v.rows),[[["a;b"]],[["1","sample"],["2",null]]]);
+    const page=await api(conn+"query/results/"+run.batchId+"?index=1&page=2&size=1&session="+session);
+    assert.deepEqual(page.rows,[["2",null]]);
+    const replay=(run,index,page=1)=>{
+        const {sql,replayToken}=run.results[index];
+        return {session,index,page,sql,replayToken};
+    };
+    const replayUrl=conn+"query/results/"+run.batchId;
+    await api(replayUrl+"/refresh",{...replay(run,1),sql:"SELECT 1"},"POST",400);
+    await api(replayUrl+"/refresh",{...replay(run,1),index:0},"POST",400);
+    await api(conn+"session",{session,action:"close"});
+    assert.deepEqual((await api(replayUrl,replay(run,1,2))).rows,[]);
+    const automatic=await api(replayUrl,replay(run,1));
+    assert.equal(automatic.rowSource.database,"fixture");
+    assert.equal(automatic.rowSource.table,"items");
+    assert.deepEqual(automatic.rowSource.schema.primaryKey,["id"]);
+    const refresh=await api(replayUrl+"/refresh",replay(run,1,2));
+    assert.deepEqual(refresh.result.rowSource,automatic.rowSource);
+    assert.equal(refresh.page,1);
+    assert.equal(refresh.result.replayToken,run.results[1].replayToken);
+    assert.deepEqual(refresh.result.rows,run.results[1].rows);
+    const manual=await query("SELECT * FROM items ORDER BY id LIMIT 1 OFFSET 1");
+    await api(conn+"session",{session,action:"close"});
+    const limited=await api(conn+"query/results/"+manual.batchId+"/refresh",replay(manual,0));
+    assert.deepEqual(limited.result.rows,[["2",null]]);
+    assert.equal(limited.result.hasNext,undefined);
+    assert.equal(limited.result.sql,manual.results[0].sql);
+    const empty=await query("SELECT * FROM items WHERE id=0");
+    assert.equal(empty.results[0].refreshable,true);
+    assert.deepEqual(empty.results[0].columns,[]);
+    const cte=await query("WITH t AS (SELECT * FROM items) SELECT * FROM t ORDER BY id");
+    assert.equal(cte.results[0].refreshable,true);
+    const large=await query("SELECT a.id FROM items a, items b, items c, items d, items e, items f, items g, items h, items i, items j, items k, items l, items m, items n LIMIT 10001");
+    const second=await api(conn+"query/results/"+large.batchId+"/refresh",replay(large,0,2));
+    assert.equal(second.page,2);
+    assert.equal(second.result.rows.length,500);
+    assert.equal(second.result.truncated,true);
+    const changed=await query("SELECT * FROM items; SET @flag=1; SELECT * FROM items");
+    assert.equal(changed.results[0].refreshable,undefined);
+    assert.equal(changed.results[0].editIds,undefined);
+    await api(conn+"session",{session,action:"close"});
+    await api(conn+"query/results/"+changed.batchId+"/refresh",replay(changed,2),"POST",400);
+    const editRows=async()=> (await api(conn+"rows"+target+"&previewSession="+session)).rows;
+    const change=rows=>({session,rows:rows.map(({editId},i)=>({editId,changes:[{column:1,value:"new-"+i}]}))});
+    const multi=(await query("SELECT * FROM items WHERE id=1; SELECT title,id FROM items WHERE id=2")).results;
+    for(const [index,set] of multi.entries()){
+        const change={session,rows:[{editId:set.editIds[0],changes:[{column:1-index,value:"preview"}]}]};
+        assert.match((await api(conn+"cell-edits",{...change,apply:false})).sql,/UPDATE/);
+    }
+    const longText=(await query("SELECT REPEAT('x',6000)")).results[0].rows[0][0];
+    assert.equal(longText.kind,"truncated");
+    assert.equal((await api(conn+"cell-text/"+longText.textId+"?session="+session)).text.length,6000);
+    const direct=await query("SELECT * FROM items ORDER BY id");
+    assert.deepEqual(direct.results[0].editableColumns,[0,1]);
+    const next=await api(conn+"query/results/"+direct.batchId+"/refresh",replay(direct,0));
+    assert.equal(next.result.readOnly,false);
+    assert.deepEqual((await api(conn+"query/results/"+direct.batchId,replay(direct,0,2))).rows,[]);
+    const fromQuery=change([{editId:next.result.editIds[0]}]);
+    await api(conn+"cell-edits",{...fromQuery,apply:true});
+    assert.equal((await query("SELECT title FROM items WHERE id=1")).results[0].rows[0][0],"new-0");
+    await query("UPDATE items SET title='sample' WHERE id=1");
+    assert.equal((await query("SELECT a.* FROM items a JOIN items b ON a.id=b.id")).results[0].readOnly,true);
+    assert.equal((await query("CREATE TEMPORARY TABLE items(id INT PRIMARY KEY,title VARCHAR(32))")).results[0].error,undefined);
+    await query("INSERT INTO items VALUES (1,'temp')");
+    assert.equal((await query("SELECT * FROM items")).results[0].readOnly,true);
+    const temp=(await api(conn+"ddl/reference",{...ref,session})).definition;
+    assert.equal(temp.kind,"temporary");
+    assert.ok(temp.sourceSession);
+    const tempColumn=await api(conn+"ddl/column"+target+"&column=title&temporary=true&session="+session+"&sourceSession="+temp.sourceSession);
+    assert.equal(tempColumn.tableKind,"temporary");
+    assert.equal((await api(conn+"query/hover",{...ref,position:9,session})).tableKind,"temporary");
+    await query("DROP TEMPORARY TABLE items");
+    await api(conn+"ddl/column"+target+"&column=title&temporary=true&session="+session+"&sourceSession="+temp.sourceSession,undefined,"GET",409);
+    const projected=(await query("SELECT title AS label,id FROM items WHERE id IN (1,2) ORDER BY id DESC")).results[0];
+    assert.deepEqual(projected.editableColumns,[0,1]);
+    assert.deepEqual(projected.rowSource.schema.columns.map(c=>c.name),["title","id"]);
+    assert.deepEqual(projected.rowSource.schema.primaryKey,["id"]);
+    const edit=(id,value,apply=true)=>api(conn+"cell-edits",{session,rows:[{editId:id,changes:[{column:0,value}]}],apply});
+    await edit(projected.editIds[0],"projected");
+    assert.deepEqual((await query("SELECT title FROM items WHERE id=2")).results[0].rows,[["projected"]]);
+    await query("UPDATE items SET title=NULL WHERE id=2");
+    await query("CREATE TABLE no_pk(title VARCHAR(22), n INT);INSERT INTO no_pk VALUES ('one',NULL),('dup',1),('dup',1)");
+    const unkeyed=(await query("SELECT * FROM no_pk ORDER BY title DESC")).results[0];
+    const remove=(editId,expected=200,extra={})=>api(conn+"query/delete-row",{session,editId,...extra},"POST",expected);
+    await remove(unkeyed.editIds[0],400);
+    await edit(unkeyed.editIds[0],"updated");
+    await api(conn+"cell-edits",{session,rows:[{editId:unkeyed.editIds[1],changes:[{column:0,value:"wrong"}]}],apply:true},"POST",400);
+    assert.deepEqual((await query("SELECT title FROM no_pk ORDER BY title DESC")).results[0].rows,[["updated"],["dup"],["dup"]]);
+    await query("DROP TABLE no_pk");
+    await query("CREATE TABLE only_unique(code VARCHAR(10) UNIQUE, title VARCHAR(32), extra INT); INSERT INTO only_unique VALUES ('abc','one',1)");
+    const unique=(await query("SELECT title,code FROM only_unique")).results[0];
+    await edit(unique.editIds[0],"updated");
+    assert.deepEqual((await query("SELECT title FROM only_unique")).results[0].rows,[["updated"]]);
+    await query("DROP TABLE only_unique");
+    const attempt=change(await editRows());
+    assert.match((await api(conn+"cell-edits",{...attempt,apply:false})).sql,/UPDATE/);
+    await query("UPDATE items SET title='changed' WHERE id=2");
+    await api(conn+"cell-edits",{...attempt,apply:true},"POST",400);
+    assert.equal((await editRows())[0].cells[1],"sample");
+    const valid=change(await editRows());
+    await api(conn+"cell-edits",{...valid,apply:true});
+    await api(conn+"cell-edits",{...valid,apply:true},"POST",400);
+    await query("UPDATE items SET title=IF(id=1,'sample',NULL)");
+    await api(conn+"rows"+target,{values:[{column:"id",value:"3"},{column:"title",value:"原始值"}]});
+    const tableSession=randomUUID().replaceAll("-","");
+    const browsed=async(index=3)=> (await api(conn+"rows"+target+"&previewSession="+tableSession)).rows[index];
+    const editBrowsed=({key,editId},value,expected=200)=>api(conn+"rows"+target+"&session="+tableSession,{key,editId,values:[{column:"title",value}]},"PATCH",expected);
+    await editBrowsed(await browsed(2),"it's ?");
+    assert.deepEqual((await api(conn+"rows"+target)).rows[2].key,["3"]);
+    assert.equal((await query("START TRANSACTION; UPDATE items SET title='rollback' WHERE id=3")).pendingTransaction,true);
+    await api(conn+"session",{session,action:"rollback"});
+    assert.deepEqual((await query("SELECT title FROM items WHERE id=3")).results[0].rows,[["it's ?"]]);
+    await query("START TRANSACTION; UPDATE items SET title='committed' WHERE id=3");
+    await api(conn+"session",{session,action:"commit"});
+    assert.equal((await api(conn+"rows"+target)).rows[2].cells[1],"committed");
+    await api(conn+"rows"+target,{values:[{column:"id",value:"4"},{column:"title",value:"discard"}]});
+    const deleteBrowsed=({key,editId},expected=200)=>api(conn+"rows/delete"+target+"&session="+tableSession,{key,editId},"POST",expected);
+    const original=await browsed();
+    await query("DELETE FROM items WHERE id=4; INSERT INTO items VALUES (4,'replacement')");
+    await api(conn+"rows/delete"+target,{key:["4"]},"POST",400);
+    await editBrowsed(original,"overwrite",400);
+    await deleteBrowsed(original,400);
+    const replacement=await browsed();
+    assert.equal(replacement.cells[1],"replacement");
+    await deleteBrowsed({...replacement,key:["3"]},400);
+    await deleteBrowsed(replacement);
+    await deleteBrowsed(replacement,400);
+    for (const command of ["COMMIT AND CHAIN", "ROLLBACK AND CHAIN"]) {
+        const chained=await query("BEGIN; "+command+"; UPDATE items SET title='chained' WHERE id=3");
+        assert.equal(chained.results.length,3);
+        assert.equal(chained.pendingTransaction,true);
+        assert.equal((await query("ROLLBACK AND NO CHAIN")).pendingTransaction,false);
+        assert.equal((await api(conn+"rows"+target)).rows[2].cells[1],"committed");
+    }
+    const partialRollback=await query("BEGIN; UPDATE items SET title='pending' WHERE id=3; SAVEPOINT s; ROLLBACK /* partialRollback */ TO SAVEPOINT s");
+    assert.equal(partialRollback.results.at(-1).error,undefined);
+    assert.equal(partialRollback.pendingTransaction,true);
+    const afterPartial=(await query("SELECT title,id FROM items WHERE id=3")).results[0];
+    assert.equal((await edit(afterPartial.editIds[0],"after-savepoint")).pendingTransaction,true);
+    assert.equal((await query("ROLLBACK")).pendingTransaction,false);
+    assert.equal((await api(conn+"rows"+target)).rows[2].cells[1],"committed");
+    assert.equal((await query("SELECT COUNT(*) AS count FROM items")).results[0].rowSource,undefined);
+    assert.equal((await query("SELECT a.id,b.title FROM items a JOIN items b ON a.id=b.id")).results[0].rowSource,undefined);
+    for(const sql of ["SELECT id FROM items HAVING id>0","SELECT id FROM items WHERE id IN (SELECT id FROM items)"]){
+        const result=(await query(sql)).results[0];
+        assert.equal(result.error,undefined);
+        assert.equal(result.rowSource,undefined);
+        assert.equal(result.editIds,undefined);
+    }
+    await query("SET autocommit=0; UPDATE items SET title='uncommitted' WHERE id=3");
+    const beforeEdit=(await query("SELECT title,id FROM items WHERE id=3")).results[0];
+    assert.equal(beforeEdit.rows[0][0],"uncommitted");
+    assert.equal((await edit(beforeEdit.editIds[0],"updated")).pendingTransaction,true);
+    assert.equal((await query("SELECT title FROM items WHERE id=3")).results[0].rows[0][0],"updated");
+    await api(conn+"session",{session,action:"rollback"});
+    await query("SET autocommit=1");
+    assert.equal((await query("SELECT title FROM items WHERE id=3")).results[0].rows[0][0],"committed");
+    await query("CREATE TABLE no_tx(id INT PRIMARY KEY, title VARCHAR(32)) ENGINE=MyISAM; INSERT INTO no_tx VALUES(1,'sample')");
+    const noTx=(await query("SELECT title,id FROM no_tx")).results[0];
+    await remove(noTx.editIds[0],400);
+    assert.deepEqual((await query("SELECT title FROM no_tx")).results[0].rows,[["sample"]]);
+    const nonTxTarget="?database=fixture&table=no_tx&session="+tableSession;
+    const nonTxRow=(await api(conn+"rows"+nonTxTarget)).rows[0];
+    await api(conn+"rows/delete"+nonTxTarget,{key:nonTxRow.key,editId:nonTxRow.editId});
+    assert.equal((await api(conn+"rows"+nonTxTarget)).rows.length,0);
+    await query("DROP TABLE no_tx");
+    const stale=(await query("SELECT title,id FROM items WHERE id=3")).results[0].editIds[0];
+    await editBrowsed(await browsed(2),"changed");
+    await remove(stale,400);
+    await query("START TRANSACTION");
+    const inTransaction=(await query("SELECT title,id FROM items WHERE id=3")).results[0];
+    assert.equal((await remove(inTransaction.editIds[0])).pendingTransaction,true);
+    await api(conn+"session",{session,action:"rollback"});
+    await remove(inTransaction.editIds[0],400);
+    const current=(await query("SELECT title,id FROM items WHERE id=3")).results[0].editIds[0];
+    await remove(current,400,{session:randomUUID().replaceAll("-","")});
+    assert.equal((await remove(current,200,{key:["1"]})).pendingTransaction,false);
+    await remove(current,400);
+    assert.deepEqual((await api(conn+"rows"+target)).rows.map(r=>r.key),[["1"],["2"]]);
+    await query("CREATE TABLE pair_keys(a INT,b INT,v VARCHAR(20),PRIMARY KEY(b,a)); INSERT INTO pair_keys VALUES (1,2,'one'),(1,3,'two')");
+    const partial=(await query("SELECT a,v FROM pair_keys")).results[0];
+    assert.deepEqual(partial.rowSource.schema.primaryKey,["b","a"]);
+    assert.equal(partial.editIds,undefined);
+    const keyedPair=(await query("SELECT v,a,b FROM pair_keys WHERE b=2")).results[0];
+    await remove(keyedPair.editIds[0]);
+    assert.deepEqual((await query("SELECT a,b FROM pair_keys")).results[0].rows,[["1","3"]]);
+    await query("DROP TABLE pair_keys");
+    await api(conn+"session",{session,action:"close"});
+    const locked=await api(db,{name:"restricted",host,port:+mysql,user:"root",password,settings:{readOnly:true}});
+    const restricted=await api(db+"/"+locked.id+"/query",{session,database:"fixture",sql:"SELECT * FROM items"});
+    assert.equal(restricted.results[0].readOnly,true);
+    assert.equal(restricted.results[0].editIds,undefined);
+    assert.deepEqual(restricted.results[0].rowSource.schema.primaryKey,["id"]);
+    await api(db+"/"+locked.id+"/query/delete-row",{session,editId:current},"POST",400);
+    await api(db+"/"+locked.id+"/rows/delete"+target,{key:["1"]},"POST",400);
+    assert.equal((await api(conn+"rows"+target)).rows.length,2);
+    const connection={connId:mysqlId};
+    const project=await api("/quickSql/projects",{name:"quick",source:"connection",dialect:"mysql",host,port:+mysql,username:"root",password,dbName:"fixture"});
+    assert.equal(project.schema.tables[0].name,"items");
+    const ddl=await api("/quickSql/projects",{name:"ddl",source:"custom",dialect:"mysql"});
+    const parsed=await api("/quickSql/projects/"+ddl.id+"/parse-ddl",{ddl:"CREATE TABLE sample (id INT PRIMARY KEY, name VARCHAR(64));"});
+    assert.equal(parsed.schema.tables[0].name,"sample");
+    const sqlite=await api("/quickSql/projects",{name:"progress",source:"connection",dialect:"sqlite",sqlitePath:join(dir,"data","reading-progress.db")});
+    assert.equal(sqlite.schema.tables[0].name,"document_progress");
+    assert.ok((await api("/dbMigrate/databases",{connection})).includes("fixture"));
+    await query("CREATE TABLE hidden_data (id INT PRIMARY KEY, secret VARCHAR(30) DEFAULT 'fallback' INVISIBLE); INSERT INTO hidden_data (id,secret) VALUES (1,'preserved')");
+    const selection={tables:["items","hidden_data"].map(name=>({name,migrateSchema:true,migrateData:true})),views:[],procedures:[],functions:[],triggers:[],events:[]};
+    const job=await api("/dbMigrate/jobs",{source:connection,target:connection,mappings:[{sourceDatabase:"fixture",targetDatabase:"copied",selection}]});
+    let progress;
+    for(let n=0;n<100;n++){
+        await delay(50);progress=await api("/dbMigrate/jobs/"+job.jobId);
+        if(!["running","pending"].includes(progress.status))break;
+    }
+    assert.equal(progress.status,"completed",JSON.stringify(progress.logs?.slice(-3)));
+    assert.deepEqual((await api(conn+"rows?database=copied&table=items")).rows.map(row=>row.cells),[["1","sample"],["2",null]]);
+    assert.deepEqual((await query("SELECT id,secret FROM copied.hidden_data")).results[0].rows,[["1","preserved"]]);
+    assert.equal(cache.exitCode,null);
+    execFileSync("redis-cli",["-h",host,"-p",redis,"SET","sample:key","ready"]);
+    const redisId=(await api("/redis/connections",{name:"redis",host,port:+redis})).id;
+    const r="/redis/connections/"+redisId+"/";
+    assert.ok((await api(r+"overview")).version);
+    assert.equal((await api(r+"keys/scan-tree",{})).nodes[0].name,"sample");
+    assert.equal((await api(r+"keys/detail?key=sample:key")).value,"ready");
+    const write=(op,data)=>api(r+"keys"+op,data);
+    await write("",{key:"demo",type:"string",value:"first",ttl:120});
+    await write("/update",{key:"demo",value:"second",ttl:120});
+    assert.equal((await api(r+"keys/detail?key=demo")).value,"second");
+    const targets=[{connectionId:redisId,db:0}];
+    const batch=writes=>api("/redis/batch",{targets,deletes:[],writes});
+    assert.deepEqual((await batch([{key:"demo",type:"string",value:"third"}])).results[0].written,["demo"]);
+    assert.ok((await api(r+"keys/ttl?key=demo")).ttl>0);
+    const writeHash={key:"demo",type:"hash",value:{name:"text"}};
+    assert.equal((await batch([writeHash])).mismatches.length,1);
+    assert.equal((await api("/redis/batch/force",{items:[{...targets[0],write:writeHash}]})).results[0].ok,true);
+    await write("/hash/field",{key:"demo",field:"city",value:"杭州"});
+    assert.equal((await api(r+"keys/detail?key=demo")).value.city,"杭州");
+    for(const [type,value,op,change] of [
+        ["list",["a"],"list/item",{value:"b"}],
+        ["set",["a"],"set/member",{member:"b"}],
+        ["zset",[{member:"a",score:1}],"zset/member",{member:"b",score:2}]
+    ]){
+        const key="group:"+type;
+        await write("",{key,type,value});
+        await write("/"+op,{key,...change});
+        assert.equal((await api(r+"keys/detail?key="+key)).value.length,2);
+        await write("/"+op+"/delete",{key,...change});
+        assert.equal((await api(r+"keys/detail?key="+key)).value.length,1);
+    }
+    await write("/ttl",{key:"demo",ttl:30});
+    await write("/delete",{key:"demo"});
+    assert.equal((await api(r+"keys/ttl?key=demo")).exists,false);
+    assert.equal((await write("/delete-folder",{prefixPath:["group"]})).deleted,3);
+});
+
+const pgBin=process.env.SUPER_TOOLBOX_PG_BIN??process.env.NODE_TOOLS_PG_BIN;
+test("Quick SQL introspects PostgreSQL public tables and references",{skip:!pgBin,timeout:45000},async t=>{
+    const bin=pgBin;
+    const dir=await mkdtemp("/tmp/nt-pg-");
+    const data=join(dir,"cluster"), password=randomUUID(), pw=join(dir,"password");
+    const pgPort=await port();
+    const pg=(cmd,args)=>execFileSync(join(bin,cmd),args,{cwd:dir,stdio:"pipe"});
+    let started=false,svc;
+    t.after(async()=>{
+        if(svc?.exitCode===null){const done=once(svc,"exit");svc.kill();await done;}
+        if(started)pg("pg_ctl",["-D",data,"-m","fast","-w","stop"]);
+        await rm(dir,{recursive:true,force:true});
+    });
+    await writeFile(pw,password,{mode:0o600});
+    pg("initdb",["-D",data,"-U","fixture","--auth=scram-sha-256","--pwfile="+pw,"--locale=C","--encoding=UTF8"]);
+    pg("pg_ctl",["-D",data,"-l",join(dir,"pg.log"),"-o","-k "+dir+" -h 127.0.0.1 -p "+pgPort,"-w","start"]);
+    started=true;
+    const {Client}=await import("pg");
+    const client=new Client({host:"127.0.0.1",database:"postgres",user:"fixture",password,port:+pgPort});
+    await client.connect();
+    try{
+        await client.query("CREATE TABLE parent(id INT PRIMARY KEY);CREATE TABLE child(id INT PRIMARY KEY,parent_id INT REFERENCES parent(id))");
+    }finally{await client.end();}
+    const {service,base,request}=await startStandalone(dir);
+    svc=service;
+    const body={name:"sample",source:"connection",dialect:"pgsql",host:"127.0.0.1",port:+pgPort,username:"fixture",password,dbName:"postgres"};
+    const packet=await (await request(base+"/quickSql/projects",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)})).json();
+    assert.equal(packet.code,200,packet.message);
+    const tables=packet.result.schema.tables;
+    assert.deepEqual(tables.map(t=>t.name).sort(),["child","parent"]);
+    const child=tables.find(t=>t.name==="child");
+    assert.deepEqual(child.primaryKey,["id"]);
+    assert.equal(child.foreignKeys[0].refTable,"parent");
+    assert.deepEqual(child.foreignKeys[0].columns,["parent_id"]);
+});

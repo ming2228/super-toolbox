@@ -1,3 +1,5 @@
+import {randomId} from "../../utils/randomId.ts";
+import {scheduleHttpSave, trackHttpSave} from "./workspaceSave.ts";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {
 	Alert,
@@ -38,7 +40,6 @@ import httpClient, {
 	type LoadtestSnapshot,
 	type LoadtestStepKind
 } from "../../http/httpClient.ts";
-import {isVaultLockedMessage} from "../../utils/vaultLocked.ts";
 import {AssertionEditor, OpsEditor} from "./OpsPanel.tsx";
 import {KvTable} from "./KvTable.tsx";
 import {JsonBodyEditor} from "./JsonBodyEditor.tsx";
@@ -95,8 +96,7 @@ export type LoadtestPanelProps = {
 	onRenamed: (name: string) => void;
 };
 
-function showError(res: {message?: string; vaultLocked?: boolean}, fallback: string) {
-	if (res.vaultLocked || isVaultLockedMessage(res.message || fallback)) return;
+function showError(res: {message?: string}, fallback: string) {
 	message.error(res.message || fallback);
 }
 
@@ -107,7 +107,7 @@ function emptyKv() {
 function withOpIds(ops: HttpOp[]): LoadtestLocalOp[] {
 	return ops.map((op) => {
 		const row = op as LoadtestLocalOp;
-		return row.id ? row : {...op, id: crypto.randomUUID()};
+		return row.id ? row : {...op, id: randomId()};
 	});
 }
 
@@ -136,7 +136,7 @@ function syncLocalOpRun(ops: LoadtestLocalOp[], run: LoadtestPreRunEntry[]): Loa
 
 function emptyStep(kind: LoadtestStepKind, sortOrder: number, loadtestId: string): HttpLoadtestStep {
 	return {
-		id: crypto.randomUUID(),
+		id: randomId(),
 		loadtestId,
 		sortOrder,
 		kind,
@@ -618,7 +618,7 @@ export function LoadtestPanel({
 		async (opts?: {silent?: boolean}): Promise<boolean> => {
 			if (!hydratedRef.current) return false;
 			if (!opts?.silent) setSaving(true);
-			const res = await httpClient.patchLoadtest(id, {
+			const res = await trackHttpSave(httpClient.patchLoadtest(id, {
 				...(nameDirtyRef.current ? {name} : {}),
 				vuTarget,
 				rampSeconds,
@@ -648,7 +648,7 @@ export function LoadtestPanel({
 					postOps: s.postOps,
 					postRun: s.postRun
 				}))
-			});
+			}));
 			if (!opts?.silent) setSaving(false);
 			if (res.code !== 200 || !res.result) {
 				showError(res, "保存失败");
@@ -699,10 +699,9 @@ export function LoadtestPanel({
 			steps
 		});
 		if (!shouldAutosave({loading, lastKey: lastSavedRef.current, nextKey})) return;
-		const timer = window.setTimeout(() => {
+		return scheduleHttpSave(() => {
 			void persistRef.current({silent: true});
 		}, LOADTEST_AUTOSAVE_MS);
-		return () => window.clearTimeout(timer);
 	}, [loading, name, vuTarget, rampSeconds, durationSeconds, maxRequests, steps]);
 
 	const handleSave = async () => {
@@ -710,6 +709,10 @@ export function LoadtestPanel({
 	};
 
 	const handleStart = async () => {
+		if (environmentId?.startsWith("hc-")) {
+			message.warning("压测暂不支持共享环境，请先选择个人环境");
+			return;
+		}
 		setStarting(true);
 		try {
 			const saved = await persist();

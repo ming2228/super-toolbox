@@ -1,3 +1,4 @@
+import {guardDraft} from "../utils/draftGuard.ts";
 import {useCallback, useEffect, useRef, useState} from "react";
 import type {DatabaseConsoleDraft, DatabaseConsoleVersion} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
@@ -9,15 +10,7 @@ export function useDatabaseConsoleDrafts() {
 	const pending = useRef(new Map<string, PendingDraft>());
 	const [errors, setErrors] = useState<Record<string, string>>({});
 
-	useEffect(() => {
-		const beforeUnload = (event: BeforeUnloadEvent) => {
-			if (!pending.current.size) return;
-			event.preventDefault();
-			event.returnValue = "";
-		};
-		window.addEventListener("beforeunload", beforeUnload);
-		return () => window.removeEventListener("beforeunload", beforeUnload);
-	}, []);
+	useEffect(() => guardDraft(() => pending.current.size > 0), []);
 
 	const flush = useCallback((console: DatabaseConsoleVersion): Promise<boolean> => {
 		const key = keyOf(console);

@@ -1,9 +1,10 @@
 import request from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 import type {
-	DatabaseAutomaticQueryPage, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseCollation, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
-	DatabaseDdl, DatabaseDdlChange, DatabaseDdlDefinition, DatabaseDdlReference, DatabaseFieldValue, DatabasePage, DatabaseQuery,
-	DatabaseQueryPage, DatabaseQueryResult, DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
+	DatabaseAutomaticQueryPage, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseCollation, DatabaseColumnDdl, DatabaseColumnSource, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
+	DatabaseDdl, DatabaseDdlChange, DatabaseDdlDefinition, DatabaseDdlReference, DatabaseDdlReferenceResult, DatabaseFieldValue, DatabasePage, DatabaseQuery,
+	DatabaseQueryPage, DatabaseQueryRefresh, DatabaseQueryReplay, DatabaseQueryResult, DatabaseSqlDiagnostic, DatabaseSqlHover, DatabaseStatementProgress,
+	DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
 	DatabaseWorkspaceEntry, MysqlProfile, MysqlSettings, MysqlTransport
 } from "../../../shared/databaseManager.ts";
 
@@ -18,6 +19,7 @@ const consoles = apiUrl("/databaseManager/query-consoles");
 const workspace = apiUrl("/databaseManager/workspace-tabs");
 const clipboard = apiUrl("/databaseManager/clipboard");
 const changes = {headers: {"X-Node-Tools-Database": "1"}};
+const queryChanges = {...changes, timeout: 0};
 const connection = (id: string) => `${root}/${encodeURIComponent(id)}`;
 const tableParams = ({database, table}: DatabaseTarget) => ({database, table});
 const rowUrl = (target: DatabaseTarget, suffix = "", session?: string) => {
@@ -55,13 +57,20 @@ export default {
 		request.get<{text: string}>(`${connection(id)}/cell-text/${encodeURIComponent(textId)}`, session ? {session} : undefined, {signal}),
 	previewCellEdits: (id: string, input: DatabaseCellEdits) =>
 		request.post<{sql: string}>(`${connection(id)}/cell-edits`, {...input, apply: false}, changes),
+	deleteQueryRow: (id: string, session: string, editId: string) =>
+		request.post<{pendingTransaction: boolean}>(`${connection(id)}/query/delete-row`, {session, editId}, changes),
 	applyCellEdits: (id: string, input: DatabaseCellEdits) =>
 		request.post<DatabaseCellEditsResult>(`${connection(id)}/cell-edits`, {...input, apply: true}, changes),
 
-	ddl: (target: DatabaseTarget) => request.get<DatabaseDdl>(`${connection(target.connectionId)}/ddl`, tableParams(target)),
-	ddlDefinition: (target: DatabaseTarget, session?: string) => request.get<DatabaseDdlDefinition>(
-		`${connection(target.connectionId)}/ddl/definition`, {...tableParams(target), ...(session ? {session} : {})}),
-	ddlReference: (id: string, input: DatabaseDdlReference) => request.post<DatabaseDdlDefinition | null>(
+	ddl: (target: DatabaseTarget, refresh = false) => request.get<DatabaseDdl>(`${connection(target.connectionId)}/ddl`,
+		{...tableParams(target), ...(refresh ? {refresh: "1"} : {})}),
+	ddlDefinition: (target: DatabaseTarget, options: {session?: string; sourceSession?: string; refresh?: boolean} = {}) => request.get<DatabaseDdlDefinition>(
+		`${connection(target.connectionId)}/ddl/definition`, {...tableParams(target), ...(options.session ? {session: options.session} : {}),
+			...(options.sourceSession ? {sourceSession: options.sourceSession} : {}), ...(options.refresh ? {refresh: "1"} : {})}),
+	columnDdl: (id: string, {sourceSession, temporary, ...source}: DatabaseColumnSource, session: string | undefined, signal: AbortSignal) =>
+		request.get<DatabaseColumnDdl>(`${connection(id)}/ddl/column`, {...source, ...((sourceSession && session) ? {sourceSession, session} : {}),
+			...(temporary ? {temporary: "true"} : {})}, {signal}),
+	ddlReference: (id: string, input: DatabaseDdlReference) => request.post<DatabaseDdlReferenceResult>(
 		`${connection(id)}/ddl/reference`, input, changes),
 	collations: (id: string, database: string) =>
 		request.get<{current: string; entries: DatabaseCollation[]}>(`${connection(id)}/collations`, {database}),
@@ -69,12 +78,20 @@ export default {
 		request.post<{sql: string}>(`${connection(id)}/ddl`, {database, table, change, apply}, changes),
 	completion: (id: string, database?: string) =>
 		request.get<[string, string, string][]>(`${connection(id)}/completion`, database ? {database} : undefined),
-	query: (id: string, session: string, sql: string, database?: string) =>
-		request.post<DatabaseQueryResult>(`${connection(id)}/query`, {session, sql, database}, changes),
+	query: (id: string, session: string, sql: string, database?: string, runId?: string) =>
+		request.post<DatabaseQueryResult>(`${connection(id)}/query`, {session, sql, database, runId}, queryChanges),
+	queryProgress: (id: string, session: string, runId: string, signal: AbortSignal) =>
+		request.get<DatabaseStatementProgress | null>(`${connection(id)}/query/progress/${encodeURIComponent(runId)}`, {session}, {signal}),
+	queryDiagnostics: (sql: string, signal: AbortSignal) =>
+		request.post<DatabaseSqlDiagnostic[]>(apiUrl("/databaseManager/query/diagnostics"), {sql}, {...changes, signal}),
+	sqlHover: (id: string, input: DatabaseDdlReference, signal: AbortSignal) =>
+		request.post<DatabaseSqlHover | null>(`${connection(id)}/query/hover`, input, {...changes, signal}),
 	queryPage: (id: string, session: string, batchId: string, index: number, page: number, size: number) =>
 		request.get<DatabaseQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, {session, index, page, size}),
-	automaticQueryPage: (id: string, session: string, batchId: string, index: number, page: number) =>
-		request.post<DatabaseAutomaticQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, {session, index, page}, changes),
+	automaticQueryPage: (id: string, batchId: string, input: DatabaseQueryReplay) =>
+		request.post<DatabaseAutomaticQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, input, queryChanges),
+	refreshQueryResult: (id: string, batchId: string, input: DatabaseQueryReplay) =>
+		request.post<DatabaseQueryRefresh>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}/refresh`, input, queryChanges),
 	session: (id: string, session: string, action: "commit" | "rollback" | "close") =>
 		request.post<null>(`${connection(id)}/session`, {session, action}, changes),
 	rows: (target: DatabaseTarget, query: DatabaseQuery, session?: string, previewSession?: string) => request.get<DatabasePage>(`${connection(target.connectionId)}/rows`, {
@@ -84,7 +101,8 @@ export default {
 		...(query.filterColumn && query.filter ? {filterColumn: query.filterColumn, filter: query.filter} : {})
 	}),
 	insert: (target: DatabaseTarget, values: DatabaseFieldValue[], session?: string) => request.post<null>(rowUrl(target, "", session), {values}, changes),
-	edit: (target: DatabaseTarget, key: string[], values: DatabaseFieldValue[], session?: string) =>
-		request.patch<null>(rowUrl(target, "", session), {key, values}, changes),
-	delete: (target: DatabaseTarget, key: string[], session?: string) => request.post<null>(rowUrl(target, "/delete", session), {key}, changes)
+	edit: (target: DatabaseTarget, key: string[], values: DatabaseFieldValue[], session: string, editId?: string) =>
+		request.patch<null>(rowUrl(target, "", session), {key, values, editId}, changes),
+	delete: (target: DatabaseTarget, key: string[], session: string, editId?: string) =>
+		request.post<null>(rowUrl(target, "/delete", session), {key, editId}, changes)
 };

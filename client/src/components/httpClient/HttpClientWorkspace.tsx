@@ -1,3 +1,4 @@
+import {userStorage} from "../../utils/userStorage.ts";
 import {useRef, useState, type ReactNode} from "react";
 import {REQUEST_WORKSPACE_ID, requestTabId} from "./requestTabs.ts";
 
@@ -12,7 +13,7 @@ function clampRequestHeight(percent: number) {
 
 function readRequestHeight() {
 	try {
-		const value = Number(localStorage.getItem(STORAGE_KEY));
+		const value = Number(userStorage.getItem(STORAGE_KEY));
 		if (value >= MIN_REQUEST_HEIGHT && value <= MAX_REQUEST_HEIGHT) return value;
 	} catch {
 		// The split remains usable in sessions with browser storage disabled.
@@ -22,7 +23,7 @@ function readRequestHeight() {
 
 function saveRequestHeight(percent: number) {
 	try {
-		localStorage.setItem(STORAGE_KEY, String(percent));
+		userStorage.setItem(STORAGE_KEY, String(percent));
 	} catch {
 		// The current page keeps the adjusted height in state.
 	}
