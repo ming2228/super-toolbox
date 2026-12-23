@@ -71,6 +71,11 @@ describe("git parse", () => {
 		]);
 		assert.equal(rows[0].lane, 0);
 		assert.deepEqual(rows[0].parentLanes, [0, 1]);
+		assert.equal(rows[0].incoming, false);
+		assert.equal(rows[1].incoming, true);
+		assert.deepEqual(rows[1].through, [1]);
+		assert.deepEqual(rows[2].through, [0]);
+		assert.deepEqual(rows[3].through, []);
 		assert.equal(rows[1].lane, 0);
 		assert.deepEqual(rows[1].parentLanes, [0]);
 		assert.equal(rows[2].lane, 1);
