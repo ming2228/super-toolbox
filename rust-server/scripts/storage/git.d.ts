@@ -22,6 +22,7 @@ interface Hash {
 }
 export function createHash(algorithm: "sha256"): Hash;
 export function randomUUID(): string;
+export function revealWorktree(path: string): void;
 
 interface GitResult<T> {
 	code: number;
@@ -29,11 +30,11 @@ interface GitResult<T> {
 	stderr: string;
 }
 export function execFile(file: "git", args: string[], options: {encoding: "buffer"}): Promise<GitResult<Buffer>>;
-export function execFile(file: "git", args: string[], options?: {encoding?: "utf8"}): Promise<GitResult<string>>;
+export function execFile(file: "git", args: string[], options?: {encoding?: "utf8"; indexFile?: string}): Promise<GitResult<string>>;
 interface GitOutput {
 	on(event: "data", listener: (chunk: string) => void): void;
 }
-export function spawn(file: "git", args: string[]): {
+export function spawn(file: "git", args: string[], indexFile?: string): {
 	stdin: {end(input: string): void};
 	stdout: GitOutput;
 	stderr: GitOutput;
@@ -43,6 +44,7 @@ export function spawn(file: "git", args: string[]): {
 
 export interface Stats {
 	size: number;
+	executable: boolean;
 	isDirectory(): boolean;
 	isFile(): boolean;
 	isSymbolicLink(): boolean;

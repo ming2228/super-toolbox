@@ -19,29 +19,30 @@ export function createHash(){
 }
 export async function execFile(file,args,options={}){
     if(file!=="git")throw Error("仅允许 Git");
-    const result=invoke("git",args,"",options.encoding==="buffer");
+    const result=invoke("git",args,"",options.encoding==="buffer",options.indexFile);
     if(result.code)throw Object.assign(Error(result.stderr),result);
     if(options.encoding==="buffer")result.stdout=bytes(result.stdout);
     return result;
 }
-export function spawn(file,args){
+export function spawn(file,args,indexFile){
     if(file!=="git")throw Error("仅允许 Git");
     const callbacks={};
     const stream=name=>({setEncoding(){},on(event,fn){callbacks[name]=fn;}});
     return {stdout:stream("stdout"),stderr:stream("stderr"),on(event,fn){callbacks[event]=fn;},
         stdin:{on(){},end(data){
             try{
-                const result=invoke("git",args,data,false);
+                const result=invoke("git",args,data,false,indexFile);
                 callbacks.stdout(result.stdout);callbacks.stderr(result.stderr);callbacks.close(result.code);
             }catch(e){callbacks.error(e);}
         }}};
 }
 const real=p=>invoke("real",p);
+export const revealWorktree=path=>invoke("reveal",path);
 real.native=real;
 function stat(op,p){
     const value=invoke(op,p);
     if(!value)throw Object.assign(Error("文件不存在"),{code:"ENOENT"});
-    return {size:value.size,isDirectory:()=>value.dir,isFile:()=>value.file,isSymbolicLink:()=>value.link};
+    return {size:value.size,executable:value.executable,isDirectory:()=>value.dir,isFile:()=>value.file,isSymbolicLink:()=>value.link};
 }
 const resolve=(...paths)=>invoke("resolve",...paths);
 export default {

@@ -451,6 +451,8 @@ async fn dispatch(
         .extensions()
         .get::<crate::web_access::McpHost>()
         .cloned();
+    let local_root = req.extensions().get::<crate::accounts::GitRoot>().is_some()
+        && debug_mcp::direct(&req, state.desktop);
     let mut settings = req.extensions().get::<Settings>().cloned();
     if let Some(settings) = &mut settings {
         if settings.policy.owner == "root"
@@ -598,7 +600,7 @@ async fn dispatch(
                 state.sessions.clear(Some(id));
             }
         }
-        let packet = state.store.call(serde_json::json!({"shares":shares,"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body})).await?;
+        let packet = state.store.call(serde_json::json!({"localRoot":local_root,"shares":shares,"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body})).await?;
         if let Some(overwritten) = packet["overwritten"].as_array() {
             for entry in overwritten {
                 match (entry["kind"].as_str(), entry["id"].as_str()) {

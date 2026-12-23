@@ -17,8 +17,49 @@ type Error = Box<dyn std::error::Error>;
 fn binary(data: &[u8]) -> Value {
     json!({"base64":STANDARD.encode(data),"valid":std::str::from_utf8(data).is_ok(),"length":data.len(),"nul":data.contains(&0)})
 }
-async fn git(args: Vec<String>, input: &str, buffer: bool) -> Result<Value, Error> {
-    let mut child = Command::new("git")
+async fn git(
+    mut args: Vec<String>,
+    input: &str,
+    buffer: bool,
+    index_file: Option<&str>,
+) -> Result<Value, Error> {
+    let mut command = Command::new("git");
+    // Never inherit the launching shell's repository or alternate index.
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"] {
+        command.env_remove(key);
+    }
+    // Internal marker sent only by the trusted remote routes, never forwarded to Git.
+    let remote = args
+        .first()
+        .and_then(|arg| arg.strip_prefix("--toolbox-remote="));
+    let timeout = if let Some(protocol) = remote {
+        if !matches!(protocol, "file" | "https" | "ssh" | "agent") {
+            return Err("未知 Git 传输协议".into());
+        }
+        let agent = protocol == "agent";
+        let ssh = "ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no";
+        let ssh = if agent {
+            format!("{ssh} -oIdentityFile=none")
+        } else {
+            ssh.into()
+        };
+        command
+            .env("GIT_ALLOW_PROTOCOL", if agent { "ssh" } else { protocol })
+            .env("GIT_SSH_COMMAND", ssh)
+            .env("GIT_SSH_VARIANT", "ssh")
+            .env("GCM_INTERACTIVE", "never")
+            .env_remove("GIT_SSL_NO_VERIFY")
+            .env_remove("GIT_ASKPASS")
+            .env_remove("SSH_ASKPASS");
+        args.remove(0);
+        120
+    } else {
+        20
+    };
+    if let Some(index) = index_file {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    let mut child = command
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .kill_on_drop(true)
@@ -31,7 +72,7 @@ async fn git(args: Vec<String>, input: &str, buffer: bool) -> Result<Value, Erro
     let mut stderr = child.stderr.take().unwrap().take(1024 * 1024);
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let (status, _, _, _) = tokio::time::timeout(Duration::from_secs(20), async {
+    let (status, _, _, _) = tokio::time::timeout(Duration::from_secs(timeout), async {
         tokio::try_join!(
             child.wait(),
             async move { stdin.write_all(input.as_bytes()).await },
@@ -47,6 +88,54 @@ async fn git(args: Vec<String>, input: &str, buffer: bool) -> Result<Value, Erro
         json!({"code":status.code().unwrap_or(1),"stderr":String::from_utf8_lossy(&err),
         "stdout":if buffer{binary(&out)}else{json!(String::from_utf8_lossy(&out))}}),
     )
+}
+async fn reveal_worktree(path: &Path) -> Result<(), Error> {
+    if !path.is_absolute()
+        || !path.is_dir()
+        || path.canonicalize()? != path
+        || !path.join(".git").exists()
+    {
+        return Err("工作树目录已变化，请刷新后重试".into());
+    }
+    open_directory(path).await
+}
+
+pub(crate) async fn open_directory(path: &Path) -> Result<(), Error> {
+    #[cfg(windows)]
+    {
+        // Explorer expects ordinary drive/UNC paths rather than canonical verbatim paths.
+        let raw = path.to_str().ok_or("无效工作树路径")?;
+        let folder = match raw.strip_prefix(r"\\?\UNC\") {
+            Some(unc) => format!(r"\\{unc}"),
+            None => raw.trim_start_matches(r"\\?\").to_owned(),
+        };
+        let mut child = Command::new("explorer.exe").arg(folder).spawn()?;
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        // Explicitly target Finder so even a directory named *.app is treated as a folder.
+        #[cfg(target_os = "macos")]
+        let mut cmd = Command::new("/usr/bin/open");
+        #[cfg(target_os = "macos")]
+        cmd.args(["-b", "com.apple.finder", "--"]);
+        #[cfg(not(target_os = "macos"))]
+        let mut cmd = Command::new("xdg-open");
+        let status = tokio::time::timeout(
+            Duration::from_secs(10),
+            cmd.arg(path)
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .status(),
+        )
+        .await??;
+        if !status.success() {
+            return Err("无法打开系统文件管理器".into());
+        }
+    }
+    Ok(())
 }
 fn normalize(parts: Vec<String>) -> Result<PathBuf, Error> {
     let mut result = std::env::current_dir()?;
@@ -74,6 +163,7 @@ pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
             serde_json::from_value(a[0].clone())?,
             text(1)?,
             a[2] == true,
+            a[3].as_str(),
         ));
     }
     if op == "tmp" {
@@ -82,8 +172,21 @@ pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
     if op == "resolve" {
         return Ok(json!(normalize(serde_json::from_value(a)?)?));
     }
+    if op == "preview" {
+        let tmp = std::env::temp_dir()
+            .join(format!("node-tools-merge-preview-{}", uuid::Uuid::new_v4()));
+        let mut opts = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            opts.mode(0o700);
+        }
+        opts.create(&tmp)?;
+        return Ok(json!(tmp));
+    }
     let path = Path::new(text(0)?);
     match op {
+        "reveal" => tokio::runtime::Handle::current().block_on(reveal_worktree(path))?,
         "exists" => return Ok(json!(path.exists())),
         "real" => return Ok(json!(path.canonicalize()?)),
         "parent" => return Ok(json!(path.parent().unwrap_or(path))),
@@ -110,8 +213,15 @@ pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Null),
                 Err(e) => return Err(e.into()),
             };
+            #[cfg(unix)]
+            let executable = {
+                use std::os::unix::fs::PermissionsExt;
+                m.permissions().mode() & 0o100 != 0
+            };
+            #[cfg(not(unix))]
+            let executable = false;
             return Ok(
-                json!({"dir":m.is_dir(),"link":m.is_symlink(),"file":m.is_file(),"size":m.len()}),
+                json!({"executable":executable,"dir":m.is_dir(),"link":m.is_symlink(),"file":m.is_file(),"size":m.len()}),
             );
         }
         "read" => {
@@ -122,18 +232,6 @@ pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
             return Ok(binary(&fs::read(path)?));
         }
         "mkdir" => fs::create_dir_all(path)?,
-        "preview" => {
-            let tmp = std::env::temp_dir()
-                .join(format!("node-tools-merge-preview-{}", uuid::Uuid::new_v4()));
-            let mut opts = fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                opts.mode(0o700);
-            }
-            opts.create(&tmp)?;
-            return Ok(json!(tmp));
-        }
         "remove-preview" => {
             if path.parent() != Some(std::env::temp_dir().as_path())
                 || !path

@@ -2,6 +2,7 @@ use crate::accounts::Key;
 mod crypto;
 mod databases;
 mod git;
+pub(crate) use git::open_directory;
 mod jobs;
 mod logs;
 mod mock;

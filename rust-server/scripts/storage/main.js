@@ -79,6 +79,13 @@ globalThis.initialize=async()=>{
 };
 const ok=result=>({code:200,message:"success",success:true,result:result??null});
 export function fail(message,statusCode=400){throw Object.assign(Error(message),{statusCode});}
+// QuickJS has no Web TextEncoder. The patch generator quotes UTF-8 file names byte by byte.
+globalThis.TextEncoder ??= class {
+    encode(text = "") {
+        const bytes = encodeURIComponent(text).replace(/%([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+        return Uint8Array.from(bytes, ch => ch.charCodeAt(0));
+    }
+};
 const waiting=new Map();
 async function dispatch(req){
     const {method,path,body,headers}=req;
@@ -94,7 +101,6 @@ async function dispatch(req){
     if(req.op==="editorFallback")return ok(await editor(req.id,req.action,body));
     if(req.op==="resume"){resume(req);await Promise.resolve();return ok(null);}
     if(req.op==="site"){
-        globalThis.TextEncoder??=class {encode(str){return {length:host.bytes(str)}}};
         const plan=normalizeStaticSitePlan(body);
         for(const file of plan.files)file.headers=resolveStaticSiteHeaders(plan.headers,file.headers);
         return ok(plan);

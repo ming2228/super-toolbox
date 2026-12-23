@@ -1,6 +1,7 @@
 // Request and response surface provided by storage/main.js inside QuickJS.
 type Route = {Params?: Record<string, string>; Querystring?: Record<string, string | undefined>; Body?: unknown};
 export type RouteRequest<R extends Route = Route> = {
+	localRoot?: boolean;
 	method: string;
 	protocol: string;
 	headers: Record<string, string | undefined>;
