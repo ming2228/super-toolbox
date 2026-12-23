@@ -27,7 +27,7 @@ async fn git(
     index_file: Option<&str>,
     options: &Value,
 ) -> Result<Value, Error> {
-    let mut command = Command::new("git");
+    let mut command = crate::background::async_command("git");
     // Never inherit the launching shell's repository or alternate index.
     for key in [
         "GIT_DIR",

@@ -7,11 +7,11 @@ use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
 };
-use std::{cell::RefCell, process::Command};
+use std::cell::RefCell;
 
 fn machine_id() -> Result<String, String> {
     let raw = if cfg!(target_os = "macos") {
-        let out = Command::new("/usr/sbin/ioreg")
+        let out = crate::background::command("/usr/sbin/ioreg")
             .args(["-rd1", "-c", "IOPlatformExpertDevice"])
             .output()
             .map_err(|_| "无法读取设备标识")?;
@@ -21,7 +21,7 @@ fn machine_id() -> Result<String, String> {
             .and_then(|s| s.split_once('='))
             .map(|(_, v)| v.trim().trim_matches('"').to_owned())
     } else if cfg!(windows) {
-        let out = Command::new("reg.exe")
+        let out = crate::background::command("reg.exe")
             .args([
                 "query",
                 r"HKLM\SOFTWARE\Microsoft\Cryptography",

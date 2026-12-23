@@ -1,12 +1,11 @@
 use super::Occupant;
 use std::{fs::File, io, os::fd::AsRawFd, path::Path};
-use tokio::process::Command;
 
 pub(super) async fn inspect(directory: &Path) -> io::Result<Vec<Occupant>> {
     // macOS lsof +D may exit 1 for partially matched search entries. Keep a
     // known open descriptor in the result, so a failed/empty scan cannot pass.
     let probe = File::open(directory)?;
-    let result = Command::new("/usr/sbin/lsof")
+    let result = crate::background::async_command("/usr/sbin/lsof")
         .env_clear()
         .args(["-nP", "-l", "+c", "0", "-R", "-FpcfR", "+D"])
         .arg(directory)

@@ -119,7 +119,7 @@ fn binary(name: &str) -> PathBuf {
     }
 }
 async fn run(name: &str, args: &[&str], stdin: Option<&[u8]>) -> Result<Output> {
-    let mut cmd = Command::new(binary(name));
+    let mut cmd = crate::background::async_command(binary(name));
     cmd.args(args)
         .kill_on_drop(true)
         .stdin(if stdin.is_some() {
@@ -131,8 +131,6 @@ async fn run(name: &str, args: &[&str], stdin: Option<&[u8]>) -> Result<Output> 
         .stderr(Stdio::null())
         .env_remove("SSH_ASKPASS")
         .env("SSH_ASKPASS_REQUIRE", "never");
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
     let mut child = cmd
         .spawn()
         .map_err(|_| format!("无法启动 {name}，请检查本机 OpenSSH 客户端"))?;
@@ -248,10 +246,8 @@ fn generate(dir: &Path, name: &str, password: &str) -> Result<PublicKey> {
 
 #[cfg(windows)]
 fn restrict(path: &Path) -> Result<()> {
-    use std::os::windows::process::CommandExt;
     let err = "无法限制密钥文件仅当前用户可读";
-    let user = std::process::Command::new(system32().join("whoami.exe"))
-        .creation_flags(0x08000000)
+    let user = crate::background::command(system32().join("whoami.exe"))
         .args(["/user", "/fo", "csv", "/nh"])
         .output()
         .map_err(|_| err)?;
@@ -265,8 +261,7 @@ fn restrict(path: &Path) -> Result<()> {
     if !sid.starts_with("S-1-") || !sid[2..].bytes().all(|b| b.is_ascii_digit() || b == b'-') {
         return Err(err.into());
     }
-    let output = std::process::Command::new(system32().join("icacls.exe"))
-        .creation_flags(0x08000000)
+    let output = crate::background::command(system32().join("icacls.exe"))
         .arg(path)
         .args(["/inheritance:r", "/grant:r", &format!("*{sid}:F")])
         .output()

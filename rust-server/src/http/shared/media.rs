@@ -22,9 +22,8 @@ fn ffmpeg() -> Command {
             file.is_file().then_some(file)
         })
         .unwrap_or_else(|| PathBuf::from("ffmpeg"));
-    let mut cmd = Command::new(executable);
+    let mut cmd = crate::background::async_command(executable);
     cmd.kill_on_drop(true)
-        .stdin(Stdio::null())
         .stderr(Stdio::null())
         .args([
             "-nostdin",

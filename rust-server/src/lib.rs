@@ -1,5 +1,6 @@
 mod accounts;
 mod app_downloads;
+mod background;
 use app_downloads::AppDownloads;
 pub mod cache;
 pub mod config_env;

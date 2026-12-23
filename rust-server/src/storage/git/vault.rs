@@ -92,12 +92,9 @@ mod platform {
 }
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-    use std::{
-        io::Write,
-        process::{Command, Stdio},
-    };
+    use std::{io::Write, process::Stdio};
     fn execute(op: &str, id: &str, input: Option<&str>) -> Option<String> {
-        let mut c = Command::new("secret-tool");
+        let mut c = crate::background::command("secret-tool");
         c.arg(op);
         if op == "store" {
             c.arg("--label=Super Toolbox Git");
