@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {once} from "node:events";
 import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
-import {devNull, tmpdir} from "node:os";
+import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {startStandalone} from "./standalone.mjs";
@@ -11,7 +11,7 @@ test("branch, stash and cherry-pick operations in an isolated repository", async
 	const dir = await mkdtemp(join(tmpdir(), "git-operations-"));
 	const repo = join(dir, "repo");
 	await mkdir(repo);
-	const env = {...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1"};
+	const env = {...process.env, GIT_CONFIG_GLOBAL: join(dir, "empty.gitconfig"), GIT_CONFIG_NOSYSTEM: "1"};
 	const {service, base, request} = await startStandalone(dir, {env});
 	t.after(async () => {
 		if (service.exitCode === null) {
@@ -36,7 +36,7 @@ test("branch, stash and cherry-pick operations in an isolated repository", async
 	git("init", "-b", "main");
 	git("config", "user.name", "Test");
 	git("config", "user.email", "test@example.invalid");
-	git("config", "core.hooksPath", devNull);
+	git("config", "core.hooksPath", join(dir, "no-hooks"));
 	await write(".gitignore", "ignored.txt");
 	await write("中文.txt", "base");
 	git("add", ".");

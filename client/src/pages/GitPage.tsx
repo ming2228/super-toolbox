@@ -22,7 +22,7 @@ import {
 	Radio,
 	Select,
 	Spin,
-	Switch,
+	Segmented,
 	Tooltip,
 	Tag,
 	Typography,
@@ -1071,10 +1071,11 @@ export default function GitPage() {
 			<Flex vertical className="git-sidebar git-commit-list">
 				{paneTabs}
 				<Flex align="center" justify="space-between" className="git-commit-list-heading">
-					<Flex align="center" gap={6}>
-						<Switch aria-label="所有分支" size="small" checked={allBranches} onChange={setAllBranches}/>
-						<Text>所有分支</Text>
-					</Flex>
+					<Segmented size="small" aria-label="提交历史范围" value={allBranches ? "all" : "current"}
+						onChange={value => setAllBranches(value === "all")} options={[
+							{value: "current", label: <Tooltip title="从当前 HEAD 回溯，包括已合并的提交"><span>当前分支</span></Tooltip>},
+							{value: "all", label: <Tooltip title="显示所有本地分支、远程跟踪分支、标签等引用可追溯的提交"><span>所有分支</span></Tooltip>}
+						]}/>
 					<Text type="secondary" style={{fontSize: 12}}>已加载 {commits.length} 条</Text>
 				</Flex>
 				{pushNotice && <Text type="secondary" style={{fontSize: 12, padding: "0 12px 8px"}}>{pushNotice}</Text>}

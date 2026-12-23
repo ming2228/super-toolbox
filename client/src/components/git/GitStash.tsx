@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState, type CSSProperties} from "react";
-import {Alert, App, Button, Empty, Flex, Modal, Spin, Tag, Typography, theme} from "antd";
+import {Alert, App, Button, Empty, Flex, Modal, Spin, Tag, Typography, Tooltip, theme} from "antd";
 import {BranchesOutlined, DeleteOutlined, ReloadOutlined} from "@ant-design/icons";
 import {apiUrl} from "../../http/apiBase.ts";
 import http from "../../http/defaultInstance.ts";
@@ -19,8 +19,8 @@ type Snapshot = {current: string | null; head: string | null; restoreBlocked: st
 type StashFile = {path: string; status: string; kind: "tracked" | "index" | "untracked"};
 type Action = "apply" | "pop" | "drop";
 const actions = {
-	apply: {label: "应用并保留", success: "已恢复修改，原记录已保留"},
-	pop: {label: "恢复并删除", success: "已恢复修改并删除原记录"},
+	apply: {label: "恢复并保留记录", success: "已恢复修改，原记录已保留"},
+	pop: {label: "恢复并移除记录", success: "已恢复修改并删除原记录"},
 	drop: {label: "删除记录", success: "已删除记录，工作区未改变"}
 };
 const versions = {tracked: "工作区", index: "暂存区", untracked: "未跟踪"};
@@ -189,9 +189,15 @@ export default function GitStash({repoId, worktree, disabled, revision, onClose,
 						<Text style={{flex: "1 1 180px"}} type="secondary">
 							{item && <Text code>{refName(item)}</Text>} 当前分支 <strong>{target}</strong>
 						</Text>
-						<Button danger icon={<DeleteOutlined/>} disabled={locked || !item} onClick={() => setConfirm("drop")}>删除 (Drop)</Button>
-						<Button disabled={locked || !item || !!blocked} onClick={() => setConfirm("pop")}>恢复并删除 (Pop)</Button>
-						<Button type="primary" disabled={locked || !item || !!blocked} onClick={() => setConfirm("apply")}>应用并保留 (Apply)</Button>
+						<Tooltip title="git stash drop · 删除这条记录，不修改工作区">
+							<Button danger icon={<DeleteOutlined/>} disabled={locked || !item} onClick={() => setConfirm("drop")}>{actions.drop.label}</Button>
+						</Tooltip>
+						<Tooltip title="git stash pop · 恢复修改和暂存状态，成功后移除记录">
+							<Button disabled={locked || !item || !!blocked} onClick={() => setConfirm("pop")}>{actions.pop.label}</Button>
+						</Tooltip>
+						<Tooltip title="git stash apply · 恢复修改和暂存状态，保留记录供再次使用">
+							<Button type="primary" disabled={locked || !item || !!blocked} onClick={() => setConfirm("apply")}>{actions.apply.label}</Button>
+						</Tooltip>
 					</Flex>
 				</>}
 		</div>
