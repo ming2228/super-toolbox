@@ -24,16 +24,7 @@ fn main() {
         std::fs::copy(storage, out.with_file_name("storage.js")).unwrap();
         return;
     }
-    for path in [
-        "scripts",
-        "../server/src/shared",
-        "../server/src/mcp",
-        "../server/src/utils",
-        "../server/src/routes",
-        "../server/src/entity",
-        "../shared",
-        "../pnpm-lock.yaml",
-    ] {
+    for path in ["scripts", "../shared", "../pnpm-lock.yaml"] {
         println!("cargo:rerun-if-changed={path}");
     }
     assert!(

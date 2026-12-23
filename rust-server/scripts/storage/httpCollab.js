@@ -1,5 +1,5 @@
 import {fields,fieldKey,projectRow,previews,override,retainHidden,rebase} from "./httpFields.js";
-import * as h from "../../../server/src/utils/httpClientStore.ts";
+import * as h from "../core/utils/httpClientStore.ts";
 import {keyed,addresses,storage,version,release,uid,check,raw,parent,chain,pathInfo,clean,patchFields,
     diff,selected,assign,writeDraft,drafts,equal,blocked,guard,remove,recycle} from "./httpVersions.js";
 

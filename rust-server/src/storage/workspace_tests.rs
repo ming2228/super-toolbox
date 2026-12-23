@@ -147,30 +147,11 @@ async fn unversioned_database_is_left_alone() {
 }
 
 #[tokio::test]
-#[ignore = "requires Node.js and installed dependencies"]
-async fn http_share_node_rust_roundtrip() {
-    fn node(mode: &str, file: &Path) {
-        let dir = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new("node")
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
-            .args([
-                "--import",
-                "tsx",
-                "server/tests/fixtures/httpShareInterop.ts",
-                mode,
-            ])
-            .arg(file)
-            .env("SQLITE_DIR", dir.path())
-            .env("CONFIG_STORE_DIR", dir.path())
-            .status()
-            .unwrap();
-        assert!(status.success(), "Node.js {mode} failed: {status}");
-    }
-
+async fn http_share_legacy_import_and_roundtrip() {
+    // Synthetic archive produced by the last standalone Node exporter.
     let tmp = tempfile::tempdir().unwrap();
-    let source = tmp.path().join("node.ntshare");
-    node("export", &source);
-    let envelope: Value = serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
+    let envelope: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/http-legacy.ntshare")).unwrap();
     assert_eq!(envelope["innerVersion"], 2);
     assert!(!envelope.to_string().contains("fixture-http-secret"));
 
@@ -226,7 +207,39 @@ async fn http_share_node_rust_roundtrip() {
     .await;
     assert_eq!(exported["innerVersion"], 2);
     assert!(!exported.to_string().contains("fixture-http-secret"));
-    let target = tmp.path().join("rust.ntshare");
-    std::fs::write(&target, exported.to_string()).unwrap();
-    node("verify", &target);
+    let target = tempfile::tempdir().unwrap();
+    let restored = workspace(target.path()).unwrap();
+    ok(
+        &restored,
+        "dataShare/commit",
+        json!({
+            "envelope": exported, "shareKey":"portable-key",
+            "decisions":[{"kind":"http","sourceId":"workspace","action":"create"}]
+        }),
+    )
+    .await;
+    let collections = ok(&restored, "httpClient/collections", Value::Null).await;
+    let list = collections.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().any(|item| item["name"] == "Rust 合集"));
+    let id = list
+        .iter()
+        .find(|item| item["name"] == "Node 合集")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let path = format!("httpClient/collections/{id}");
+    let vars = ok(&restored, &format!("{path}/vars"), Value::Null).await;
+    assert_eq!(vars[0]["value"], "fixture-http-secret");
+    let tree = ok(&restored, &format!("{path}/tree"), Value::Null).await;
+    let order = &tree["requests"][0];
+    assert_eq!(order["name"], "orders");
+    let result = restored
+        .call(json!({
+            "path":"httpClient/logs/latest","method":"GET","query":{"requestId":order["id"]},
+            "headers":{}
+        }))
+        .await
+        .unwrap();
+    assert_eq!(result["response"]["result"]["body"], "fixture-http-secret");
 }

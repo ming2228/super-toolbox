@@ -21,9 +21,7 @@ fn fonts() -> BTreeMap<String, PathBuf> {
     let mut out = BTreeMap::new();
     let dir = crate::config_env::var_os("FONTS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/src/assets/fonts")
-        });
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts"));
     if let Ok(list) = std::fs::read_dir(dir) {
         for item in list.flatten() {
             let file = item.path();
@@ -395,7 +393,7 @@ pub(super) async fn handle(action: &str, mut fields: Fields, req: Request) -> Re
             .keys()
             .map(|v| json!({"name":v,"id":v,"filename":v}))
             .collect();
-        return Ok(crate::ok(json!({"fonts":list,"defaultFontId":default,"hasDefaultFont":default.is_some(),"defaultFontPath":default,"fontsDir":"server/src/assets/fonts","assetsUrlPrefix":"/assets"})).into_response());
+        return Ok(crate::ok(json!({"fonts":list,"defaultFontId":default,"hasDefaultFont":default.is_some(),"defaultFontPath":default,"fontsDir":"rust-server/assets/fonts","assetsUrlPrefix":"/assets"})).into_response());
     }
     if req.method() != "POST" || !matches!(action, "preview" | "build" | "text-to-svg") {
         return Err("请求无效".into());

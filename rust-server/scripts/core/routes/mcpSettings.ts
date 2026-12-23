@@ -1,0 +1,85 @@
+import {realpath, stat} from "../../storage/native.js";
+import {isAbsolute, parse} from "../../storage/native.js";
+import type {Router} from "../router.js";
+import {z} from "zod";
+import {MCP_PERMISSIONS} from "../../../../shared/mcpPermissions.js";
+import {Result} from "../entity/Result.js";
+import {
+	createMcpKey, deleteMcpKey, listMcpKeys, listMcpLogDirectories, saveMcpLogDirectories, updateMcpKey
+} from "../utils/mcpSettingsStore.js";
+import {isUserKeyEnabled} from "../utils/vaultDb.js";
+import {getVaultBrowserSessionExpiry, hasWorkspaceSession} from "../utils/vaultSession.js";
+
+const permissions = z.array(z.enum(MCP_PERMISSIONS.map((permission) => permission.value))).min(1).max(MCP_PERMISSIONS.length);
+const newKey = z.object({
+	name: z.string().trim().min(1).max(80),
+	permissions
+});
+const keyPatch = z.object({enabled: z.boolean().optional(), permissions: permissions.optional()})
+	.refine((value) => value.enabled !== undefined || value.permissions !== undefined);
+const directories = z.object({paths: z.array(z.string().trim().min(1).max(4096)).max(32)});
+
+async function canonicalDirectory(path: string): Promise<string> {
+	if (!isAbsolute(path)) throw new Error("请输入日志目录的绝对路径");
+	const resolved = await realpath(path).catch(() => null);
+	if (!resolved || !(await stat(resolved).catch(() => null))?.isDirectory()) {
+		throw new Error("日志目录不存在或无法读取");
+	}
+	if (parse(resolved).root === resolved) throw new Error("请选择文件系统根目录下的具体日志目录");
+	return resolved;
+}
+
+export async function mcpSettingsRoutes(router: Router) {
+	router.addHook("onRequest", async (request, reply) => {
+		reply.header("Cache-Control", "no-store");
+		const site = request.headers["sec-fetch-site"];
+		const writes = request.method !== "GET" && request.method !== "HEAD";
+		if ((site && site !== "same-origin" && site !== "none") ||
+			(writes && request.headers["x-node-tools-mcp-settings"] !== "1")) {
+			return reply.send(Result.error(403, "请求来源未授权"));
+		}
+		if (!isUserKeyEnabled() || (!hasWorkspaceSession() && !getVaultBrowserSessionExpiry(request.headers.cookie, writes))) {
+			return reply.send(Result.error(403, "请先解锁 Vault"));
+		}
+	});
+
+	router.get("/", async (request) => {
+		const vaultExpiresAt = getVaultBrowserSessionExpiry(request.headers.cookie);
+		if (!hasWorkspaceSession() && !vaultExpiresAt) return Result.error(403, "请先解锁 Vault");
+		return Result.ok({
+			addresses: [`http://${request.headers.host}/mcp`],
+			keys: listMcpKeys(),
+			logDirectories: listMcpLogDirectories(),
+			...(vaultExpiresAt ? {vaultRemainingMs: Math.max(0, vaultExpiresAt - Date.now())} : {})
+		});
+	});
+
+	router.post("/keys", async (request) => {
+		const parsed = newKey.safeParse(request.body);
+		if (!parsed.success) return Result.error(400, "请输入密钥名称并选择至少一项权限");
+		return Result.ok(createMcpKey(parsed.data.name, parsed.data.permissions));
+	});
+
+	router.patch<{Params: {id: string}}>("/keys/:id", async (request) => {
+		const parsed = keyPatch.safeParse(request.body);
+		if (!parsed.success) return Result.error(400, "无效的密钥状态或权限");
+		if (!updateMcpKey(request.params.id, parsed.data)) return Result.error(404, "MCP 密钥不存在");
+		return Result.ok(null);
+	});
+
+	router.delete<{Params: {id: string}}>("/keys/:id", async (request) => {
+		if (!deleteMcpKey(request.params.id)) return Result.error(404, "MCP 密钥不存在");
+		return Result.ok(null);
+	});
+
+	router.put("/log-directories", async (request) => {
+		const parsed = directories.safeParse(request.body);
+		if (!parsed.success) return Result.error(400, "日志目录格式无效，最多可设置 32 个目录");
+		try {
+			const paths = await Promise.all(parsed.data.paths.map(canonicalDirectory));
+			return Result.ok(saveMcpLogDirectories(paths));
+		} catch (error) {
+			return Result.error(400, error instanceof Error ? error.message : "日志目录无法保存");
+		}
+	});
+}

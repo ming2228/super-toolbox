@@ -1,10 +1,10 @@
-import {getDatabaseCredentials} from "../../../server/src/utils/mysqlConnStore.ts";
-import {assertReadOnlySql,databaseError} from "../../../server/src/utils/mysqlWorkbench.js";
-import {validateMysqlQueryEditor} from "../../../server/src/utils/mysqlQueryDiagnostics.ts";
-import {buildManagerDdl} from "../../../server/src/utils/mysqlManagerDdl.ts";
-import {mysqlColumnDefinition,mysqlTableReference,mysqlHoverReference} from "../../../server/src/utils/mysqlTableReference.ts";
+import {getDatabaseCredentials} from "../core/utils/mysqlConnStore.ts";
+import {assertReadOnlySql,databaseError} from "../core/utils/mysqlWorkbench.js";
+import {validateMysqlQueryEditor} from "../core/utils/mysqlQueryDiagnostics.ts";
+import {buildManagerDdl} from "../core/utils/mysqlManagerDdl.ts";
+import {mysqlColumnDefinition,mysqlTableReference,mysqlHoverReference} from "../core/utils/mysqlTableReference.ts";
 import {createHash} from "./native.js";
-import {getVaultDb} from "../../../server/src/utils/vaultDb.ts";
+import {getVaultDb} from "../core/utils/vaultDb.ts";
 import mysql from "./databases.js";
 
 export function invalidateDdl(id){

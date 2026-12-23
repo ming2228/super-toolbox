@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {z} from "zod";
-import {toolRegistrar} from "../../../server/src/mcp/tools.ts";
+import {toolRegistrar} from "../core/mcp/tools.ts";
 import {effectiveScopes,registerProjectTools} from "./projectTools.js";
 
 const query = "project.query", full = "project.full", debug = "project.debug";

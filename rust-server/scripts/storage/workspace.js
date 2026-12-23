@@ -1,8 +1,8 @@
 import {
     CIPHER_ID_CANARY, getCipher, getConfigContent, isUserKeyEnabled,
     setUserKeyEnabled, upsertCipher, upsertConfig
-} from "../../../server/src/utils/vaultDb.ts";
-import {setWorkspaceSession} from "../../../server/src/utils/vaultSession.ts";
+} from "../core/utils/vaultDb.ts";
+import {setWorkspaceSession} from "../core/utils/vaultSession.ts";
 import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./native.js";
 
 // Rust rejects nonempty, unversioned databases before schema initialization.

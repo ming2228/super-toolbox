@@ -2,7 +2,7 @@ import {useEffect, useRef, useState} from "react";
 import {Alert, Button, Checkbox, Col, Input, Modal, Progress, Row, Space, Spin, Table, Tabs, Tag, Typography, message} from "antd";
 import {FolderOpenOutlined} from "@ant-design/icons";
 import SiteHeadersEditor from "./SiteHeadersEditor.tsx";
-import {DEFAULT_SITE_HEADERS, normalizeStaticSitePlan, resolveStaticSiteHeaders, type SiteHeaders, type StaticSiteResult} from "../../../../server/src/shared/cosStaticSite.ts";
+import {DEFAULT_SITE_HEADERS, normalizeStaticSitePlan, resolveStaticSiteHeaders, type SiteHeaders, type StaticSiteResult} from "../../../../shared/cosStaticSite.ts";
 import {selectedSitePaths} from "../../utils/cosStaticSite.ts";
 import {uploadStaticSite} from "../../http/cosStaticSite.ts";
 

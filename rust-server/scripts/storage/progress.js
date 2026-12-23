@@ -1,4 +1,4 @@
-import {getVaultDb} from "../../../server/src/utils/vaultDb.ts";
+import {getVaultDb} from "../core/utils/vaultDb.ts";
 export function progress(method,id,body){
     const db=getVaultDb();
     const hash=String(id??body?.contentMd5??"").toLowerCase();

@@ -1,5 +1,5 @@
-import * as h from "../../../server/src/utils/httpClientStore.ts";
-import * as c from "../../../server/src/utils/httpClientCookie.ts";
+import * as h from "../core/utils/httpClientStore.ts";
+import * as c from "../core/utils/httpClientCookie.ts";
 import {check,storage,uid} from "./httpVersions.js";
 
 // A virtual environment is never inserted in the recipient's local environment

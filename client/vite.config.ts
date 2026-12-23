@@ -7,7 +7,6 @@ import react from "@vitejs/plugin-react";
 import {apiProxy} from "./vite.proxy.ts";
 
 const clientDir = path.dirname(fileURLToPath(import.meta.url));
-const clientDistDir = path.resolve(clientDir, "../server/src/assets/html/dist");
 const appClientDir = path.resolve(clientDir, "../app-client");
 
 function copyDesktopBuild(): Plugin {
@@ -47,9 +46,7 @@ function copyDesktopBuild(): Plugin {
 export default defineConfig({
 	plugins: [react(), copyDesktopBuild()],
 	build: {
-		outDir: clientDistDir,
-		emptyOutDir: true,
-		// 避免与 server /assets/fonts 静态目录冲突
+		// Rust 服务按 /bundled/ 路径识别并缓存带指纹的静态资源
 		assetsDir: "bundled"
 	},
 	server: {
@@ -57,6 +54,8 @@ export default defineConfig({
 		host: true,
 		proxy: {
 			"/accounts": apiProxy(),
+			"/projectRunner": apiProxy(),
+			"/appDownloads": apiProxy(),
 			"/imageTools": apiProxy(),
 			"/batchDownload": apiProxy(),
 			"/redis": apiProxy(),
@@ -77,8 +76,7 @@ export default defineConfig({
 			"/httpClient": apiProxy(),
 			"/mcpSettings": apiProxy(),
 			"/serverSettings": apiProxy(),
-			"/git": apiProxy(),
-			"/assets/fonts": apiProxy()
+			"/git": apiProxy()
 		}
 	}
 });

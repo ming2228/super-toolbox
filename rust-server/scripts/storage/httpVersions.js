@@ -1,8 +1,8 @@
 // Executed only by the trusted Rust storage worker. A workspace owns its drafts,
 // snapshots and inbox. Foreign access always projects from a published snapshot.
-import {getVaultDb} from "../../../server/src/utils/vaultDb.ts";
+import {getVaultDb} from "../core/utils/vaultDb.ts";
 import {vaultDecrypt,vaultEncrypt,createHash} from "./native.js";
-import * as h from "../../../server/src/utils/httpClientStore.ts";
+import * as h from "../core/utils/httpClientStore.ts";
 
 export function check(ok,message="资源不可用或没有操作权限"){
     if(!ok)throw Error(message);

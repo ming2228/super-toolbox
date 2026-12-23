@@ -101,24 +101,20 @@ test("module rejection and timeouts prevent outgoing requests",async()=>{
     }
     assert.equal(calls,start);
 });
-test("same script and assertions on Node and Rust",async()=>{
-    process.env.SQLITE_DIR=join(dir,"node-reference");
-    const {ensureVaultDb,closeVaultDb}=await import("../../server/src/utils/vaultDb.ts");
-    const {createCollection}=await import("../../server/src/utils/httpClientStore.ts");
-    const {sendHttp}=await import("../../server/src/utils/httpClientSend.ts");
-    ensureVaultDb();
-    try{
-        const input={url,method:"POST",query:[],headers:[],bodyMode:"raw",bodyText:"{{user}}",authMode:"none",auth:{},
-            preScript:`pm.environment.set("user","中文"); pm.request.headers["x-test"]=require("crypto-js").SHA1(pm.request.body.raw).toString();`,
-            postScript:`pm.test("echo",()=>{if(pm.response.json().body!=="中文")throw Error("body")}); console.log(pm.response.code);`,
-            assertions:[{type:"status",op:"eq",value:200},{type:"header",name:"content-type",op:"contains",value:"json"},
-                {type:"jsonpath",path:"$.url",op:"eq",value:"/echo"},{type:"var",key:"user",op:"eq",value:"中文"}]};
-        const node=await sendHttp({...input,environmentId:null,collectionId:createCollection("test").id});
-        const rust=await api("send",input);
-        const summary=r=>[r.status,r.logs,r.tests,JSON.parse(r.body).body,JSON.parse(r.body).headers["x-test"]];
-        assert.deepEqual(summary(rust),summary(node));
-        assert.ok(rust.tests.every(t=>t.passed));
-    } finally {closeVaultDb();}
+test("script signs the interpolated UTF-8 body and reports assertions in order",async()=>{
+    const result=await api("send",{url,method:"POST",query:[],headers:[],bodyMode:"raw",bodyText:"{{user}}",authMode:"none",auth:{},
+        preScript:`pm.environment.set("user","中文"); pm.request.headers["x-test"]=require("crypto-js").SHA1(pm.request.body.raw).toString();`,
+        postScript:`pm.test("echo",()=>{if(pm.response.json().body!=="中文")throw Error("body")}); console.log(pm.response.code);`,
+        assertions:[{type:"status",op:"eq",value:200},{type:"header",name:"content-type",op:"contains",value:"json"},
+            {type:"jsonpath",path:"$.url",op:"eq",value:"/echo"},{type:"var",key:"user",op:"eq",value:"中文"}]});
+    const seen=JSON.parse(result.body);
+    assert.equal(seen.body,"中文");
+    assert.equal(seen.headers["x-test"],createHash("sha1").update("中文").digest("hex"));
+    assert.equal(result.status,200);
+    assert.deepEqual(result.logs,["200"]);
+    assert.deepEqual(result.tests,[
+        "echo","status eq 200","header content-type contains json","JSONPath $.url eq","var user eq"
+    ].map(name=>({name,passed:true})));
 });
 test("disallowed origin and missing IDs are rejected",async()=>{
     const res=await request(base+"collections",{headers:{origin:"https://example.org"}});

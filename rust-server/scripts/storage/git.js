@@ -17,7 +17,6 @@ export function createHash(){
     return {update(data){chunks.push(typeof data==="string"?encodeBase64(data):data.base64);return this;},
         digest(){return JSON.parse(host.crypto("hash",JSON.stringify(chunks),"")).value;}};
 }
-export const promisify=fn=>fn;
 export async function execFile(file,args,options={}){
     if(file!=="git")throw Error("仅允许 Git");
     const result=invoke("git",args,"",options.encoding==="buffer");
@@ -46,7 +45,7 @@ function stat(op,p){
 }
 const resolve=(...paths)=>invoke("resolve",...paths);
 export default {
-    sep:host.separator,resolve,join:resolve,dirname:p=>invoke("parent",p),basename:p=>invoke("base",p),
+    get sep(){return host.separator;},resolve,join:resolve,dirname:p=>invoke("parent",p),basename:p=>invoke("base",p),
     relative:(a,b)=>invoke("relative",a,b),isAbsolute:p=>host.absolute(p),tmpdir:()=>invoke("tmp"),
     realpathSync:real,existsSync:p=>invoke("exists",p),statSync:p=>stat("stat",p),lstatSync:p=>stat("lstat",p),
     readlinkSync:p=>invoke("link",p),readFileSync(p,encoding){const data=bytes(invoke("read",p));return encoding?data.toString():data;},

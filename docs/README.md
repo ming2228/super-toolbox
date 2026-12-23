@@ -1,30 +1,20 @@
-# Node Tools 项目文档
+# Super Toolbox 项目文档
 
-本地工具集 Web 应用：Fastify 后端 + React 前端，在浏览器中集中使用 JSON、对象存储、Redis、图标字体、数据库迁移等能力。
+桌面应用和独立部署共用 Rust 服务与 React 前端。Node.js 用于构建前端、打包 QuickJS 脚本和运行开发测试。部署完成后，服务和桌面应用均可独立运行。
 
 ## 快速开始
 
-```bash
-# 安装依赖（根目录 + client）
-npm install
-npm install --prefix client
+安装 Node.js、pnpm 和 Rust stable，在仓库根目录执行以下命令。下面以 macOS 和 Linux 的 Shell 为例。
 
-# 开发：API :3000，Vite :5173（直连 API，无代理）
-npm run dev
-
-# 仅后端 / 仅前端
-npm run dev:server
-npm run dev:client
-
-# 测试
-npm test
-
-# 生产：先构建前端，再启动服务（托管 SPA）
-npm run build
-npm start
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+SUPER_TOOLBOX_WEB="$PWD/app-client/dist" pnpm dev:server
 ```
 
-端口占用时可设 `PORT=3001`。
+首次启动按终端提示设置 root 密码，用浏览器打开 `http://127.0.0.1:47864`。登录页的服务地址填同一地址。开发服务默认在可执行文件旁创建 `config.toml` 和 `data/`。需要长期保留数据时，启动前用 `SUPER_TOOLBOX_DATA` 指向构建目录之外的独立数据目录。
+
+修改前端时可另开终端运行 `pnpm dev:client`，打开 Vite 输出的地址并将该地址填入登录页。Vite 默认将 API 请求代理到 `http://127.0.0.1:47864`。服务端口和独立部署配置见[独立部署](../rust-server/README.md#独立部署)。
 
 ### 桌面 App
 
@@ -35,21 +25,19 @@ npm start
 
 仅在明确要求时提供免安装 ZIP、独立程序或其他格式。构建步骤见[桌面端打包说明](../rust-server/README.md)。
 
-App 启动后会在本机运行 HTTP 发送、循环、压测等功能，SQLite 和本地配置存放在 App 用户数据目录。外部 MCP 客户端可连接 `http://127.0.0.1:31987/mcp`，使用 App 内生成的 MCP 密钥。部署版继续使用各自的服务地址。桌面端口重复时可设置 `NODE_TOOLS_DESKTOP_PORT`。
+App 内置 Rust 服务，默认 MCP 地址为 `http://127.0.0.1:47863/mcp`。端口被占用时会自动分配空闲端口，以「MCP 设置」显示的地址为准。连接其他服务时，登录和业务数据按服务隔离，详见[桌面运行](../rust-server/README.md#桌面运行)。
 
 ### HTTP 客户端的回环地址
 
-HTTP 请求由 Node Tools 服务端发出。`localhost`、`127.0.0.0/8` 和 `::1` 指向服务端所在设备。服务端允许本机和内网客户端请求这些地址，公网客户端或来源无法确认时会收到拒绝提示。普通公网和内网目标按服务端的实际网络可达性执行。
-
-如果通过反向代理部署，在服务端设置 `NODE_TOOLS_HTTP_TRUSTED_PROXIES` 为逗号分隔的代理 IP，例如 `127.0.0.1,10.0.0.5`。入口代理应覆盖外部传入的 `X-Forwarded-For`，后续可信代理附加上一跳地址。服务端从连接对端向客户端逐跳检查，配置的代理缺少可用的客户端地址时拒绝回环请求。直接部署无需设置此变量。开发环境未显式设置时仍兼容本机 Vite 代理。
+HTTP 请求由当前选中的服务发出。`localhost`、`127.0.0.0/8` 和 `::1` 指向该服务所在设备。连接远程服务前，请确认目标地址在远端的含义和可访问范围。
 
 ## 技术栈
 
 | 层级 | 技术 |
 |------|------|
-| 后端 | Node.js、Fastify 5、TypeScript（tsx）、better-sqlite3、ioredis、cos-nodejs-sdk-v5 |
+| 后端 | Rust、Axum、Tokio、rusqlite、QuickJS |
 | 前端 | React 19、Vite 8、Ant Design 6、react-router-dom 7 |
-| 存储 | `.sqlite/app-store.db`（Vault / Redis / COS 账号、`json_edit` 等）、`server/data/configs.json`（局域网共享等本地配置） |
+| 存储 | SQLite 账号库 `accounts.db` 和各用户工作区内的 `app-store.db` |
 
 前端主题为暗色（`theme.darkAlgorithm`）。UI 统一使用 Ant Design 组件。
 
@@ -58,51 +46,46 @@ HTTP 请求由 Node Tools 服务端发出。`localhost`、`127.0.0.0/8` 和 `::1
 | 功能 | 前端路由 | API 前缀 | 说明 |
 |------|----------|----------|------|
 | 字符串工具 | `/json-tools` | `/json` | JSON 格式化（缩进 `0` 为压缩）、Base64、双向时间转换、雪花 ID 和 UUID |
-| JSON 编辑器 | `/json-editor` | `/jsonEditor` | 树/文本双模式；文件存 `.sqlite/app-store.db`（`json_edit`） |
-| 腾讯 COS | `/tencent-cos` | `/tencentCos` | 多账号；Secret 存 Vault；按连接浏览桶/对象；自定义域名按桶配置 |
+| JSON 编辑器 | `/json-editor` | `/jsonEditor` | 树/文本双模式；文件保存在当前用户工作区 |
+| 腾讯 COS | `/tencent-cos` | `/tencentCos` | 多账号；凭据按用户加密；按连接浏览桶/对象；自定义域名按桶配置 |
 | 图片处理 | `/image-tools` | `/imageTools` | 图层裁剪/变换/调色/颜色替换、撤销/重做、合成导出及批量处理 |
 | 批量下载 | `/batch-download` | `/batchDownload` | 提取文本 / JSON 中的 HTTP(S) 链接，后台下载到指定本机目录，显示进度及日志 |
-| SVG → Iconfont | `/iconfont` | `/iconfont` | SVG 批量转字体包；文字 → path SVG（opentype.js） |
-| Redis 管理 | `/redis` | `/redis` | 多连接；凭据 Vault 加密；Key 树（类型/TTL/体积）；DB 带 key 数；服务信息；五类编辑；同库多选删除；跨连接批量删写 |
+| SVG → Iconfont | `/iconfont` | `/iconfont` | SVG 批量转字体包；文字 → path SVG |
+| Redis 管理 | `/redis` | `/redis` | 多连接；凭据按用户加密；Key 树（类型/TTL/体积）；DB 带 key 数；服务信息；五类编辑；同库多选删除；跨连接批量删写 |
 | 数据库管理 | `/database-manager` | `/databaseManager` | MySQL 连接树、表结构、分页筛选和行级增删改 |
 | 代码转换 | `/code-convert` | `/codeConvert` | Java 源码 → TypeScript `.d.ts` |
 | 数据库迁移 | `/db-migrate` | `/dbMigrate` | MySQL 架构/数据迁移，后台任务与进度；迁数据支持可选自定义 SELECT（校验后内部分页；写入按目标表列交集过滤） |
 | 局域网共享 | `/lan-share`、`/share/:project/*` | `/localFiles` | 本地目录挂路由，浏览与媒体播放元数据 |
-| 文档阅读 | `/document-viewer` | `/documentViewer` | PDF/DOCX 客户端预览；DOC 服务端转 HTML |
+| 文档阅读 | `/document-viewer` | `/documentViewer` | PDF/DOCX 客户端预览；DOC 服务端提取文本 |
 | 脑图 / 流程图 | `/mind-map` | `/mindMap` | SQLite 多文档、双侧主题树、有向连线和节点评论 |
 | 日志分析 | `/log-analyzer` | — | 本地 `.txt`、`.log` 分页预览、文本及正则搜索、MD5 磁盘缓存和时间定位 |
 | 快速 SQL | `/quick-sql` | `/quickSql` | 按项目收纳 SQL 与表结构；CodeMirror 补全；本地静态校验；连库只同步结构 |
 | HTTP 客户端 | `/http-client` | `/httpClient` | 集合/环境/请求工作台；发送与 Mock；Postman zip 导入导出 |
 | MCP 设置 | `/mcp-settings` | `/mcpSettings`、`/mcp` | 局域网 Streamable HTTP、密钥管理与授权日志目录 |
-| Vault | 侧栏底部按钮 | `/vault` | 「设置密钥 / 输入密钥」弹窗：启停、解锁、修改、失败擦除 |
+| 用户与权限 | `/accounts` | `/accounts` | 账号、角色、功能授权与连接共享 |
+| 项目运行 | `/project-runner` | `/projectRunner` | Java 项目配置、Maven 构建、启动与调试 |
+| Git | `/git` | `/git` | 使用服务所在设备的 Git |
 | 数据分享 | 侧栏底部导出/导入 | `/dataShare` | 按类别导出加密 `.ntshare`；导入预览冲突并跳过/覆盖/改名后提交 |
 
 ## 架构
 
 ```
 node-tools/
-├── client/                 # Vite React SPA
-│   └── src/
-│       ├── pages/          # 各工具页面
-│       ├── components/     # 含 VaultUnlockModal、Redis 编辑器等
-│       ├── http/           # Axios 封装与 API 模块
-│       └── types/          # 前端类型
-├── server/src/
-│   ├── index.ts            # 入口：CORS、multipart(1GB)、路由、静态资源
-│   ├── routes/             # 按前缀注册的路由插件
-│   ├── utils/              # 业务与存储（vault*、*AccountStore、iconfont 等）
-│   ├── entity/Result.ts    # 统一响应 { code, message, result }
-│   └── assets/             # fonts、构建后的 html/dist 等
-├── .sqlite/                # 本地 SQLite（gitignore）
-├── docs/                   # 本目录：可入库的项目说明
-└── docs/superpowers/       # 本地设计/计划草稿（不入库，见下文）
+├── client/src/             # React 页面、组件、路由和 API 模块
+├── app-client/             # Tauri 桌面应用与打包脚本
+├── rust-server/
+│   ├── src/                # Rust 入口、路由、账号权限和原生能力
+│   ├── scripts/            # QuickJS 运行脚本及 core/ 下的业务逻辑
+│   ├── assets/fonts/       # 字体资源
+│   └── tests/              # 独立服务与桌面集成测试
+├── shared/                 # 前端和服务共用的逻辑，如 COS 静态网站配置
+└── docs/                   # 项目说明
 ```
 
 ### 请求约定
 
-- 成功/失败统一经 `Result` 包装；前端按 `code === 200` 判断。
-- 开发时前端访问 `http://localhost:3000`；生产由同一端口提供 API 与 SPA。
-- SPA 与 API 前缀冲突时，服务端按白名单路径回退到前端路由。
+- 常规 JSON 接口返回 `{ code, message, result }`，前端按 `code === 200` 判断业务是否成功。
+- 开发时可用 Vite 代理。独立服务默认同源提供 API 和网页，也可[分开部署](../rust-server/README.md#前后端分开部署)。
 
 ### 字符串工具
 
@@ -182,12 +165,12 @@ node-tools/
 - 从左栏打开请求、用例或可回放的历史记录后，可在右栏顶部通过标签切换。关闭当前标签会打开相邻标签。刷新页面会恢复当前浏览器已打开的标签和选中项。
 - 点击标签上的 × 可关闭单个标签。右键菜单可关闭左侧标签、右侧标签或全部标签。使用鼠标滚轮、触控板或标签栏两端的箭头可横向滚动标签。
 - 在集合、文件夹或请求上右键时，菜单根据点击位置下方的可用高度向下或向上展开。点击集合的设置按钮会打开对应弹窗，并保留左侧树的滚动位置。
-- 选中请求或用例时，响应区显示它在最近 100 条发送历史中最后保存的响应。新记录的响应随 Vault 加密保存，旧记录保留已有的请求快照和状态摘要。Vault 锁定期间可执行的请求仍会记录摘要。历史响应的文本预算为 1 MiB，超出时会显示截断提示。
+- 选中请求或用例时，响应区显示它在最近 100 条发送历史中最后保存的响应。新记录的响应使用当前账号的数据密钥加密保存。历史响应的文本预算为 1 MiB，超出时会显示截断提示。
 - 拖动请求区和响应区之间的拖柄即可调整高度，也可以聚焦拖柄后按上下方向键。浏览器记住调整后的比例。两区内容各自滚动，URL、发送按钮、响应状态栏和响应标签页保持可见。
 
 ### 脑图 / 流程图
 
-从左栏进入「脑图 / 流程图」，点击列表顶部的按钮直接新建文档，默认名称为 `脑图-untitled-1` 或 `流程图-untitled-1`，两类文档分别递增。两种文档都可以切换、重命名和删除，修改自动保存到 SQLite。首次打开时会迁移当前浏览器已有的脑图。打开和编辑无需 Vault 解锁。
+从左栏进入「脑图 / 流程图」，点击列表顶部的按钮直接新建文档，默认名称为 `脑图-untitled-1` 或 `流程图-untitled-1`，两类文档分别递增。两种文档都可以切换、重命名和删除，修改自动保存到 SQLite。首次打开时会迁移当前浏览器已有的脑图。
 
 中心主题左右两侧的加号可直接添加对应方向的子节点，右键菜单也提供这两个操作。普通节点的右键菜单支持添加子节点和同级节点、编辑、折叠或展开以及删除分支。节点底边的加号在当前位置之后添加同级节点。没有子节点时，分支外侧的加号可添加第一个子节点。拖动子节点时，靠近其他节点的同侧边缘会自动对齐，并显示竖向参考线。「整理布局」恢复自动排列。
 
@@ -203,7 +186,7 @@ JSON 以 `format: "node-tools.diagram"` 和 `version: 1` 标识格式。脑图�
 
 ### 数据库管理
 
-在左栏打开「数据库管理」。连接窗口包含「常规」「选项」「SSH / SSL」「架构」。测试连接会显示版本并获取数据库列表。架构默认显示全部可浏览的业务库，也可以按连接勾选展示范围。MySQL 密码及 SSH 密码、私钥由 Vault 加密保存。SSH 使用主机的 SHA256 指纹校验，可与 MySQL TLS 同时启用。
+在左栏打开「数据库管理」。连接窗口包含「常规」「选项」「SSH / SSL」「架构」。测试连接会显示版本并获取数据库列表。架构默认显示全部可浏览的业务库，也可以按连接勾选展示范围。MySQL 密码及 SSH 密码、私钥使用当前账号的数据密钥加密保存。SSH 使用主机的 SHA256 指纹校验，可与 MySQL TLS 同时启用。
 
 连接树顶部可新建连接、刷新、收起和定位当前表。搜索框固定在树列表上方，可以搜索连接、库和表。单击连接名或库名可展开或收起。右键点击连接行可新建查询、刷新数据库、编辑或移除连接。右键点击库或表可新建查询、修改架构或表、刷新。修改时先预览 DDL 再执行。面板右侧的表和查询共享标签栏，可切换、横向滚动或批量关闭。表头固定，分页上方的横向滚动条与列同步，表名旁的「DDL」可查看建表或视图语句。
 
@@ -241,14 +224,14 @@ JSON 以 `format: "node-tools.diagram"` 和 `version: 1` 标识格式。脑图�
 
 ### MCP 设置
 
-在左侧打开「MCP 设置」。页面复用当前浏览器的全局 Vault 解锁状态，刷新后仍可使用，直到 Vault 锁定或会话过期。复制页面显示的局域网地址，并为 AI 客户端添加一把 MCP 密钥。
+在左侧打开「MCP 设置」，复制页面显示的服务地址，并为 AI 客户端添加一把个人密钥。每次调用仅允许密钥和所属账号同时获准的功能。由 root 在「服务端设置」管理服务开关、局域网访问和授权日志目录，详见[服务端设置与 MCP 权限](../rust-server/README.md#服务端设置与-mcp-权限)。
 
 完整密钥仅在创建时显示，可以在创建成功的弹窗里复制。新密钥在服务端只保存用于认证的哈希。操作栏的「设置」可修改该密钥的权限，原密钥继续有效。权限修改、禁用和删除对后续调用立即生效。
 
 | 客户端配置 | 值 |
 | --- | --- |
 | 传输 | Streamable HTTP |
-| 地址 | 页面显示的局域网地址，例如 `http://192.168.1.20:3000/mcp` |
+| 地址 | 独立服务默认使用 `http://127.0.0.1:47864/mcp`，以页面显示为准 |
 | 请求头 | `Authorization: Bearer <MCP 密钥>` |
 
 密钥可分别授权字符串工具、Redis 读取／写入／删除、日志分析、HTTP 查询和 HTTP 执行。Redis 批量请求通过已配置的连接 ID 和 DB 指定目标，按实际包含的写入与删除动作校验权限。结构类型冲突和失败项会随结果返回。
@@ -268,7 +251,7 @@ MCP 使用 `SQL SECURITY INVOKER` 执行可核验的例程。动态 SQL、可执
 
 在「授权日志目录」中每行填写一个服务端绝对路径。AI 先查询授权目录，再按目录 ID 和相对路径列出、搜索或读取 `.log`、`.txt`，也可以按时间定位。扫描按行进行并限制返回条数，超长日志行按前 1 MiB 搜索。
 
-HTTP 执行通过请求 ID、可选用例 ID 和环境 ID 发送已保存的定义，并记录发送历史。环境 ID 省略时沿用 HTTP 客户端当前的活动环境。请求响应以有限长度正文、状态、耗时和断言结果返回。需要手动选择的上传文件继续通过 HTTP 客户端界面发送。Redis 和 HTTP 运行权限沿用 Vault 解锁状态。
+HTTP 执行通过请求 ID、可选用例 ID 和环境 ID 发送已保存的定义，并记录发送历史。环境 ID 省略时沿用 HTTP 客户端当前的活动环境。请求响应以有限长度正文、状态、耗时和断言结果返回。需要手动选择的上传文件继续通过 HTTP 客户端界面发送。
 
 ### HTTP 客户端循环执行
 
@@ -284,7 +267,7 @@ HTTP 前后置脚本支持 `pm.request.body.mode/raw/formdata/urlencoded`（JSON
 
 下方结果列表显示每轮变量快照、执行时间与耗时、HTTP 状态码和断言状态。“详情”从右侧打开抽屉，提供与普通请求相同的 Body、Headers、断言、打印、实际请求及前后置请求展示。本次循环全部轮次及详情均保留，列表默认每页 20 条，可切换每页 50/100 条，按页读取；运行中翻页不会改变执行顺序或跳到最后一页，新运行回到第 1 页。响应/实际请求正文及打印仍有单条展示截断，不影响结果条数和累计统计。旧版本已经淘汰的记录无法补回，需要重新执行。
 
-“保存配置”或“开始执行”会保存到现有 SQLite 数据库的新表 `http_loop_config`，全局仅保存一份，后续保存覆盖上一份。变量与参数按 Vault 机制加密存储，支持换密钥和重置清除。配置保存不包含文件字节、运行进度或响应结果；恢复文件表单配置后需要重新选文件。服务进程重启后不自动恢复正在执行的任务。
+“保存配置”或“开始执行”会写入当前工作区的 `http_loop_config` 表，后续保存覆盖上一份。变量与参数使用账号数据密钥加密存储。配置保存不包含文件字节、运行进度或响应结果；恢复文件表单配置后需要重新选文件。服务进程重启后不自动恢复正在执行的任务。
 
 ### HTTP 客户端自定义认证
 
@@ -295,44 +278,31 @@ HTTP 前后置脚本支持 `pm.request.body.mode/raw/formdata/urlencoded`（JSON
 - 认证前缀：`MenuIntegration`
 - Token：`{{MENU_INTEGRATION_KEY}}`
 
-Token 可直接填写真实密钥，或先在工具内的环境变量或集合变量中保存 `MENU_INTEGRATION_KEY`，再引用 `{{MENU_INTEGRATION_KEY}}`；使用环境变量时需选择对应环境。直接输入的自定义 Token 和变量均使用 Vault 加密存储，并支持 Vault 密钥更换和重置清除。发送时会生成 `Authorization: MenuIntegration 密钥值`，无需填写尖括号，也不会添加 Bearer 前缀。
+Token 可直接填写真实密钥，或先在工具内的环境变量或集合变量中保存 `MENU_INTEGRATION_KEY`，再引用 `{{MENU_INTEGRATION_KEY}}`；使用环境变量时需选择对应环境。直接输入的自定义 Token 和变量均使用当前账号的数据密钥加密存储。发送时会生成 `Authorization: MenuIntegration 密钥值`，无需填写尖括号，也不会添加 Bearer 前缀。
 
 自定义认证的请求预览和发送历史会隐藏密钥。使用变量引用的历史记录可重新解析变量后回放；直接填写密钥的记录脱敏后无法直接回放，需回到原请求重新发送。原生和 Postman 格式的导入导出保留自定义认证配置。该密钥仅供服务端使用，不应写入 APK、ADB 命令或共享日志。
 
-### Vault 与敏感配置
+### 用户工作区与备份
 
-- 数据库：`.sqlite/app-store.db`
-  - `app_config` / `cipher_store`：用户密钥状态、提示词、通用密文；`app_config` 含 `json_editor_active_file_id`
-  - `json_edit`：JSON 编辑器文件（`name` UNIQUE）
-  - `redis_account`：Redis 连接元数据 + 加密用户名/密码
-  - `cos_account`：COS 连接名、加密 SecretId/SecretKey、按桶的 `custom_domain` JSON
-- 启用用户密钥后：列表类接口可不解锁；创建/更新/删除连接及实际连接/调 COS SDK **需要解锁**。
-- 擦除/重置用户密钥会清空 Redis/COS 账号表与密文。
-- 编辑连接时用户名/密码留空表示保持原值（通过解密再写回实现）。
-- 腾讯 COS 凭据走 Vault / 账号表，不依赖环境变量中的 `COS_*`。Redis **不再**使用 `configs.json` 中的 redis 段。
+每个账号使用独立的工作区和数据密钥。数据库、Redis、COS 连接凭据等敏感字段会加密，普通文档、连接名称和地址仍按原格式保存。详细范围见[用户与权限](2026-12-18-用户与权限.md)。
 
-### 环境变量
-
-可通过系统/壳层环境变量配置（无需 `.env` 文件）：
-
-- `CONFIG_ENCRYPTION_KEY`：历史/通用配置相关；局域网共享等仍可能依赖本地配置文件。
-- 可选：`PORT`、`SQLITE_DIR`、`CONFIG_STORE_DIR`（测试或自定义路径时使用）。
+桌面端默认在应用数据目录下保存数据，独立服务默认使用程序旁的 `data/`。跨设备迁移请导出加密的 `.ntshare` 文件，再在目标账号下导入。完整备份和旧版 HTTP 工作区恢复步骤见 [SQLite 数据](../rust-server/README.md#sqlite-数据)。
 
 ## 常用命令速查
 
 | 命令 | 作用 |
 |------|------|
-| `npm run dev` | 前后端同时开发 |
-| `npm run build` | 前端构建到 `server/src/assets/html/dist` |
-| `npm start` | 生产模式启动后端（含静态站） |
-| `npm test` | `server/tests/**/*.test.ts` 与 `client/src/layout/keepAlivePaths.test.ts` |
+| `pnpm build` | 构建前端，生成 `app-client/dist` |
+| `pnpm test` | 运行 JavaScript 和 TypeScript 测试 |
+| `cargo test --locked --manifest-path rust-server/Cargo.toml` | 运行 Rust 测试 |
+| `pnpm --filter app-client run server` | 生成独立服务包和 Web 静态资源 |
+| `pnpm --filter app-client run package` | 打包当前平台的桌面应用 |
 
 ## 扩展新工具
 
-1. 新增 `server/src/routes/<tool>.ts`，导出 `async function xxxRoutes(fastify)`
-2. 在 `server/src/index.ts` `register`，并视需要把路径加入 SPA/API 区分列表
-3. 新增 `client/src/pages/<Tool>Page.tsx` 与 `http` 模块
-4. 在 `keepAlivePaths.ts` 白名单、`toolMenu.tsx`、`keepAlivePages.tsx` 各加一项；`server/src/index.ts` 的 `SPA_ROUTES` 同步加路径
+1. 在 `rust-server/src/` 实现并注册服务路由。需要使用 QuickJS 时，在 `rust-server/scripts/` 接入逻辑。前后端共用的模块放在 `shared/`。
+2. 在 `client/src/pages/` 增加页面，在 `client/src/http/` 封装接口。在 `client/vite.config.ts` 配置开发代理，检查与页面路径重名的 API。
+3. 在 `client/src/layout/` 下更新 `keepAlivePaths.ts`、`toolMenu.tsx` 和 `keepAlivePages.tsx`，同步检查账号功能授权与服务端访问控制。
 
 ## 本地文档目录约定
 
@@ -345,4 +315,4 @@ Token 可直接填写真实密钥，或先在工具内的环境变量或集合�
 
 ## 相关文件
 
-- 给编码助手的仓库指引：根目录 `CLAUDE.md`（偏实现约定，可与本文互补）
+- [仓库打包约定](../AGENTS.md)

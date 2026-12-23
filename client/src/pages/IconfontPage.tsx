@@ -202,7 +202,7 @@ function IconfontBuildPanel() {
 	);
 }
 
-/** 文字 → SVG path（opentype.js） */
+/** 文字 → SVG path */
 function TextToSvgPanel() {
 	const {message} = App.useApp();
 	const [text, setText] = useState("煲珠公");
@@ -256,7 +256,7 @@ function TextToSvgPanel() {
 			return;
 		}
 		if (fontSource === "bundled" && !selectedBundledFont) {
-			setError("请选择项目内置字体，或将字体放入 server/src/assets/fonts/");
+			setError("请选择项目字体或上传字体文件");
 			return;
 		}
 
@@ -333,7 +333,7 @@ function TextToSvgPanel() {
 
 					{fontSource === "bundled" && bundledFonts.length > 0 && (
 						<Flex vertical gap={4}>
-							<Text type="secondary">目录：server/src/assets/fonts；HTTP：/assets/fonts/</Text>
+							<Text type="secondary">可通过服务端环境变量 SUPER_TOOLBOX_FONTS 指定字体目录</Text>
 							<Select
 								style={{width: "100%", maxWidth: 480}}
 								placeholder="选择内置字体"
@@ -352,7 +352,7 @@ function TextToSvgPanel() {
 							type="info"
 							showIcon
 							title="暂无内置字体"
-							description="请将 .ttf/.otf 放入 server/src/assets/fonts/（见该目录 README），或通过 /static/fonts/ 引用；亦可上传字体文件"
+							description="请上传 .ttf 或 .otf 文件，或在服务端设置 SUPER_TOOLBOX_FONTS 指向字体目录"
 						/>
 					)}
 

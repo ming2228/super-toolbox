@@ -1,9 +1,9 @@
-import * as db from "../../../server/src/utils/mysqlConnStore.ts";
-import * as tabs from "../../../server/src/utils/databaseWorkspaceStore.ts";
-import * as consoles from "../../../server/src/utils/databaseConsoleStore.ts";
-import * as redis from "../../../server/src/utils/redisAccountStore.ts";
-import {storeDatabaseClipboard,matchDatabaseClipboard} from "../../../server/src/utils/databaseClipboardStore.ts";
-import {requireVaultUnlocked,resolveActiveKeyMaterial} from "../../../server/src/utils/vaultService.ts";
+import * as db from "../core/utils/mysqlConnStore.ts";
+import * as tabs from "../core/utils/databaseWorkspaceStore.ts";
+import * as consoles from "../core/utils/databaseConsoleStore.ts";
+import * as redis from "../core/utils/redisAccountStore.ts";
+import {storeDatabaseClipboard,matchDatabaseClipboard} from "../core/utils/databaseClipboardStore.ts";
+import {requireVaultUnlocked,resolveActiveKeyMaterial} from "../core/utils/vaultService.ts";
 import {fail} from "./main.js";
 
 export function tools(area,method,parts,b){
@@ -41,7 +41,7 @@ export function tools(area,method,parts,b){
             case "DELETE query-consoles/:id":return consoles.deleteClosedDatabaseConsole(Number(id));
         }
     }
-    fail("该操作尚未迁移，请使用 Node.js 服务",501);
+    fail("暂不支持该操作",501);
 }
 
 // Only the Rust dispatcher can request credentials. No public route returns this packet.

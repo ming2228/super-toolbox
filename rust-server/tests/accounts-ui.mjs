@@ -1,5 +1,7 @@
 import {logUi} from "./log-ui.mjs";
 import {generateKey, recoverRoot} from "./recovery-ui.mjs";
+import {sealShareInner} from "./share-fixture.mjs";
+import {readFile} from "node:fs/promises";
 // Run from the ignored Rust accounts_ui test with Playwright available on NODE_PATH.
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
@@ -41,21 +43,7 @@ try {
     await menu("用户与权限").click();
     await button("我的密码").waitFor();
     // Both mounted tools must update only their connection list, including the hidden KeepAlive page.
-    const {tsImport} = await import("tsx/esm/api");
-    const {sealShareInner} = await tsImport("../../server/src/utils/dataShareEnvelope.ts", import.meta.url);
-    // Import a real Node HTTP backup while the HTTP client is mounted.
-    const {execFileSync} = await import("node:child_process");
-    const {readFileSync, mkdtempSync, rmSync} = await import("node:fs");
-    const {tmpdir} = await import("node:os");
-    const {join} = await import("node:path");
-    const dir = mkdtempSync(join(tmpdir(),"node-tools-http-ui-"));
-    let backup;
-    try {
-        const file = join(dir,"http.ntshare");
-        execFileSync(process.execPath,["--import","tsx","server/tests/fixtures/httpShareInterop.ts","export",file],
-            {cwd:"..",env:{...process.env,SQLITE_DIR:dir,CONFIG_STORE_DIR:dir}});
-        backup = readFileSync(file);
-    } finally { rmSync(dir,{recursive:true,force:true}); }
+    const backup = await readFile(new URL("./fixtures/http-legacy.ntshare", import.meta.url));
     await menu("HTTP 客户端").click();
     await page.getByText("环境变量",{exact:true}).first().waitFor();
     const sidebar = page.locator(".app-sider-share");

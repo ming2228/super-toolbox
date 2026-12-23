@@ -1,24 +1,15 @@
-import {exportHttpClientZip, previewHttpClientZip} from "../../server/src/utils/httpClientIo.ts";
-import {openShareInner,sealShareInner} from "../../server/src/utils/dataShareEnvelope.ts";
+import {openShareInner,sealShareInner} from "./share-fixture.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {startStandalone} from "./standalone.mjs";
 import {once} from "node:events";
-import {mkdtemp,writeFile,rm} from "node:fs/promises";
+import {mkdtemp,readFile,writeFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {randomUUID} from "node:crypto";
-import * as store from "../../server/src/utils/vaultDb.ts";
-import {buildShareInner} from "../../server/src/utils/dataShareExport.ts";
-import * as json from "../../server/src/utils/jsonEditStore.ts";
-import * as h from "../../server/src/utils/httpClientStore.ts";
-import * as mysql from "../../server/src/utils/mysqlConnStore.ts";
-import * as redis from "../../server/src/utils/redisAccountStore.ts";
 
-test("Node portable fixtures → Rust account workspace, edit, change password, reopen → Node exports",async t=>{
+test("portable imports, account workspace edits, password change, restart and exports",async t=>{
     const dir=await mkdtemp(join(tmpdir(),"account-compat-"));
-    const previous=process.env.SQLITE_DIR;
-    process.env.SQLITE_DIR=join(dir,"node");
     const password=randomUUID(),newPassword=randomUUID(),secret=randomUUID();
     let request;
     let processHandle,base,cookie="";
@@ -28,9 +19,6 @@ test("Node portable fixtures → Rust account workspace, edit, change password, 
     }
     t.after(async()=>{
         await stop();
-        store.closeVaultDb();
-        if(previous===undefined)delete process.env.SQLITE_DIR;
-        else process.env.SQLITE_DIR=previous;
         await rm(dir,{recursive:true,force:true});
     });
     async function start(password,restart=false){
@@ -44,23 +32,18 @@ test("Node portable fixtures → Rust account workspace, edit, change password, 
         assert.equal(data.code,code,path+" "+data.message);
         return data.result;
     }
-    store.ensureVaultDb();
-    json.createJsonEditFile({id:"fixture",name:"未格式化",jsonText:"{broken"});
-    json.setJsonEditActiveFileId("fixture");
-    const collection=h.createCollection("fixture");
-    const env=h.createEnvironment("local",[{key:"token",value:secret}]);
-    h.createRequest({collectionId:collection.id,name:"测试",method:"GET",url:"http://localhost/",authMode:"bearer",auth:{token:secret}});
     const advanced={
         transport:{tls:true,ca:"fixture-ca",serverPublicKey:"fixture-public-key",
             ssh:{host:"jump.example",port:22,user:"test",auth:"key",fingerprint:"SHA256:"+"A".repeat(43)}},
         settings:{readOnly:true,transaction:"manual",switchSchema:"disabled",databases:["demo"]},
         sshSecret:randomUUID()
     };
-    mysql.createMysqlConn({name:"local",host:"127.0.0.1",port:3306,user:"test",password:secret,...advanced});
-    redis.createRedisAccount({name:"local",host:"127.0.0.1",port:6379,password:secret});
-    const original=await exportHttpClientZip({collectionIds:[collection.id],environmentIds:[env.id],password:secret});
-    const incoming={base64:Buffer.from(original).toString("base64"),password:secret};
-    const fixture={shareKey:secret,envelope:sealShareInner(buildShareInner(["json","mysql","redis"]),secret)};
+    const fixture={shareKey:secret,envelope:sealShareInner({
+        exportedAt:new Date().toISOString(),categories:["json","mysql","redis"],sqlProjects:[],cos:[],
+        jsonEdit:[{id:"fixture",name:"未格式化",jsonText:"{broken"}],
+        mysql:[{id:"m",name:"local",host:"127.0.0.1",port:3306,user:"test",password:secret,...advanced}],
+        redis:[{id:"r",name:"local",host:"127.0.0.1",port:6379,db:0,username:"",tls:false,password:secret}]
+    },secret)};
     await start(password);
     const {items}=await api("/dataShare/preview",fixture);
     assert.equal(items.length,3);
@@ -71,7 +54,7 @@ test("Node portable fixtures → Rust account workspace, edit, change password, 
     assert.equal((await api("/jsonEditor/active")).activeFileId,file.id);
     assert.equal((await api(filePath)).json_text,"{broken");
     await api(filePath,{json_text:"[123]"},"PUT");
-    assert.equal(json.getJsonEditFile("fixture").jsonText,"{broken");
+    assert.equal(openShareInner(fixture.envelope,secret).jsonEdit[0].jsonText,"{broken");
     const [conn]=await api("/databaseManager/connections");
     await api("/databaseManager/query-consoles",{connectionId:conn.id,sql:"SELECT 1",database:null});
     assert.equal((await api("/databaseManager/workspace-tabs"))[0].console.sql,"SELECT 1");
@@ -109,12 +92,21 @@ test("Node portable fixtures → Rust account workspace, edit, change password, 
     assert.equal((await logs("log_locate_time",{time:"2026-11-03 07:12"})).structuredContent.matches[0].distanceMs,23000);
     assert.equal((await logs("log_read_lines",{path:"../test.log",startLine:1})).isError,true);
     const exported=await api("/httpClient/export",{collectionIds:[col.id],environmentIds:[workspaceEnv.id],password:secret});
-    const preview=await previewHttpClientZip(Buffer.from(exported.base64,"base64"),secret);
+    const preview=await api("/httpClient/import/preview",{base64:exported.base64,password:secret});
     assert.equal(preview.collections[0].name,"fixture");
+    assert.equal(preview.environments[0].name,"local");
+    // Static archive from the legacy native encoder with synthetic credentials.
+    const original=await readFile(new URL("./fixtures/http-legacy.zip",import.meta.url));
+    const incoming={base64:original.toString("base64"),password:"portable-key"};
     assert.equal((await api("/httpClient/import/preview",incoming)).collections[0].conflict,true);
     await api("/httpClient/import/preview",{...incoming,password:"invalid"},"POST",400);
     await api("/httpClient/import/commit",{...incoming,decisions:[{kind:"collection",name:"fixture",action:"rename",suffix:"copy"},{kind:"environment",name:"local",action:"skip"}]});
-    assert.equal((await api("/httpClient/collections")).length,2);
+    const collections=await api("/httpClient/collections");
+    assert.equal(collections.length,2);
+    const imported=collections.find(c=>c.name==="fixture-copy");
+    const [saved]=(await api("/httpClient/collections/"+imported.id+"/tree")).requests;
+    assert.equal((await api("/httpClient/requests/"+saved.id)).auth.token,"fixture-token");
+    assert.equal((await api(vars))[0].value,"changed");
     const shareKey=randomUUID();
     const exportMysql=async()=>openShareInner(await api("/dataShare/export",{categories:["mysql"],shareKey,confirmShareKey:shareKey}),shareKey);
     const backup=await exportMysql();
@@ -137,7 +129,7 @@ test("Node portable fixtures → Rust account workspace, edit, change password, 
     assert.deepEqual(copy,{...basic,...advanced,id:copy.id,name:"local-copy"});
     await restore(backup.mysql[0]);
     const envelope=await api("/dataShare/export",{categories:["json"],shareKey:secret,confirmShareKey:secret});
-    assert.ok(openShareInner(envelope,secret));
+    assert.equal(openShareInner(envelope,secret).jsonEdit[0].jsonText,"[123]");
     assert.ok(await api("/dataShare/preview",{shareKey:secret,envelope}));
     assert.equal(await api("/json/timeToTimestamp",{input:"2023-01-01T00:00:00Z",unit:"s"}),"1672531200");
     assert.match((await api("/codeConvert/javaToDts",{sources:[{content:"public class Student { public int age; }"}]})).dts,/Student/);
@@ -146,7 +138,7 @@ test("Node portable fixtures → Rust account workspace, edit, change password, 
     await api("/accounts/change",{action:"password",currentPassword:password,password:newPassword});
     await stop();
     await assert.rejects(
-        startStandalone(dir,{restart:true,legacyImport:join(dir,"node","app-store.db")}),
+        startStandalone(dir,{restart:true,legacyImport:join(dir,"legacy","app-store.db")}),
         /Legacy SQLite import rejected/
     );
     await start(newPassword,true);

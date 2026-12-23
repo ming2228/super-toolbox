@@ -1,4 +1,4 @@
-import {cloneScriptBody, createScriptHeaders} from "../../server/src/utils/httpClientScriptRequest.ts";
+import {cloneScriptBody, createScriptHeaders} from "./core/utils/httpClientScriptRequest.ts";
 import {copyVariableTypes, writeVariable} from "../../shared/httpClientLoopValues.ts";
 
 const AsyncFunction = (async () => {}).constructor;

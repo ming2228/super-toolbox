@@ -1,11 +1,11 @@
 import {storage,addresses,blocked} from "./httpVersions.js";
 import {prepareShared,shared,checkSend} from "./httpCollab.js";
-import * as runs from "../../../server/src/utils/httpClientLoopEngine.ts";
-import {getVaultDb} from "../../../server/src/utils/vaultDb.ts";
-import * as io from "../../../server/src/utils/httpClientIo.ts";
-import * as h from "../../../server/src/utils/httpClientStore.ts";
+import * as runs from "../core/utils/httpClientLoopEngine.ts";
+import {getVaultDb} from "../core/utils/vaultDb.ts";
+import * as io from "../core/utils/httpClientIo.ts";
+import * as h from "../core/utils/httpClientStore.ts";
 import {environmentRoute,prepareEnvironment,finishEnvironment} from "./httpEnvironments.js";
-import * as loop from "../../../server/src/utils/httpClientLoopStore.ts";
+import * as loop from "../core/utils/httpClientLoopStore.ts";
 import {fail} from "./main.js";
 
 // Extracted credentials are personal and never become part of a release.

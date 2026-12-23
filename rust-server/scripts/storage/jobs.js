@@ -1,6 +1,6 @@
-import * as h from "../../../server/src/utils/httpClientStore.ts";
-import {resolveRequestInherit} from "../../../server/src/utils/httpClientInherit.ts";
-import {requireVaultUnlocked} from "../../../server/src/utils/vaultService.ts";
+import * as h from "../core/utils/httpClientStore.ts";
+import {resolveRequestInherit} from "../core/utils/httpClientInherit.ts";
+import {requireVaultUnlocked} from "../core/utils/vaultService.ts";
 import {prepare,finish} from "./http.js";
 const pending=new Map();
 export function resume({id,output}){
@@ -14,17 +14,19 @@ function schedule(callback,ms,raw=""){
     pending.set(id,callback);
     return id;
 }
-globalThis.setTimeout=schedule;
-globalThis.clearTimeout=id=>{if(pending.delete(id))host.schedule(id,"",-1);};
-globalThis.setImmediate=fn=>schedule(fn,0);
-globalThis.AbortController=class {
-    constructor(){
-        const callbacks=new Set();
-        this.signal={aborted:false,addEventListener:(type,fn)=>callbacks.add(fn),removeEventListener:(type,fn)=>callbacks.delete(fn)};
-        this.abort=()=>{this.signal.aborted=true;for(const fn of callbacks)fn();callbacks.clear();};
-    }
-};
-globalThis.AbortSignal.any=signals=>signals[0];
+export function installJobGlobals(){
+    globalThis.setTimeout=schedule;
+    globalThis.clearTimeout=id=>{if(pending.delete(id))host.schedule(id,"",-1);};
+    globalThis.setImmediate=fn=>schedule(fn,0);
+    globalThis.AbortController=class {
+        constructor(){
+            const callbacks=new Set();
+            this.signal={aborted:false,addEventListener:(type,fn)=>callbacks.add(fn),removeEventListener:(type,fn)=>callbacks.delete(fn)};
+            this.abort=()=>{this.signal.aborted=true;for(const fn of callbacks)fn();callbacks.clear();};
+        }
+    };
+    globalThis.AbortSignal.any=signals=>signals[0];
+}
 export function inputFromSaved(id,caseId,environmentId){
     const req=h.getRequest(id);
     const item=caseId?h.getRequestCase(caseId):null;
@@ -64,4 +66,6 @@ export async function sendHttp(input){
     for(const key of output.tempKeys)runtimeTempKeys.add(key);
     return output.result;
 }
-export function runHttpScript(){throw Error("脚本只能在隔离环境中执行");}
+// The HTTP engine substitutes script.js for this entry point at bundle time.
+/** @returns {Promise<import("../core/utils/httpClientTypes.js").ScriptResult>} */
+export function runHttpScript(_kind, _code, _context, _sendRequest){throw Error("脚本只能在隔离环境中执行");}

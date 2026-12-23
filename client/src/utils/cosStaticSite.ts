@@ -1,4 +1,4 @@
-import {validateSitePath} from "../../../server/src/shared/cosStaticSite.ts";
+import {validateSitePath} from "../../../shared/cosStaticSite.ts";
 
 export function selectedSitePaths(files: Array<{name: string; webkitRelativePath: string}>): string[] {
 	if (!files.length) return [];

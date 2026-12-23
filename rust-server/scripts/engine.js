@@ -1,11 +1,11 @@
 import {resultRedactor} from "./httpRedact.js";
 import {addresses} from "./httpAddress.js";
 import {markJsonVariables} from "../../shared/httpClientLoopValues.ts";
-import {resolveMergedVars} from "../../server/src/utils/httpClientVars.ts";
-import {runOps, runAssertions, resolveOps} from "../../server/src/utils/httpClientOps.ts";
-import {prepareScriptBody, applyScriptBody} from "../../server/src/utils/httpClientScriptRequest.ts";
-import {mockThenInterpolate} from "../../server/src/utils/httpClientMockJs.ts";
-import {resolveRequestInherit} from "../../server/src/utils/httpClientInherit.ts";
+import {resolveMergedVars} from "./core/utils/httpClientVars.ts";
+import {runOps, runAssertions, resolveOps} from "./core/utils/httpClientOps.ts";
+import {prepareScriptBody, applyScriptBody} from "./core/utils/httpClientScriptRequest.ts";
+import {mockThenInterpolate} from "./core/utils/httpClientMockJs.ts";
+import {resolveRequestInherit} from "./core/utils/httpClientInherit.ts";
 import {init, getRequest, getRequestCase} from "./store.js";
 import {pmResponse} from "./script.js";
 

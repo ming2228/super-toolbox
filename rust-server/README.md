@@ -292,17 +292,19 @@ SUPER_TOOLBOX_REMOTE=http://127.0.0.1:47864 "/Applications/Super Toolbox.app/Con
 
 未使用用户级加密的旧工作区不能直接打开。请保留旧目录，选择新数据目录初始化后导入 .ntshare 备份。独立端不再接受 SUPER_TOOLBOX_IMPORT_SQLITE。
 
-### 从旧 Node.js 版恢复 HTTP 客户端
+### 导入旧版 HTTP 客户端备份
 
-1. 保留旧数据库及其同目录文件。在新版源码根目录运行 `pnpm run backup:http`，默认只读打开 `.sqlite/app-store.db`。旧库位于其他目录时运行 `pnpm run backup:http "/完整路径/app-store.db"`。无需启动旧服务。
+已有 `.ntshare` 文件和分享密钥时，直接从第 3 步开始。当前版本保留导入功能，已移除旧 Node.js 数据库的命令行导出工具。
+
+1. 若仅有旧库，保留 `app-store.db` 及同目录文件。在安装好依赖的历史版本（如提交 `fc62149`）源码根目录运行 `pnpm run backup:http "/完整路径/app-store.db"`。该命令只读打开旧库，无需启动旧服务。
 2. 若旧库启用了 Vault，按提示输入旧密钥。另设备份分享密钥，核对终端输出的数量。加密备份保存到 `~/Downloads/node-tools-http-*.ntshare`。文件包含认证、Cookie、环境变量和历史响应，请与密钥分开保管。
-3. 在支持 HTTP 备份的新版中保存编辑、停止运行中的任务，打开左下角「导入」，选择文件，输入分享密钥并核对预览。已有 HTTP 数据时默认跳过。选择「整体覆盖」会替换整个 HTTP 工作区，建议先单独导出目标工作区。恢复后 Mock 保持关闭。
+3. 在当前版本保存编辑、停止运行中的任务，打开左下角「导入」，选择文件，输入分享密钥并核对预览。已有 HTTP 数据时默认跳过。选择「整体覆盖」会替换整个 HTTP 工作区，建议先单独导出目标工作区。存在已发布资源或回收站内容时，需使用独立工作区导入。恢复后 Mock 保持关闭。
 
 后续从「导出」手动勾选「HTTP 客户端」即可备份。未保存的编辑、运行状态和请求引用的本地附件文件不包含在备份内。
 
 ## 已接入功能与兼容范围
 
-- 密钥库、JSON 编辑器、脑图、字符串与代码转换、配置导入导出使用本地 Rust 服务。构建期复用原 TypeScript，运行期使用 QuickJS 和 Rust，保留原 Node.js 服务以便核对行为。
+- JSON 编辑器、脑图、字符串与代码转换、配置导入导出均由 Rust 服务提供。构建时打包 `rust-server/scripts/core/` 下的 TypeScript 业务逻辑和 `shared/` 下的共用模块，运行时由 Rust 调用 QuickJS 执行。
 - MySQL 支持直连、TLS、Unix 下的 SSH、固定公钥、结构和数据浏览、SQL 工作台、事务、DDL、数据迁移及 MCP 权限检查。单表直接字段查询支持字段重排、别名和条件筛选。InnoDB 编辑按主键、唯一索引或全部基础列定位，在事务中锁定候选行，记录变化或匹配多行时回滚。联表、临时表、表达式及无法定位来源的结果保持只读。同一批次的多条 SELECT 分别保存编辑上下文。包含其他指令的混合批次仅显示只读结果。查询标签的 DDL、字段提示和跳转通过当前连接读取临时表，并检查会话有效性。
 - Redis 支持概览、扫描、详情、常见类型读写、TTL 和批量操作。快速 SQL 支持自定义 DDL 和数据库导入。MCP 支持字符串、日志、数据库、Redis 和 HTTP 工具。
 - 日志分析在网页中通过 Web Worker 按完整行并行检索，最多 6 个 Worker。App 使用本机 Rust 服务，单文件或目录均由系统选择器授权，支持 .log 和 .txt。即使登录远程服务，也仅向远端验证会话和功能权限。日志路径、内容及搜索词留在本机。桌面缓存保存在应用数据目录的 log-cache 子目录，按服务、用户及所选来源区分，网页原有目录缓存不变。
@@ -326,8 +328,8 @@ SUPER_TOOLBOX_REMOTE=http://127.0.0.1:47864 "/Applications/Super Toolbox.app/Con
 ```sh
 pnpm --filter app-client run server
 # 需要本机可执行的 mysqld、redis-server、redis-cli 和 git
-SUPER_TOOLBOX_TEST_BIN=rust-server/target/package/super-toolbox-server node --import tsx --test --test-concurrency=1 rust-server/tests/*.mjs
-node --import tsx --test server/tests/httpClientScript.test.ts server/tests/cosStaticSite.test.ts server/tests/imageBatchProcess.test.ts server/tests/imageBatchJobs.test.ts
+SUPER_TOOLBOX_TEST_BIN=rust-server/target/package/super-toolbox-server node --test --test-concurrency=1 rust-server/tests/{server-version,compat,http,local,connections,redis-performance}.mjs
+pnpm test
 ```
 
 ## HTTP 客户端协作

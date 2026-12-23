@@ -3,13 +3,11 @@
 .env
 node_modules
 dist/iconfont
-server/src/assets/html/dist
 client/dist
-server/src/assets/fonts/*.ttf
-server/src/assets/fonts/*.otf
-server/src/assets/fonts/*.woff
-server/src/assets/fonts/*.woff2
-server/data/
+rust-server/assets/fonts/*.ttf
+rust-server/assets/fonts/*.otf
+rust-server/assets/fonts/*.woff
+rust-server/assets/fonts/*.woff2
 .sqlite/
 temp/
 *.rdb

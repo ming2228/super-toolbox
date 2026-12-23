@@ -1,13 +1,13 @@
 import {registerProjectTools,effectiveScopes} from "./projectTools.js";
-import {registerLogTools} from "../../../server/src/mcp/logTools.ts";
-import {registerHttpTools} from "../../../server/src/mcp/httpTools.ts";
+import {registerLogTools} from "../core/mcp/logTools.ts";
+import {registerHttpTools} from "../core/mcp/httpTools.ts";
 import {z} from "zod";
-import {registerDatabaseTools} from "../../../server/src/mcp/databaseTools.ts";
+import {registerDatabaseTools} from "../core/mcp/databaseTools.ts";
 import {workbench} from "./workbench.js";
-import {mcpKeyFromAuthorization} from "../../../server/src/utils/mcpSettingsStore.ts";
-import {registerStringTools} from "../../../server/src/mcp/stringTools.ts";
-import {toolRegistrar} from "../../../server/src/mcp/tools.ts";
-import {registerRedisTools} from "../../../server/src/mcp/redisTools.ts";
+import {mcpKeyFromAuthorization} from "../core/utils/mcpSettingsStore.ts";
+import {registerStringTools} from "../core/mcp/stringTools.ts";
+import {toolRegistrar} from "../core/mcp/tools.ts";
+import {registerRedisTools} from "../core/mcp/redisTools.ts";
 
 function registry(scopes,keyId){
     const tools=new Map();

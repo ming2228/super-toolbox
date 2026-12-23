@@ -27,7 +27,7 @@ function fixture(t) {
     file("CACHEDIR.TAG", "test");
     const cache = file("release/build/example", "object");
     const app = file("release/bundle/macos/Super Toolbox.app/Contents/example", "app");
-    const data = file("package/data/.sqlite/app-store.db", "fixture");
+    const data = file("package/data/app-store.db", "fixture");
     const old = file("../release/" + name, "previous");
     const trashed = [];
     const ops = {

@@ -1,8 +1,8 @@
 import {resources} from "./httpCollab.js";
-import {listMysqlConns,getDatabaseCredentials} from "../../../server/src/utils/mysqlConnStore.ts";
-import {listRedisAccounts,getRedisAccountForConnect} from "../../../server/src/utils/redisAccountStore.ts";
-import {listCosAccounts,getCosAccountSecrets} from "../../../server/src/utils/cosAccountStore.ts";
-import {setConnectionShares} from "../../../server/src/utils/connectionShares.ts";
+import {listMysqlConns,getDatabaseCredentials} from "../core/utils/mysqlConnStore.ts";
+import {listRedisAccounts,getRedisAccountForConnect} from "../core/utils/redisAccountStore.ts";
+import {listCosAccounts,getCosAccountSecrets} from "../core/utils/cosAccountStore.ts";
+import {setConnectionShares} from "../core/utils/connectionShares.ts";
 
 const stores=new Map([
     ["mysql",[listMysqlConns,getDatabaseCredentials]],

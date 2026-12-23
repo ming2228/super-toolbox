@@ -1,4 +1,4 @@
-import {interpolateTemplates} from "../../server/src/utils/httpClientVars.ts";
+import {interpolateTemplates} from "./core/utils/httpClientVars.ts";
 
 // Collect variants before scripts run and after pre-ops change variables. Never
 // mutate live responses used by assertions, extracts, or the cookie jar.

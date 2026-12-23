@@ -1,4 +1,4 @@
-import {HTTP_METHODS} from "../../../server/src/utils/httpClientStore.ts";
+import {HTTP_METHODS} from "../core/utils/httpClientStore.ts";
 import {check,equal,confidential,pathInfo,setParameter,guard} from "./httpVersions.js";
 
 const lists=new Set(["headers","query","path","formItems","variables"]);
