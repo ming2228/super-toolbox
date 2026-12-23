@@ -1,6 +1,6 @@
 import {useEffect, useState} from "react";
-import {Alert, Button, Flex, Modal, Select, Spin, Tag, Typography} from "antd";
-import {CoffeeOutlined, ReloadOutlined, WarningOutlined} from "@ant-design/icons";
+import {Alert, Button, Flex, Modal, Select, Spin, Tag, Typography, theme} from "antd";
+import {CoffeeOutlined, DownOutlined, ReloadOutlined, WarningOutlined} from "@ant-design/icons";
 import type {Profile, Project} from "../../http/projectRunner";
 import {envApi, type EnvBindings, type EnvCheck, type EnvTool, type ToolKind} from "../../http/runnerEnvironment";
 import {useKeepAliveActive} from "../../layout/keepAliveActive";
@@ -28,6 +28,7 @@ export function environmentPreview(check: EnvCheck, draft: Partial<EnvBindings>)
 }
 
 export default function EnvironmentCheck({profile}: {profile: Project | Profile}) {
+	const {token} = theme.useToken();
 	const [state, setState] = useState<EnvCheck>();
 	const [draft, setDraft] = useState<Partial<EnvBindings>>({});
 	const [error, setError] = useState("");
@@ -122,9 +123,13 @@ export default function EnvironmentCheck({profile}: {profile: Project | Profile}
 	}
 
 	return <>
-		<Button type="text" size="small" loading={pending} disabled={saving} onClick={() => setOpen(true)}
-			icon={missing ? <WarningOutlined /> : <CoffeeOutlined />} style={{color: missing ? "var(--ant-color-warning, #d89614)" : undefined}}>
-			{!state ? "检测环境" : summary}
+		<Button type="text" loading={pending} disabled={saving} onClick={() => setOpen(true)}
+			title={state ? "运行环境 · " + summary : "检测环境"}
+			icon={missing ? <WarningOutlined /> : <CoffeeOutlined />}
+			style={{maxWidth: "100%", paddingInline: 10, color: missing ? token.colorWarningText : token.colorText,
+				background: missing ? token.colorWarningBg : token.colorFillTertiary}}>
+			<span style={{overflow: "hidden", textOverflow: "ellipsis"}}>{!state ? "检测环境" : summary}</span>
+			<DownOutlined style={{fontSize: 10, color: token.colorTextSecondary}} />
 		</Button>
 		<Modal open={open && active} title="运行环境" onCancel={() => {if (!saving) close();}} width={620}
 			closable={!saving} keyboard={!saving}

@@ -253,9 +253,35 @@ fn empty_output(root: &Path, path: &Path) -> bool {
     let Some(module) = path.parent().and_then(Path::parent) else {
         return false;
     };
-    module.starts_with(root)
-        && module.canonicalize().ok().as_deref() == Some(module)
-        && module.join("pom.xml").is_file()
+    let Ok(real) = module.canonicalize() else {
+        return false;
+    };
+    real.starts_with(root) && matches_module_path(module, &real) && real.join("pom.xml").is_file()
+}
+
+fn matches_module_path(module: &Path, real: &Path) -> bool {
+    if module == real {
+        return true;
+    }
+    // Maven writes ordinary Windows paths while canonicalize returns verbatim
+    // paths. Allow only that prefix difference, never a redirected module.
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut given = module.components();
+        let mut resolved = real.components();
+        if let (Some(Component::Prefix(a)), Some(Component::Prefix(b))) =
+            (given.next(), resolved.next())
+        {
+            let same_volume = match (a.kind(), b.kind()) {
+                (Prefix::Disk(x), Prefix::VerbatimDisk(y)) => x == y,
+                (Prefix::UNC(x, s), Prefix::VerbatimUNC(y, t)) => x == y && s == t,
+                _ => false,
+            };
+            return same_volume && given.eq(resolved);
+        }
+    }
+    false
 }
 
 pub(super) fn classpath(s: &Snapshot) -> Result<String, &'static str> {
@@ -362,6 +388,39 @@ mod tests {
     }
 
     #[test]
+    fn empty_outputs_require_a_real_module_inside_the_reactor() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("reactor");
+        let outside = base.join("reactor-other");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("pom.xml"), "<project/>").unwrap();
+        assert!(!empty_output(&root, &outside.join("target/classes")));
+        assert!(!empty_output(&root, &root.join("target/classes")));
+        fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        assert!(empty_output(&root, &root.join("target/classes")));
+        assert!(!empty_output(&root, &root.join("target/missing.jar")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn maven_module_paths_allow_only_the_verbatim_prefix_difference() {
+        let real = Path::new(r"\\?\D:\repo\module");
+        assert!(matches_module_path(Path::new("D:/repo/module"), real));
+        assert!(!matches_module_path(Path::new("C:/repo/module"), real));
+        assert!(!matches_module_path(Path::new("D:/repo/alias"), real));
+        assert!(!matches_module_path(
+            Path::new("D:/repo/../repo/module"),
+            real
+        ));
+        assert!(matches_module_path(
+            Path::new(r"\\server\share\repo"),
+            Path::new(r"\\?\UNC\server\share\repo"),
+        ));
+    }
+
+    #[test]
     fn cache_tracks_build_inputs_and_reactor_outputs_not_runtime_settings() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -392,8 +451,17 @@ mod tests {
         fs::write(empty.join("pom.xml"), "<project/>").unwrap();
         fs::create_dir_all(&sibling).unwrap();
         fs::write(root.join("sibling/pom.xml"), "<project/>").unwrap();
-        let paths =
-            env::join_paths([jar.clone(), empty.join("target/classes"), sibling.clone()]).unwrap();
+        let output = empty.join("target/classes");
+        // Exercise save and lookup with the path spelling emitted by Maven.
+        #[cfg(windows)]
+        let output = {
+            let path = output.to_str().unwrap();
+            match path.strip_prefix(r"\\?\UNC\") {
+                Some(share) => PathBuf::from(format!(r"\\{share}")),
+                None => PathBuf::from(path.trim_start_matches(r"\\?\")),
+            }
+        };
+        let paths = env::join_paths([jar.clone(), output, sibling.clone()]).unwrap();
         let paths = paths.to_str().unwrap();
         fs::write(&cpfile, paths).unwrap();
         let cache = make(&project);

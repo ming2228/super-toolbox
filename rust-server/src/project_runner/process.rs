@@ -188,6 +188,7 @@ struct Live {
     force: Option<oneshot::Sender<()>>,
     forcing: bool,
     stopping_since: Option<Instant>,
+    cancelling: Option<&'static str>,
     build: Option<Arc<SharedBuild>>,
     status: Option<&'static str>,
     pid: Option<u32>,
@@ -288,6 +289,7 @@ impl Live {
         self.cancel = Some(tx);
         self.forcing = false;
         self.stopping_since = None;
+        self.cancelling = None;
         self.status = Some(if build { "compiling" } else { "starting" });
         self.ready = false;
         self.spawned_at = None;
@@ -331,6 +333,7 @@ impl Run {
         let s = self.0.lock().unwrap();
         data["generation"] = json!(s.generation);
         data["stoppingMs"] = json!(s.stopping_since.map(|t| t.elapsed().as_millis() as u64));
+        data["cancelling"] = json!(s.cancelling);
         data["forcing"] = json!(s.forcing);
         data["logError"] = json!(s.disk_error);
         data["launchRequested"] = json!(s.active_snapshot.is_some());
@@ -471,6 +474,13 @@ impl Run {
             return Err("已请求停止，如需立即终止请使用强制停止".into());
         }
         s.restart = None;
+        s.cancelling = if s.status == Some("compiling") {
+            Some("compile")
+        } else if s.launching() && !(s.debug && self.1.paused()) {
+            Some("start")
+        } else {
+            None
+        };
         s.stopping_since = Some(Instant::now());
         s.status = Some("stopping");
         if let Some(tx) = s.cancel.take() {
@@ -509,6 +519,7 @@ impl Run {
         let job = s.build.as_ref()?;
         (s.status == Some("compiling")
             && job.inputs == cache.inputs
+            && s.active_snapshot.as_ref()?.config.build_log_encoding == project.config.build_log_encoding
             && s.active_snapshot.as_ref()?.config.main_class == project.config.main_class)
             .then(|| job.clone())
     }
@@ -622,6 +633,7 @@ impl Run {
             s.force = None;
             s.forcing = false;
             s.stopping_since = None;
+            s.cancelling = None;
             s.active_snapshot = None;
             s.tools = None;
             s.build = None;
@@ -731,7 +743,7 @@ impl Run {
                 cmd.arg("clean");
             }
             if goal == Goal::Clean {
-                self.child(cmd, true, stop, mask).await?;
+                self.child(cmd, true, c.build_log_encoding, stop, mask).await?;
                 self.log("编译缓存已清除");
                 return Ok(());
             }
@@ -743,7 +755,7 @@ impl Run {
                 "-DincludeScope=runtime",
                 "-Dmdep.outputFile=target/node-tools-classpath.txt",
             ]);
-            self.child(cmd, true, stop, mask.clone()).await?;
+            self.child(cmd, true, c.build_log_encoding, stop, mask.clone()).await?;
             if goal.package() {
                 let files = build::artifacts(&p.root.join(&c.module).join("target"));
                 self.log(if files.is_empty() {
@@ -805,13 +817,14 @@ impl Run {
         cmd.arg(&c.main_class)
             .args(program_args(&c.args, p.port, &c.spring_profile));
         self.log(mode.label());
-        self.child(cmd, false, stop, mask).await
+        self.child(cmd, false, c.run_log_encoding, stop, mask).await
     }
 
     async fn child(
         &self,
         mut cmd: Command,
         build: bool,
+        encoding: super::logs::Encoding,
         stop: &mut oneshot::Receiver<()>,
         mask: Arc<Redactor>,
     ) -> Result<(), &'static str> {
@@ -826,7 +839,7 @@ impl Run {
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         #[cfg(windows)]
-        let _job;
+        let mut job;
         let (force_tx, force_rx) = oneshot::channel();
         let mut child = {
             let mut s = self.0.lock().unwrap();
@@ -838,12 +851,12 @@ impl Run {
                 .map_err(|_| "无法创建子进程，请检查 JDK、Maven 和工作目录")?;
             #[cfg(windows)]
             {
-                _job = super::windows_job::attach(&child).map_err(|_| {
+                job = Some(super::windows_job::attach(&child).map_err(|_| {
                     if let Some(pid) = child.id() {
                         terminate_tree(pid);
                     }
                     "无法建立项目进程守护"
-                })?;
+                })?);
             }
             s.force = Some(force_tx);
             s.pid = child.id();
@@ -873,31 +886,48 @@ impl Run {
         let b = self.clone();
         let mut out = tokio::spawn(drain(
             child.stdout.take().unwrap(),
+            encoding,
             mask.clone(),
             move |line| a.0.lock().unwrap().push_log("out", line),
         ));
-        let mut err = tokio::spawn(drain(child.stderr.take().unwrap(), mask, move |line| {
+        let mut err = tokio::spawn(drain(child.stderr.take().unwrap(), encoding, mask, move |line| {
             b.0.lock().unwrap().push_log("err", line)
         }));
         let result = tokio::select! {
             res=child.wait()=>res,
             _=stop=>{
-                self.log("正在停止进程…");
-                #[cfg(unix)]
-                unsafe { libc::kill(-(group_id as i32),libc::SIGTERM); }
-                #[cfg(windows)]
-                if let Some(root) = env::var_os("SystemRoot") {
-                    let _ = Command::new(PathBuf::from(root).join("System32/taskkill.exe"))
-                        .args(["/PID", &group_id.to_string(), "/T"])
-                        .creation_flags(0x08000000).output().await;
-                }
-                tokio::select! {
-                    res = child.wait() => res,
-                    Ok(()) = force_rx => {
-                        self.log("已请求强制停止");
-                        terminate_tree(group_id);
-                        let _ = child.start_kill();
-                        child.wait().await
+                let cancelling = self.0.lock().unwrap().cancelling.is_some();
+                if build || cancelling {
+                    self.log(if build { "正在取消 Maven 任务…" } else { "正在取消启动…" });
+                    // Closing our kill-on-close job terminates the wrapper and its JVM.
+                    #[cfg(windows)]
+                    drop(job.take());
+                    #[cfg(unix)]
+                    terminate_tree(group_id);
+                    let _ = child.start_kill();
+                    child.wait().await
+                } else {
+                    self.log("正在停止进程…");
+                    #[cfg(unix)]
+                    unsafe { libc::kill(-(group_id as i32),libc::SIGTERM); }
+                    #[cfg(windows)]
+                    if let Some(root) = env::var_os("SystemRoot") {
+                        let request = Command::new(PathBuf::from(root).join("System32/taskkill.exe"))
+                            .args(["/PID", &group_id.to_string(), "/T"])
+                            .creation_flags(0x08000000).kill_on_drop(true).output();
+                        let _ = tokio::time::timeout(Duration::from_secs(3), request).await;
+                    }
+                    tokio::select! {
+                        res = child.wait() => res,
+                        Ok(()) = force_rx => {
+                            self.log("已请求强制停止");
+                            #[cfg(windows)]
+                            drop(job.take());
+                            #[cfg(unix)]
+                            terminate_tree(group_id);
+                            let _ = child.start_kill();
+                            child.wait().await
+                        }
                     }
                 }
             }
@@ -906,7 +936,7 @@ impl Run {
         #[cfg(unix)]
         let _ = guard.wait().await;
         #[cfg(windows)]
-        drop(_job);
+        drop(job);
         // The child has already exited. A detached descendant can keep an
         // inherited pipe open, so bound only the final drain, never JVM exit.
         if tokio::time::timeout(Duration::from_secs(5), async {
@@ -1003,6 +1033,92 @@ fn command(program: &Path, jdk: &Path, mvn: Option<&Path>) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "requires JAVA_HOME and RUNNER_MVN with locally cached Maven plugins"]
+    async fn maven_recompile_then_start_from_cache() {
+        use super::super::Key;
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("src/main/java/demo")).unwrap();
+        fs::write(root.join("src/main/java/demo/Main.java"), r#"package demo;
+            public class Main { public static void main(String[] args) throws Exception {
+                System.out.write(new byte[]{(byte)0xd6,(byte)0xd0,(byte)0xce,(byte)0xc4,10});
+                System.out.flush();
+            }}"#).unwrap();
+        fs::write(root.join("pom.xml"), r#"<project><modelVersion>4.0.0</modelVersion>
+            <groupId>demo</groupId><artifactId>app</artifactId><version>1</version>
+            <properties><maven.compiler.source>8</maven.compiler.source>
+            <maven.compiler.target>8</maven.compiler.target></properties></project>"#).unwrap();
+        fs::create_dir(root.join("target")).unwrap();
+        let stale = root.join("target/stale");
+        fs::write(&stale, "old").unwrap();
+        let project: Snapshot = serde_json::from_value(json!({
+            "root":root,"id":"demo","revision":"v1","config":{
+                "name":"demo","module":".","main_class":"demo.Main","jdk":"",
+                "settings":env::var("RUNNER_SETTINGS").unwrap_or_default(),
+                "profile":"","work_dir":root,"build_env":{"MAVEN_ARGS":"-o"},"run_env":{},
+                "run_log_encoding":"gbk","missing":[],"vm_options":[],"args":[]
+            }
+        })).unwrap();
+        let cache = Cache::new(&root.join("state"), &project, &Key::new([42; 32]),
+            env::var_os("JAVA_HOME").unwrap().into(), Some(env::var_os("RUNNER_MVN").unwrap().into()));
+        let project = Arc::new(project);
+        for action in ["recompile", "start"] {
+            let run = Run::default();
+            let cached = cache.lookup(&project);
+            let goal = Goal::select(action, cached.is_ok());
+            assert_eq!(goal == Goal::Cached, action == "start", "{:?}", cached.as_ref().err());
+            run.begin(project.clone(), action, goal, cache.clone(), cached, None).unwrap();
+            tokio::time::timeout(Duration::from_secs(60), async {
+                while run.active() {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+            }).await.unwrap();
+            let lines = run.lines(0);
+            assert_eq!(run.0.lock().unwrap().status, Some("stopped"), "{lines:?}");
+            assert!(!stale.exists());
+            if action == "start" {
+                assert!(lines.iter().any(|l| l["text"] == "中文"), "{lines:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn cancelling_start_is_distinct_from_graceful_stop() {
+        let run = Run::default();
+        let _rx = run.0.lock().unwrap().prepare(false);
+        run.stop().unwrap();
+        assert_eq!(run.0.lock().unwrap().cancelling, Some("start"));
+        run.0.lock().unwrap().status = Some("running");
+        run.stop().unwrap();
+        assert_eq!(run.0.lock().unwrap().cancelling, None);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cancel_build_terminates_windows_process_tree_without_force() {
+        let run = Run::default();
+        let mut rx = run.0.lock().unwrap().prepare(true);
+        let task = run.clone();
+        let join = tokio::spawn(async move {
+            let mut cmd = Command::new("cmd.exe");
+            cmd.args(["/D", "/C", "ping.exe -n 30 127.0.0.1"]);
+            task.child(cmd, true, Default::default(), &mut rx, Arc::new(Redactor::default())).await
+        });
+        for _ in 0..100 {
+            if !run.lines(0).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!run.lines(0).is_empty());
+        run.stop().unwrap();
+        assert_eq!(run.0.lock().unwrap().cancelling, Some("compile"));
+        let result = tokio::time::timeout(Duration::from_secs(4), join).await.unwrap().unwrap();
+        assert_eq!(result, Err("已停止"));
+    }
+
     #[test]
     fn active_tools_block_only_their_own_installation() {
         let run = Run::default();
@@ -1234,7 +1350,7 @@ mod tests {
         let join = tokio::spawn(async move {
             let mut cmd = Command::new("/bin/sh");
             cmd.args(["-c", "trap '' TERM; echo ready; exec /bin/sleep 30"]);
-            task.child(cmd, false, &mut rx, Arc::new(Redactor::default()))
+            task.child(cmd, false, Default::default(), &mut rx, Arc::new(Redactor::default()))
                 .await
         });
         for _ in 0..100 {
@@ -1267,7 +1383,7 @@ mod tests {
                 "-c",
                 r#"trap 'exit' TERM; (trap '' TERM; exec /bin/sleep 20) & echo $!; wait"#,
             ]);
-            task.child(cmd, false, &mut rx, Arc::new(Redactor::default()))
+            task.child(cmd, false, Default::default(), &mut rx, Arc::new(Redactor::default()))
                 .await
         });
         for _ in 0..100 {

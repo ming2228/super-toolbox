@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import {it} from "node:test";
-import {buildDraft, buildEnvironment, copyName, environment, refreshBuildDraft, variables} from "./profileFields.ts";
+import {buildDraft, buildEnvironment, copyName, environment, logEncodingFields, refreshBuildDraft, variables} from "./profileFields.ts";
+
+it("defaults missing log encodings independently and keeps distinct choices on edit or copy", () => {
+	assert.deepEqual(logEncodingFields(), {buildLogEncoding: "auto", runLogEncoding: "auto"});
+	assert.deepEqual(logEncodingFields({buildLogEncoding: "gbk"}), {buildLogEncoding: "gbk", runLogEncoding: "auto"});
+	const saved = {buildLogEncoding: "utf-8", runLogEncoding: "gb18030"} as const;
+	assert.deepEqual(logEncodingFields(saved), saved);
+});
 
 it("loads plaintext only for editing and distinguishes deletion, replacement and empty values", () => {
 	const rows = variables({FIRST: "original", SECOND: "old", THIRD: "drop"});

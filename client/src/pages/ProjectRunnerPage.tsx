@@ -7,7 +7,7 @@ import EnvironmentCheck from "../components/projectRunner/EnvironmentCheck";
 import ImportProfile, {ProfileDetails} from "../components/projectRunner/ImportProfile";
 import {forceLabel} from "./projectGrant";
 import {useNavigate} from "react-router-dom";
-import {controlState, inactive, packaging, type Pending} from "../components/projectRunner/controlState";
+import {cancellationLabel, compileItem, controlState, inactive, packaging, type Pending} from "../components/projectRunner/controlState";
 import {copyName} from "../components/projectRunner/profileFields";
 import ProfileEditor from "../components/projectRunner/ProfileEditor";
 import {debug} from "../components/projectRunner/debugApi";
@@ -32,7 +32,10 @@ function Stopping({elapsed}: {elapsed: number}) {
 	return <Tag color="processing">优雅停止中 · {seconds}s</Tag>;
 }
 
-function Status({project: {status, ready, operation, launching, restarting, stoppingMs, forcing}}: {project: RunStatus}) {
+function Status({project}: {project: RunStatus}) {
+	const {status, ready, operation, launching, restarting, stoppingMs, forcing} = project;
+	const cancellation = cancellationLabel(project);
+	if (cancellation) return <Tag color="processing">{cancellation}</Tag>;
 	if (status === "stopping") return forcing ? <Tag color="error">强制停止中</Tag> : <Stopping elapsed={stoppingMs ?? 0} />;
 	if (restarting) return <Tag color="processing">重启中</Tag>;
 	if (launching) return <Tag color="processing">启动中</Tag>;
@@ -50,8 +53,19 @@ function Controls({recoveryVersion, grant, project: p, refresh, edit, copy, sele
 	const {idle, busy, compile, build} = controls;
 	const [details, setDetails] = useState(false);
 	const [error, setError] = useState("");
+	const [available, setAvailable] = useState<boolean>();
+	const cacheRequest = useRef(0);
+	const item = compileItem(available);
 
 	useEffect(() => setError(""), [recoveryVersion]);
+
+	async function checkCache(open: boolean) {
+		const request = ++cacheRequest.current;
+		setAvailable(undefined);
+		if (!open) return;
+		const response = await runner.cacheAvailable(p.id);
+		if (request === cacheRequest.current) setAvailable(response.success && response.result === true);
+	}
 
 	async function run(action: Action, mode: RunMode = "normal") {
 		setPending(prev => ({...prev, [mode]: action}));
@@ -73,7 +87,7 @@ function Controls({recoveryVersion, grant, project: p, refresh, edit, copy, sele
 		const normal = mode === "normal";
 		const label = normal ? "运行" : "Debug运行";
 		const instance = normal ? p.normalRun : p.debugRun;
-		if (instance.status === "stopping") {
+		if (instance.status === "stopping" && !instance.cancelling) {
 			const forcing = !!instance.forcing || pending[mode] === "forceStop";
 			return <Button danger type="primary" loading={forcing} icon={<LoadingOutlined spin />}
 				onClick={() => run("forceStop", mode)}>{forceLabel(instance.restarting)}</Button>;
@@ -128,9 +142,9 @@ function Controls({recoveryVersion, grant, project: p, refresh, edit, copy, sele
 			<Typography.Text type="secondary" style={{overflowWrap: "anywhere"}}>{p.root} · {p.mainClass}</Typography.Text>
 		</Flex>
 		<Flex gap={8} align="center" wrap>
-			{grant === "full" && <><Dropdown disabled={compile.disabled} trigger={compile.loading ? [] : ["click"]} menu={{items: [
+			{grant === "full" && <><Dropdown key={p.revision} onOpenChange={checkCache} disabled={compile.disabled} trigger={compile.loading ? [] : ["click"]} menu={{items: [
 				{key: "clean", label: "清除编译缓存", onClick: () => run("clean")},
-				{key: "recompile", label: "重新编译", onClick: () => run("recompile")},
+				{...item, onClick: () => run(item.key)},
 			]}}>
 				<Button loading={compile.loading} icon={<BuildOutlined />}>编译<DownOutlined /></Button>
 			</Dropdown>

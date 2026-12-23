@@ -1,6 +1,9 @@
 import http from "./defaultInstance.ts";
 
+export type LogEncoding = "auto" | "utf-8" | "gbk" | "gb18030";
 export type Profile = {
+	buildLogEncoding: LogEncoding;
+	runLogEncoding: LogEncoding;
 	root: string;
 	name: string;
 	module: string;
@@ -33,6 +36,7 @@ export type Project = Profile & RunStatus & {
 	revision: string;
 };
 export type RunStatus = {
+	cancelling?: "compile" | "start" | null;
 	forcing?: boolean;
 	stoppingMs?: number;
 	generation?: string;
@@ -57,7 +61,7 @@ export type Directory = {path: string; recursive: boolean; projects: string[]};
 export type DirectorySettings = {desktop: boolean; directories: Directory[]; revision: string};
 type DirectoryInput = Omit<Directory, "path"> & {revision: string; root: string; original?: string};
 export type Discovery = {modules: string[]; mains: {module: string; mainClass: string}[]; profile: string; required: string[]; suggested: string[]; optional: string[]; profiles: string[]};
-export type ConfigFields = Pick<Profile, "name" | "module" | "mainClass" | "jdk" | "shortenCommandLine" | "settings" | "profile" | "workDir" | "springProfile">;
+export type ConfigFields = Pick<Profile, "name" | "module" | "mainClass" | "jdk" | "shortenCommandLine" | "settings" | "profile" | "workDir" | "springProfile" | "buildLogEncoding" | "runLogEncoding">;
 type ConfigInput = {
 	copyFrom?: string;
 	root: string;
@@ -82,6 +86,7 @@ export type Action = BuildAction | "start" | "stop" | "forceStop" | "restart" | 
 const path = "/projectRunner/";
 export type EditValues = {buildEnv: Record<string, string | null>; runEnv: Record<string, string | null>; vmOptions: string[]; args: string[]};
 export const runner = {
+	cacheAvailable: (id: string) => http.post<boolean>(path + "cacheAvailable", {id}),
 	editValues: ({id, root, revision}: Project, readOnly?: boolean) => http.post<EditValues>(path + "editValues", {id, root, revision, readOnly}),
 	directories: () => http.post<DirectorySettings>(path + "directories", {}),
 	browse: (root: string) => http.post<{path: string; name: string}[]>(path + "browse", {root}),

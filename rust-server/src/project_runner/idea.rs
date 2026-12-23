@@ -1,4 +1,4 @@
-use super::shorten::Mode;
+use super::{logs::Encoding, shorten::Mode};
 use roxmltree::{Document, Node};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,6 +27,10 @@ pub(super) struct Config {
     pub(super) missing: Vec<String>,
     #[serde(default)]
     pub(super) shorten_command_line: Mode,
+    #[serde(default)]
+    pub(super) build_log_encoding: Encoding,
+    #[serde(default)]
+    pub(super) run_log_encoding: Encoding,
     pub(super) vm_options: Vec<String>,
     pub(super) args: Vec<String>,
 }
@@ -35,6 +39,11 @@ const PATH_ERROR: &str = "项目配置路径不存在或超出项目目录";
 const XML_ERROR: &str = "无法读取 IDEA 或 Maven XML 配置";
 
 fn inside(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    // IDEA uses forward slashes even after an expanded Windows verbatim prefix.
+    #[cfg(windows)]
+    let normalized = path.as_os_str().to_string_lossy().replace('/', "\\");
+    #[cfg(windows)]
+    let path = Path::new(&normalized);
     let real = root.join(path).canonicalize().map_err(|_| PATH_ERROR)?;
     if !real.starts_with(root) {
         return Err(PATH_ERROR.into());
@@ -89,6 +98,12 @@ struct Reactor {
     checks: BTreeMap<String, BTreeSet<String>>,
     optional: BTreeSet<String>,
     profiles: BTreeSet<String>,
+}
+
+pub(super) fn module_paths(root: &Path, profile: &str) -> Result<Vec<String>, String> {
+    let mut reactor = Reactor::default();
+    reactor.visit(root, root, 0, profile)?;
+    Ok(reactor.modules.into_keys().collect())
 }
 
 impl Reactor {
@@ -519,6 +534,8 @@ pub(super) fn read(root: &Path) -> Result<Vec<Config>, String> {
             let missing = reactor.missing(&build_env, &module);
             configs.push(Config {
                 shorten_command_line: Mode::idea(shorten),
+                build_log_encoding: Encoding::Auto,
+                run_log_encoding: Encoding::Auto,
                 spring_profile: option(node, "ACTIVE_PROFILES").into(),
                 name: node.attribute("name").unwrap_or(main_class).into(),
                 module,

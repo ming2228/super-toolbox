@@ -3,9 +3,10 @@ import {Alert, Descriptions, Flex, InputNumber, Modal, Select, Typography} from 
 import {Link} from "react-router-dom";
 import {runner, type EditValues, type Profile, type Project, type Workspace} from "../../http/projectRunner";
 import EnvironmentCheck from "./EnvironmentCheck";
-import {commandLineModes} from "./profileFields";
+import {commandLineModes, logEncodingFields, logEncodings} from "./profileFields";
 
 export function ProfileDetails({profile: p}: {profile: Profile | Project}) {
+	const {buildLogEncoding, runLogEncoding} = logEncodingFields(p);
 	const [values, setValues] = useState<EditValues>();
 	const [error, setError] = useState("");
 	const id = "id" in p ? p.id : undefined;
@@ -30,6 +31,8 @@ export function ProfileDetails({profile: p}: {profile: Profile | Project}) {
 			{key: "class", label: "启动类", children: p.mainClass},
 			{key: "jdk", label: "JDK 要求", children: p.jdk || "自动匹配"},
 			{key: "shorten", label: "缩短命令行", children: commandLineModes[p.shortenCommandLine ?? "auto"]},
+			{key: "buildLogEncoding", label: "编译日志编码", children: logEncodings[buildLogEncoding]},
+			{key: "runLogEncoding", label: "运行日志编码", children: logEncodings[runLogEncoding]},
 			{key: "settings", label: "Maven 设置", children: p.settings || "默认"},
 			{key: "profile", label: "Maven Profile", children: p.profile || "默认"},
 			{key: "spring", label: "Spring Profile", children: p.springProfile || "沿用启动参数"},

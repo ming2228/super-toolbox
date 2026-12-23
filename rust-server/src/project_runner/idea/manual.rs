@@ -18,6 +18,8 @@ pub(crate) struct Draft {
     build_env: Variables,
     run_env: Variables,
     shorten_command_line: Option<Mode>,
+    build_log_encoding: Option<Encoding>,
+    run_log_encoding: Option<Encoding>,
     vm_options: Option<Vec<String>>,
     args: Option<Vec<String>>,
 }
@@ -196,6 +198,14 @@ pub(crate) fn apply_with_refs(
         settings: settings_path(root, draft.settings.trim())?,
         profile: profile.into(),
         spring_profile: spring_profile.into(),
+        build_log_encoding: draft
+            .build_log_encoding
+            .or_else(|| old.map(|c| c.build_log_encoding))
+            .unwrap_or_default(),
+        run_log_encoding: draft
+            .run_log_encoding
+            .or_else(|| old.map(|c| c.run_log_encoding))
+            .unwrap_or_default(),
         shorten_command_line: draft
             .shorten_command_line
             .or_else(|| old.map(|c| c.shorten_command_line))
@@ -240,6 +250,18 @@ mod tests {
             "runEnv":{},"buildEnv":{}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn older_edits_keep_log_encodings() {
+        let (_dir, root) = project();
+        let mut initial = draft();
+        initial.build_log_encoding = Some(Encoding::Gbk);
+        initial.run_log_encoding = Some(Encoding::Utf8);
+        let saved = apply(&root, initial, None).unwrap();
+        let updated = apply(&root, draft(), Some(&saved)).unwrap();
+        assert_eq!(updated.build_log_encoding, Encoding::Gbk);
+        assert_eq!(updated.run_log_encoding, Encoding::Utf8);
     }
 
     #[test]

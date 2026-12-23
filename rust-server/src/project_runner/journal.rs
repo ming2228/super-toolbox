@@ -413,7 +413,7 @@ pub(super) fn read(
 
 #[cfg(test)]
 mod tests {
-    use super::super::logs::{drain, Redactor};
+    use super::super::logs::{drain, Encoding, Redactor};
     use super::*;
     use std::sync::Arc;
 
@@ -426,9 +426,14 @@ mod tests {
         let long = "内容".repeat(32768);
         let input = format!("one\n{long}\npassword=example\nlast\n");
         let lines = Mutex::new(Vec::new());
-        drain(input.as_bytes(), Arc::new(Redactor::default()), |line| {
-            lines.lock().unwrap().push(line)
-        })
+        let (bytes, _, errors) = encoding_rs::GBK.encode(&input);
+        assert!(!errors);
+        drain(
+            &bytes[..],
+            Encoding::Gbk,
+            Arc::new(Redactor::default()),
+            |line| lines.lock().unwrap().push(line),
+        )
         .await;
         for (i, line) in lines.into_inner().unwrap().iter().enumerate() {
             job.append(i as u64 + 1, "out", line).unwrap();

@@ -1,6 +1,9 @@
 use super::idea::Config;
 use regex::Regex;
-use std::sync::{Arc, LazyLock};
+use std::{
+    borrow::Cow,
+    sync::{Arc, LazyLock},
+};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -315,8 +318,41 @@ impl StreamState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Encoding {
+    #[default]
+    Auto,
+    #[serde(rename = "utf-8")]
+    Utf8,
+    Gbk,
+    Gb18030,
+}
+
+impl Encoding {
+    pub(super) fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+
+    // Decode complete lines so that multibyte characters can span pipe reads.
+    // A Maven plugin can use a different charset from Maven itself.
+    fn decode(self, line: &[u8]) -> Cow<'_, str> {
+        let codec = match self {
+            Self::Auto if cfg!(windows) => match std::str::from_utf8(line) {
+                Ok(text) => return Cow::Borrowed(text),
+                Err(_) => encoding_rs::GB18030,
+            },
+            Self::Auto | Self::Utf8 => return String::from_utf8_lossy(line),
+            Self::Gbk => encoding_rs::GBK,
+            Self::Gb18030 => encoding_rs::GB18030,
+        };
+        codec.decode_without_bom_handling(line).0
+    }
+}
+
 pub(super) async fn drain<R: AsyncRead + Unpin>(
     mut reader: R,
+    encoding: Encoding,
     redactor: Arc<Redactor>,
     emit: impl Fn(LogText) + Send,
 ) {
@@ -333,7 +369,7 @@ pub(super) async fn drain<R: AsyncRead + Unpin>(
         };
         if count == 0 {
             if !line.is_empty() {
-                emit(redactor.render(&String::from_utf8_lossy(&line), &mut state));
+                emit(redactor.render(&encoding.decode(&line), &mut state));
             }
             return;
         }
@@ -341,7 +377,7 @@ pub(super) async fn drain<R: AsyncRead + Unpin>(
             let data = part.strip_suffix(b"\n").unwrap_or(part);
             line.extend_from_slice(data);
             if data.len() != part.len() {
-                emit(redactor.render(&String::from_utf8_lossy(&line), &mut state));
+                emit(redactor.render(&encoding.decode(&line), &mut state));
                 line.as_mut_slice().zeroize();
                 line.clear();
                 if line.capacity() > 1024 * 1024 {
@@ -359,11 +395,46 @@ mod tests {
 
     async fn collect(redactor: Redactor, input: &str) -> Vec<String> {
         let out = Mutex::new(Vec::new());
-        drain(input.as_bytes(), Arc::new(redactor), |s| {
+        drain(input.as_bytes(), Encoding::Auto, Arc::new(redactor), |s| {
             out.lock().unwrap().push(s.get(Mode::Strict).to_owned())
         })
         .await;
         out.into_inner().unwrap()
+    }
+
+    #[tokio::test]
+    async fn decodes_split_gbk_before_redacting_and_handles_eof() {
+        let prefix = ".".repeat(4095);
+        let input = format!("{prefix}中文\r\n密码=保密内容");
+        let (bytes, _, errors) = encoding_rs::GBK.encode(&input);
+        assert!(!errors);
+        let out = Mutex::new(Vec::new());
+        drain(
+            &bytes[..],
+            Encoding::Gbk,
+            Arc::new(Redactor::default()),
+            |s| out.lock().unwrap().push(s),
+        )
+        .await;
+        let lines = out.into_inner().unwrap();
+        assert_eq!(lines[0].get(Mode::Raw), format!("{prefix}中文"));
+        assert_eq!(lines[1].get(Mode::Raw), "密码=保密内容");
+        assert!(!lines[1].get(Mode::Strict).contains("保密内容"));
+    }
+
+    #[test]
+    fn auto_prefers_utf8_and_falls_back_on_windows() {
+        assert_eq!(Encoding::Auto.decode("中文".as_bytes()), "中文");
+        let bytes = b"\xd6\xd0\xce\xc4";
+        assert!(Encoding::Utf8.decode(bytes).contains('\u{fffd}'));
+        if cfg!(windows) {
+            assert_eq!(Encoding::Auto.decode(bytes), "中文");
+        } else {
+            assert_eq!(Encoding::Auto.decode(bytes), Encoding::Utf8.decode(bytes));
+        }
+        let (bytes, _, errors) = encoding_rs::GB18030.encode("中文😀");
+        assert!(!errors);
+        assert_eq!(Encoding::Gb18030.decode(&bytes), "中文😀");
     }
 
     #[tokio::test]

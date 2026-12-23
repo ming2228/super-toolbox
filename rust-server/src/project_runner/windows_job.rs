@@ -48,7 +48,7 @@ async fn closing_job_terminates_child() {
     use tokio::time::{timeout, Duration};
 
     let mut child = tokio::process::Command::new("cmd.exe")
-        .args(["/D", "/Q", "/C", "set /p line="])
+        .args(["/D", "/Q", "/C", "set /p line= & exit /b 42"])
         .stdin(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
@@ -56,11 +56,12 @@ async fn closing_job_terminates_child() {
     // Keep stdin open across wait() so only closing the job ends the read.
     let _stdin = child.stdin.take().unwrap();
     let job = attach(&child).unwrap();
-    assert!(child.try_wait().unwrap().is_none());
+    assert!(timeout(Duration::from_millis(150), child.wait()).await.is_err());
     drop(job);
     let status = timeout(Duration::from_secs(5), child.wait())
         .await
         .unwrap()
         .unwrap();
-    assert!(!status.success());
+    // Kill-on-close can report zero. A normal completion always exits with 42.
+    assert_ne!(status.code(), Some(42));
 }

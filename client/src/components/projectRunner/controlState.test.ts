@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import {it} from "node:test";
-import {controlState} from "./controlState.ts";
+import {cancellationLabel, compileItem, controlState} from "./controlState.ts";
+
+it("disables compilation during the cache check and only recompiles with a usable cache", () => {
+	assert(compileItem().disabled);
+	assert.deepEqual(compileItem(false), {key: "compile", label: "编译", disabled: false});
+	assert.deepEqual(compileItem(true), {key: "recompile", label: "重新编译", disabled: false});
+});
+
+it("separates compilation and startup cancellation from graceful shutdown", () => {
+	assert.equal(cancellationLabel({status: "stopping", cancelling: "compile"}), "取消编译中");
+	assert.equal(cancellationLabel({status: "stopping", cancelling: "start"}), "取消启动中");
+	assert.equal(cancellationLabel({status: "stopping"}), undefined);
+	assert.equal(cancellationLabel({status: "stopped", cancelling: "start"}), undefined);
+});
 
 const idle = {status: "idle"} as const;
 const running = {status: "running"} as const;

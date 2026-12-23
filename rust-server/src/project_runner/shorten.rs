@@ -45,6 +45,23 @@ impl Mode {
         cmd: &mut Command,
         cp: &str,
     ) -> Result<Option<TempDir>, &'static str> {
+        // Java class loaders cannot reliably resolve Win32 verbatim paths.
+        // Keep the exact paths for cache checks, convert only for the launcher.
+        #[cfg(windows)]
+        let launch_paths = env::join_paths(env::split_paths(cp).map(|path| {
+            if let Some(local) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+                if local.as_bytes().get(1..3) == Some(b":\\") {
+                    return std::path::PathBuf::from(local);
+                }
+                if let Some(share) = local.strip_prefix(r"UNC\") {
+                    return std::path::PathBuf::from(format!(r"\\{share}"));
+                }
+            }
+            path
+        }))
+        .map_err(|_| "无法组装 Java 类路径")?;
+        #[cfg(windows)]
+        let cp = launch_paths.to_str().ok_or("类路径编码无效")?;
         if self == Self::None {
             cmd.args(["-cp", cp]);
             return Ok(None);

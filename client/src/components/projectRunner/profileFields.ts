@@ -1,4 +1,18 @@
-import type {Profile} from "../../http/projectRunner";
+import type {LogEncoding, Profile} from "../../http/projectRunner";
+
+export const logEncodings = {
+	auto: "自动",
+	"utf-8": "UTF-8",
+	gbk: "GBK",
+	gb18030: "GB18030",
+} satisfies Record<LogEncoding, string>;
+
+export function logEncodingFields(profile?: Partial<Pick<Profile, "buildLogEncoding" | "runLogEncoding">>) {
+	return {
+		buildLogEncoding: profile?.buildLogEncoding ?? "auto",
+		runLogEncoding: profile?.runLogEncoding ?? "auto",
+	};
+}
 
 export const commandLineModes = {
 	auto: "自动",

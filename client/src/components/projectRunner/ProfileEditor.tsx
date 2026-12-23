@@ -2,7 +2,7 @@ import {useEffect, useState} from "react";
 import {Alert, AutoComplete, Button, Flex, Form, Input, InputNumber, Modal, Select, Typography} from "antd";
 import {Link} from "react-router-dom";
 import {runner, type ConfigFields, type Discovery, type Project, type Workspace} from "../../http/projectRunner";
-import {buildDraft, buildEnvironment, type BuildDraft, commandLineModes, environment, refreshBuildDraft, variables, type Variable} from "./profileFields";
+import {buildDraft, buildEnvironment, type BuildDraft, commandLineModes, environment, logEncodingFields, logEncodings, refreshBuildDraft, variables, type Variable} from "./profileFields";
 
 function Environment({label, rows, update, fixed = false}: {
 	label: string; rows: Variable[]; update: (rows: Variable[]) => void; fixed?: boolean;
@@ -46,6 +46,7 @@ function ArgumentEditor({label, example, values, update}: {
 }
 
 type EditorFields = ConfigFields & {port?: number; debugPort?: number; debugSpringProfile?: string};
+const encodingOptions = Object.entries(logEncodings).map(([value, label]) => ({value, label}));
 const required = [{required: true, whitespace: true, message: "请填写此项"}];
 const grid = {display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(270px,100%),1fr))", columnGap: 16};
 
@@ -178,7 +179,7 @@ export default function ProfileEditor({workspace: {roots, grant}, initialRoot, p
 					}} />
 			</Form.Item>}
 		{root && !trusted && <Alert type="warning" title="项目授权已撤销，请关闭窗口并检查信任目录。" />}
-		<Form form={form} initialValues={{...project, name: copyAs ?? project?.name, shortenCommandLine: project?.shortenCommandLine ?? "auto"}} layout="vertical" autoComplete="off" onFinish={save}
+		<Form form={form} initialValues={{...project, ...logEncodingFields(project), name: copyAs ?? project?.name, shortenCommandLine: project?.shortenCommandLine ?? "auto"}} layout="vertical" autoComplete="off" onFinish={save}
 			disabled={busy || !trusted || loading || !loaded} scrollToFirstError style={{maxHeight: "58vh", overflowY: "auto", paddingInline: 4}}>
 			<div style={grid}>
 				<Form.Item label="配置名称" name="name" rules={required}><Input /></Form.Item>
@@ -208,6 +209,8 @@ export default function ProfileEditor({workspace: {roots, grant}, initialRoot, p
 				</Form.Item>
 				<Form.Item label="Maven settings" name="settings"><Input placeholder="默认，或指定 settings.xml 路径" /></Form.Item>
 				<Form.Item label="工作目录" name="workDir"><Input placeholder="默认使用项目根目录" /></Form.Item>
+				<Form.Item label="编译日志编码" name="buildLogEncoding"><Select options={encodingOptions} /></Form.Item>
+				<Form.Item label="运行日志编码" name="runLogEncoding"><Select options={encodingOptions} /></Form.Item>
 			</div>
 			{project && profile !== project.profile.trim() && project.buildEnv.length > 0 &&
 				<Alert style={{marginBottom: 12}} type="warning" showIcon title="已切换 Maven Profile。为避免混用密钥，原编译变量未带入。保存后将替换原编译变量，切回原 Profile 可恢复草稿。" />}

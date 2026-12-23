@@ -45,7 +45,8 @@ fn allowed(g: Grant, action: &str, debug_action: &str) -> bool {
                         | "snapshot"
                         | "evaluate"
                 ),
-                "startDebug" | "start" | "stop" | "restart" | "forceStop" | "compile" | "clean"
+                "cacheAvailable" | "startDebug" | "start" | "stop" | "restart" | "forceStop"
+                | "compile" | "clean"
                 | "recompile" | "package" | "packageTest" | "remove" | "saveConfig" | "import" => {
                     true
                 }

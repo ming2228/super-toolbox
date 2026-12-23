@@ -1,6 +1,18 @@
 import type {Action, RunMode, RunStatus} from "../../http/projectRunner";
 
 export type Pending = Partial<Record<RunMode, Action>>;
+
+export function compileItem(available?: boolean) {
+	return available
+		? {key: "recompile" as const, label: "重新编译", disabled: false}
+		: {key: "compile" as const, label: available === undefined ? "检查缓存中…" : "编译", disabled: available === undefined};
+}
+
+export function cancellationLabel({status, cancelling}: Pick<RunStatus, "status" | "cancelling">) {
+	if (status !== "stopping" || !cancelling) return;
+	return cancelling === "compile" ? "取消编译中" : "取消启动中";
+}
+
 type State = Pick<RunStatus, "status" | "operation" | "launching" | "restarting" | "launchRequested">;
 
 export function packaging(action?: string | null) {

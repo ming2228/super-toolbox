@@ -54,6 +54,10 @@ struct Run {
     working_directory: String,
     #[serde(default)]
     shorten_command_line: shorten::Mode,
+    #[serde(default, skip_serializing_if = "logs::Encoding::is_auto")]
+    build_log_encoding: logs::Encoding,
+    #[serde(default, skip_serializing_if = "logs::Encoding::is_auto")]
+    run_log_encoding: logs::Encoding,
     #[serde(default)]
     vm_options: Vec<String>,
     #[serde(default)]
@@ -182,6 +186,7 @@ pub(super) fn parse(
             "profile":r.profile.as_ref().unwrap_or(&p.maven.profile),"jdk":local.jdk.as_ref().or(r.jdk.as_ref()).unwrap_or(&p.jdk),
             "workDir":local.working_directory.as_ref().unwrap_or(&r.working_directory),
             "shortenCommandLine":r.shorten_command_line,"springProfile":r.spring_profile,"vmOptions":r.vm_options,"args":r.arguments,
+            "buildLogEncoding":r.build_log_encoding,"runLogEncoding":r.run_log_encoding,
             "buildEnv":build,"runEnv":run
         })).map_err(|_|"无法读取项目配置")?;
         let config = idea::manual::apply_with_refs(root, draft, None, &mut missing_build)
@@ -316,6 +321,8 @@ pub(super) fn update(
             port: shared_port,
             debug_spring_profile: s.debug_spring_profile.clone(),
             shorten_command_line: c.shorten_command_line,
+            build_log_encoding: c.build_log_encoding,
+            run_log_encoding: c.run_log_encoding,
             vm_options: c.vm_options.clone(),
             arguments: c.args.clone(),
             env: refs(&c.run_env, &s.missing_run),
@@ -347,6 +354,39 @@ pub(super) fn update(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn log_encodings_round_trip_and_default_for_legacy_configs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::write(
+            root.join("pom.xml"),
+            "<project><artifactId>demo</artifactId></project>",
+        )
+        .unwrap();
+        let mut files = Files::new();
+        put(&mut files, PROJECT, &json!({"version":1,"type":"maven"})).unwrap();
+        let path = "run/Example.json";
+        let mut run = json!({"version":1,"name":"Example","module":".","mainClass":"test.Main"});
+        put(&mut files, path, &run).unwrap();
+        let legacy = parse(&root, &files, &[]).unwrap();
+        let view = profile(&root, &legacy[0].config);
+        assert_eq!(view["buildLogEncoding"], "auto");
+        assert_eq!(view["runLogEncoding"], "auto");
+
+        run["buildLogEncoding"] = json!("gb18030");
+        run["runLogEncoding"] = json!("utf-8");
+        put(&mut files, path, &run).unwrap();
+        let loaded = parse(&root, &files, &legacy).unwrap();
+        update(&mut files, Some(&legacy[0]), Some(&loaded[0])).unwrap();
+        let saved = parse(&root, &files, &loaded).unwrap();
+        let view = profile(&root, &saved[0].config);
+        assert_eq!(view["buildLogEncoding"], "gb18030");
+        assert_eq!(view["runLogEncoding"], "utf-8");
+        run["runLogEncoding"] = json!("unknown");
+        put(&mut files, path, &run).unwrap();
+        assert!(parse(&root, &files, &saved).is_err());
+    }
 
     #[tokio::test]
     async fn clone_needs_its_own_secrets_and_uses_shared_port() {

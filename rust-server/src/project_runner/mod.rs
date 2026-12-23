@@ -73,6 +73,7 @@ fn new_revision() -> String {
 fn profile(root: &Path, c: &idea::Config) -> Value {
     json!({"root":root,"name":c.name,"module":c.module,"mainClass":c.main_class,
         "shortenCommandLine":c.shorten_command_line,"springProfile":c.spring_profile,"workDir":c.work_dir,"jdk":c.jdk,"settings":c.settings,"profile":c.profile,
+        "buildLogEncoding":c.build_log_encoding,"runLogEncoding":c.run_log_encoding,
         "buildEnv":c.build_env.keys().collect::<Vec<_>>(),"runEnv":c.run_env.keys().collect::<Vec<_>>(),
         "missing":c.missing,"vmOptions":c.vm_options.len(),"args":c.args.len()})
 }
@@ -108,6 +109,8 @@ impl Snapshot {
             || a.settings != b.settings
             || a.build_env != b.build_env
             || a.run_env != b.run_env
+            || a.build_log_encoding != b.build_log_encoding
+            || a.run_log_encoding != b.run_log_encoding
             || a.work_dir != b.work_dir
             || a.vm_options != b.vm_options
             || a.args != b.args
@@ -394,6 +397,20 @@ impl Manager {
                 ));
         let run = if debug { &entry.debug_run } else { &entry.run };
         match action {
+            "cacheAvailable" => {
+                let snapshot = entry.snapshot.clone();
+                let tools = self.resolve_environment(p, &snapshot).await;
+                drop(guard);
+                let (jdk, maven) = tools?;
+                let file = self.file.clone();
+                let key = self.key.clone();
+                return tokio::task::spawn_blocking(move || {
+                    let cache = build::Cache::new(&file, &snapshot, &key, jdk, maven);
+                    json!(cache.lookup(&snapshot).is_ok())
+                })
+                .await
+                .map_err(|_| "检查编译缓存失败".into());
+            }
             "status" => return Ok(entry.view()),
             "logs" => {
                 let project = entry.view();
@@ -427,6 +444,9 @@ impl Manager {
                 {
                     return Err("项目配置已变化或不可用，请刷新确认后再运行".into());
                 }
+                if launch && !entry.snapshot.missing_run.is_empty() {
+                    return Err("请先编辑配置，补齐本机缺失的变量".into());
+                }
                 let (jdk, maven) = self.resolve_environment(p, &entry.snapshot).await?;
                 let cache = build::Cache::new(&self.file, &entry.snapshot, &self.key, jdk, maven);
                 let peer = if debug { &entry.run } else { &entry.debug_run };
@@ -449,10 +469,7 @@ impl Manager {
                         "未找到可用的 Maven，请在项目运行中添加或下载 Maven".into(),
                     );
                 }
-                if launch && !entry.snapshot.missing_run.is_empty()
-                    || compile
-                        && goal != build::Goal::Clean
-                        && !entry.snapshot.missing_build.is_empty()
+                if compile && goal != build::Goal::Clean && !entry.snapshot.missing_build.is_empty()
                 {
                     return Err("请先编辑配置，补齐本机缺失的变量".into());
                 }
