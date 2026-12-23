@@ -74,4 +74,7 @@ async function start() {
 window.addEventListener("pageshow", event => {
 	if (event.persisted) window.location.reload();
 });
-void start();
+if (window.toolboxCapture?.ticket) {
+	void import("./components/capture/CaptureRoot").then(({default: CaptureRoot}) => render(<CaptureRoot/>))
+		.catch(() => render(<Result status="error" title="截图组件加载失败" extra={<Button onClick={()=>window.close()}>关闭</Button>}/>));
+} else void start();

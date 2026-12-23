@@ -164,6 +164,7 @@ pub fn install<R: Runtime>(
     local: Option<McpTray>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let open = MenuItem::with_id(app, "tray-open", "启动界面", true, None::<&str>)?;
+    let capture = MenuItem::with_id(app, "tray-capture", "截图", true, None::<&str>)?;
     let mcp = CheckMenuItem::with_id(app, "tray-mcp", "启用 MCP", false, false, None::<&str>)?;
     let startup = CheckMenuItem::with_id(
         app,
@@ -178,6 +179,7 @@ pub fn install<R: Runtime>(
         app,
         &[
             &open,
+            &capture,
             &PredefinedMenuItem::separator(app)?,
             &mcp,
             &startup,
@@ -198,6 +200,7 @@ pub fn install<R: Runtime>(
     builder
         .on_menu_event(move |app, e| match e.id.as_ref() {
             "tray-open" => restore(app),
+            "tray-capture" => (app.state::<crate::capture::Trigger>().0)(),
             "tray-quit" => {
                 EXITING.store(true, Ordering::Relaxed);
                 app.exit(0);

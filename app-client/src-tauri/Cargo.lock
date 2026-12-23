@@ -5463,15 +5463,19 @@ name = "super-toolbox"
 version = "0.1.21"
 dependencies = [
  "axum",
+ "block2",
+ "image",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "serde_json",
  "super-toolbox-server",
  "tauri",
  "tauri-build",
  "tauri-runtime-cef",
  "tokio",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -1,6 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #[cfg(any(target_os = "macos", windows))]
 mod autostart;
+#[cfg(any(target_os = "macos", windows))]
+mod capture;
+#[cfg(any(target_os = "macos", windows))]
+mod capture_native;
 #[cfg(windows)]
 mod instance;
 mod listener;
@@ -67,6 +71,12 @@ fn main() {
                     url.query_pairs_mut().append_pair("service",&id);
                 }
                 let download_dir = app.path().download_dir().ok();
+                #[cfg(any(target_os = "macos", windows))]
+                let desktop = {
+                    let handle = app.handle().clone();
+                    capture::setup(&handle, data.clone(), host.clone(), token.clone());
+                    handle
+                };
                 let _tray = tauri::async_runtime::block_on(async move {
                     let listener = tokio::net::TcpListener::from_std(socket)?;
                     let (router, tray) =
@@ -86,6 +96,8 @@ fn main() {
                                 #[cfg(not(target_os = "macos"))]
                                 eprintln!("无法启动本地服务：{error}");
                             })?;
+                    #[cfg(any(target_os = "macos", windows))]
+                    let router = capture::routes(router, desktop);
                     tokio::spawn(async move {
                         if let Err(e) = axum::serve(listener, router).await {
                             eprintln!("Local server failed: {e}")
@@ -100,7 +112,10 @@ fn main() {
                 url
             };
             #[cfg(any(target_os = "macos", windows))]
-            let init = format!("{init}\n{}", include_str!("window-keys.js"));
+            let init = format!(
+                "{init}\nif(window.nodeToolsDesktop) Object.defineProperty(window,'toolboxCapture',{{value:{{mac:{}}}}});\n{}",
+                cfg!(target_os = "macos"), include_str!("window-keys.js")
+            );
             let create = move |handle: &tauri::AppHandle<_>, label: String, visible: bool| {
                 let origin = url.origin();
                 #[cfg(any(target_os = "macos", windows))]

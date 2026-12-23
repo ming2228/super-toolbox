@@ -1,0 +1,168 @@
+.shot-root {
+	position: fixed;
+	inset: 0;
+	background: #17202b;
+	overflow: hidden;
+	cursor: crosshair;
+	user-select: none;
+	touch-action: none;
+	color: #192435;
+	font: 13px/1.45 system-ui, sans-serif;
+	--shot-blue: #246bfd;
+}
+
+.shot-backdrop, .shot-dim, .shot-viewport {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+}
+.shot-backdrop, .shot-dim { pointer-events: none; }
+.shot-dim { background: #06101c66; }
+.shot-viewport { overflow: auto; background: #161e2b; cursor: default; }
+.shot-viewport .shot-crop { margin-bottom: 150px; box-shadow: none; }
+.shot-crop {
+	position: absolute;
+	outline: 2px solid #428cff;
+	box-shadow: 0 0 0 200vmax #06101c75;
+}
+.shot-crop > canvas { display: block; width: 100%; height: 100%; }
+.shot-crop [data-handle] {
+	position: absolute;
+	width: 7px;
+	height: 7px;
+	border: 1px solid var(--shot-blue);
+	border-radius: 2px;
+	background: white;
+	transform: translate(-50%, -50%);
+}
+.shot-outline {
+	position: absolute;
+	outline: 1px dashed #1767ff;
+	outline-offset: 3px;
+	pointer-events: none;
+}
+.shot-dimensions, .shot-lens, .shot-hint, .shot-error {
+	background: #131f31ed;
+	color: white;
+	border-radius: 6px;
+	padding: 4px 9px;
+	pointer-events: none;
+	white-space: nowrap;
+	font-size: 12px;
+}
+.shot-dimensions { position: absolute; font-variant-numeric: tabular-nums; padding: 2px 6px; }
+.shot-lens {
+	position: fixed;
+	padding: 3px;
+	text-align: center;
+	border: 1px solid #ffffff90;
+	font: 12px/1.5 monospace;
+}
+.shot-lens canvas { display: block; border-radius: 3px; }
+.shot-top, .shot-controls {
+	position: fixed;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+	transform: translateX(-50%);
+	cursor: default;
+	max-width: calc(100vw - 12px);
+	width: max-content;
+}
+.shot-top { top: 16px; left: 50%; z-index: 1; }
+.shot-controls { z-index: 2; }
+.shot-bar {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-wrap: wrap;
+	gap: 3px;
+	background: white;
+	color: #17273c;
+	padding: 6px;
+	border-radius: 10px;
+	box-shadow: 0 4px 24px #07132540, 0 0 0 1px #07132514;
+}
+.shot-bar button {
+	box-sizing: border-box;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	height: 32px;
+	min-width: 32px;
+	padding: 0 8px;
+	font: 500 13px system-ui, sans-serif;
+	border-radius: 6px;
+	border: none;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+.shot-bar button:not(:disabled):hover { background: #f0f3f9; }
+.shot-bar button[aria-pressed=true] { color: #145bec; background: #e8f0ff; }
+.shot-bar button.shot-primary { color: white; background: var(--shot-blue); }
+.shot-bar button.shot-primary:not(:disabled):hover { background: #1258dc; }
+.shot-bar button:disabled { opacity: .4; cursor: default; }
+.shot-bar .anticon { font-size: 16px; }
+.shot-circle { width: 12px; height: 12px; border-radius: 50%; border: 2px solid; }
+.shot-sep { height: 18px; width: 1px; margin: 0 3px; background: #e2e7f0; }
+.shot-options { gap: 10px; padding: 8px 12px; }
+.shot-options label { display: flex; align-items: center; gap: 4px; }
+.shot-options input[type=range] { width: 96px; accent-color: var(--shot-blue); }
+.shot-options output { width: 34px; font-variant-numeric: tabular-nums; }
+.shot-options button.shot-color, .shot-options input[type=color] {
+	min-width: 18px;
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	border: 1px solid #15264229;
+	padding: 0;
+	cursor: pointer;
+}
+.shot-options button.shot-color[aria-pressed=true] { outline: 2px solid var(--shot-blue); outline-offset: 2px; }
+.shot-preview {
+	position: fixed;
+	right: 16px;
+	top: 110px;
+	max-height: calc(100vh - 140px);
+	overflow: auto;
+	background: white;
+	box-shadow: 0 3px 16px #0005;
+	border: 2px solid white;
+	border-radius: 5px;
+	cursor: default;
+}
+.shot-preview canvas { display: block; }
+.shot-error {
+	position: fixed;
+	left: 50%;
+	top: 112px;
+	transform: translateX(-50%);
+	white-space: normal;
+	background: #912a1d;
+	z-index: 5;
+}
+.shot-modal {
+	position: fixed;
+	inset: 0;
+	background: #08112242;
+	display: grid;
+	place-items: center;
+	cursor: auto;
+	z-index: 4;
+}
+.shot-modal > section {
+	background: white;
+	color: #17273c;
+	border-radius: 12px;
+	width: min(490px,90vw);
+	max-height: 85vh;
+	overflow: auto;
+	padding: 20px;
+	box-shadow: 0 12px 40px #0003;
+}
+.shot-modal textarea { width: 100%; height: 100px; box-sizing: border-box; margin-top: 12px; }
+.shot-modal .shot-bar { padding: 12px 0 0; box-shadow: none; justify-content: flex-end; }

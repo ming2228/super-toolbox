@@ -1,3 +1,4 @@
+import CaptureSettings from "../components/capture/CaptureSettings";
 import {useLocation} from "react-router-dom";
 import {GitCredentialsSettings} from "../components/git/GitRemote";
 import TrustedDirectories from "../components/projectRunner/TrustedDirectories";
@@ -133,6 +134,7 @@ export default function ServerSettingsPage({canManageRunner}: {canManageRunner: 
 		if (canManageRunner && hash === "#trusted-projects") document.getElementById("trusted-projects")?.scrollIntoView({block: "start"});
 	}, [hash, canManageRunner]);
 	return <Flex className="mcp-settings-page" vertical gap={16}>
+		{window.toolboxCapture && <CaptureSettings/>}
 		<Card title="Web 端"><WebSettings /></Card>
 		{canManageRunner && <div id="trusted-projects"><TrustedDirectories /></div>}
 		{canManageRunner && <EnvironmentSettings />}
