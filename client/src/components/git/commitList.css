@@ -58,6 +58,31 @@
 	min-width: 0;
 }
 
+.git-commit-title {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	overflow-wrap: anywhere;
+}
+
+.git-unpushed {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex-shrink: 0;
+	padding: 0 7px;
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--git-accent) 16%, transparent);
+	color: color-mix(in srgb, var(--git-accent) 65%, var(--git-text));
+	font-size: 12px;
+	line-height: 20px;
+	height: 20px;
+}
+
+.git-commit-row .git-unpushed {
+	margin-left: auto;
+}
+
 .git-commit-subject {
 	display: -webkit-box;
 	-webkit-box-orient: vertical;

@@ -23,6 +23,7 @@ export type GitOverview = {
 };
 
 export type GitCommit = {
+	unpushedTo?: string;
 	hash: string;
 	parents: string[];
 	author: string;
@@ -35,6 +36,7 @@ export type GitCommit = {
 };
 
 export type GitLogPage = {
+	pushNotice?: string;
 	commits: GitCommit[];
 	hasMore: boolean;
 };

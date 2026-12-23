@@ -28,6 +28,7 @@ import {
 	theme
 } from "antd";
 import {
+	ArrowUpOutlined,
 	BranchesOutlined,
 	CheckCircleOutlined,
 	CloudDownloadOutlined,
@@ -310,6 +311,16 @@ function formatDate(iso: string): string {
 	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+function Unpushed({target, detail = false}: {target?: string; detail?: boolean}) {
+	if (!target) return null;
+	const label = "尚未推送到 " + target;
+	return <Tooltip title={label}>
+		<span className="git-unpushed" role="img" aria-label={label} title="">
+			<ArrowUpOutlined/>{detail && "未推送"}
+		</span>
+	</Tooltip>;
+}
+
 export default function GitPage() {
 	const {token} = theme.useToken();
 	const [tab, setTab] = useState<GitMainTab>("changes");
@@ -330,6 +341,7 @@ export default function GitPage() {
 	const [commits, setCommits] = useState<GitCommit[]>([]);
 	const [skip, setSkip] = useState(0);
 	const [hasMore, setHasMore] = useState(false);
+	const [pushNotice, setPushNotice] = useState<string>();
 	const [logLoading, setLogLoading] = useState(false);
 
 	const [selectedHash, setSelectedHash] = useState<string | null>(null);
@@ -466,6 +478,7 @@ export default function GitPage() {
 		filesSeq.current++;
 		diffSeq.current++;
 		setCommits([]);
+		setPushNotice(undefined);
 		setSkip(0);
 		setHasMore(false);
 		setLogLoading(false);
@@ -527,6 +540,7 @@ export default function GitPage() {
 					setCommits((prev) => (fromSkip === 0 ? page.commits : [...prev, ...page.commits]));
 					setSkip(fromSkip);
 					setHasMore(page.hasMore);
+					if (!fromSkip) setPushNotice(page.pushNotice);
 				} else {
 					message.error(res.message || "读取提交记录失败");
 				}
@@ -1009,6 +1023,7 @@ export default function GitPage() {
 					</Flex>
 					<Text type="secondary" style={{fontSize: 12}}>已加载 {commits.length} 条</Text>
 				</Flex>
+				{pushNotice && <Text type="secondary" style={{fontSize: 12, padding: "0 12px 8px"}}>{pushNotice}</Text>}
 				<Flex gap={6} style={{padding:"0 12px 10px"}}>
 					<Select size="small" value={byAuthor ? "author" : "message"} onChange={value => setByAuthor(value === "author")}
 						options={[{label:"说明", value:"message"}, {label:"作者", value:"author"}]} />
@@ -1048,7 +1063,10 @@ export default function GitPage() {
 									</svg>
 								</span>
 								<span className="git-commit-content">
-									<span className="git-commit-subject">{c.subject}</span>
+									<span className="git-commit-title">
+										<span className="git-commit-subject">{c.subject}</span>
+										<Unpushed target={c.unpushedTo}/>
+									</span>
 									{c.refs.length > 0 && <span className="git-commit-refs">
 										{c.refs.map((r) => (
 											<Tag key={r} color={r.startsWith("HEAD") ? "blue" : undefined} title={r}>
@@ -1075,7 +1093,10 @@ export default function GitPage() {
 					<Text type="secondary">{search ? "未找到匹配的提交" : "当前没有提交记录"}</Text>}</div> : <>
 				<Flex align="center" gap={12}>
 					<div className="git-summary">
-						<strong title={selectedCommit.subject}>{selectedCommit.subject}</strong>
+						<span className="git-commit-title">
+							<strong title={selectedCommit.subject}>{selectedCommit.subject}</strong>
+							<Unpushed target={selectedCommit.unpushedTo} detail/>
+						</span>
 						<div>{selectedCommit.author} · {formatDate(selectedCommit.date)} · <Text code copyable={{text:selectedCommit.hash}}>{shortHash(selectedCommit.hash)}</Text></div>
 					</div>
 					<Button icon={<EllipsisOutlined/>} aria-label="更多提交操作" onClick={e => showCommitMenu(e,selectedCommit)}>更多操作</Button>

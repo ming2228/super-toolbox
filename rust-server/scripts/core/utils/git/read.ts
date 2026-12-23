@@ -14,7 +14,7 @@ export type GitOverview = {
 	worktrees: {path: string; branch: string | null; detached: boolean; shortHash: string}[];
 };
 
-export type GitLogPage = {commits: GraphCommit[]; hasMore: boolean};
+export type GitLogPage = {commits: (GraphCommit & {unpushedTo?: string})[]; hasMore: boolean; pushNotice?: string};
 
 export type GitBranchList = {
 	current: string | null;
@@ -114,6 +114,35 @@ function pageOf(rows: ReturnType<typeof parseGitLog>): GitLogPage {
 	return {commits: layoutCommitGraph(rows.slice(0, LOG_PAGE_SIZE)), hasMore};
 }
 
+async function annotatePushState(worktree: string, page: GitLogPage) {
+	// Snapshot both tips using local refs only. The first N rows can include other
+	// branches, or omit commits due to pagination, merges and search filters.
+	const text = await gitOut(["-C", worktree, "for-each-ref",
+		"--format=%(HEAD)%00%(objectname)%00%(refname)%00%(upstream)%00%(symref)", "refs/heads", "refs/remotes"]);
+	const refs = text.split(/\r?\n/).map(row => row.split("\0"));
+	const current = refs.find(([mark]) => mark === "*");
+	if (!current) return; // detached HEAD
+	const [, head, branch, tracked] = current;
+	const remotes = refs.filter(([, , name, , symbolic]) => name?.startsWith("refs/remotes/") && !symbolic);
+	if (!tracked) {
+		const name = branch.slice("refs/heads/".length);
+		page.pushNotice = remotes.some(([, , ref]) => ref.split("/").slice(3).join("/") === name)
+			? "当前分支未设置上游" : "当前分支尚未发布";
+		return;
+	}
+	const upstream = remotes.find(([, , ref]) => ref === tracked);
+	if (!upstream) {
+		page.pushNotice = "当前分支没有可用的远端跟踪分支";
+		return;
+	}
+	if (head === upstream[1]) return;
+	const ahead = await gitOut(["-C", worktree, "rev-list", upstream[1] + ".." + head]);
+	const hashes = new Set(ahead.trim().split(/\s+/));
+	for (const commit of page.commits) {
+		if (hashes.has(commit.hash)) commit.unpushedTo = tracked.slice("refs/remotes/".length);
+	}
+}
+
 async function systemLog(worktree: string, all: boolean, skip: number, search?: string, author?: boolean): Promise<GitLogPage> {
 	const args = [
 		"-C", worktree, "log", "--topo-order", "-n", String(LOG_PAGE_SIZE + 1), `--skip=${skip}`, "--date=iso-strict",
@@ -123,7 +152,13 @@ async function systemLog(worktree: string, all: boolean, skip: number, search?: 
 	];
 	const out = await gitOut(args, {emptyRepoOk: true});
 	if (!out.trim()) return {commits: [], hasMore: false};
-	return pageOf(parseGitLog(out));
+	const page = pageOf(parseGitLog(out));
+	try {
+		await annotatePushState(worktree, page);
+	} catch {
+		page.pushNotice = "暂时无法判断推送状态";
+	}
+	return page;
 }
 
 async function systemOverview(repoPath: string): Promise<GitOverview> {
