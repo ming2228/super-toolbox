@@ -1,0 +1,36 @@
+.runner-toolbar {
+	container-type: inline-size;
+}
+
+.runner-toolbar-environment,
+.runner-toolbar-actions {
+	position: relative;
+	max-width: 100%;
+}
+
+.runner-toolbar-environment {
+	width: min(244px, 100%);
+}
+
+.runner-toolbar-environment > button {
+	width: 100%;
+}
+
+@container (min-width: 652px) {
+	.runner-toolbar-environment::before,
+	.runner-toolbar-actions::before {
+		content: "";
+		position: absolute;
+		inset-inline-start: -12px;
+		top: 7px;
+		height: 18px;
+		border-inline-start: 1px solid currentColor;
+		opacity: 0.16;
+	}
+}
+
+@container (min-width: 652px) and (max-width: 899px) {
+	.runner-toolbar-actions::before {
+		display: none;
+	}
+}

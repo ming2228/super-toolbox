@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {Alert, Badge, Segmented, Button, Dropdown, Empty, Flex, Modal, Popconfirm, Select, Spin, Tag, Typography, theme} from "antd";
-import {BugOutlined, LoadingOutlined, BuildOutlined, CopyOutlined, CaretRightOutlined, DownOutlined, FileZipOutlined, DeleteOutlined, ImportOutlined, EditOutlined, PlusOutlined, ReloadOutlined, StopOutlined} from "@ant-design/icons";
+import {BugOutlined, LoadingOutlined, BuildOutlined, CopyOutlined, CaretRightOutlined, DownOutlined, EllipsisOutlined, FileZipOutlined, DeleteOutlined, ImportOutlined, EditOutlined, InfoCircleOutlined, PlusOutlined, ReloadOutlined, StopOutlined} from "@ant-design/icons";
+import "./ProjectRunnerPage.css";
 import {runner, type Action, type Grant, type Project, type RunMode, type RunStatus, type Workspace} from "../http/projectRunner";
 import EnvironmentManager, {EnvironmentButton} from "../components/projectRunner/EnvironmentManager";
 import EnvironmentCheck from "../components/projectRunner/EnvironmentCheck";
@@ -47,11 +48,12 @@ function Status({project}: {project: RunStatus}) {
 	return <Tag color={color}>{label}</Tag>;
 }
 
-function Controls({recoveryVersion, grant, project: p, refresh, edit, copy, selector, select}: {recoveryVersion: number; grant: Grant; select: (next: string) => void; copy: () => void; selector: React.ReactNode; edit: () => void; project: Project; refresh: () => Promise<void>}) {
+function Controls({recoveryVersion, restricted, grant, project: p, refresh, edit, copy, selector, select}: {recoveryVersion: number; restricted: boolean; grant: Grant; select: (next: string) => void; copy: () => void; selector: React.ReactNode; edit: () => void; project: Project; refresh: () => Promise<void>}) {
 	const [pending, setPending] = useState<Pending>({});
 	const controls = controlState(p.normalRun, p.debugRun, pending);
 	const {idle, busy, compile, build} = controls;
 	const [details, setDetails] = useState(false);
+	const [deleteRevision, setDeleteRevision] = useState<string>();
 	const [error, setError] = useState("");
 	const [available, setAvailable] = useState<boolean>();
 	const cacheRequest = useRef(0);
@@ -127,15 +129,30 @@ function Controls({recoveryVersion, grant, project: p, refresh, edit, copy, sele
 	}
 
 	return <>
-		<Flex gap={8} align="center" wrap>
+		<Flex className="runner-toolbar" gap="8px 24px" align="center" wrap>
 			{selector}
-			<Button type="link" style={{marginLeft: "auto"}} onClick={() => setDetails(true)}>配置详情</Button>
-			{grant === "full" && <><Button icon={<CopyOutlined />} disabled={busy} onClick={copy}>复制配置</Button>
-			<Button icon={<EditOutlined />} onClick={edit}>编辑配置</Button>
-			<Popconfirm title={"删除启动配置「" + p.name + "」？"} okText="删除" okButtonProps={{danger: true}} description="将删除 .super-toolbox 中对应的运行配置和本机变量，不影响源码及 IDEA 文件。" onConfirm={() => run("remove")}>
-				<Button type="text" danger disabled={!idle || busy} icon={<DeleteOutlined />}>删除配置</Button>
-			</Popconfirm></>}
+			<div className="runner-toolbar-environment">
+				<EnvironmentCheck key={p.id} profile={p} />
+			</div>
+			<Flex className="runner-toolbar-actions" align="center" gap={4}>
+				{grant === "full" && <Button type="text" icon={<EditOutlined />} onClick={edit}>编辑</Button>}
+				<Button type="text" icon={<InfoCircleOutlined />} onClick={() => setDetails(true)}>详情</Button>
+				{grant === "full" && <Dropdown trigger={["click"]} menu={{items: [
+					{key: "copy", label: "复制配置", icon: <CopyOutlined />, disabled: busy, onClick: copy},
+					{type: "divider"},
+					{key: "remove", label: "删除配置", icon: <DeleteOutlined />, danger: true,
+						disabled: !idle || busy, onClick: () => setDeleteRevision(p.revision)},
+				]}}>
+					<Button type="text" aria-label="更多配置操作" title="更多配置操作" icon={<EllipsisOutlined />} />
+				</Dropdown>}
+			</Flex>
 		</Flex>
+		{grant === "full" && <Modal open={!!deleteRevision && deleteRevision === p.revision}
+			title={"删除启动配置「" + p.name + "」？"} okText="删除" cancelText="取消"
+			okButtonProps={{danger: true, disabled: !idle || busy}} onCancel={() => setDeleteRevision(undefined)}
+			onOk={() => {setDeleteRevision(undefined); void run("remove");}}>
+			将删除 .super-toolbox 中对应的运行配置和本机变量，不影响源码及 IDEA 文件。
+		</Modal>}
 		<Flex align="center" wrap gap={8}>
 			{instanceStatus("normal")}
 			{instanceStatus("debug")}
@@ -168,7 +185,7 @@ function Controls({recoveryVersion, grant, project: p, refresh, edit, copy, sele
 		{!!p.missing.length && <Alert type="warning" title={"缺少必填编译变量 " + p.missing.join("、")} />}
 		{error && <Alert showIcon type="error" title={error} closable onClose={() => setError("")} />}
 		<Modal open={details} title={p.name} footer={null} width={640} onCancel={() => setDetails(false)}>
-			{details && <ProfileDetails key={p.revision} profile={p} />}
+			{details && <ProfileDetails key={JSON.stringify([p.id, p.revision, restricted])} profile={p} readOnly={restricted} />}
 		</Modal>
 	</>;
 }
@@ -190,7 +207,7 @@ function ProjectConsole({recoveryVersion, grant, restricted, project, selector, 
 	}
 	return <>
 		<Flex vertical gap={12} style={{flexShrink: 0, maxHeight: "45%", overflowY: "auto"}}>
-			<Controls recoveryVersion={recoveryVersion} grant={grant} selector={selector} project={project} edit={edit} copy={copy} refresh={refresh} select={select} />
+			<Controls restricted={restricted} recoveryVersion={recoveryVersion} grant={grant} selector={selector} project={project} edit={edit} copy={copy} refresh={refresh} select={select} />
 		</Flex>
 		<Segmented value={tab} options={["运行日志", "Debug 日志", "调试"]} onChange={select} style={{alignSelf: "start"}} />
 		<RunLog restricted={restricted} project={project} tab={tab} onUpdate={update} />
@@ -302,18 +319,23 @@ export default function ProjectRunnerPage() {
 			action={<Button onClick={() => refresh(true)}>刷新</Button>} />;
 	}
 
-	const selector = <Flex align="center" gap={8} wrap>
+	const selector = <Flex align="center" gap={8} style={{width: grant === "full" ? 384 : 320, maxWidth: "100%"}}>
 		<Select aria-label="启动方案" placeholder="暂无启动方案" disabled={!current}
-		style={{width: 250, maxWidth: "100%"}} value={current?.id}
+		style={{flex: 1, minWidth: 0}} value={current?.id}
 		options={profiles.map(p => ({value: p.id, label: p.name, project: p}))}
 		optionRender={({data}) => <Flex justify="space-between" gap={8}>
 			<Typography.Text ellipsis>{data.label}</Typography.Text>
 			<Status project={data.project} />
 		</Flex>}
 		onChange={id => root && selectProfile(root, id)} />
-		{grant === "full" && <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditor({})}>新建启动配置</Button>}
-		{grant === "full" && <Button icon={<ImportOutlined />} onClick={() => setAdding(root)}>导入 IDEA 配置</Button>}
-		{current && <EnvironmentCheck key={current.id} profile={current} />}
+		{grant === "full" && <Dropdown trigger={["click"]} menu={{items: [
+			{key: "new", label: "新建启动配置", icon: <PlusOutlined />, onClick: () => setEditor({})},
+			{key: "import", label: "导入 IDEA 配置", icon: <ImportOutlined />, onClick: () => setAdding(root)},
+		]}}>
+			<Button type="primary" title="新建或导入启动配置" aria-label="新建或导入启动配置" style={{paddingInline: 10}}>
+				<PlusOutlined /><DownOutlined style={{fontSize: 10}} />
+			</Button>
+		</Dropdown>}
 	</Flex>;
 	const surface = {padding: 16, borderRadius: token.borderRadiusLG, background: token.colorBgContainer};
 	return <Flex vertical gap={12} style={{height: "100%", padding: 16, minWidth: 680, color: token.colorText}}>

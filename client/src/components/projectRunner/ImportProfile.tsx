@@ -5,7 +5,7 @@ import {runner, type EditValues, type Profile, type Project, type Workspace} fro
 import EnvironmentCheck from "./EnvironmentCheck";
 import {commandLineModes, logEncodingFields, logEncodings} from "./profileFields";
 
-export function ProfileDetails({profile: p}: {profile: Profile | Project}) {
+export function ProfileDetails({profile: p, readOnly = true}: {profile: Profile | Project; readOnly?: boolean}) {
 	const {buildLogEncoding, runLogEncoding} = logEncodingFields(p);
 	const [values, setValues] = useState<EditValues>();
 	const [error, setError] = useState("");
@@ -14,13 +14,13 @@ export function ProfileDetails({profile: p}: {profile: Profile | Project}) {
 	useEffect(() => {
 		if (!("id" in p)) return;
 		let active = true;
-		void runner.editValues(p, true).then(response => {
+		void runner.editValues(p, readOnly).then(response => {
 			if (!active) return;
 			if (response.success) setValues(response.result);
 			else setError(response.message);
 		});
 		return () => {active = false;};
-	}, [id, revision]);
+	}, [id, revision, readOnly]);
 	function variables(names: string[], entries?: Record<string, string | null>) {
 		if (!entries || !names.length) return names.join("、") || "无";
 		return names.map(name => <div key={name}>{name} = {entries[name] ?? "[已隐藏]"}</div>);
@@ -49,7 +49,7 @@ export function ProfileDetails({profile: p}: {profile: Profile | Project}) {
 				{key: "args", label: "程序参数", children: values.args.join(" ") || "无"},
 			] : [{key: "args", label: "启动参数", children: <>JVM {p.vmOptions} 项 · 程序 {p.args} 项</>}]),
 		]} />
-		<Typography.Text type="secondary">编译和启动分别使用各自的环境变量。{values ? "敏感值已隐藏。" : "这里只显示变量名和参数数量。"}</Typography.Text>
+		<Typography.Text type="secondary">编译和启动分别使用各自的环境变量。{!values ? "这里只显示变量名和参数数量。" : readOnly && "敏感值已隐藏。"}</Typography.Text>
 		{error && <Alert type="error" title={error} />}
 		{!!p.missing.length && <Alert type="warning" showIcon title={"缺少必填编译变量 " + p.missing.join("、")} />}
 	</Flex>;
