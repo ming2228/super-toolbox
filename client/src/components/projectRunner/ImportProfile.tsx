@@ -2,6 +2,7 @@ import {useEffect, useState} from "react";
 import {Alert, Descriptions, Flex, InputNumber, Modal, Select, Typography} from "antd";
 import {Link} from "react-router-dom";
 import {runner, type EditValues, type Profile, type Project, type Workspace} from "../../http/projectRunner";
+import EnvironmentCheck from "./EnvironmentCheck";
 import {commandLineModes} from "./profileFields";
 
 export function ProfileDetails({profile: p}: {profile: Profile | Project}) {
@@ -27,7 +28,7 @@ export function ProfileDetails({profile: p}: {profile: Profile | Project}) {
 		<Descriptions bordered size="small" column={1} styles={{label: {width: 116}}} items={[
 			{key: "module", label: "模块", children: p.module},
 			{key: "class", label: "启动类", children: p.mainClass},
-			{key: "jdk", label: "JDK", children: p.jdk || "默认"},
+			{key: "jdk", label: "JDK 要求", children: p.jdk || "自动匹配"},
 			{key: "shorten", label: "缩短命令行", children: commandLineModes[p.shortenCommandLine ?? "auto"]},
 			{key: "settings", label: "Maven 设置", children: p.settings || "默认"},
 			{key: "profile", label: "Maven Profile", children: p.profile || "默认"},
@@ -51,7 +52,7 @@ export function ProfileDetails({profile: p}: {profile: Profile | Project}) {
 	</Flex>;
 }
 
-export default function ImportProfile({workspace: {roots, projects}, initialRoot, onCancel, onImport}: {
+export default function ImportProfile({workspace: {roots, projects, grant}, initialRoot, onCancel, onImport}: {
 	workspace: Workspace;
 	initialRoot?: string;
 	onCancel: () => void;
@@ -108,7 +109,7 @@ export default function ImportProfile({workspace: {roots, projects}, initialRoot
 			<Alert showIcon type="warning" title="只导入可信项目。编译和启动会在本机执行项目代码。从 .idea 和 .run 只读导入，保存到 .super-toolbox。" />
 			{roots.length ? <Select showSearch aria-label="项目根目录" value={root} placeholder="选择项目根目录"
 				options={roots.map(value => ({value}))} onChange={setRoot} disabled={busy || !!initialRoot} loading={busy} /> :
-				<Alert type="info" title={<>暂无已授权项目，请前往<Link to="/server-settings" onClick={onCancel}>服务端设置</Link>添加项目运行信任目录。</>} />}
+				<Alert type="info" title={grant ? "暂无可用项目，请联系管理员。" : <>请前往<Link to="/server-settings#trusted-projects" onClick={onCancel}>服务端设置</Link>添加项目运行信任目录。</>} />}
 			{!!profiles.length && <Select aria-label="运行配置" disabled={busy} value={selected?.name}
 				options={profiles.map(p => ({value: p.name}))}
 				onChange={name => {setPort(null); setSelected(profiles.find(p => p.name === name)); setError("");}} />}
@@ -119,6 +120,7 @@ export default function ImportProfile({workspace: {roots, projects}, initialRoot
 					style={{width: 150}} status={invalidPort ? "error" : undefined} onChange={setPort} />
 				<Typography.Text type={invalidPort ? "danger" : "secondary"}>可选，填写 1 至 65535 的整数</Typography.Text>
 			</Flex>}
+			{selected && <EnvironmentCheck profile={selected} />}
 			{selected && <ProfileDetails profile={selected} />}
 		</Flex>
 	</Modal>;

@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import {it} from "node:test";
-import {normalizeServer, defaultServer, webAccessLink} from "./webServer.ts";
+import {normalizeServer, defaultServer, isLocalWebService, webAccessLink} from "./webServer.ts";
+
+it("requires both the Web page and the selected service to be local", () => {
+	assert(isLocalWebService("localhost", ""));
+	assert(isLocalWebService("[::1]", "http://127.0.0.1:47864"));
+	assert(!isLocalWebService("192.168.1.25", ""));
+	assert(!isLocalWebService("tools.example.com", "http://localhost:47864"));
+	assert(!isLocalWebService("127.0.0.1", "http://192.168.1.25:47864"));
+	assert(!isLocalWebService("localhost", "https://localhost.example.com"));
+});
 
 it("uses explicit parameters before the optional deployment origin", () => {
 	const builtIn = "https://tools.test/";

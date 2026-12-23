@@ -1,6 +1,5 @@
 import ProjectPermissions from "./ProjectPermissions";
-import {usesLocalService} from "../http/serviceContext";
-import {isDesktopApp, webOrigin} from "../http/apiBase";
+import {isLocalRunnerService} from "../http/serviceContext";
 import {useLocation} from "react-router-dom";
 import ConnectionShares from "./ConnectionShares";
 import RecoveryKeyButton from "./RecoveryKeyButton";
@@ -82,9 +81,7 @@ export default function AccountsPage() {
 		action={<Button loading={busy} onClick={() => run()}>重试</Button>} /> : <Spin />;
 
 	const {users, grants, roles} = snapshot;
-	const localRoot = snapshot.me === "root" && (isDesktopApp() ? usesLocalService() :
-		[window.location.hostname, new URL(webOrigin || window.location.origin).hostname]
-			.every(host => ["localhost", "127.0.0.1", "[::1]"].includes(host)));
+	const localRoot = snapshot.me === "root" && isLocalRunnerService();
 	const accounts = new Map(users.map(user => [user.id, user]));
 	const me = accounts.get(snapshot.me)!;
 	const selected = detail && accounts.get(detail);

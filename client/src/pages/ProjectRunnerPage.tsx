@@ -2,6 +2,8 @@ import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {Alert, Badge, Segmented, Button, Dropdown, Empty, Flex, Modal, Popconfirm, Select, Spin, Tag, Typography, theme} from "antd";
 import {BugOutlined, LoadingOutlined, BuildOutlined, CopyOutlined, CaretRightOutlined, DownOutlined, FileZipOutlined, DeleteOutlined, ImportOutlined, EditOutlined, PlusOutlined, ReloadOutlined, StopOutlined} from "@ant-design/icons";
 import {runner, type Action, type Grant, type Project, type RunMode, type RunStatus, type Workspace} from "../http/projectRunner";
+import EnvironmentManager, {EnvironmentButton} from "../components/projectRunner/EnvironmentManager";
+import EnvironmentCheck from "../components/projectRunner/EnvironmentCheck";
 import ImportProfile, {ProfileDetails} from "../components/projectRunner/ImportProfile";
 import {forceLabel} from "./projectGrant";
 import {useNavigate} from "react-router-dom";
@@ -204,9 +206,10 @@ export default function ProjectRunnerPage() {
 		return byRoot;
 	}, [workspace]);
 	const root = groups.has(selectedRoot) ? selectedRoot : workspace?.roots[0];
-	const restricted = !!workspace?.grant;
+	const access = workspace ? workspace.grant ?? "root" : "query";
+	const restricted = access !== "root";
 	const issues = restricted ? [] : workspace?.issues ?? [];
-	const grant = workspace?.grant ?? "full";
+	const grant = access === "root" ? "full" : access;
 	const profiles = root ? groups.get(root) ?? [] : [];
 	const current = profiles.find(p => p.id === selections[p.root]) ?? profiles[0];
 
@@ -227,11 +230,7 @@ export default function ProjectRunnerPage() {
 	}, []);
 
 	useEffect(() => {
-		if (!active) {
-			setEditor(undefined);
-			setAdding(undefined);
-			return;
-		}
+		if (!active) return;
 		let cancelled = false;
 		let timer: number;
 		async function poll(initial = false) {
@@ -241,6 +240,13 @@ export default function ProjectRunnerPage() {
 		void poll(true);
 		return () => {cancelled = true; window.clearTimeout(timer);};
 	}, [active, refresh]);
+
+	useEffect(() => {
+		if (!active || grant !== "full") {
+			setEditor(undefined);
+			setAdding(undefined);
+		}
+	}, [active, grant]);
 
 	const update = useCallback((project: Project, previous: Project) => {
 		// A list refresh or save can replace the project while a log request is in flight.
@@ -293,6 +299,7 @@ export default function ProjectRunnerPage() {
 		onChange={id => root && selectProfile(root, id)} />
 		{grant === "full" && <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditor({})}>新建启动配置</Button>}
 		{grant === "full" && <Button icon={<ImportOutlined />} onClick={() => setAdding(root)}>导入 IDEA 配置</Button>}
+		{current && <EnvironmentCheck key={current.id} profile={current} />}
 	</Flex>;
 	const surface = {padding: 16, borderRadius: token.borderRadiusLG, background: token.colorBgContainer};
 	return <Flex vertical gap={12} style={{height: "100%", padding: 16, minWidth: 680, color: token.colorText}}>
@@ -312,7 +319,7 @@ export default function ProjectRunnerPage() {
 				</Flex>) : workspace?.warnings.map((line, i) => <div key={i}>{line}</div>)}
 			</Flex>} />}
 		{!workspace && !error && <Spin />}
-		{workspace && <Flex gap={12} style={{flex: 1, minHeight: 0}}>
+		{workspace && <EnvironmentManager key={access} access={access}><Flex gap={12} style={{flex: 1, minHeight: 0}}>
 			<Flex vertical gap={12} style={{...surface, width: 234, flexShrink: 0}}>
 				<Flex justify="space-between" align="center">
 					<Typography.Text strong>项目 · {groups.size}</Typography.Text>
@@ -322,6 +329,7 @@ export default function ProjectRunnerPage() {
 					{!restricted && <Button type="text" aria-label="管理信任项目" title="管理信任项目" icon={<PlusOutlined />}
 						onClick={() => navigate("/server-settings#trusted-projects")} />}</Flex>
 				</Flex>
+				<EnvironmentButton />
 				<div style={{flex: 1, overflowY: "auto"}}>
 					{Array.from(groups, ([path, configs]) => {
 						const name = path.split(/[\\/]/).filter(Boolean).pop() || path;
@@ -353,6 +361,6 @@ export default function ProjectRunnerPage() {
 			</Flex>
 			{active && grant === "full" &&  adding && <ImportProfile initialRoot={adding} workspace={workspace} onCancel={() => setAdding(undefined)} onImport={saved} />}
 			{active && grant === "full" &&  editor && <ProfileEditor initialRoot={root} workspace={workspace} project={editor.project} copyAs={editor.copyAs} onCancel={() => setEditor(undefined)} onSave={saved} />}
-		</Flex>}
+		</Flex></EnvironmentManager>}
 	</Flex>;
 }

@@ -15,8 +15,8 @@ import {
 } from "./keepAlivePaths";
 import {TOOL_MENU_ITEMS} from "./toolMenu";
 import {DataShareButtons} from "./DataShareButtons";
-import {usesLocalService} from "../http/serviceContext.ts";
-import {isDesktopApp, webOrigin} from "../http/apiBase.ts";
+import {isLocalRunnerService} from "../http/serviceContext.ts";
+import {isDesktopApp} from "../http/apiBase.ts";
 import {currentFeatures, type Session} from "../http/accounts.ts";
 import {AccountButton} from "./AccountAccess";
 import {ServiceConnections} from "./ServiceConnections";
@@ -70,9 +70,7 @@ export default function AppLayout({account}: {account?: Session}) {
 	}, [account, features]);
 	const allowed = useMemo(() => {
 		const paths = allowedToolPaths(features);
-		const local = isDesktopApp() ? usesLocalService() :
-			[window.location.hostname, new URL(webOrigin || window.location.origin).hostname]
-				.every(host => ["localhost", "127.0.0.1", "[::1]"].includes(host));
+		const local = isLocalRunnerService();
 		if (!account || (account.id === "root" && !local)) paths.delete("/project-runner");
 		return paths;
 	}, [features, account?.id]);

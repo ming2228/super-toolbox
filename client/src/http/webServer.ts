@@ -47,9 +47,15 @@ export function hasSavedSession(server: string) {
 	return !!saved && (saved.expiresAt == null || saved.expiresAt > Date.now());
 }
 
+const loopbackHosts = new Set(["localhost", "[::1]", "127.0.0.1"]);
+
+export function isLocalWebService(pageHostname: string, serverOrigin: string) {
+	return loopbackHosts.has(pageHostname) && (!serverOrigin || loopbackHosts.has(new URL(serverOrigin).hostname));
+}
+
 export function webAccessLink(address: string, desktop: boolean) {
 	const url = new URL(address);
-	const local = ["localhost", "[::1]", "127.0.0.1"].includes(url.hostname);
+	const local = loopbackHosts.has(url.hostname);
 	if (desktop && local) url.hostname = "127.0.0.1";
 	const label = local ? "本机访问" : desktop ? "局域网访问" : "Web 访问";
 	url.searchParams.set("server", url.origin);

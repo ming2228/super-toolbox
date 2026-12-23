@@ -12,7 +12,7 @@ import {toggleProject} from "./projectGrant";
 type Audit = {at: number; actor: string; action: string; target: string};
 type Data = {grant: Grant | null; events: Audit[]};
 const actions: Record<string, string> = {
-	grant: "调整授权", start: "启动", startDebug: "调试启动", stop: "停止", restart: "重启", forceStop: "强制停止",
+	grant: "调整授权", environment: "管理运行环境", start: "启动", startDebug: "调试启动", stop: "停止", restart: "重启", forceStop: "强制停止",
 	compile: "编译", clean: "清除缓存", recompile: "重新编译", package: "构建", packageTest: "构建并测试",
 	saveConfig: "保存配置", import: "导入配置", remove: "删除配置", hotSwap: "热替换",
 };
@@ -57,7 +57,7 @@ export default function ProjectPermissions({snapshot}: {snapshot: Snapshot}) {
 	}
 
 	return <Flex vertical gap={12}>
-		<Alert type="warning" showIcon title="授权覆盖所有信任项目。查询权限可查看配置、日志、源码和调试现场。完整权限还可修改配置、执行项目代码和控制共享实例。MCP 密钥可在其权限范围内访问授权项目，请仅授权给可信账号。" />
+		<Alert type="warning" showIcon title="授权覆盖所有信任项目。查询权限可查看配置、日志、源码和调试现场，也可查看和下载 JDK 与 Maven。完整权限还可管理和删除工具、选择启动环境、修改配置、执行代码和控制共享实例。仅本机 root 可修改下载目录。MCP 密钥可在其权限范围内访问授权项目，请仅授权给可信账号。" />
 		<Flex wrap gap={8} align="center">
 			<Select aria-label="选择授权账号" style={{width: 240}} showSearch optionFilterProp="label" placeholder="暂无可授权下级"
 				disabled={busy} value={target || undefined} onChange={setSelected} options={users.map(u => ({label: u.username, value: u.id}))} />

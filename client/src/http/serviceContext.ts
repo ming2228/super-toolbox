@@ -1,5 +1,5 @@
 import {credentialKey} from "./sessionStore.ts";
-import {webServiceId} from "./webServer.ts";
+import {isLocalWebService, webServiceId} from "./webServer.ts";
 import {isDesktopApp, webOrigin} from "./apiBase.ts";
 
 const activeKey = "node-tools:service";
@@ -27,6 +27,11 @@ function initialService() {
 const current = initialService();
 export const activeServiceId = () => current;
 export const usesLocalService = () => isDesktopApp() && current === "local";
+// Desktop connections can use a loopback proxy even when the selected service is remote.
+export function isLocalRunnerService() {
+	if (isDesktopApp()) return usesLocalService();
+	return isLocalWebService(window.location.hostname, webOrigin);
+}
 export const sessionKey = (id = current) => credentialKey(id);
 const identityKey = (id: string) => "node-tools:service-user:" + id;
 

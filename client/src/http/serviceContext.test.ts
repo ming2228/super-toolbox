@@ -27,6 +27,7 @@ it("pins requests to their original service, even if navigation is cancelled", a
 		config, data: config.headers, headers: {}, status: 200, statusText: "OK",
 	})});
 	attachAccountSession(client);
+	assert.equal(context.isLocalRunnerService(), false, "a desktop proxy on localhost is still a remote connection");
 	context.switchService(second);
 	assert.equal(navigation, "/?service=" + second);
 	assert.equal(entries.get(current), first);

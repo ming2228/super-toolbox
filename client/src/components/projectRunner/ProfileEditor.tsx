@@ -166,7 +166,7 @@ export default function ProfileEditor({workspace: {roots, grant}, initialRoot, p
 		okButtonProps={{disabled: loading || !trusted || !loaded || !build}} cancelButtonProps={{disabled: busy}}
 		closable={!busy} keyboard={!busy} mask={{closable: false}} style={{top: "5vh"}}>
 		<Typography.Paragraph type="secondary">共享配置写入 .super-toolbox，端口仅本机生效。环境变量值在本机加密保存，不回写 IDEA。{copyAs ? "副本保留原参数和环境变量，保存前请检查名称和端口。原配置不变。" : project ? "保存后保留日志，运行中的实例重启后使用新配置。仅修改端口、启动变量或启动参数时可复用编译缓存。" : "编译和启动会在本机执行项目代码。"}</Typography.Paragraph>
-		{!roots.length ? <Alert type="info" title={<>请前往<Link to="/server-settings" onClick={onCancel}>服务端设置</Link>添加项目运行信任目录。</>} /> :
+		{!roots.length ? <Alert type="info" title={grant ? "暂无可用项目，请联系管理员。" : <>请前往<Link to="/server-settings#trusted-projects" onClick={onCancel}>服务端设置</Link>添加项目运行信任目录。</>} /> :
 			<Form.Item label="项目根目录" style={{marginBottom: 12}}>
 				<Select showSearch aria-label="项目根目录" value={root} placeholder="选择已授权的项目" loading={loading}
 					disabled={busy || !!project || !!initialRoot} options={roots.map(value => ({value}))}
@@ -202,7 +202,7 @@ export default function ProfileEditor({workspace: {roots, grant}, initialRoot, p
 					<InputNumber placeholder="沿用普通启动端口" style={{width: "100%"}} />
 				</Form.Item>
 				<Form.Item label="Debug Spring Profile" name="debugSpringProfile"><Input placeholder="沿用普通启动配置" /></Form.Item>
-				<Form.Item label="JDK 版本" name="jdk"><Input placeholder="例如 17，留空使用默认版本" /></Form.Item>
+				<Form.Item label="JDK 版本" name="jdk"><AutoComplete placeholder="留空自动匹配" options={["8","11","17","21","25"].map(value => ({value}))} /></Form.Item>
 				<Form.Item label="Maven Profile" name="profile">
 					<AutoComplete allowClear placeholder="默认" options={discovery?.profiles?.map(value => ({value}))} />
 				</Form.Item>
