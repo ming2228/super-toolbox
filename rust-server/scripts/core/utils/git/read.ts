@@ -214,7 +214,7 @@ function assertBranchName(name: string): void {
 }
 
 function needsSystemGit(): never {
-	throw fail(400, "找不到可用的本机 Git");
+	throw fail(400, "找不到可用的服务端 Git");
 }
 
 export async function systemBranches(worktree: string): Promise<GitBranchList> {

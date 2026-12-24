@@ -10,6 +10,7 @@ mod jdwp;
 pub(crate) use debug::debug_mcp;
 mod directories;
 mod environment;
+pub(crate) use environment::git as git_environment;
 mod files;
 mod idea;
 mod journal;
@@ -281,16 +282,26 @@ async fn handle(State(manager): State<Arc<Manager>>, req: Request) -> Response {
     else {
         return crate::error(403, "请先登录").into_response();
     };
-    if actor.id == "root" && !local(&req, manager.desktop) {
+    let git = req.uri().path() == "/projectRunner/gitEnvironment";
+    let local_admin = actor.id == "root" && local(&req, manager.desktop);
+    if !git && actor.id == "root" && !local_admin {
         return crate::error(403, "请使用本机 root 管理项目").into_response();
     }
     let action = req.uri().path().rsplit('/').next().unwrap_or("").to_owned();
     let Ok(Json(body)) = Json::<Value>::from_request(req, &()).await else {
         return crate::error(400, "运行参数无效").into_response();
     };
-    let result = match manager.authorized(&actor, &action, body).await {
+    let result = if git {
+        if !actor.service.read().await.git_allowed(&actor) {
+            return crate::error(403, "没有 Git 的使用权限").into_response();
+        }
+        manager.git_environment(body, local_admin).await
+    } else {
+        manager.authorized(&actor, &action, body).await
+    };
+    let result = match result {
         Err(message) if message == access::DENIED => {
-            return crate::error(403, &message).into_response()
+            return crate::error(403, if git { "仅本机 root 可以管理 Git" } else { &message }).into_response()
         }
         other => other,
     };
@@ -404,8 +415,9 @@ impl Manager {
                 let (jdk, maven) = tools?;
                 let file = self.file.clone();
                 let key = self.key.clone();
+                let git = git_environment::for_build(self, &snapshot.root).await;
                 return tokio::task::spawn_blocking(move || {
-                    let cache = build::Cache::new(&file, &snapshot, &key, jdk, maven);
+                    let cache = build::Cache::with_git(&file, &snapshot, &key, jdk, maven, git);
                     json!(cache.lookup(&snapshot).is_ok())
                 })
                 .await
@@ -448,7 +460,8 @@ impl Manager {
                     return Err("请先编辑配置，补齐本机缺失的变量".into());
                 }
                 let (jdk, maven) = self.resolve_environment(p, &entry.snapshot).await?;
-                let cache = build::Cache::new(&self.file, &entry.snapshot, &self.key, jdk, maven);
+                let git = git_environment::for_build(self, root).await;
+                let cache = build::Cache::with_git(&self.file, &entry.snapshot, &self.key, jdk, maven, git);
                 let peer = if debug { &entry.run } else { &entry.debug_run };
                 let shared = if matches!(action, "start" | "startDebug") {
                     peer.shared_build(&cache, &entry.snapshot)

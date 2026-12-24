@@ -1,5 +1,4 @@
 use super::*;
-use std::fs;
 
 #[derive(Clone, Serialize)]
 pub(super) struct Job {
@@ -20,6 +19,12 @@ pub(super) struct Job {
     committing: bool,
 }
 impl Job {
+    pub(super) fn storage(&self) -> bool {
+        self.kind == "storage"
+    }
+    pub(super) fn cancellable(&self) -> bool {
+        self.running() && !self.cancel && !self.committing
+    }
     pub(super) fn can_cancel(&self, access: &Access) -> bool {
         access.manage || (self.kind == "download" && self.owner == access.owner)
     }
@@ -29,7 +34,7 @@ impl Job {
 }
 
 impl Store {
-    fn report(&self, done: u64, total: Option<u64>, phase: &str) -> bool {
+    pub(super) fn report(&self, done: u64, total: Option<u64>, phase: &str) -> bool {
         let mut guard = self.runtime.job.lock().unwrap_or_else(|e| e.into_inner());
         let Some(job) = guard.as_mut() else {
             return false;
@@ -45,7 +50,7 @@ impl Store {
         true
     }
 
-    fn commit_job(&self) -> Result<(), String> {
+    pub(super) fn commit_job(&self) -> Result<(), String> {
         let mut guard = self.runtime.job.lock().map_err(|_| DENIED)?;
         let job = guard.as_mut().ok_or(DENIED)?;
         if job.cancel {
@@ -55,11 +60,11 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn cancel(&self, id: &str, access: &Access) -> Result<(), String> {
+    pub(super) fn cancel(&self, id: &str, access: &Access, storage: bool) -> Result<(), String> {
         let mut guard = self.runtime.job.lock().map_err(|_| DENIED)?;
         let job = guard
             .as_mut()
-            .filter(|j| j.id == id)
+            .filter(|j| j.id == id && j.storage() == storage)
             .ok_or("当前任务已结束")?;
         if !job.can_cancel(access) {
             return Err(super::super::access::DENIED.into());
@@ -75,20 +80,20 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn start(&self, input: Request, access: &Access) -> Result<(), String> {
-        let site = if input.action == "download" {
-            Some(catalog::source(input.kind()?, &input.source)?)
-        } else {
-            None
-        };
+    pub(super) fn begin_job(
+        &self,
+        kind: &str,
+        source: Option<&'static str>,
+        access: &Access,
+    ) -> Result<(), String> {
         let mut guard = self.runtime.job.lock().map_err(|_| DENIED)?;
         if guard.as_ref().is_some_and(Job::running) {
-            return Err("已有扫描或下载任务正在执行".into());
+            return Err("已有扫描、下载或迁移任务正在执行".into());
         }
         *guard = Some(Job {
             id: uuid::Uuid::new_v4().to_string(),
-            kind: input.action.clone(),
-            source: site.map(|s| s.label),
+            kind: kind.to_owned(),
+            source,
             phase: "正在准备".into(),
             status: "running".into(),
             message: String::new(),
@@ -98,6 +103,43 @@ impl Store {
             cancel: false,
             committing: false,
         });
+        Ok(())
+    }
+
+    // A failed rollback must remain visible even when the user cancelled.
+    pub(super) fn recovery_warning(&self) {
+        if let Some(job) = self
+            .runtime
+            .job
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            job.cancel = false;
+            job.committing = true;
+        }
+    }
+
+    pub(super) fn finish_job(&self, result: Result<String, String>) {
+        let mut guard = self.runtime.job.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(job) = guard.as_mut() {
+            let (status, message) = match result {
+                Ok(message) => ("success", message),
+                Err(_) if job.cancel => ("cancelled", "任务已取消".into()),
+                Err(message) => ("error", message),
+            };
+            job.status = status.into();
+            job.message = message;
+        }
+    }
+
+    pub(super) fn start(&self, input: Request, access: &Access) -> Result<(), String> {
+        let site = if input.action == "download" {
+            Some(catalog::source(input.kind()?, &input.source)?)
+        } else {
+            None
+        };
+        self.begin_job(&input.action, site.map(|s| s.label), access)?;
         let new_only = !access.manage;
         let store = self.clone();
         tokio::spawn(async move {
@@ -114,16 +156,7 @@ impl Store {
             })
             .await
             .unwrap_or_else(|_| Err("环境任务异常中断".into()));
-            let mut guard = store.runtime.job.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(job) = guard.as_mut() {
-                let (status, message) = match result {
-                    Ok(message) => ("success", message),
-                    Err(_) if job.cancel => ("cancelled", "任务已取消".into()),
-                    Err(message) => ("error", message),
-                };
-                job.status = status.into();
-                job.message = message;
-            }
+            store.finish_job(result);
         });
         Ok(())
     }
@@ -162,8 +195,7 @@ impl Store {
     ) -> Result<String, String> {
         let registry = self.load()?;
         let target = registry.dir(kind)?;
-        let base = registry::expand(target.to_str().ok_or("保存路径无效")?)?;
-        fs::create_dir_all(&base).map_err(|_| "无法创建保存目录，请检查服务端权限")?;
+        let base = storage::prepare_directory(&target)?;
         let base = scan::normalize(&base);
         if !scan::local(&base) || base.parent().is_none() {
             return Err("安装目录无效".into());

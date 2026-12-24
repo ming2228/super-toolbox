@@ -1,3 +1,5 @@
+import GitEnvironmentManager, {useGitEnvironment} from "../components/git/GitEnvironmentManager";
+import {gitCapabilities, unsupportedActions} from "../components/git/gitCapabilities";
 import {useGitWatch} from "../components/git/useGitWatch.ts";
 import {retainChecked} from "../components/git/gitRefresh.ts";
 import {layoutCommitGraph} from "../../../shared/gitGraph.ts";
@@ -46,6 +48,7 @@ import {
 	FolderOutlined,
 	PlusOutlined,
 	ReloadOutlined,
+	SettingOutlined,
 	UpOutlined
 } from "@ant-design/icons";
 import gitApi, {
@@ -79,7 +82,6 @@ import "../components/git/gitWorkspace.css";
 
 const {Text} = Typography;
 
-const DEGRADED_TEXT = "服务所在电脑缺少系统 Git，请安装后刷新。";
 const LANE_COLORS = ["#1677ff", "#52c41a", "#fa8c16", "#eb2f96", "#722ed1", "#13c2c2", "#faad14", "#f5222d"];
 const DIFF_BEFORE_BG = "rgba(180, 60, 70, 0.22)";
 const DIFF_AFTER_BG = "rgba(40, 130, 70, 0.22)";
@@ -335,6 +337,11 @@ export default function GitPage() {
 
 	const [overviewRepoId, setOverviewRepoId] = useState<string | null>(null);
 	const [degraded, setDegraded] = useState(false);
+	const environment = useGitEnvironment();
+	const caps = gitCapabilities(environment.tool);
+	const unsupported = unsupportedActions(environment.tool);
+	const unavailable = !caps.basic || degraded;
+	const manageGit = () => environment.setOpen(true);
 	const [worktrees, setWorktrees] = useState<GitWorktree[]>([]);
 	const [worktree, setWorktree] = useState<{repoId: string; path: string} | null>(null);
 	const repo = repos.find(item => item.id === repoId);
@@ -511,7 +518,7 @@ export default function GitPage() {
 		setWorkspaceError("");
 		setOverviewRepoId(null);
 		resetLog();
-		if (!repoId) {
+		if (!repoId || !caps.basic) {
 			setWorktrees([]);
 			setWorktree(null);
 			setDegraded(false);
@@ -535,7 +542,7 @@ export default function GitPage() {
 				setWorkspaceError(res.message || "读取仓库信息失败");
 			}
 		})();
-	}, [repoId, reloadTick, resetLog]);
+	}, [repoId, reloadTick, resetLog, caps.basic, environment.tool?.id]);
 
 	const fetchLog = useCallback(
 		async (fromSkip: number, through = fromSkip) => {
@@ -583,15 +590,15 @@ export default function GitPage() {
 
 	// (Re)load from the first page whenever repo / worktree / all-branches changes.
 	useEffect(() => {
-		if (!repoId || overviewRepoId !== repoId) return;
+		if (unavailable || !repoId || overviewRepoId !== repoId) return;
 		resetLog();
 		void fetchLog(0);
-	}, [repoId, overviewRepoId, worktreeParam, allBranches, fetchLog, resetLog]);
+	}, [repoId, overviewRepoId, worktreeParam, allBranches, fetchLog, resetLog, unavailable]);
 
 	const [workspaceTick, setWorkspaceTick] = useState(0);
 	const [refsTick, setRefsTick] = useState(0);
 	const [stashTick, setStashTick] = useState(0);
-	useGitWatch(repoId, worktreeParam, busy || logLoading || overviewRepoId !== repoId, changes => {
+	useGitWatch(unavailable || environment.open ? null : repoId, worktreeParam, busy || logLoading || overviewRepoId !== repoId, changes => {
 		if (changes.workspace) setWorkspaceTick(n => n + 1);
 		if (changes.refs) setRefsTick(n => n + 1);
 		if (changes.refs || (changes.stash && allBranches)) void fetchLog(0, skip);
@@ -694,7 +701,7 @@ export default function GitPage() {
 
 	const switchTo = useCallback(
 		async (branch: string) => {
-			if (!repoId || branch === currentBranch) return;
+			if (!caps.switch || !repoId || branch === currentBranch) return;
 			setSwitching(true);
 			try {
 				const res = await gitApi.switchBranch(repoId, branch, worktreeParam);
@@ -709,7 +716,7 @@ export default function GitPage() {
 				setSwitching(false);
 			}
 		},
-		[repoId, currentBranch, worktreeParam]
+		[repoId, currentBranch, worktreeParam, caps.switch]
 	);
 
 	const openContextMenu = (event: React.MouseEvent, commit: GitCommit) => {
@@ -719,7 +726,7 @@ export default function GitPage() {
 	};
 
 	const mergeSelectedBranch = async () => {
-		if (!mergeRequest?.source || merging) return;
+		if (!caps.merge || !mergeRequest?.source || merging) return;
 		setMerging(true);
 		try {
 			const res = await gitApi.mergeBranch(mergeRequest.repoId, mergeRequest.source, mergeRequest.target, mergeRequest.worktree);
@@ -767,7 +774,7 @@ export default function GitPage() {
 		{key: "patch", label: "复制补丁", disabled: degraded},
 		{key: "export-patch", label: "导出补丁 (.patch)", disabled: degraded},
 		{type: "divider" as const},
-		{key: "cherry", label: "Cherry-pick 到当前分支…", disabled: busy || operationActive || !currentBranch || contextMenu.commit.parents.length > 1},
+		{key: "cherry", label: "Cherry-pick 到当前分支…", disabled: !caps.cherryPick || busy || operationActive || !currentBranch || contextMenu.commit.parents.length > 1},
 		{key: "base", label: "设为比较起点"},
 		{key: "compare", label: baseCommit ? `比较 ${shortHash(baseCommit.hash)} → 此提交` : "与起点比较", disabled: !baseCommit || contextMenu.commit.hash === baseCommit.hash},
 		{key: "reset", label: "将当前分支重置到此提交…", disabled: !repoId || !currentBranch || !currentHead || changesLoading || degraded || merging || committing || switching || resolvingConflict || operationActive},
@@ -972,7 +979,7 @@ export default function GitPage() {
 	};
 
 	const discard = async (file: WorkspaceFile) => {
-		if (!repoId || !version || operationActive || busy) return;
+		if (!caps.restore || !repoId || !version || operationActive || busy) return;
 		setCommitting(true);
 		try {
 			const result = await gitApi.discard(repoId, file.path, version, worktreeParam);
@@ -985,7 +992,7 @@ export default function GitPage() {
 	};
 
 	const submitCommit = async () => {
-		if (!repoId || !version || busy || revertState || cherryPickState || mergeState?.conflicts.length) return;
+		if (!caps.commit || !repoId || !version || busy || revertState || cherryPickState || mergeState?.conflicts.length) return;
 		const title = commitTitle.trim();
 		if (!title) {
 			message.warning("请填写标题");
@@ -1057,7 +1064,7 @@ export default function GitPage() {
 		</div>
 		{tab === "changes" && <Dropdown trigger={["click"]} disabled={!workspaceReady || busy} menu={{
 			items: [
-				{key:"stash/push", label:"保存到 Stash", disabled:noChanges || operationActive, icon:<InboxOutlined/>},
+				{key:"stash/push", label:"保存到 Stash", disabled:!caps.stashWrite || noChanges || operationActive, icon:<InboxOutlined/>},
 				{key:"stash/manage", label:"管理 Stash", icon:<HistoryOutlined/>}
 			],
 			onClick: ({key}) => setAction(key === "stash/manage" ? key : "stash/push")
@@ -1192,7 +1199,7 @@ export default function GitPage() {
 						setSelectedChangePath(staged ? stagedFiles[0] : changeFiles[0]?.path);
 					}} options={[{value:false, label:"工作区版本"}, {value:true, label:`已暂存版本 (${stagedFiles.length})`, disabled:!stagedFiles.length}]} />}
 					<Flex align="center" justify="space-between">
-						<Checkbox checked={checked.length === selectable.length && !!checked.length} disabled={busy || !version}
+						<Checkbox checked={checked.length === selectable.length && !!checked.length} disabled={!caps.commit || busy || !version}
 							indeterminate={checked.length > 0 && checked.length < selectable.length}
 							onChange={e => setChecked(e.target.checked ? selectable.map(f => f.path) : [])}>
 							全选 · {checked.length}/{selectable.length}
@@ -1224,7 +1231,7 @@ export default function GitPage() {
 								}}
 							>
 								{!revertState && !cherryPickState && !conflicts.length && <Checkbox aria-label={`选择 ${file.path}`}
-									disabled={busy || !version || (stagedOnly && !file.staged) || Boolean(mergeState && file.staged)}
+									disabled={!caps.commit || busy || !version || (stagedOnly && !file.staged) || Boolean(mergeState && file.staged)}
 									checked={checked.includes(file.path)}
 									onChange={e => setChecked(prev => e.target.checked ? [...prev, file.path] : prev.filter(p => p !== file.path))} />}
 								<Tag color={conflicts.includes(file.path) ? "warning" : undefined} style={{margin: 0}}>{conflicts.includes(file.path) ? "冲突" : file.status}</Tag>
@@ -1235,10 +1242,10 @@ export default function GitPage() {
 									<Text style={{fontSize:12,flexShrink:0}} type={file.staged ? "success" : "secondary"}>
 										{file.staged ? file.unstaged ? "部分暂存" : "已暂存" : "未暂存"}
 									</Text>
-									<Popconfirm title={`放弃 ${file.path} 的修改？`} okText="确认放弃" cancelText="取消" okButtonProps={{danger:true}}
+									<Popconfirm disabled={!caps.restore || busy || !version} title={`放弃 ${file.path} 的修改？`} okText="确认放弃" cancelText="取消" okButtonProps={{danger:true}}
 										description={file.status === "A" ? "将从磁盘删除这个新增文件，无法撤销。" : "暂存区和工作区都将恢复到上次提交，无法撤销。"}
 										onConfirm={() => discard(file)}>
-										<Button className="git-discard" size="small" type="text" danger disabled={busy || !version} onClick={event => event.stopPropagation()}>放弃</Button>
+										<Button className="git-discard" size="small" type="text" danger disabled={!caps.restore || busy || !version} onClick={event => event.stopPropagation()}>放弃</Button>
 									</Popconfirm>
 								</>}
 							</div>
@@ -1249,14 +1256,14 @@ export default function GitPage() {
 					<Input
 						value={commitTitle}
 						placeholder="提交标题"
-						disabled={!repoId || degraded || committing}
+						disabled={!caps.commit || !repoId || degraded || committing}
 						onChange={(e) => setCommitTitle(e.target.value)}
 					/>
 					<Input.TextArea
 						value={commitBody}
 						placeholder="提交描述（可选）"
 						autoSize={{minRows:2, maxRows:4}}
-						disabled={!repoId || degraded || committing}
+						disabled={!caps.commit || !repoId || degraded || committing}
 						onChange={(e) => setCommitBody(e.target.value)}
 					/>
 					<Button
@@ -1264,7 +1271,7 @@ export default function GitPage() {
 						block
 						autoInsertSpace={false}
 						loading={committing}
-						disabled={!repoId || !version || busy || degraded || Boolean(mergeState?.conflicts.length) || (!checked.length && !mergeState) || commitTitle.trim() === ""}
+						disabled={!caps.commit || !repoId || !version || busy || degraded || Boolean(mergeState?.conflicts.length) || (!checked.length && !mergeState) || commitTitle.trim() === ""}
 						onClick={() => void submitCommit()}
 					>
 						{mergeState ? "完成合并提交" : <span className="git-submit-label">{`提交到 ${branch} (${checked.length})`}</span>}
@@ -1339,8 +1346,8 @@ export default function GitPage() {
 							options={worktrees.map(w => ({value:w.path, label:w.path, title:w.path}))}/>
 					</Flex>}
 					actions={[
-						{label:"添加服务端仓库", icon:<PlusOutlined/>, run:openPicker},
-						{label:"克隆仓库", icon:<CloudDownloadOutlined/>, run:() => setCloneRequested(true)},
+						{label:"添加服务端仓库", icon:<PlusOutlined/>, disabled:unavailable, run:openPicker},
+						{label:"克隆仓库", icon:<CloudDownloadOutlined/>, disabled:unavailable, run:() => setCloneRequested(true)},
 						...(repo ? [
 							...(access.local ? [{label:"打开仓库目录", icon:<FolderOpenOutlined/>, run:() => void reveal()}] : []),
 							{label:"复制仓库地址", icon:<CopyOutlined/>, run:() => void copyMenuText(repo.path)},
@@ -1352,13 +1359,13 @@ export default function GitPage() {
 					]} />
 				<GitScopePicker label="当前分支" value={repoId ? branch : "未选择分支"} icon={<BranchesOutlined/>}
 					options={branches.map(name => ({key:name,name}))}
-					disabled={!workspaceReady || scopeBusy || degraded || operationActive} selected={currentBranch}
+					selectionDisabled={!caps.switch} disabled={!workspaceReady || scopeBusy || unavailable || operationActive} selected={currentBranch}
 					onSelect={name => void switchTo(name)}
 					contextItems={({name}, closePicker) => [
 						{key:"copy", label:"复制名称", onClick:() => void copyMenuText(name)},
 						name !== currentBranch ? {
 							key:"merge", label:`合并到当前分支${currentBranch ? `（${currentBranch}）` : ""}`,
-							disabled:!repoId || !currentBranch || degraded || busy || operationActive,
+							disabled:!caps.merge || !repoId || !currentBranch || degraded || busy || operationActive,
 							onClick:() => {
 								if (!repoId || !currentBranch) return;
 								closePicker();
@@ -1368,7 +1375,7 @@ export default function GitPage() {
 					]}
 					actions={[
 						{label:"创建分支", icon:<PlusOutlined/>, run:() => setAction("branches/create")},
-						{label:"合并到当前分支", icon:<MergeOutlined/>, disabled:!currentBranch || branches.length < 2, run:() => {
+						{label:"合并到当前分支", icon:<MergeOutlined/>, disabled:!caps.merge || !currentBranch || branches.length < 2, run:() => {
 							if (repoId && currentBranch) setMergeRequest({source:"", target:currentBranch, repoId, worktree:worktreeParam});
 						}},
 						{label:"重命名分支", icon:<EditOutlined/>, run:() => setAction("branches/rename")},
@@ -1376,25 +1383,29 @@ export default function GitPage() {
 						{label:"删除分支", icon:<DeleteOutlined/>, disabled:branches.length < 2, danger:true, run:() => setAction("branches/delete")}
 					]} />
 				<div className="git-sync-area">
-					<GitRemote access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick} onRefresh={refresh}
+					{!unavailable && <GitRemote access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick} onRefresh={refresh}
 						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded}
-						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>
+						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>}
 					{repoId && <Tooltip title="刷新工作区">
 						<Button type="text" aria-label="刷新工作区" disabled={busy} icon={<ReloadOutlined spin={changesLoading}/>} onClick={refresh}/>
 					</Tooltip>}
+					<Button type="text" aria-label="Git 环境" title={environment.tool ? "Git " + environment.tool.version + " · 管理环境" : "Git 环境"}
+						disabled={busy} icon={<SettingOutlined/>} onClick={manageGit}>Git 环境</Button>
 				</div>
 			</header>
+			<GitEnvironmentManager environment={environment} onChange={refresh}/>
+			{!unavailable && unsupported && <Alert type="warning" showIcon
+				title={"当前 Git 不支持" + unsupported + "。可在「Git 环境」中切换版本。"}/>}
 			<div className="git-task-actions">
-				<GitOperations repoId={repoId} worktree={worktreeParam} onRefresh={refresh} requested={action === "stash/manage" ? undefined : action}
-					disabled={busy || degraded || Boolean(mergeState || revertState)} cherryPick={cherryPickState}
+				<GitOperations repoId={unavailable ? null : repoId} worktree={worktreeParam} onRefresh={refresh} requested={action === "stash/manage" ? undefined : action}
+					disabled={busy || unavailable || Boolean(mergeState || revertState) || (action === "stash/push" && !caps.stashWrite) || (!!pickHash && !caps.cherryPick)} cherryPick={cherryPickState}
 					commitHash={pickHash} onHandled={() => {setPickHash(undefined); setAction(undefined);}} />
 			</div>
 			{repoId && action === "stash/manage" && <GitStash revision={stashTick} key={JSON.stringify([repoId, worktreeParam])}
-				repoId={repoId} worktree={worktreeParam} disabled={busy || degraded}
+				repoId={repoId} worktree={worktreeParam} disabled={busy || unavailable || !caps.stashWrite} canApply={caps.stashApply}
 				onClose={() => setAction(undefined)} onRefresh={refresh}/>}
-			{cherryPickState && <Alert type="warning" showIcon message={cherryPickState.conflicts.length ? "Cherry-pick 存在冲突，请选择冲突文件并保存解决结果" : "冲突已处理，可以继续 Cherry-pick"} />}
-			{degraded && <Alert type="warning" showIcon message={DEGRADED_TEXT} />}
-			{mergeState && (
+			{!unavailable && cherryPickState && <Alert type="warning" showIcon message={cherryPickState.conflicts.length ? "Cherry-pick 存在冲突，请选择冲突文件并保存解决结果" : "冲突已处理，可以继续 Cherry-pick"} />}
+			{!unavailable && mergeState && (
 				<Alert
 					type="warning"
 					showIcon
@@ -1409,7 +1420,7 @@ export default function GitPage() {
 					}
 				/>
 			)}
-			{revertState && <Alert type="warning" showIcon
+			{!unavailable && revertState && <Alert type="warning" showIcon
 				message={revertState.conflicts.length ? "撤销提交存在冲突" : "撤销提交尚未完成"}
 				description={revertState.conflicts.length
 					? `正在撤销 ${shortHash(revertState.commit)}。冲突文件：${revertState.conflicts.join("、")}。点击文件，在三栏编辑器中处理并保存后继续撤销。`
@@ -1422,7 +1433,16 @@ export default function GitPage() {
 					</Popconfirm>
 				</Flex>}
 			/>}
-			{!repoId ? <div className="git-landing">
+			{unavailable ? <div className="git-landing">
+				{!environment.state && !environment.error ? <Spin/> : <>
+					<SettingOutlined className="git-status-mark"/>
+					<h2>{environment.error || (environment.state?.selected ? "指定的 Git 不可用" : "服务端未检测到可用的 Git")}</h2>
+					<Text type="secondary">{environment.state?.canManage && isLocalRunnerService()
+						? "打开 Git 环境，重新检测、选择已有安装或在线下载 Git。"
+						: "可重新检测 Git。如果仍然不可用，请联系服务所在电脑的 root 配置 Git。"}</Text>
+					<Button type="primary" onClick={manageGit}>打开 Git 环境</Button>
+				</>}
+			</div> : !repoId ? <div className="git-landing">
 				{reposLoading ? <Spin/> : <>
 					<FolderOpenOutlined className="git-status-mark"/>
 					<h2>打开 Git 仓库</h2>
@@ -1482,7 +1502,7 @@ export default function GitPage() {
 				okText="确认合并"
 				cancelText="取消"
 				confirmLoading={merging}
-				okButtonProps={{disabled: !mergeRequest?.source || changeFiles.length > 0}}
+				okButtonProps={{disabled: !caps.merge || !mergeRequest?.source || changeFiles.length > 0}}
 				cancelButtonProps={{disabled: merging}}
 				closable={!merging}
 				onCancel={() => {if (!merging) setMergeRequest(null);}}

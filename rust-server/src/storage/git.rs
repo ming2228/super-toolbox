@@ -20,6 +20,12 @@ type Error = Box<dyn std::error::Error>;
 fn binary(data: &[u8]) -> Value {
     json!({"base64":STANDARD.encode(data),"valid":std::str::from_utf8(data).is_ok(),"length":data.len(),"nul":data.contains(&0)})
 }
+// The worker owns this guard until the complete operation finishes, even
+// if the client disconnects. No command path is ever taken from script input.
+tokio::task_local! {
+    pub(super) static SESSION: crate::project_runner::git_environment::Session;
+}
+
 async fn git(
     mut args: Vec<String>,
     input: &str,
@@ -27,7 +33,10 @@ async fn git(
     index_file: Option<&str>,
     options: &Value,
 ) -> Result<Value, Error> {
-    let mut command = crate::background::async_command("git");
+    let mut command: Command = SESSION
+        .try_with(|s| s.program.command())
+        .map_err(|_| "未指定服务端 Git 环境")?
+        .into();
     // Never inherit the launching shell's repository or alternate index.
     for key in [
         "GIT_DIR",

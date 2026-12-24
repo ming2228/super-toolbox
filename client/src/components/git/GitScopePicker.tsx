@@ -12,13 +12,14 @@ type Props = {
 	selected?: string | null;
 	options: Choice[];
 	disabled?: boolean;
+	selectionDisabled?: boolean;
 	footer?: ReactNode;
 	actions: Action[];
 	onSelect: (key: string) => void;
 	contextItems: (item: Choice, closePicker: () => void) => NonNullable<MenuProps["items"]>;
 };
 
-export default function GitScopePicker({label, value, icon, selected, options, disabled, footer, actions, onSelect, contextItems}: Props) {
+export default function GitScopePicker({label, value, icon, selected, options, disabled, selectionDisabled, footer, actions, onSelect, contextItems}: Props) {
 	const {token} = theme.useToken();
 	const [open, setOpen] = useState(false);
 	const [filter, setFilter] = useState("");
@@ -26,6 +27,7 @@ export default function GitScopePicker({label, value, icon, selected, options, d
 		[item.name, item.detail].some(text => text?.toLowerCase().includes(filter.trim().toLowerCase()))
 	);
 	const choose = (key: string) => {
+		if (selectionDisabled) return;
 		setOpen(false);
 		onSelect(key);
 	};
@@ -43,7 +45,7 @@ export default function GitScopePicker({label, value, icon, selected, options, d
 				onPressEnter={e => {if (!e.nativeEvent.isComposing && matches.length === 1) choose(matches[0].key);}}/>
 			<div className="git-picker-options">
 				{matches.map(item => <Dropdown key={item.key} trigger={["contextMenu"]} menu={menu(item)}>
-					<Button type="text" block aria-pressed={selected === item.key} onClick={() => choose(item.key)}>
+					<Button type="text" block aria-disabled={selectionDisabled} aria-pressed={selected === item.key} onClick={() => choose(item.key)}>
 						<span className="git-picker-text" title={item.detail || item.name}>
 							<span>{item.name}</span>
 							{item.detail && <Typography.Text type="secondary">{item.detail}</Typography.Text>}

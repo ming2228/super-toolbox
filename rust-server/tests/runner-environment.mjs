@@ -104,9 +104,20 @@ test("runner grants control server tools, local root controls download paths and
 	const defaults = await run("list");
 	assert.equal(defaults.jdkDir, defaults.defaultJdkDir);
 	assert.equal(defaults.mavenDir, defaults.defaultMavenDir);
-	await run("settings", {jdkDir: "../invalid"}, 400);
-	const paths = {jdkDir: join(dir, "下载 SDK"), mavenDir: join(dir, "maven")};
-	await run("settings", paths);
+	await run("settings", {jdkDir: "../invalid"}, 403);
+	await run("previewStorage", {path: "../invalid"}, 400);
+	const save = async path => {
+		const preview = await run("previewStorage", {path});
+		assert.deepEqual(preview.items, []);
+		await run("saveStorage", {path, revision: "stale", migrate: false}, 400);
+		return run("saveStorage", {path, revision: preview.revision, migrate: false});
+	};
+	const parent = join(dir, "下载 SDK");
+	const storage = await save(parent);
+	assert.equal(storage.root, join(parent, ".super-toolbox"));
+	assert.equal((await run("previewStorage", {path: storage.root})).target, storage.root);
+	const paths = {jdkDir: join(storage.root, ".jdks"), mavenDir: join(storage.root, ".mavens")};
+	await access(join(storage.root, ".gits"));
 	// Missing and unknown sources must never start a job on a default mirror.
 	for (const args of [{kind: "jdk", version: "17.0.1+1"}, {kind: "maven", version: "3.9.999"}]) {
 		await query("download", args, 400);
@@ -139,7 +150,9 @@ test("runner grants control server tools, local root controls download paths and
 	assert.equal(tool.managed, false);
 	const id = tool.id;
 	for (const request of [query, full]) {
-		await request("settings", {jdkDir: tools, mavenDir: alternate}, 403);
+		for (const action of ["settings", "storage", "previewStorage", "saveStorage", "cancelStorage"]) {
+			await request(action, {path: tools}, 403);
+		}
 		await request("reveal", {id: "missing"}, 403);
 	}
 	await run("reveal", {id: "missing"}, 400);
@@ -261,7 +274,7 @@ test("runner grants control server tools, local root controls download paths and
 	await run("add", {kind: "jdk", path: jdk}, 400);
 	await rename(exe("javac-missing"), exe("javac"));
 	assert((await run("add", {kind: "jdk", path: jdk})).tools.some(item => item.home === jdk));
-	await run("settings", {jdkDir: tools});
+	await save(tools);
 	const registered = (await run("list")).tools.find(t => t.home === jdk);
 	await run("default", {id: registered.id});
 	await run("bind", {...ref, revision: after.revision, scope: "profile", toolId: registered.id});
@@ -270,8 +283,10 @@ test("runner grants control server tools, local root controls download paths and
 	const excluded = await run("check", {...ref, revision: after.revision});
 	assert.equal(excluded.profile, null);
 	assert(!excluded.tools.some(t => t.home === jdk));
-	const rescan = await run("scan");
+	const rescan = await run("scan", {path: tools});
 	const rediscovered = await waitForJob(run, rescan.job.id, "success");
 	assert.equal(rediscovered.tools.find(t => t.home === jdk).isDefault, false);
-	assert.equal((await run("settings")).jdkDir, defaults.defaultJdkDir);
+	const resetPreview = await run("previewStorage", {path: ""});
+	assert.equal(join(resetPreview.target, ".jdks"), defaults.defaultJdkDir);
+	assert.equal(join(resetPreview.target, ".mavens"), defaults.defaultMavenDir);
 });

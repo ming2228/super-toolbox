@@ -12,16 +12,16 @@ use uuid::Uuid;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Record {
-    id: String,
-    kind: Kind,
-    home: PathBuf,
+    pub(super) id: String,
+    pub(super) kind: Kind,
+    pub(super) home: PathBuf,
     pub(super) directory: PathBuf,
     source: String,
     aliases: Vec<String>,
-    ownership: Option<String>,
+    pub(super) ownership: Option<String>,
 }
 
-const MARKER: &str = ".super-toolbox-install-id";
+pub(super) const MARKER: &str = ".super-toolbox-install-id";
 
 impl Record {
     fn inspect(&self) -> Tool {
@@ -40,17 +40,7 @@ impl Record {
         let Some(marker) = &self.ownership else {
             return false;
         };
-        let path = self.directory.join(MARKER);
-        self.directory.is_absolute()
-            && self.directory.parent().is_some()
-            && self.home.starts_with(&self.directory)
-            && self.directory.symlink_metadata().is_ok_and(|m| m.is_dir())
-            && self.directory.canonicalize().is_ok()
-            && scan::normalize(&self.directory) == self.directory
-            && path
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file() && m.len() == marker.len() as u64)
-            && fs::read_to_string(path).is_ok_and(|s| s == *marker)
+        self.home.starts_with(&self.directory) && owns(&self.directory, marker)
     }
     fn view(&self, t: &Tool, default: bool) -> Value {
         json!({"id":self.id,"kind":self.kind,"directory":self.directory,"home":self.home,
@@ -60,11 +50,30 @@ impl Record {
     }
 }
 
+pub(super) fn owns(directory: &Path, marker: &str) -> bool {
+    let path = directory.join(MARKER);
+    !marker.is_empty()
+        && directory.is_absolute()
+        && directory.parent().is_some()
+        && directory.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && directory.canonicalize().is_ok()
+        && scan::normalize(directory) == directory
+        && path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == marker.len() as u64)
+        && fs::read_to_string(path).is_ok_and(|s| s == marker)
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Registry {
+    // Old per-kind preferences remain discovery roots only.
     dirs: BTreeMap<Kind, PathBuf>,
+    #[serde(default)]
+    pub(super) storage_root: Option<PathBuf>,
+    #[serde(default)]
+    pub(super) git: super::git::Inventory,
     pub(super) roots: BTreeSet<PathBuf>,
-    tools: Vec<Record>,
+    pub(super) tools: Vec<Record>,
     excluded: BTreeSet<(Kind, PathBuf)>,
     defaults: BTreeMap<Kind, String>,
     profiles: BTreeMap<String, String>,
@@ -105,13 +114,11 @@ pub(super) fn expand(raw: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
-fn default_dir(kind: Kind) -> Result<PathBuf, String> {
-    Ok(std::env::home_dir()
-        .ok_or("无法读取服务端用户目录")?
-        .join(match kind {
-            Kind::Jdk => ".jdks",
-            Kind::Maven => ".mavens",
-        }))
+fn subdir(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Jdk => ".jdks",
+        Kind::Maven => ".mavens",
+    }
 }
 
 impl Registry {
@@ -119,11 +126,10 @@ impl Registry {
         self.tools.len()
     }
     pub(super) fn dir(&self, kind: Kind) -> Result<PathBuf, String> {
-        self.dirs
-            .get(&kind)
-            .cloned()
-            .map(Ok)
-            .unwrap_or_else(|| default_dir(kind))
+        Ok(self.root()?.join(subdir(kind)))
+    }
+    pub(super) fn git_dir(&self) -> Result<PathBuf, String> {
+        Ok(self.root()?.join(".gits"))
     }
     pub(super) fn get(&self, id: &str) -> Result<&Record, String> {
         self.tools
@@ -142,7 +148,7 @@ impl Registry {
             .collect();
         Ok(
             json!({"jdkDir":self.dir(Kind::Jdk)?,"mavenDir":self.dir(Kind::Maven)?,
-        "defaultJdkDir":default_dir(Kind::Jdk)?,"defaultMavenDir":default_dir(Kind::Maven)?,
+        "defaultJdkDir":storage::default_root()?.join(".jdks"),"defaultMavenDir":storage::default_root()?.join(".mavens"),
         "roots":self.roots,"tools":tools,"os":std::env::consts::OS,"arch":std::env::consts::ARCH}),
         )
     }
@@ -249,7 +255,11 @@ impl Registry {
     pub(super) fn quick(&self) -> Vec<Tool> {
         let mut found = scan::quick();
         for kind in [Kind::Jdk, Kind::Maven] {
-            if let Ok(base) = self.dir(kind) {
+            for base in self
+                .dir(kind)
+                .into_iter()
+                .chain(self.dirs.get(&kind).cloned())
+            {
                 if base.is_dir() {
                     if let Ok(more) = scan::tree(&base, false, &mut |_| true) {
                         found.extend(more);
@@ -314,23 +324,6 @@ impl Registry {
     fn change(&mut self, i: Request, checked: Option<usage::Checked>) -> Result<(), String> {
         let id = i.id.clone();
         match i.action.as_str() {
-            "settings" => {
-                for (kind, raw) in [(Kind::Jdk, i.jdk_dir), (Kind::Maven, i.maven_dir)] {
-                    if raw.trim().is_empty() || Path::new(raw.trim()) == default_dir(kind)? {
-                        self.dirs.remove(&kind);
-                    } else {
-                        let path = expand(&raw)?;
-                        if self
-                            .tools
-                            .iter()
-                            .any(|r| r.ownership.is_some() && path.starts_with(&r.directory))
-                        {
-                            return Err("保存目录不能位于已托管的安装目录内".into());
-                        }
-                        self.dirs.insert(kind, path);
-                    }
-                }
-            }
             "forgetRoot" => {
                 self.roots.remove(Path::new(&i.path));
             }

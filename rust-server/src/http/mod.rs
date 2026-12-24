@@ -237,6 +237,7 @@ async fn handle(
         )
         .await;
     }
+    let service_dir = state.shared.dir.clone();
     let access = shares::Access {
         root: state.store.clone(),
         access: req
@@ -305,7 +306,7 @@ async fn handle(
             .await
             .unwrap_or_else(|e| error(400, &e).into_response());
     }
-    let mut packet = match dispatch(state, path, query, req, access).await {
+    let mut packet = match dispatch(state, path, query, req, access, service_dir).await {
         Ok(v) => v,
         Err(e) => return error(400, &e).into_response(),
     };
@@ -450,14 +451,17 @@ async fn dispatch(
     query: HashMap<String, String>,
     req: Request,
     access: shares::Access,
+    service_dir: std::path::PathBuf,
 ) -> Result<Value, String> {
     let mcp_host = req
         .extensions()
         .get::<crate::web_access::McpHost>()
         .cloned();
-    let git_admin = req.extensions().get::<crate::accounts::GitAccess>().map(|a| a.0);
-    let local_root = git_admin == Some(true)
-        && debug_mcp::direct(&req, state.desktop);
+    let git_admin = req
+        .extensions()
+        .get::<crate::accounts::GitAccess>()
+        .map(|a| a.0);
+    let local_root = git_admin == Some(true) && debug_mcp::direct(&req, state.desktop);
     let mut settings = req.extensions().get::<Settings>().cloned();
     if let Some(settings) = &mut settings {
         if settings.policy.owner == "root"
@@ -605,7 +609,15 @@ async fn dispatch(
                 state.sessions.clear(Some(id));
             }
         }
-        let packet = state.store.call(serde_json::json!({"localRoot":local_root,"gitAdmin":git_admin,"shares":shares,"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body})).await?;
+        let input = serde_json::json!({"localRoot":local_root,"gitAdmin":git_admin,"shares":shares,"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body});
+        if path.starts_with("git/")
+            && crate::project_runner::git_environment::requires_git(method.as_str(), &path)
+        {
+            let session =
+                crate::project_runner::git_environment::session(&service_dir, &path).await?;
+            return state.store.call_git(input, session).await;
+        }
+        let packet = state.store.call(input).await?;
         if let Some(overwritten) = packet["overwritten"].as_array() {
             for entry in overwritten {
                 match (entry["kind"].as_str(), entry["id"].as_str()) {

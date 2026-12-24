@@ -26,7 +26,7 @@ export type EnvTool = {
 
 export type EnvJob = {
 	id: string;
-	kind: "scan" | "download";
+	kind: "scan" | "download" | "storage";
 	source?: string;
 	phase: string;
 	done: number;
@@ -36,11 +36,18 @@ export type EnvJob = {
 	canCancel: boolean;
 };
 
+export type StorageState = {
+	root: string;
+	defaultRoot: string;
+	target: string;
+	revision: string;
+	items: {kind: ToolKind | "git"; directory: string; bytes: number; issue?: string}[];
+	job: EnvJob | null;
+};
+
 export type EnvState = {
 	jdkDir: string;
 	mavenDir: string;
-	defaultJdkDir: string;
-	defaultMavenDir: string;
 	roots: string[];
 	tools: EnvTool[];
 	os: string;
@@ -69,7 +76,11 @@ export const envApi = {
 	bind: (bindings: EnvBindings, expected: EnvBindings, id: string, revision: string) =>
 		http.post<EnvCheck>(url, {action: "bind", scope: "profile", bindings, expected, id, revision}),
 	list: () => http.post<EnvState>(url, {action: "list"}),
-	settings: (jdkDir: string, mavenDir: string) => http.post<EnvState>(url, {action: "settings", jdkDir, mavenDir}),
+	storage: () => http.post<StorageState>(url, {action: "storage"}),
+	previewStorage: (path: string) => http.post<StorageState>(url, {action: "previewStorage", path}),
+	saveStorage: (path: string, migrate: boolean, revision: string) =>
+		http.post<StorageState>(url, {action: "saveStorage", path, migrate, revision}),
+	cancelStorage: (id: string) => http.post<StorageState>(url, {action: "cancelStorage", id}),
 	scan: (path?: string) => http.post<EnvState>(url, {action: "scan", path}),
 	forgetRoot: (path: string) => http.post<EnvState>(url, {action: "forgetRoot", path}),
 	add: (kind: ToolKind, path: string) => http.post<EnvState>(url, {action: "add", kind, path}),

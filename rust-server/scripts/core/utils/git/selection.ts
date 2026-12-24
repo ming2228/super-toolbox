@@ -216,6 +216,13 @@ async function guardCommitHooks(root: string, dir: string, partial: string, temp
 		return stat.isFile() && (fs.sep === "\\" || stat.executable);
 	};
 	if (!before.some(active)) return [];
+	// The temporary hook directory has no scripts yet. Older versions may support
+	// pathspec files but lack the command used to forward an active commit hook.
+	try {
+		await gitOut(["-C", root, "-c", "core.hooksPath=" + dir, "hook", "run", "--ignore-missing", "pre-commit"]);
+	} catch {
+		throw fail(400, "当前 Git 无法安全执行此仓库的提交钩子，请在「Git 环境」中切换版本");
+	}
 	const tree = (await gitOut(["-C", root, "write-tree"], {indexFile: partial})).trim();
 	// Pass the original path as a config value. No user input is interpolated
 	// into the scripts. Forward stdin, arguments and exit status for other hooks.

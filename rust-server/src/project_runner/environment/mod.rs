@@ -1,9 +1,11 @@
 //! Per-service tool inventory. Project files contain requirements, never server paths.
 mod catalog;
 mod download;
+pub(crate) mod git;
 mod jobs;
 mod registry;
 mod scan;
+mod storage;
 mod usage;
 
 use super::{vault, Key, Manager, Projects, Snapshot};
@@ -26,6 +28,7 @@ pub(super) enum Kind {
 #[derive(Default)]
 pub(super) struct Runtime {
     job: Mutex<Option<Job>>,
+    storage_view: Mutex<Option<Value>>,
     writes: Mutex<()>,
     inspecting: tokio::sync::Mutex<()>,
 }
@@ -74,7 +77,7 @@ impl Store {
     }
     fn state(&self, access: &Access) -> Result<Value, String> {
         // Read the job first. Completion is only published after the file is committed.
-        let job = self.job();
+        let job = self.job().filter(|j| !j.storage());
         let mut registry = self.load()?;
         // Read-only checks discover tools in memory. Show the same inventory in the drawer.
         if !access.manage {
@@ -83,7 +86,7 @@ impl Store {
         let mut state = registry.view()?;
         state["job"] = json!(job);
         if let Some(job) = job {
-            state["job"]["canCancel"] = json!(job.running() && job.can_cancel(access));
+            state["job"]["canCancel"] = json!(job.cancellable() && job.can_cancel(access));
         }
         Ok(state)
     }
@@ -106,8 +109,7 @@ struct Request {
     id: String,
     path: String,
     directory: PathBuf,
-    jdk_dir: String,
-    maven_dir: String,
+    migrate: Option<bool>,
     scope: String,
     tool_id: Option<String>,
     bindings: Option<Bindings>,
@@ -134,7 +136,7 @@ fn check_projects(projects: &Projects, directory: &Path) -> Result<(), String> {
         for (run, mode) in [(&entry.run, "普通"), (&entry.debug_run, "Debug")] {
             if run.uses_tool(directory) {
                 return Err(format!(
-                    "启动配置「{}」的{}任务正在使用此工具，请先停止任务再删除",
+                    "启动配置「{}」的{}任务正在使用此工具，请先停止任务后重试",
                     entry.snapshot.config.name, mode
                 ));
             }
@@ -157,6 +159,15 @@ impl Manager {
         }
         let projects = guard.as_ref().unwrap();
         let store = Store::new(self, projects);
+        if matches!(
+            input.action.as_str(),
+            "storage" | "previewStorage" | "saveStorage" | "cancelStorage"
+        ) {
+            return store.storage(input, &access, projects).await;
+        }
+        if input.action != "list" {
+            store.ensure_idle_storage()?;
+        }
         if matches!(input.action.as_str(), "check" | "bind") {
             let snapshot = if input.id.is_empty() && input.action == "check" {
                 None
@@ -214,7 +225,7 @@ impl Manager {
         drop(guard);
         match input.action.as_str() {
             "scan" | "download" => store.start(input, &access)?,
-            "cancel" => store.cancel(&input.id, &access)?,
+            "cancel" => store.cancel(&input.id, &access, false)?,
             "list" => {}
             "reveal" => {
                 let entry = store.load()?.get(&input.id)?.directory.clone();
@@ -236,6 +247,7 @@ impl Manager {
         s: &Snapshot,
     ) -> Result<(PathBuf, Option<PathBuf>), String> {
         let store = Store::new(self, p);
+        store.ensure_idle_storage()?;
         let s = s.clone();
         blocking(move || {
             let mut reg = store.load()?;

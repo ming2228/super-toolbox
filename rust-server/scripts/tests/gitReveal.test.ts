@@ -5,13 +5,11 @@ import {gitRoutes} from "../core/routes/git.ts";
 import {Result} from "../core/entity/Result.ts";
 import type {Router} from "../core/router.ts";
 import {getVaultDb} from "../core/utils/vaultDb.ts";
-import {clearSystemGitCache} from "../core/utils/git/driver.ts";
 import {useMemoryStore} from "./memoryStore.ts";
 
 useMemoryStore();
 
-test("reveal only passes a registered root or valid linked worktree to the file manager", async t => {
-	t.after(clearSystemGitCache);
+test("reveal only passes a registered root or valid linked worktree to the file manager", async () => {
 	getVaultDb().prepare("INSERT INTO git_repo (id, name, path, update_at) VALUES (?, ?, ?, ?)").run("id", "repo", "/repo", 0);
 	const linked = "/工作树 $(literal)";
 	const opened: string[] = [];

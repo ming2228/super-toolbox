@@ -59,6 +59,7 @@
 .git-picker-menu .ant-btn {justify-content: flex-start}
 .git-picker-options {max-height: min(32vh, 290px); overflow: auto; margin-top: 8px}
 .git-picker-options .ant-btn {height: auto; min-height: 34px; padding: 6px 10px}
+.git-picker-options .ant-btn[aria-disabled=true] {color: var(--ant-color-text-disabled); cursor: not-allowed}
 .git-picker-options .ant-btn[aria-pressed=true] {color: var(--ant-color-primary, #1677ff)}
 .git-picker-options .git-picker-text .ant-typography {font-size: 11px}
 .git-sync-area {
@@ -175,7 +176,7 @@
 .git-history-files button[aria-pressed=true] {background: var(--git-active)}
 .git-workspace button:focus-visible {outline: 2px solid var(--git-accent); outline-offset:-2px}
 
-@container (max-width: 830px) {
+@container (max-width: 940px) {
 	.git-main-bar {flex-wrap:wrap}
 	.git-main-bar .git-scope-picker {flex-basis:50%; padding:7px 12px; gap:8px}
 	.git-main-bar .git-scope-picker:nth-child(2) {border-right:0}

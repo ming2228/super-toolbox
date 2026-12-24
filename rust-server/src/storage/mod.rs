@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 
 struct Job {
     input: Value,
+    git: Option<crate::project_runner::git_environment::Session>,
     response: oneshot::Sender<Result<Value, String>>,
 }
 #[derive(Clone)]
@@ -385,7 +386,13 @@ impl Storage {
                                 }
                             };
                             if !job.response.is_closed() {
-                                let _ = job.response.send(worker.call(job.input));
+                                let result = match job.git {
+                                    Some(session) => {
+                                        git::SESSION.sync_scope(session, || worker.call(job.input))
+                                    }
+                                    None => worker.call(job.input),
+                                };
+                                let _ = job.response.send(result);
                             }
                         }
                     }
@@ -403,7 +410,7 @@ impl Storage {
         // before network I/O, including calls back to a local mock listener.
         let mut docs = vec![];
         loop {
-            let result = self.submit(input.clone()).await?;
+            let result = self.submit(input.clone(), None).await?;
             let Some(doc) = result.get("fetchDoc") else {
                 return Ok(result);
             };
@@ -419,10 +426,26 @@ impl Storage {
             input["docs"] = json!(docs);
         }
     }
-    async fn submit(&self, input: Value) -> Result<Value, String> {
+    pub(crate) async fn call_git(
+        &self,
+        input: Value,
+        session: crate::project_runner::git_environment::Session,
+    ) -> Result<Value, String> {
+        self.submit(input, Some(session)).await
+    }
+
+    async fn submit(
+        &self,
+        input: Value,
+        git: Option<crate::project_runner::git_environment::Session>,
+    ) -> Result<Value, String> {
         let (response, rx) = oneshot::channel();
         self.0
-            .send(Job { input, response })
+            .send(Job {
+                input,
+                response,
+                git,
+            })
             .await
             .map_err(|_| "存储不可用")?;
         rx.await.map_err(|_| "存储不可用")?

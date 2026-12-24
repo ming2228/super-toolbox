@@ -12,10 +12,11 @@ const {Text} = Typography;
 export function bytes(value: number) {
 	if (value < 1000) return Math.round(value) + " B";
 	if (value < 1_000_000) return (value / 1000).toFixed(1) + " KB";
-	return (value / 1_000_000).toFixed(1) + " MB";
+	if (value < 1_000_000_000) return (value / 1_000_000).toFixed(1) + " MB";
+	return (value / 1_000_000_000).toFixed(1) + " GB";
 }
 
-function JobStatus({job, busy, onCancel, onRetry}: {
+export function JobStatus({job, busy, onCancel, onRetry}: {
 	job: EnvJob;
 	busy: boolean;
 	onCancel: () => void;
@@ -39,7 +40,7 @@ function JobStatus({job, busy, onCancel, onRetry}: {
 		action={job.status === "error" && onRetry &&
 			<Button size="small" disabled={busy} onClick={onRetry}>重新选择下载源</Button>}
 		title={job.message || job.phase} />;
-	const amount = download ? bytes : (value: number) => value + " 个目录";
+	const amount = download || job.kind === "storage" ? bytes : (value: number) => value + " 个目录";
 	return <Flex vertical gap={4} role="status">
 		{source && <Text type="secondary">{source}</Text>}
 		<Flex align="center" gap={8} wrap>

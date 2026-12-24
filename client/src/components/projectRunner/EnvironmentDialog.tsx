@@ -11,9 +11,9 @@ const numeric = new Intl.Collator("en", {numeric: true});
 const newestFirst = (a: string, b: string) => numeric.compare(b, a);
 export type EnvDialog =
 	| {action: "download"; version?: string}
-	| {action: "settings" | "scan" | "add"};
+	| {action: "scan" | "add"};
 
-function DirectoryInput({label, value, onChange, canBrowse}: {
+export function DirectoryInput({label, value, onChange, canBrowse}: {
 	canBrowse: boolean;
 	label: string;
 	value: string;
@@ -116,12 +116,9 @@ export default function EnvironmentDialog({state, kind, dialog, canBrowse, previ
 	const {source, version} = selectRelease(sources, preferred ?? latest, release);
 	const choice = source && series ? {series, source: source.source} : undefined;
 	const [value, setValue] = useState("");
-	const [dirs, setDirs] = useState({jdk: state.jdkDir, maven: state.mavenDir});
-	const defaults = {jdk: state.defaultJdkDir, maven: state.defaultMavenDir};
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [title, okText] = {
-		settings: ["下载目录", "保存目录"],
 		scan: ["扫描指定目录", "递归扫描"],
 		add: ["手动添加 " + name, "添加"],
 		download: ["在线下载 " + name, "开始下载"],
@@ -132,10 +129,6 @@ export default function EnvironmentDialog({state, kind, dialog, canBrowse, previ
 			case "download": return choice && version ? envApi.download(kind, choice.source, version) : undefined;
 			case "scan": return envApi.scan(value.trim());
 			case "add": return envApi.add(kind, value.trim());
-			case "settings": return envApi.settings(
-				dirs.jdk.trim() === defaults.jdk ? "" : dirs.jdk.trim(),
-				dirs.maven.trim() === defaults.maven ? "" : dirs.maven.trim(),
-			);
 		}
 	}
 
@@ -152,27 +145,13 @@ export default function EnvironmentDialog({state, kind, dialog, canBrowse, previ
 	}
 
 	const missing = ((action === "add" || action === "scan") && !value.trim())
-		|| (action === "download" && (!choice || !version))
-		|| (action === "settings" && (!dirs.jdk.trim() || !dirs.maven.trim()));
+		|| (action === "download" && (!choice || !version));
 	const running = state.job?.status === "running";
 	return <Modal open title={title} width={action === "download" ? 690 : 620} onCancel={onClose} onOk={() => apply()}
 		okText={okText} cancelText="取消" confirmLoading={busy} okButtonProps={{disabled: missing || running}}
 		cancelButtonProps={{disabled: busy}} closable={!busy} keyboard={!busy} mask={{closable: false}}>
 		<ConfigProvider componentDisabled={busy}>
 			<Flex vertical gap={14} style={{marginTop: 16, overflowWrap: "anywhere"}}>
-				{action === "settings" && <>
-					<Text type="secondary">修改后只影响新下载，已有安装保留在原位置。</Text>
-					{(["jdk", "maven"] as const).map(key => <Flex vertical gap={6} key={key}>
-						<Flex align="center" justify="space-between">
-							<Text strong>{toolNames[key]} 下载目录</Text>
-							<Button size="small" type="link" disabled={dirs[key] === defaults[key] || busy}
-								onClick={() => setDirs({...dirs, [key]: defaults[key]})}>恢复默认</Button>
-						</Flex>
-						<DirectoryInput canBrowse={canBrowse} label={toolNames[key] + " 下载目录"} value={dirs[key]}
-							onChange={path => setDirs({...dirs, [key]: path})} />
-						<Text type="secondary">默认目录　{defaults[key]}</Text>
-					</Flex>)}
-				</>}
 				{action === "download" && <>
 					<Flex gap={12} wrap>
 						<Flex vertical gap={6} style={{flex: "1 1 128px", minWidth: 0}}>

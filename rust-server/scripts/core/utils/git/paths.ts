@@ -31,11 +31,18 @@ export async function resolveWorktreeRoot(inputPath: string): Promise<string> {
 	}
 	if (!stat.isDirectory()) throw fail(400, `路径不是目录：${resolved}`);
 
-	if ((await detectDriver()) === "unavailable") throw fail(400, "找不到可用的本机 Git");
+	if ((await detectDriver()) === "unavailable") throw fail(400, "找不到可用的服务端 Git");
 	try {
 		const {stdout} = await execFile("git", ["-C", resolved, "rev-parse", "--show-toplevel"]);
 		return canonicalRepoPath(stdout.trim());
-	} catch {
-		throw fail(400, "不是 Git 仓库");
+	} catch (err) {
+		const detail = String((err as {stderr?: string}).stderr || (err as Error).message);
+		if (/dubious ownership|safe\.directory/i.test(detail)) {
+			throw fail(400, "Git 拒绝访问此仓库，请在服务端核对目录所有者及仓库信任设置");
+		}
+		if (/permission denied|access is denied|operation not permitted/i.test(detail)) {
+			throw fail(400, "服务端账号没有权限访问此仓库，请检查目录权限");
+		}
+		throw fail(400, /not a git repository/i.test(detail) ? "不是 Git 仓库" : "Git 无法读取仓库，请检查服务端目录和 Git 环境");
 	}
 }

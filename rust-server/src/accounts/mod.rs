@@ -182,6 +182,10 @@ fn cleanup(data: &Path, db: &Connection) -> Result<(), String> {
 }
 
 impl Accounts {
+    pub(crate) fn git_allowed(&self, actor: &runner::Actor) -> bool {
+        actor.id == "root" && self.valid_actor(actor)
+    }
+
     pub(crate) fn open(
         data: &Path,
         desktop: bool,
@@ -862,7 +866,9 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
             return crate::error(403, "仅 root 可修改全局 MCP 设置").into_response();
         }
     }
-    let git_access = path.starts_with("/git/").then_some(GitAccess(login.id == "root"));
+    let git_access = path
+        .starts_with("/git/")
+        .then_some(GitAccess(login.id == "root"));
     let server_settings = path == "/serverSettings" || path.starts_with("/serverSettings/");
     let kind = match path.trim_start_matches('/').split('/').next() {
         Some("httpClient") => Some("http"),

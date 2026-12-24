@@ -10,6 +10,7 @@ type Props = {
 	repoId: string;
 	worktree?: string;
 	disabled: boolean;
+	canApply: boolean;
 	revision: number;
 	onClose: () => void;
 	onRefresh: () => void;
@@ -94,7 +95,7 @@ function StashFiles({base, hash, worktree}: {base: string; hash: string; worktre
 	</>;
 }
 
-export default function GitStash({repoId, worktree, disabled, revision, onClose, onRefresh}: Props) {
+export default function GitStash({repoId, worktree, disabled, canApply, revision, onClose, onRefresh}: Props) {
 	const {token} = theme.useToken();
 	const {message} = App.useApp();
 	const base = apiUrl("/git/repos/" + encodeURIComponent(repoId) + "/stash/");
@@ -109,7 +110,7 @@ export default function GitStash({repoId, worktree, disabled, revision, onClose,
 	// Indices can shift on refresh. Never silently switch to another hash at the same index.
 	const item = selected ? entries.find(e => e.index === selected.index && e.hash === selected.hash)
 		?? entries.find(e => e.hash === selected.hash) : entries[0];
-	const blocked = data?.restoreBlocked || (!data?.current || !data.head ? "请先检出有提交的本地分支" : "");
+	const blocked = !canApply ? "当前 Git 不支持恢复 Stash，请先在「Git 环境」中切换版本。" : data?.restoreBlocked || (!data?.current || !data.head ? "请先检出有提交的本地分支" : "");
 	const locked = busy || disabled;
 	const target = data?.current || "分离 HEAD";
 
@@ -203,7 +204,7 @@ export default function GitStash({repoId, worktree, disabled, revision, onClose,
 		</div>
 		{confirm && item && <Modal open centered title={`${actions[confirm].label} · ${refName(item)}？`}
 			closable={!busy} confirmLoading={busy} cancelText="取消" okText={actions[confirm].label}
-			cancelButtonProps={{disabled: busy}} okButtonProps={{danger: confirm === "drop", disabled: locked}}
+			cancelButtonProps={{disabled: busy}} okButtonProps={{danger: confirm === "drop", disabled: locked || (confirm !== "drop" && !!blocked)}}
 			onCancel={() => {if (!busy) setConfirm(undefined);}} onOk={() => void submit()}>
 			<Flex vertical gap={12} style={{marginBlock: 16, overflowWrap: "anywhere"}}>
 				<Text><Text code>{item.hash.slice(0, 10)}</Text> {item.subject || "无说明"} · {item.fileCount} 个文件</Text>

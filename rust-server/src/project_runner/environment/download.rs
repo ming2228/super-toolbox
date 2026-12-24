@@ -132,7 +132,12 @@ async fn download(
     Ok(n)
 }
 
-fn verify(digest: Context, checksum: &str, n: u64, total: Option<u64>) -> Result<(), String> {
+pub(super) fn verify(
+    digest: Context,
+    checksum: &str,
+    n: u64,
+    total: Option<u64>,
+) -> Result<(), String> {
     let actual: String = digest
         .finish()
         .as_ref()
@@ -151,10 +156,28 @@ fn invalid() -> io::Error {
 
 struct Extraction<'a> {
     stage: &'a Path,
+    single_root: bool,
     root: Option<String>,
     entries: usize,
     remaining: u64,
     cancelled: &'a dyn Fn() -> bool,
+}
+
+// MinGit puts cmd/, etc/ and the platform runtime side by side. Keep all
+// path, link and expansion checks used for single-directory JDK/Maven archives.
+pub(super) fn extract_flat_zip(file: File, stage: &Path) -> io::Result<()> {
+    if !stage.symlink_metadata()?.is_dir() || stage.read_dir()?.next().is_some() {
+        return Err(invalid());
+    }
+    Extraction {
+        stage,
+        single_root: false,
+        root: None,
+        entries: 0,
+        remaining: MAX_EXTRACTED,
+        cancelled: &|| false,
+    }
+    .zip(file)
 }
 
 impl Extraction<'_> {
@@ -186,7 +209,10 @@ impl Extraction<'_> {
                     return Err(invalid());
                 }
             }
-            if index == 0 && self.root.get_or_insert_with(|| part.into()) != part {
+            if self.single_root
+                && index == 0
+                && self.root.get_or_insert_with(|| part.into()) != part
+            {
                 return Err(invalid());
             }
             path.push(part);
@@ -300,7 +326,7 @@ impl Extraction<'_> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn publish(source: &Path, dest: &Path) -> io::Result<()> {
+pub(super) fn publish(source: &Path, dest: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let source = CString::new(source.as_os_str().as_bytes())?;
     let dest = CString::new(dest.as_os_str().as_bytes())?;
@@ -331,7 +357,7 @@ fn publish(source: &Path, dest: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn publish(source: &Path, dest: &Path) -> io::Result<()> {
+pub(super) fn publish(source: &Path, dest: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     let (source, dest) = (wide(source), wide(dest));
@@ -346,7 +372,7 @@ fn publish(source: &Path, dest: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn publish(_: &Path, _: &Path) -> io::Result<()> {
+pub(super) fn publish(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::Error::other("当前系统暂不支持自动安装"))
 }
 
@@ -400,6 +426,7 @@ pub(super) async fn install(
         let payload = stage.path().join("payload");
         let mut extraction = Extraction {
             stage: &payload,
+            single_root: true,
             root: None,
             entries: 0,
             remaining: MAX_EXTRACTED,
@@ -444,6 +471,7 @@ mod tests {
     fn extraction(stage: &Path) -> Extraction<'_> {
         Extraction {
             stage,
+            single_root: true,
             root: None,
             entries: 0,
             remaining: 32,

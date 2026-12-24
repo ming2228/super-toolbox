@@ -68,6 +68,15 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	const user = await login();
 	await remote("/git/access",undefined,user,403);
 	await remote("/localFiles/fs/browse",{},user,403);
+	const gitEnvironment = "/projectRunner/gitEnvironment";
+	await remote(gitEnvironment, {action:"list"}, user, 403);
+	const environment = await remote(gitEnvironment, {action:"list"});
+	assert.equal(environment.canManage, false);
+	assert.ok(environment.active);
+	for (const action of ["select", "add", "download", "remove", "delete", "versions"]) {
+		await remote(gitEnvironment, {action}, user, 403);
+		await remote(gitEnvironment, {action}, undefined, 403);
+	}
 	const attempt = {gitAdmin:true,localRoot:true,admin:true};
 	await remote("/git/credentials",undefined,user,403);
 	await remote("/git/credentials",{...attempt,action:"save"},user,403);

@@ -49,23 +49,22 @@ fn allowed(g: Grant, action: &str, debug_action: &str) -> bool {
                         | "evaluate"
                 ),
                 "cacheAvailable" | "startDebug" | "start" | "stop" | "restart" | "forceStop"
-                | "compile" | "clean"
-                | "recompile" | "package" | "packageTest" | "remove" | "saveConfig" | "import" => {
-                    true
-                }
+                | "compile" | "clean" | "recompile" | "package" | "packageTest" | "remove"
+                | "saveConfig" | "import" => true,
                 _ => false,
             })
 }
 
-// Environment management is available only through a signed-in interactive session.
-// Project grants do not confer access to server settings or the server desktop.
+// Only interactive root can manage storage or open folders on the server desktop.
 fn environment_allowed(grant: Option<Grant>, action: &str) -> bool {
     match action {
         "list" | "check" | "versions" | "download" | "cancel" => true,
         "scan" | "forgetRoot" | "add" | "default" | "remove" | "delete" | "bind" => {
             grant != Some(Grant::Query)
         }
-        "settings" | "reveal" => grant.is_none(),
+        "storage" | "previewStorage" | "saveStorage" | "cancelStorage" | "reveal" => {
+            grant.is_none()
+        }
         _ => false,
     }
 }
@@ -81,7 +80,8 @@ fn environment_event(action: &str) -> Option<&'static str> {
         "remove" => "移除工具记录",
         "delete" => "删除托管安装",
         "bind" => "调整启动配置的运行环境",
-        "settings" => "修改下载目录",
+        "saveStorage" => "修改扩展依赖目录或迁移依赖",
+        "cancelStorage" => "取消依赖迁移",
         _ => return None,
     })
 }
@@ -393,7 +393,13 @@ mod tests {
             assert!(!environment_allowed(Some(Grant::Query), action));
             assert!(environment_allowed(Some(Grant::Full), action));
         }
-        for action in ["settings", "reveal"] {
+        for action in [
+            "storage",
+            "previewStorage",
+            "saveStorage",
+            "cancelStorage",
+            "reveal",
+        ] {
             assert!(!environment_allowed(Some(Grant::Full), action));
             assert!(environment_allowed(None, action));
         }

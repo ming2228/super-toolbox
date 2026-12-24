@@ -5,7 +5,6 @@ import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {test} from "node:test";
 import {readLog} from "../core/utils/git/read.ts";
-import {clearSystemGitCache} from "../core/utils/git/driver.ts";
 
 test("history marks only commits ahead of the checked-out branch's upstream", async t => {
 	const dir = mkdtempSync(join(tmpdir(), "git-history-"));
@@ -16,7 +15,6 @@ test("history marks only commits ahead of the checked-out branch's upstream", as
 	const git = (...args: string[]) => execFileSync("git", args, {cwd: dir, env, stdio: "pipe", encoding: "utf8"});
 	const previous = Object.getOwnPropertyDescriptor(globalThis, "host");
 	t.after(() => {
-		clearSystemGitCache();
 		if (previous) Object.defineProperty(globalThis, "host", previous);
 		else Reflect.deleteProperty(globalThis, "host");
 		rmSync(dir, {recursive: true, force: true});

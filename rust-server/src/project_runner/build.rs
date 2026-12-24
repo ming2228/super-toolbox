@@ -62,6 +62,7 @@ pub(super) struct Cache {
     pub(super) jdk: PathBuf,
     pub(super) maven: Option<PathBuf>,
     file: PathBuf,
+    git: Option<super::git_environment::Program>,
     revision: Result<Option<[u8; 32]>, &'static str>,
     pub(super) inputs: [u8; 32],
 }
@@ -72,18 +73,17 @@ fn hash(data: &[u8]) -> [u8; 32] {
 
 // Git resolves packed refs, detached HEAD and linked worktrees. A Maven
 // reactor can be nested several directories below the checkout root.
-fn git_revision(root: &Path) -> Result<Option<[u8; 32]>, &'static str> {
+fn revision_with(
+    root: &Path,
+    program: Option<&super::git_environment::Program>,
+) -> Result<Option<[u8; 32]>, &'static str> {
     let error = "无法确认 Git 分支或提交";
     for dir in root.ancestors() {
         if !dir.join(".git").try_exists().map_err(|_| error)? {
             continue;
         }
-        let mut git = std::process::Command::new("git");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            git.creation_flags(0x08000000);
-        }
+        let _read = super::git_environment::GATE.try_read().map_err(|_| error)?;
+        let mut git = program.ok_or(error)?.command();
         let output = git
             .current_dir(dir)
             .env_remove("GIT_DIR")
@@ -100,13 +100,37 @@ fn git_revision(root: &Path) -> Result<Option<[u8; 32]>, &'static str> {
     Ok(None)
 }
 
+#[cfg(test)]
+fn git_revision(root: &Path) -> Result<Option<[u8; 32]>, &'static str> {
+    revision_with(root, Some(&super::git_environment::Program::test_system()))
+}
+
 impl Cache {
+    #[cfg(test)]
     pub(super) fn new(
         file: &Path,
         s: &Snapshot,
         key: &Key,
         jdk: PathBuf,
         maven: Option<PathBuf>,
+    ) -> Self {
+        Self::with_git(
+            file,
+            s,
+            key,
+            jdk,
+            maven,
+            Some(super::git_environment::Program::test_system()),
+        )
+    }
+
+    pub(super) fn with_git(
+        file: &Path,
+        s: &Snapshot,
+        key: &Key,
+        jdk: PathBuf,
+        maven: Option<PathBuf>,
+        git: Option<super::git_environment::Program>,
     ) -> Self {
         let name: String = hash(s.root.as_os_str().as_encoded_bytes())
             .iter()
@@ -118,7 +142,7 @@ impl Cache {
         let release = fs::read(jdk.join("release"))
             .or_else(|_| fs::read(jdk.join("version.txt")))
             .unwrap_or_default();
-        let revision = git_revision(&s.root);
+        let revision = revision_with(&s.root, git.as_ref());
         let mut data = Zeroizing::new(
             serde_json::to_vec(&(
                 "java-build-v3",
@@ -142,6 +166,7 @@ impl Cache {
         Self {
             jdk,
             maven,
+            git,
             revision,
             file: file.with_file_name(format!("java-build-{name}.cache")),
             inputs: tag.as_ref().try_into().unwrap(),
@@ -150,7 +175,7 @@ impl Cache {
     pub(super) fn check_revision(&self, root: &Path) -> Result<(), &'static str> {
         // If Git was unavailable at the outset, only a fresh build is allowed.
         if let Ok(start) = self.revision {
-            if start != git_revision(root)? {
+            if start != revision_with(root, self.git.as_ref())? {
                 return Err("启动期间 Git 分支或提交已变化，请重新运行");
             }
         }
@@ -164,7 +189,7 @@ impl Cache {
         }
     }
     pub(super) fn save(&self, root: &Path, cp: &str) -> Result<usize, &'static str> {
-        if self.revision? != git_revision(root)? {
+        if self.revision? != revision_with(root, self.git.as_ref())? {
             return Err("编译期间 Git 分支或提交已变化");
         }
         let mut absent_outputs = Vec::new();
