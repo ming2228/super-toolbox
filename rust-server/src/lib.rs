@@ -33,7 +33,6 @@ use tower_http::services::{ServeDir, ServeFile};
 #[derive(Deserialize)]
 struct Input {
     input: String,
-    space: Option<u32>,
 }
 fn ok(value: impl Serialize) -> Json<Value> {
     Json(json!({"code":200,"success":true,"message":"success","result":value}))
@@ -41,31 +40,9 @@ fn ok(value: impl Serialize) -> Json<Value> {
 fn error(code: u16, msg: &str) -> Json<Value> {
     Json(json!({"code":code,"success":false,"message":msg,"result":null}))
 }
-async fn format_json(Json(body): Json<Input>) -> Json<Value> {
-    let Ok(value) = serde_json::from_str::<Value>(&body.input) else {
-        return error(500, "Invalid JSON");
-    };
-    let n = body.space.unwrap_or(2).min(10) as usize;
-    if n == 0 {
-        return ok(value.to_string());
-    }
-    let mut buf = Vec::new();
-    let indent = vec![b' '; n];
-    let pretty = serde_json::ser::PrettyFormatter::with_indent(&indent);
-    if value
-        .serialize(&mut serde_json::Serializer::with_formatter(
-            &mut buf, pretty,
-        ))
-        .is_err()
-    {
-        return error(500, "Invalid JSON");
-    }
-    ok(String::from_utf8_lossy(&buf))
-}
 fn api() -> Router {
     Router::new()
         .route("/healthz", get(async || ok("rust")))
-        .route("/json/jsonFormat", post(format_json))
         .route(
             "/json/uuid",
             post(async || ok(uuid::Uuid::new_v4().to_string())),

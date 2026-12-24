@@ -1,5 +1,5 @@
 import {useRef, useState} from "react";
-import {Tabs, Input, InputNumber, Button, Alert, Card, Space, Typography, Flex, Segmented, message} from "antd";
+import {Tabs, Input, Button, Alert, Card, Space, Typography, Flex, Segmented, message} from "antd";
 import {CopyOutlined, ClearOutlined} from "@ant-design/icons";
 import {json} from "../http";
 import type {TimestampUnit} from "../http/json.ts";
@@ -9,12 +9,11 @@ const {TextArea} = Input;
 type TimeDirection = "fromTimestamp" | "toTimestamp";
 
 export default function JsonToolsPage() {
-  const [activeTab, setActiveTab] = useState("json");
+  const [activeTab, setActiveTab] = useState("base64");
   const [input, setInput] = useState("");
   const [output, setOutput] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [space, setSpace] = useState(2);
   const [timeDirection, setTimeDirection] = useState<TimeDirection>("fromTimestamp");
   const [timeUnits, setTimeUnits] = useState<Record<TimeDirection, TimestampUnit>>({fromTimestamp: "ms", toTimestamp: "ms"});
   const operationRef = useRef(0);
@@ -73,38 +72,6 @@ export default function JsonToolsPage() {
   };
 
   const tabItems = [
-    {
-      key: "json",
-      label: "JSON 格式化",
-      children: (
-        <Flex vertical gap="middle" style={{width: "100%"}}>
-          <Space>
-            <Typography.Text>缩进空格:</Typography.Text>
-            <InputNumber
-              min={0}
-              max={10}
-              value={space}
-              onChange={(v) => setSpace(typeof v === "number" ? v : 2)}
-              style={{width: 80}}
-            />
-          </Space>
-          <TextArea
-            rows={8}
-            placeholder="输入 JSON 字符串..."
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-          />
-          <Space>
-            <Button type="primary" onClick={() => hasInput() && void runTool(() => json.formatJson({input, space}))} loading={loading}>
-              格式化
-            </Button>
-            <Button icon={<ClearOutlined/>} onClick={handleClear}>
-              清空
-            </Button>
-          </Space>
-        </Flex>
-      )
-    },
     {
       key: "base64",
       label: "Base64 编解码",

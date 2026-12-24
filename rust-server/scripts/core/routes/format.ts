@@ -3,19 +3,9 @@ import type {Router} from "../router.js";
 import {Result} from "../entity/Result.js";
 import {nextSnowflakeId} from "../utils/snowflake.js";
 import {dateFromTimeText, dateFromTimestamp} from "../utils/stringToolsTime.js";
-import {decodeBase64, encodeBase64, formatJsonText} from "../../storage/native.js";
+import {decodeBase64, encodeBase64} from "../../storage/native.js";
 
 export async function formatRoutes(router: Router) {
-  // JSON 格式化
-  router.post("/jsonFormat", async (request, reply) => {
-    const {input, space} = request.body as { input: string, space?: number };
-    try {
-      return Result.ok(formatJsonText(input, space));
-    } catch (e) {
-      return Result.errorMsg("Invalid JSON");
-    }
-  });
-
   // Base64 编码
   router.post("/base64Encode", async (request, reply) => {
     const {input} = request.body as { input: string };

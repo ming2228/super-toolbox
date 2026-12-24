@@ -31,7 +31,7 @@ try {
     };
     page.on("request", recordDocument);
     const menu = name => page.getByRole("menuitem", {name});
-    const draft = page.getByPlaceholder("输入 JSON 字符串...");
+    const draft = page.getByPlaceholder("输入文本或 Base64 字符串...");
     await menu("字符串工具").click();
     await draft.fill('{"keep":true}');
     await menu("代码转换").click();
