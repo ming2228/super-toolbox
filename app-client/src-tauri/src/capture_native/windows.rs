@@ -1,4 +1,4 @@
-use super::{filename, parse, sorted, Callback, Frame, Shortcut};
+use super::{filename, parse, sorted, Callback, CaptureError, Frame, Shortcut};
 use std::{
     ffi::OsString,
     mem::size_of,
@@ -7,7 +7,7 @@ use std::{
     ptr::{null, null_mut},
     sync::{mpsc, Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::{
     core::w,
@@ -15,7 +15,10 @@ use windows_sys::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
         System::{DataExchange::*, Memory::*, Threading::GetCurrentThreadId},
-        UI::{Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::ShellExecuteW,
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -40,14 +43,13 @@ impl Drop for Physical {
     }
 }
 
-pub fn capture(previous: Option<(i32, i32)>) -> Result<Frame, String> {
-    let _dpi = Physical::enter();
+fn monitor(previous: Option<(i32, i32)>) -> Result<([i32; 4], f64), CaptureError> {
     unsafe {
         let mut pt = POINT::default();
         if let Some((x, y)) = previous {
             pt = POINT { x, y };
         } else if GetCursorPos(&mut pt) == 0 {
-            return Err("无法获取鼠标位置".into());
+            return Err(CaptureError::Desktop("无法获取鼠标位置"));
         }
         let display = MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
         let mut info = MONITORINFO {
@@ -55,7 +57,7 @@ pub fn capture(previous: Option<(i32, i32)>) -> Result<Frame, String> {
             ..Default::default()
         };
         if display.is_null() || GetMonitorInfoW(display, &mut info) == 0 {
-            return Err("无法定位截图显示器".into());
+            return Err(CaptureError::Display("无法定位截图显示器"));
         }
         let RECT {
             left: x,
@@ -64,29 +66,73 @@ pub fn capture(previous: Option<(i32, i32)>) -> Result<Frame, String> {
             bottom,
         } = info.rcMonitor;
         if previous.is_some_and(|p| p != (x, y)) {
-            return Err("显示器布局已变更，请重新截图".into());
+            return Err(CaptureError::Display("显示器布局已变更"));
         }
         let (width, height) = (right - x, bottom - y);
         let (mut dpi, mut vertical) = (96, 96);
         GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &mut dpi, &mut vertical);
-        let screen = GetDC(null_mut());
-        if screen.is_null() {
-            return Err("无法访问桌面".into());
-        }
-        let dc = CreateCompatibleDC(screen);
-        let bitmap = CreateCompatibleBitmap(screen, width, height);
-        let result = (|| {
-            if dc.is_null() || bitmap.is_null() {
-                return Err("无法创建截图位图".into());
+        Ok(([x, y, width, height], dpi as f64 / 96.))
+    }
+}
+
+// Keep the memory DC and its region-sized bitmap for the entire recording.
+// GetDC/ReleaseDC for the desktop must always run on the same worker.
+struct CaptureBitmap {
+    dc: HDC,
+    bitmap: HBITMAP,
+    width: i32,
+    height: i32,
+}
+
+// SAFETY: CreateCompatibleDC uses a non-null device. These GDI objects are
+// process-local and never accessed concurrently (exclusive read or Drop).
+unsafe impl Send for CaptureBitmap {}
+
+impl CaptureBitmap {
+    fn new(width: i32, height: i32) -> Result<Self, CaptureError> {
+        unsafe {
+            let screen = GetDC(null_mut());
+            if screen.is_null() {
+                return Err(CaptureError::Desktop("无法访问桌面"));
             }
+            let dc = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, width, height);
+            ReleaseDC(null_mut(), screen);
+            let buffer = Self {
+                dc,
+                bitmap,
+                width,
+                height,
+            };
+            if dc.is_null() || bitmap.is_null() {
+                return Err(CaptureError::Desktop("无法创建截图位图"));
+            }
+            Ok(buffer)
+        }
+    }
+
+    fn read(&mut self, x: i32, y: i32) -> Result<Vec<u8>, CaptureError> {
+        let Self {
+            dc,
+            bitmap,
+            width,
+            height,
+        } = *self;
+        unsafe {
             let old = SelectObject(dc, bitmap);
             if old.is_null() {
-                return Err("无法选择截图位图".into());
+                return Err(CaptureError::Desktop("无法选择截图位图"));
+            }
+            let screen = GetDC(null_mut());
+            if screen.is_null() {
+                SelectObject(dc, old);
+                return Err(CaptureError::Desktop("无法访问桌面"));
             }
             let copied = BitBlt(dc, 0, 0, width, height, screen, x, y, SRCCOPY | CAPTUREBLT);
+            ReleaseDC(null_mut(), screen);
             SelectObject(dc, old);
             if copied == 0 {
-                return Err("无法读取桌面图像".into());
+                return Err(CaptureError::Desktop("无法读取桌面图像"));
             }
             let mut rgba = vec![0u8; width as usize * height as usize * 4];
             let mut format = BITMAPINFO {
@@ -110,29 +156,225 @@ pub fn capture(previous: Option<(i32, i32)>) -> Result<Frame, String> {
                 DIB_RGB_COLORS,
             ) != height
             {
-                return Err("截图数据不完整".into());
+                return Err(CaptureError::Desktop("截图数据不完整"));
             }
             for pixel in rgba.chunks_exact_mut(4) {
                 pixel.swap(0, 2);
                 pixel[3] = 255;
             }
-            Ok(Frame {
-                x,
-                y,
-                width: width as u32,
-                height: height as u32,
-                scale: dpi as f64 / 96.,
-                rgba,
-            })
-        })();
-        if !bitmap.is_null() {
-            DeleteObject(bitmap);
+            Ok(rgba)
         }
-        if !dc.is_null() {
-            DeleteDC(dc);
+    }
+}
+
+impl Drop for CaptureBitmap {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.dc.is_null() {
+                DeleteDC(self.dc);
+            }
+            if !self.bitmap.is_null() {
+                DeleteObject(self.bitmap);
+            }
         }
-        ReleaseDC(null_mut(), screen);
-        result
+    }
+}
+
+pub fn capture(previous: Option<(i32, i32)>) -> Result<Frame, CaptureError> {
+    let _dpi = Physical::enter();
+    let ([x, y, width, height], scale) = monitor(previous)?;
+    Ok(Frame {
+        x,
+        y,
+        width: width as u32,
+        height: height as u32,
+        scale,
+        rgba: CaptureBitmap::new(width, height)?.read(x, y)?,
+    })
+}
+
+pub struct LiveCapture {
+    overlay: isize,
+    previous_affinity: u32,
+    display: ([i32; 4], f64),
+    area: RECT,
+    frame: Mutex<(CaptureBitmap, Instant)>,
+    desktop: Mutex<Option<CaptureBitmap>>,
+}
+
+fn selection(
+    [left, top, width, height]: [i32; 4],
+    [x, y, w, h]: [u32; 4],
+) -> Result<RECT, CaptureError> {
+    if w == 0
+        || h == 0
+        || i64::from(x) + i64::from(w) > i64::from(width)
+        || i64::from(y) + i64::from(h) > i64::from(height)
+    {
+        return Err(CaptureError::Display("滚动选区超出显示器范围"));
+    }
+    Ok(RECT {
+        left: left + x as i32,
+        top: top + y as i32,
+        right: left + (x + w) as i32,
+        bottom: top + (y + h) as i32,
+    })
+}
+
+impl LiveCapture {
+    pub fn start(
+        window: &tauri::WebviewWindow<tauri::DynRuntime>,
+        origin: (i32, i32),
+        scale: f64,
+        region: [u32; 4],
+    ) -> Result<Self, CaptureError> {
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as HWND;
+        let _dpi = Physical::enter();
+        let display = monitor(Some(origin))?;
+        if display.1 != scale {
+            return Err(CaptureError::Display("显示器缩放已变更"));
+        }
+        let area = selection(display.0, region)?;
+        let bitmap = CaptureBitmap::new(area.right - area.left, area.bottom - area.top)?;
+        // Apply protection synchronously before reading the first frame. The
+        // regular overlay is unprotected if its affinity cannot be queried.
+        let mut previous_affinity = WDA_NONE;
+        unsafe {
+            GetWindowDisplayAffinity(hwnd, &mut previous_affinity);
+            if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
+                return Err(CaptureError::Desktop("无法从录制画面中排除截图窗口"));
+            }
+            DwmFlush();
+        }
+        Ok(Self {
+            overlay: hwnd as isize,
+            previous_affinity,
+            display,
+            area,
+            frame: Mutex::new((bitmap, Instant::now())),
+            desktop: Mutex::new(None),
+        })
+    }
+
+    pub fn next(&self) -> Result<Option<Vec<u8>>, CaptureError> {
+        let mut frame = self.frame.lock().unwrap();
+        let (bitmap, deadline) = &mut *frame;
+        if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+            thread::sleep(wait);
+        }
+        *deadline = Instant::now() + Duration::from_micros(33_333);
+        let _dpi = Physical::enter();
+        self.check_display()?;
+        bitmap.read(self.area.left, self.area.top).map(Some)
+    }
+
+    fn check_display(&self) -> Result<(), CaptureError> {
+        let ([x, y, ..], _) = self.display;
+        if monitor(Some((x, y)))? != self.display {
+            return Err(CaptureError::Display("显示器尺寸或缩放已变更"));
+        }
+        Ok(())
+    }
+
+    // The overlay stays excluded throughout the session. Keep the full-screen
+    // bitmap separate so preview reads never hold the selection's frame lock.
+    pub fn background(&self) -> Result<Vec<u8>, CaptureError> {
+        let _dpi = Physical::enter();
+        self.check_display()?;
+        let ([x, y, width, height], _) = self.display;
+        let mut desktop = self.desktop.lock().unwrap();
+        let bitmap = match desktop.as_mut() {
+            Some(bitmap) => bitmap,
+            None => desktop.insert(CaptureBitmap::new(width, height)?),
+        };
+        bitmap.read(x, y)
+    }
+
+    pub fn wheel(&self, x: i32, y: i32, pixels: i32) -> Result<(), CaptureError> {
+        directed_wheel(self.overlay, Some(&self.area), POINT { x, y }, pixels)
+    }
+}
+
+impl Drop for LiveCapture {
+    fn drop(&mut self) {
+        unsafe {
+            SetWindowDisplayAffinity(self.overlay as HWND, self.previous_affinity);
+        }
+    }
+}
+
+// Preserve high-resolution wheel deltas. A full notch (120 units) is
+// approximately 120 logical pixels in browsers, depending on user settings.
+fn wheel_params(pt: POINT, pixels: i32) -> Result<(WPARAM, LPARAM), CaptureError> {
+    let (Ok(x), Ok(y)) = (i16::try_from(pt.x), i16::try_from(pt.y)) else {
+        return Err(CaptureError::Display("滚动位置超出 Windows 滚轮坐标范围"));
+    };
+    let delta = pixels
+        .saturating_neg()
+        .clamp(i16::MIN as i32, i16::MAX as i32);
+    Ok((
+        (delta as u16 as usize) << 16,
+        ((y as u16 as isize) << 16) | x as u16 as isize,
+    ))
+}
+
+pub fn show_failure(error: &CaptureError, allow_retry: bool) -> bool {
+    let title = if allow_retry {
+        w!("Super Toolbox · 截图失败")
+    } else {
+        w!("Super Toolbox · 滚动截图已暂停")
+    };
+    let dialog = |message: &str, buttons| {
+        let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
+        unsafe {
+            MessageBoxW(
+                null_mut(),
+                text.as_ptr(),
+                title,
+                buttons | MB_ICONWARNING | MB_SETFOREGROUND,
+            )
+        }
+    };
+    let mut message = error.message().to_owned();
+    if !allow_retry {
+        message.push_str("\n已保留当前画面。");
+    }
+    if matches!(error, CaptureError::Display(_)) {
+        if !allow_retry {
+            message.push_str("请先保存需要的内容，按 Esc 退出当前截图后再重新截图。");
+        }
+        message.push_str("\n\n请检查显示器连接和排列，将鼠标移到目标屏幕后重新截图。\n\n点击“确定”打开 Windows 显示设置。");
+        if dialog(&message, MB_OKCANCEL) == IDOK {
+            let result = unsafe {
+                ShellExecuteW(
+                    null_mut(),
+                    w!("open"),
+                    w!("ms-settings:display"),
+                    null(),
+                    null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if result as isize <= 32 {
+                dialog(
+                    "无法打开显示设置。请手动前往 Windows 设置 → 系统 → 显示。",
+                    MB_OK,
+                );
+            }
+        }
+        return false;
+    }
+    if matches!(error, CaptureError::Desktop(_)) {
+        message
+            .push_str("\n\n请返回普通桌面，等待系统确认窗口关闭。如果使用远程桌面，请检查连接。");
+    }
+    if allow_retry {
+        message.push_str("\n\n点击“重试”重新截图。若仍失败，请重启 Super Toolbox。");
+        dialog(&message, MB_RETRYCANCEL) == IDRETRY
+    } else {
+        message.push_str("\n\n请确认目标窗口仍在选区内，再手动重试滚动截图。");
+        dialog(&message, MB_OK);
+        false
     }
 }
 
@@ -214,51 +456,108 @@ pub fn elements(overlay: isize, x: i32, y: i32) -> Vec<[i32; 4]> {
     sorted(find(overlay, x, y).targets)
 }
 
-// Keep the controls interactive while the screen is being captured. Only the
-// wheel target needs a hole for Windows to route real wheel events to Chromium.
-pub fn scroll(overlay: isize, x: i32, y: i32) -> Result<(), String> {
-    let _dpi = Physical::enter();
-    let hwnd = overlay as HWND;
-    unsafe {
-        let mut before = POINT::default();
-        let mut rect = RECT::default();
-        if GetCursorPos(&mut before) == 0 || GetWindowRect(hwnd, &mut rect) == 0 {
+struct WheelHole(HWND);
+
+impl WheelHole {
+    unsafe fn open(hwnd: HWND, rect: &RECT, pt: POINT) -> Result<Self, CaptureError> {
+        if PtInRect(rect, pt) == 0 {
             return Err("无法定位滚动区域".into());
         }
-        let (u, v) = (x - rect.left, y - rect.top);
+        let (u, v) = (pt.x - rect.left, pt.y - rect.top);
         let area = CreateRectRgn(0, 0, rect.right - rect.left, rect.bottom - rect.top);
-        let hole = CreateRectRgn(u - 1, v - 1, u + 2, v + 2);
+        let hole = CreateRectRgn(u, v, u + 1, v + 1);
         let ready = !area.is_null()
             && !hole.is_null()
             && CombineRgn(area, area, hole, RGN_DIFF) != 0
-            && SetWindowRgn(hwnd, area, 1) != 0;
+            && SetWindowRgn(hwnd, area, 0) != 0;
         DeleteObject(hole);
         if !ready {
             DeleteObject(area);
             return Err("无法定位滚动窗口".into());
         }
-        let input = INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    mouseData: (-240i32) as u32,
-                    dwFlags: MOUSEEVENTF_WHEEL,
-                    ..Default::default()
-                },
-            },
-        };
-        let sent = SetCursorPos(x, y) != 0 && SendInput(1, &input, size_of::<INPUT>() as i32) == 1;
-        thread::sleep(Duration::from_millis(30));
-        SetWindowRgn(hwnd, null_mut(), 1);
-        let mut after = POINT::default();
-        if GetCursorPos(&mut after) != 0 && (after.x, after.y) == (x, y) {
-            SetCursorPos(before.x, before.y);
+        Ok(Self(hwnd))
+    }
+}
+
+impl Drop for WheelHole {
+    fn drop(&mut self) {
+        unsafe {
+            SetWindowRgn(self.0, null_mut(), 0);
         }
-        if !sent {
-            return Err("无法滚动目标窗口，请检查窗口权限".into());
+    }
+}
+
+pub fn scroll(overlay: isize, x: i32, y: i32, pixels: i32) -> Result<(), CaptureError> {
+    directed_wheel(overlay, None, POINT { x, y }, pixels)
+}
+
+fn directed_wheel(
+    overlay: isize,
+    selection: Option<&RECT>,
+    mut pt: POINT,
+    pixels: i32,
+) -> Result<(), CaptureError> {
+    if pixels == 0 {
+        return Ok(());
+    }
+    let _dpi = Physical::enter();
+    let hwnd = overlay as HWND;
+    unsafe {
+        let mut cursor = POINT::default();
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 || GetCursorPos(&mut cursor) == 0 {
+            return Err("无法定位滚动区域".into());
+        }
+        let area = selection.unwrap_or(&rect);
+        if PtInRect(area, pt) == 0 {
+            return Err("无法定位滚动区域".into());
+        }
+        // Chromium verifies WindowFromPoint even for directed wheel messages.
+        // Expose one pixel away from the user's pointer until delivery finishes.
+        if (cursor.x, cursor.y) == (pt.x, pt.y) && area.right - area.left > 1 {
+            pt.x += if pt.x + 1 < area.right { 1 } else { -1 };
+        }
+        let (wparam, lparam) = wheel_params(pt, pixels)?;
+        let _hole = WheelHole::open(hwnd, &rect, pt)?;
+        let target = WindowFromPoint(pt);
+        if target.is_null() || target == hwnd || IsChild(hwnd, target) != 0 {
+            return Err("无法定位滚动窗口".into());
+        }
+        if SendMessageTimeoutW(
+            target,
+            WM_MOUSEWHEEL,
+            wparam,
+            lparam,
+            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+            200,
+            null_mut(),
+        ) == 0
+        {
+            return Err(
+                "无法发送滚轮操作。请确认目标窗口响应正常，且与 Super Toolbox 的权限级别一致"
+                    .into(),
+            );
         }
     }
     Ok(())
+}
+
+// WM_HOTKEY is received on a worker even if the tray thread is tracking
+// a popup. Only cancel a menu belonging to this process.
+pub fn dismiss_after_frame() {
+    unsafe {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(0, &mut info) != 0 && !info.hwndMenuOwner.is_null() {
+            let mut pid = 0;
+            GetWindowThreadProcessId(info.hwndMenuOwner, &mut pid);
+            if pid == std::process::id() {
+                PostMessageW(info.hwndMenuOwner, WM_CANCELMODE, 0, 0);
+            }
+        }
+    }
 }
 
 // RegisterHotKey belongs to the thread that owns its message queue. Register a
@@ -461,6 +760,31 @@ pub fn save_dialog(format: &str) -> Result<Option<PathBuf>, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{selection, wheel_params, POINT};
+
+    #[test]
+    fn selection_accepts_secondary_display_edges_and_rejects_overflow() {
+        let screen = [-1600, -120, 1600, 900];
+        let r = selection(screen, [16, 40, 1584, 860]).unwrap();
+        assert_eq!((r.left, r.top, r.right, r.bottom), (-1584, -80, 0, 780));
+        assert!(selection(screen, [16, 40, 1585, 860]).is_err());
+        assert!(selection(screen, [0, 0, 0, 860]).is_err());
+        assert!(selection(screen, [0, u32::MAX, 80, 40]).is_err());
+    }
+
+    #[test]
+    fn wheel_preserves_small_deltas_and_signed_screen_positions() {
+        let point = POINT { x: -1275, y: -82 };
+        for delta in [1, 4, 6, 12, -6, 240, -240] {
+            let (w, l) = wheel_params(point, delta).unwrap();
+            assert_eq!((w >> 16) as i16 as i32, -delta);
+            assert_eq!(w & 0xffff, 0);
+            assert_eq!(l as i16 as i32, point.x);
+            assert_eq!((l >> 16) as i16 as i32, point.y);
+        }
+        assert!(wheel_params(POINT { x: 32768, y: 0 }, 4).is_err());
+    }
+
     #[test]
     fn dib_clipboard_uses_bottom_up_bgra() {
         use image::ImageEncoder;

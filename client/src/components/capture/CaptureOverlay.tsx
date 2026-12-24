@@ -3,22 +3,23 @@ import { CameraOutlined, CloseOutlined, PauseOutlined, PlayCircleOutlined, Verti
 import type { CaptureApi } from "./api";
 import { box, clamp, contains, moveCrop, resizeCrop, type Point, type Rect } from "./annotations";
 import { CaptureEditor } from "./CaptureEditor";
-import { crop, useScrollCapture } from "./useScrollCapture";
+import { crop, useScrollCapture, wheelPixels } from "./useScrollCapture";
+import {useLongViewport} from "./useLongViewport";
 import "./capture.css";
 
 type Action = {start:Point; original?:Rect; handle:string; previous?:Rect};
 const handles = ["nw","n","ne","e","se","s","sw","w"];
 const viewport = () => ({width:innerWidth,height:innerHeight});
 
-function Preview({source}: {source:HTMLCanvasElement}) {
+function Preview({source,prepended}: {source:HTMLCanvasElement;prepended:boolean}) {
 	const canvas = useRef<HTMLCanvasElement>(null);
 	useLayoutEffect(() => {
 		const view = canvas.current!;
 		view.width = Math.min(220,source.width);
 		view.height = Math.round(source.height * view.width/source.width);
 		view.getContext("2d")!.drawImage(source,0,0,view.width,view.height);
-		view.parentElement!.scrollTop = view.height;
-	},[source]);
+		view.parentElement!.scrollTop = prepended ? 0 : view.height;
+	},[source,prepended]);
 	return <canvas ref={canvas} />;
 }
 
@@ -53,18 +54,18 @@ export default function CaptureOverlay({api}: {api:CaptureApi}) {
 	const [selection,select] = useState<Rect>();
 	const [action,setAction] = useState<Action>();
 	const [message,report] = useState("");
-	const [zoom,setZoom] = useState(false);
 	const backdrop = useRef<HTMLCanvasElement>(null);
-	const scroll = useScrollCapture(api,selection,report);
+	const scroll = useScrollCapture(api,selection,report,backdrop);
 	const scanning = mode === "scroll" && !scroll.done;
 	const [edited,lockCrop] = useState(false);
-	const locked = edited || scroll.busy || scroll.auto || !!scroll.image || scroll.done;
+	const locked = edited || scroll.live || scroll.busy || scroll.auto || !!scroll.image || scroll.done;
 	const scale = {x:initial.width/size.width,y:initial.height/size.height};
 	const smart = preferences.smart && !manual && !selection && !action;
 	const hover = smart && pointer && elements[level] && contains(elements[level],pointer) ? elements[level] : undefined;
 
 	useLayoutEffect(() => {
 		backdrop.current!.getContext("2d")!.drawImage(initial,0,0);
+		backdrop.current!.focus({preventScroll:true});
 		const resize = () => setSize(viewport());
 		window.addEventListener("resize",resize);
 		return () => window.removeEventListener("resize",resize);
@@ -92,7 +93,7 @@ export default function CaptureOverlay({api}: {api:CaptureApi}) {
 		return () => { stale = true; clearTimeout(timer); };
 	},[api,initial,pointer,smart]);
 
-	function point(e:PointerEvent):Point {
+	function point(e:Pick<PointerEvent,"clientX"|"clientY">):Point {
 		return {x:clamp(Math.round(e.clientX*scale.x),0,initial.width),y:clamp(Math.round(e.clientY*scale.y),0,initial.height)};
 	}
 	function start(e:PointerEvent) {
@@ -126,9 +127,19 @@ export default function CaptureOverlay({api}: {api:CaptureApi}) {
 			if (e.defaultPrevented) return;
 			setManual(e.ctrlKey || e.metaKey);
 			if (e.type === "keyup") return;
+			if (e.key==="Enter" && scanning && selection && !action && !e.isComposing &&
+				!(e.target as HTMLElement)?.closest?.(".shot-modal,input,textarea,select,[contenteditable=true]")) {
+				e.preventDefault();
+				e.stopPropagation();
+				if(!e.repeat) scroll.copy();
+				return;
+			}
 			if (e.key === "Escape" && (!selection || scanning || action?.handle === "new" && action.previous !== selection)) {
+				e.preventDefault();
+				if (e.repeat) return;
 				if (scroll.auto) scroll.toggle();
 				else api.cancel();
+				return;
 			}
 			if ((e.target as HTMLElement)?.closest?.(".shot-modal,input,textarea") || locked || action) return;
 			if (!e.key.startsWith("Arrow")) return;
@@ -139,10 +150,10 @@ export default function CaptureOverlay({api}: {api:CaptureApi}) {
 			if (selection) select(moveCrop(selection,dx,dy,initial));
 			else if (pointer) setPointer({x:clamp(pointer.x+dx,0,initial.width-1),y:clamp(pointer.y+dy,0,initial.height-1)});
 		}
-		window.addEventListener("keydown",key);
+		window.addEventListener("keydown",key,true);
 		window.addEventListener("keyup",key);
 		return () => {
-			window.removeEventListener("keydown",key);
+			window.removeEventListener("keydown",key,true);
 			window.removeEventListener("keyup",key);
 		};
 	});
@@ -152,15 +163,12 @@ export default function CaptureOverlay({api}: {api:CaptureApi}) {
 		[initial,scroll.image,selection,creating,scanning]);
 
 	useLayoutEffect(() => {
-		if (!scroll.image || !selection || !scanning) return;
-		const {x,y,width,height} = selection;
-		backdrop.current!.getContext("2d")!.drawImage(scroll.image,0,scroll.image.height-height,width,height,x,y,width,height);
-	},[selection,scanning,scroll.image]);
+		if(!scanning || !scroll.legacy || !scroll.view)return;
+		backdrop.current?.getContext("2d")?.drawImage(scroll.view,0,0);
+	},[scanning,scroll.legacy,scroll.legacy && scroll.view]);
 	const r = selection ?? hover;
-	const factor = source && scroll.done ? Math.min((size.width-64)/source.width,zoom ? 1 : (size.height-160)/source.height) : 1;
-	const area = r && (scroll.done && source ? {
-		x:(innerWidth-source.width*factor)/2,y:68,width:source.width*factor,height:source.height*factor
-	} : {x:r.x/scale.x,y:r.y/scale.y,width:r.width/scale.x,height:r.height/scale.y});
+	const longView = useLongViewport(scroll.done ? source : undefined, size);
+	const area = longView?.area ?? (r && {x:r.x/scale.x,y:r.y/scale.y,width:r.width/scale.x,height:r.height/scale.y});
 	function switchMode(value:typeof mode) {
 		setMode(value);
 		scroll.reset();
@@ -169,44 +177,45 @@ export default function CaptureOverlay({api}: {api:CaptureApi}) {
 	return <div className="shot-root" onContextMenu={e => e.preventDefault()} onPointerDown={start}
 		onPointerMove={e => update(e)} onPointerUp={e => update(e,true)} onPointerCancel={() => { if (action) select(action.previous); setAction(undefined); }}
 		onWheel={e => {
-			if (scanning && selection && !scroll.auto && e.deltaY > 0) void scroll.step();
+			if (scanning && selection && !action && !scroll.auto && e.deltaY !== 0 && contains(selection,point(e))) {
+				void scroll.step(point(e),wheelPixels(e.deltaY,e.deltaMode,selection.height));
+			}
 			else if (smart && elements.length) setLevel(i => clamp(i+Math.sign(e.deltaY),0,elements.length-1));
 		}}>
-		<canvas className="shot-backdrop" ref={backdrop} width={initial.width} height={initial.height} />
+		<canvas className="shot-backdrop" tabIndex={-1} ref={backdrop} width={initial.width} height={initial.height} />
 		{!area && <div className="shot-dim" />}
-		<div className={scroll.done ? "shot-viewport" : ""}>
+		<div ref={longView?.ref} className={scroll.done ? "shot-viewport shot-long-viewport" : ""}>
 			{area && r && <div className="shot-crop" style={{left:area.x,top:area.y,width:area.width,height:area.height,pointerEvents:selection ? "auto" : "none"}}>
 				{selection && source && !scanning &&
-					<CaptureEditor lockCrop={lockCrop} api={api} source={source} area={area} long={scroll.done} moving={!!action} report={report} />}
+					<CaptureEditor longView={longView} lockCrop={lockCrop} api={api} source={source} area={area} long={scroll.done} moving={!!action} report={report} />}
 				{selection && !locked && handles.map(h => <i key={h} data-handle={h} style={{
 					left:h.includes("w") ? "0%" : h.includes("e") ? "100%" : "50%",
 					top:h.includes("n") ? "0%" : h.includes("s") ? "100%" : "50%",cursor:h+"-resize"
 				}} />)}
 				<span className="shot-dimensions" style={{top:area.y > 28 ? -26 : 4,left:Math.min(0,innerWidth-area.x-105)}}>
-					{r.width} × {scroll.image?.height ?? r.height}
+					{r.width} × {scroll.image?.height ?? scroll.height ?? r.height}
 				</span>
 			</div>}
 		</div>
-		{!action && <div className="shot-top" onPointerDown={e => e.stopPropagation()}>
+		{!action && !scroll.done && <div className="shot-top" onWheel={e=>e.stopPropagation()} onPointerDown={e => e.stopPropagation()}>
 			<div className="shot-bar">
-				{scroll.done ? <button onClick={() => setZoom(!zoom)}>{zoom ? "完整预览" : "放大查看"}</button> : <>
+				<>
 					<button aria-pressed={!scanning} disabled={locked} onClick={() => switchMode("shot")}><CameraOutlined />截图</button>
 					<button aria-pressed={scanning} disabled={locked} onClick={() => switchMode("scroll")}><VerticalAlignBottomOutlined />滚动截图</button>
-				</>}
+				</>
 				{scanning && selection && <>
 					<span className="shot-sep" />
-					<button onClick={scroll.toggle}>{scroll.auto ? <><PauseOutlined />暂停</> : <><PlayCircleOutlined />自动滚动</>}</button>
-					<button disabled={scroll.busy || scroll.auto} onClick={scroll.step}>向下滚动</button>
+					<button disabled={scroll.failed} onClick={scroll.toggle}>{scroll.auto ? <><PauseOutlined />暂停</> : <><PlayCircleOutlined />自动滚动</>}</button>
 					<button className="shot-primary" disabled={scroll.busy} onClick={scroll.finish}>结束并编辑</button>
 				</>}
 				<button title="取消截图 (Esc)" onClick={api.cancel}><CloseOutlined /></button>
 			</div>
 			{edited && !scroll.done && <div className="shot-hint">已有标注或编辑记录，选区已锁定 · 按 Esc 退出后可重新截图</div>}
 			{!selection && <div className="shot-hint">拖动框选{smart && " · 单击选中元素 · 滚轮切换层级 · 按住 Ctrl / ⌘ 关闭吸附"} · Esc 退出</div>}
-			{scanning && selection && <div className="shot-hint">{scroll.busy ? "正在拼接…" : "向下滚动鼠标滚轮逐段截取，或选择自动滚动"}</div>}
+			{scanning && selection && <div className="shot-hint">{scroll.busy ? "正在处理…" : scroll.failed ? "已暂停 · 可结束并编辑已拼接内容" : scroll.legacy ? "兼容模式 · 分段滚动" : scroll.auto ? "自动滚动中 · Esc 暂停 · Enter 复制" : "在选区内上下滚动 · Enter 复制"}</div>}
 		</div>}
-		{scanning && scroll.image && <aside className="shot-preview" onWheel={e => e.stopPropagation()}>
-			<Preview source={scroll.image} />
+		{scanning && scroll.preview && <aside className="shot-preview" style={area && area.x+area.width>innerWidth-246 && area.x>246 ? {left:16,right:"auto"} : undefined} onWheel={e => e.stopPropagation()}>
+			<Preview source={scroll.preview} prepended={scroll.prepended} />
 		</aside>}
 		{preferences.magnifier && pointer && (!selection || action && action.handle !== "move") &&
 			<Lens source={initial} p={pointer} scale={scale} />}

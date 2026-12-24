@@ -1,6 +1,10 @@
 //! Only the desktop client touches the screen, global keyboard and clipboard.
 use std::sync::Arc;
 
+mod live;
+mod stitch;
+pub use live::Live;
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -20,6 +24,43 @@ pub struct Frame {
     pub height: u32,
     pub scale: f64,
     pub rgba: Vec<u8>,
+}
+
+// Keep the recovery action independent of localized API error text.
+#[derive(Debug)]
+pub enum CaptureError {
+    Display(&'static str),
+    Desktop(&'static str),
+    Other(String),
+    #[cfg(target_os = "macos")]
+    ScreenRecording,
+    #[cfg(target_os = "macos")]
+    Accessibility,
+}
+
+impl CaptureError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Display(reason) | Self::Desktop(reason) => reason,
+            Self::Other(reason) => reason,
+            #[cfg(target_os = "macos")]
+            Self::ScreenRecording => "Super Toolbox 需要录屏权限才能截图",
+            #[cfg(target_os = "macos")]
+            Self::Accessibility => "自动滚动需要辅助功能权限",
+        }
+    }
+}
+
+impl From<String> for CaptureError {
+    fn from(reason: String) -> Self {
+        Self::Other(reason)
+    }
+}
+
+impl From<&str> for CaptureError {
+    fn from(reason: &str) -> Self {
+        Self::Other(reason.into())
+    }
 }
 
 type Callback = Arc<dyn Fn() + Send + Sync>;

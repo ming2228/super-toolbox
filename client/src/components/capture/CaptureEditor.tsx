@@ -1,39 +1,45 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { ConfigProvider, theme } from "antd";
-import { drawWatermark, WatermarkSettings, type WatermarkOptions } from "../watermark";
-import { bounds, clamp, drawMark, hasEdits, hitTest, initialStyle, translate, type Mark, type Point, type Rect, type Style, type Tool } from "./annotations";
+import { WatermarkSettings, type WatermarkOptions } from "../watermark";
+import { bounds, clamp, drawCapture, hasEdits, hitTest, initialStyle, translate, type CaptureDocument, type Mark, type Point, type Rect, type Style, type Tool } from "./annotations";
 import type { CaptureApi } from "./api";
 import { CaptureTools } from "./CaptureTools";
+import type { LongViewport } from "./useLongViewport";
 
 type Props = {
 	api: CaptureApi;
 	source: HTMLCanvasElement;
-	lockCrop: (locked: boolean) => void;
+	lockCrop?: (locked: boolean) => void;
+	pin?: {document: CaptureDocument; exit: (document?: CaptureDocument) => Promise<void>};
 	area: Rect;
 	long: boolean;
+	longView?: LongViewport;
 	moving: boolean;
 	report: (message:string) => void;
 };
 type Drag = {start:Point; initial: Mark; index:number};
 
-export function CaptureEditor({api,source,area,long,moving,report,lockCrop}:Props) {
+export function CaptureEditor({api,source,area,long,longView,moving,report,lockCrop,pin}:Props) {
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const [tool,choose] = useState<Tool>("move");
 	const [selected,select] = useState(-1);
-	const [marks,setMarks] = useState<Mark[]>([]);
+	const [marks,setMarks] = useState<Mark[]>(pin?.document.marks ?? []);
 	const undoStack = useRef<Mark[][]>([]);
 	const redoStack = useRef<Mark[][]>([]);
 	const [drag,setDrag] = useState<Drag>();
+	const [pan,setPan] = useState<{pointer:number;offset:Point}>();
+	const [space,setSpace] = useState(false);
 	const [draft,setDraft] = useState<Mark>();
 	const [text,setText] = useState<Mark>();
 	const [busy,setBusy] = useState(false);
+	const finishing = useRef(false);
 	const [showWatermark,show] = useState(false);
 	const {preferences:prefs} = api;
 	const [styles,setStyles] = useState(prefs.remember ? prefs.tools : {});
 	const [watermark,setWatermark] = useState<WatermarkOptions>(
-		prefs.autoMark ? prefs.watermark : {...prefs.watermark,mode:"off"});
+		pin?.document.watermark ?? (prefs.autoMark ? prefs.watermark : {...prefs.watermark,mode:"off"}));
 	const edited = hasEdits(marks,undoStack.current,redoStack.current);
-	useLayoutEffect(() => lockCrop(edited),[edited,lockCrop]);
+	useLayoutEffect(() => lockCrop?.(edited),[edited,lockCrop]);
 	const active = marks[selected];
 	const setting = active?.kind ?? tool;
 	const raw = styles[setting];
@@ -44,10 +50,8 @@ export function CaptureEditor({api,source,area,long,moving,report,lockCrop}:Prop
 
 	useLayoutEffect(() => {
 		const ctx = canvas.current!.getContext("2d")!;
-		ctx.drawImage(source,0,0);
-		marks.forEach((m,i) => drawMark(ctx,drag?.index === i && draft ? draft : m));
-		if (draft && drag?.index === -1) drawMark(ctx,draft);
-		drawWatermark(ctx,watermark);
+		const preview = !draft || !drag ? marks : drag.index === -1 ? [...marks,draft] : marks.with(drag.index,draft);
+		drawCapture(ctx,{source,marks:preview,watermark});
 		setOutline(active ? bounds(draft ?? active,ctx) : undefined);
 	},[source,marks,active,drag,draft,watermark]);
 
@@ -75,15 +79,29 @@ export function CaptureEditor({api,source,area,long,moving,report,lockCrop}:Prop
 		const nextStyles = {...styles,[setting]:next};
 		setStyles(nextStyles);
 		if (active) replace(selected,{...active,...next});
-		if (prefs.remember) api.persist(nextStyles,savedWatermark.current);
+		if (!pin && prefs.remember) api.persist(nextStyles,savedWatermark.current);
 	}
-	async function finish(action:"pin"|"copy"|"save") {
-		if (busy || drag || text || !canvas.current || moving) return;
+	async function finish(action:"pin"|"copy"|"save"|"cancel") {
+		if (finishing.current || !canvas.current || (action !== "cancel" && (drag || pan || text || moving))) return;
+		finishing.current = true;
 		setBusy(true);
 		report("");
 		try {
-			if (!await api.finish(canvas.current,action)) setBusy(false);
+			if (action === "cancel") {
+				if (pin) await pin.exit();
+				else api.cancel();
+			}
+			else if (action === "pin") {
+				const document = {source,marks,watermark};
+				if (pin) await pin.exit(document);
+				else await api.pin(document);
+			} else if (await api.exportImage(canvas.current,action) && !pin) api.cancel();
+			else {
+				finishing.current = false;
+				setBusy(false);
+			}
 		} catch (e) {
+			finishing.current = false;
 			setBusy(false);
 			report(String(e));
 		}
@@ -91,24 +109,35 @@ export function CaptureEditor({api,source,area,long,moving,report,lockCrop}:Prop
 
 	useEffect(() => {
 		function key(e:KeyboardEvent) {
-			if (e.defaultPrevented || e.isComposing || busy) return;
-			if (e.key === "Escape") {
-				if (text) setText(undefined);
-				else if (showWatermark) show(false);
-				else api.cancel();
+			if (e.defaultPrevented || e.isComposing) return;
+			if (e.key === "Enter" && (busy || e.repeat) && !text && !showWatermark) {
+				e.preventDefault();
 				return;
 			}
-			if (text || showWatermark || drag || moving) {
+			if (busy) return;
+			if (e.key === "Escape") {
+				e.preventDefault();
+				if (e.repeat) return;
+				if (text) setText(undefined);
+				else if (showWatermark) show(false);
+				else void finish("cancel");
+				return;
+			}
+			if (text || showWatermark || (e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable=true]")) return;
+			if (drag || pan || moving) {
 				if (drag && e.key.startsWith("Arrow")) e.preventDefault();
 				return;
 			}
 			const mod = e.ctrlKey || e.metaKey;
-			if (mod && e.key.toLowerCase() === "z") history(e.shiftKey);
+			if (longView && e.code === "Space" && !mod && !e.altKey) setSpace(true);
+			else if (mod && e.key.toLowerCase() === "z") history(e.shiftKey);
 			else if (mod && e.key.toLowerCase() === "y") history(true);
 			else if (e.key === "Delete" || e.key === "Backspace") remove();
 			else if (mod && e.key.toLowerCase() === "s") void finish("save");
-			else if (e.key === "Enter" || mod && e.key.toLowerCase() === "c") void finish("copy");
-			else if (active && e.key.startsWith("Arrow")) {
+			else if (e.key === "Enter") void finish(pin ? "pin" : "copy");
+			else if (mod && e.key.toLowerCase() === "c") {
+				if (!pin) void finish("copy");
+			} else if (active && e.key.startsWith("Arrow")) {
 				const step = e.shiftKey ? 10 : 1;
 				replace(selected,translate(active,e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0,
 					e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0));
@@ -119,18 +148,43 @@ export function CaptureEditor({api,source,area,long,moving,report,lockCrop}:Prop
 		return () => window.removeEventListener("keydown",key,true);
 	});
 
+	const canPan = !!longView;
+	useEffect(() => {
+		if (!canPan) return;
+		function release(e:KeyboardEvent) {
+			if (e.code === "Space") setSpace(false);
+		}
+		function blur() {
+			setSpace(false);
+			setPan(undefined);
+		}
+		window.addEventListener("keyup",release,true);
+		window.addEventListener("blur",blur);
+		return () => {
+			window.removeEventListener("keyup",release,true);
+			window.removeEventListener("blur",blur);
+		};
+	},[canPan]);
+
 	function point(e:PointerEvent<HTMLCanvasElement>) {
 		const r = e.currentTarget.getBoundingClientRect();
 		return {x:clamp(Math.round((e.clientX-r.left)*source.width/r.width),0,source.width),
 			y:clamp(Math.round((e.clientY-r.top)*source.height/r.height),0,source.height)};
 	}
 	function start(e:PointerEvent<HTMLCanvasElement>) {
-		if (e.button !== 0 || busy || drag) return;
+		if (e.button !== 0 || busy || drag || pan) return;
 		const p = point(e);
+		if (longView && space) {
+			startPan(e);
+			return;
+		}
 		if (tool === "move") {
 			const index = marks.findLastIndex(m => hitTest(m,p,e.currentTarget.getContext("2d")!));
 			select(index);
-			if (index < 0) return; // bubble to move the crop
+			if (index < 0) {
+				if (longView) startPan(e);
+				return; // ordinary screenshots bubble to move the crop
+			}
 			setDrag({index,start:p,initial:marks[index]});
 		} else {
 			select(-1);
@@ -146,6 +200,15 @@ export function CaptureEditor({api,source,area,long,moving,report,lockCrop}:Prop
 		e.currentTarget.setPointerCapture(e.pointerId);
 		e.stopPropagation();
 	}
+	function startPan(e:PointerEvent<HTMLCanvasElement>) {
+		e.stopPropagation();
+		e.currentTarget.setPointerCapture(e.pointerId);
+		setPan({pointer:e.pointerId,offset:{x:e.clientX-area.x,y:e.clientY-area.y}});
+	}
+	function move(e:PointerEvent<HTMLCanvasElement>) {
+		if (pan?.pointer === e.pointerId) longView?.pan(e.clientX-pan.offset.x,e.clientY-pan.offset.y);
+		else if (drag) setDraft(preview(e));
+	}
 	function preview(e:PointerEvent<HTMLCanvasElement>) {
 		if (!drag) return;
 		const {start,initial,index} = drag, p = point(e);
@@ -154,6 +217,11 @@ export function CaptureEditor({api,source,area,long,moving,report,lockCrop}:Prop
 		return {...initial,points:free ? [...(draft ?? initial).points,p] : [start,p]};
 	}
 	function end(e:PointerEvent<HTMLCanvasElement>) {
+		if (pan?.pointer === e.pointerId) {
+			move(e);
+			setPan(undefined);
+			return;
+		}
 		const m = preview(e);
 		if (!m || !drag) return;
 		const p = m.points.at(-1)!;
@@ -170,23 +238,24 @@ export function CaptureEditor({api,source,area,long,moving,report,lockCrop}:Prop
 	const below = !long && area.y + area.height + 125 < innerHeight;
 	const above = !long && !below && area.y > 125;
 	const position = below ? {top:area.y+area.height+12} : above ? {bottom:innerHeight-area.y+12} : {bottom:16};
+	const cursor = pan ? "grabbing" : longView && (space || tool === "move") ? "grab" :
+		tool === "move" ? long || edited ? "default" : "move" : tool === "text" ? "text" : "crosshair";
 	return <>
-		<canvas ref={canvas} width={source.width} height={source.height}
-			style={{cursor:tool === "move" ? long || edited ? "default" : "move" : tool === "text" ? "text" : "crosshair"}}
-			onPointerDown={start} onPointerMove={e => { if (drag) setDraft(preview(e)); }}
-			onPointerUp={end} onPointerCancel={() => {setDrag(undefined); setDraft(undefined);}}
-			onDoubleClick={() => { if (tool === "move" && !active) void finish("copy"); }} />
+		<canvas ref={canvas} width={source.width} height={source.height} style={{cursor}}
+			onPointerDown={start} onPointerMove={move} onPointerUp={end}
+			onPointerCancel={() => {setPan(undefined); setDrag(undefined); setDraft(undefined);}}
+			onDoubleClick={() => { if (!pin && !space && tool === "move" && !active) void finish("copy"); }} />
 		{outline && <div className="shot-outline" style={{
 			left:outline.x*area.width/source.width,top:outline.y*area.height/source.height,
 			width:outline.width*area.width/source.width,height:outline.height*area.height/source.height
 		}} />}
 		{!drag && !moving && <div className="shot-controls" style={{...position,
-			left:clamp(area.x+area.width/2,Math.min(330,innerWidth/2),Math.max(innerWidth-330,innerWidth/2)),
+			left:longView ? "50%" : clamp(area.x+area.width/2,Math.min(330,innerWidth/2),Math.max(innerWidth-330,innerWidth/2)),
 			flexDirection:below ? "column" : "column-reverse"}} onPointerDown={e => e.stopPropagation()}>
 			<CaptureTools tool={tool} choose={t => { choose(t); select(-1); }} options={style} update={update}
 				setting={setting} remove={active ? remove : undefined} undo={undoStack.current.length ? () => history(false) : undefined}
 				redo={redoStack.current.length ? () => history(true) : undefined} watermark={() => show(true)}
-				active={watermark.mode !== "off"} finish={finish} cancel={api.cancel} busy={busy} />
+				active={watermark.mode !== "off"} finish={finish} cancel={() => void finish("cancel")} busy={busy} editingPin={!!pin} fit={longView?.fit} />
 		</div>}
 		{(text || showWatermark) && <div className="shot-modal" onPointerDown={e => e.stopPropagation()}>
 			<section>
@@ -194,7 +263,12 @@ export function CaptureEditor({api,source,area,long,moving,report,lockCrop}:Prop
 					<strong>添加文字</strong>
 					<textarea autoFocus placeholder="输入文字，Ctrl / ⌘ + Enter 确定" value={text.text ?? ""}
 						onChange={e => setText({...text,text:e.target.value})}
-						onKeyDown={e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) addText(); }} />
+						onKeyDown={e => {
+							if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+								e.preventDefault();
+								if (!e.repeat) addText();
+							}
+						}} />
 					<div className="shot-bar">
 						<button onClick={() => setText(undefined)}>取消</button>
 						<button className="shot-primary" onClick={addText}>添加</button>
@@ -203,7 +277,7 @@ export function CaptureEditor({api,source,area,long,moving,report,lockCrop}:Prop
 					<ConfigProvider theme={{algorithm:theme.defaultAlgorithm}}><WatermarkSettings value={watermark} onChange={value => {
 						setWatermark(value);
 						savedWatermark.current = value;
-						api.persist(prefs.remember ? styles : prefs.tools,value);
+						if (!pin) api.persist(prefs.remember ? styles : prefs.tools,value);
 					}} /></ConfigProvider>
 					<div className="shot-bar"><button className="shot-primary" onClick={() => show(false)}>完成</button></div>
 				</>}

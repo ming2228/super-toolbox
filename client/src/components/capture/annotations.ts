@@ -1,10 +1,21 @@
 import { canvasOf } from "./stitch.ts";
+import { drawWatermark, type WatermarkOptions } from "../watermark/watermark.ts";
 
 export type Point = {x: number; y: number};
 export type Rect = Point & {width: number; height: number};
 export type Tool = "move" | "box" | "ellipse" | "arrow" | "pen" | "text" | "mosaic" | "mask";
 export type Style = {bold: boolean; color: string; stroke: number; size: number; block: number; strength: number};
 export type Mark = Style & {kind: Exclude<Tool, "move">; points: Point[]; text?: string};
+export type CaptureDocument = {source: HTMLCanvasElement; marks: Mark[]; watermark: WatermarkOptions};
+
+// Keep the original pixels separate so reopening a pin can edit existing marks
+// and redraw its watermark exactly once.
+export function drawCapture(ctx: CanvasRenderingContext2D, {source,marks,watermark}: CaptureDocument) {
+	ctx.clearRect(0,0,source.width,source.height);
+	ctx.drawImage(source,0,0);
+	for (const mark of marks) drawMark(ctx,mark);
+	drawWatermark(ctx,watermark);
+}
 
 export function initialStyle(raw: Record<string, unknown>): Style {
 	const number = (key: string, min: number, max: number, fallback: number) => {

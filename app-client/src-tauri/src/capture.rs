@@ -14,11 +14,13 @@ use std::{
     collections::HashMap,
     fs,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     time::Duration,
 };
 type AppHandle = tauri::AppHandle<tauri::DynRuntime>;
-use tauri::{Manager, PhysicalPosition, PhysicalSize, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    Manager, PhysicalPosition, PhysicalRect, PhysicalSize, Url, WebviewUrl, WebviewWindowBuilder,
+};
 use uuid::Uuid;
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
@@ -31,8 +33,14 @@ struct Shot {
     width: u32,
     height: u32,
     scale: f64,
+    #[cfg(target_os = "macos")]
+    menu: native::MenuBar,
     first: Option<Vec<u8>>,
+    ready: Option<mpsc::Sender<()>>,
     pinned: bool,
+    pin_bounds: Option<PhysicalRect<i32, u32>>,
+    lowered: bool,
+    live: Option<Arc<native::Live>>,
 }
 impl Shot {
     fn unit(&self) -> f64 {
@@ -54,10 +62,17 @@ impl Shot {
     }
 }
 
+struct Session {
+    shot: Mutex<Shot>,
+    // Closing must not wait for a scroll capture holding the shot lock.
+    #[cfg(target_os = "macos")]
+    focus: native::CaptureFocus,
+}
+
 #[derive(Default)]
 struct Windows {
     opening: bool,
-    shots: HashMap<String, Arc<Mutex<Shot>>>,
+    shots: HashMap<String, Arc<Session>>,
 }
 struct Desktop {
     host: String,
@@ -98,24 +113,23 @@ pub fn setup(app: &AppHandle, data: PathBuf, host: String, token: String) {
                 if w.opening
                     || w.shots
                         .values()
-                        .any(|s| s.try_lock().map_or(true, |s| !s.pinned))
+                        .any(|s| s.shot.try_lock().map_or(true, |s| !s.pinned))
                 {
                     return;
                 }
                 w.opening = true;
             }
-            let result = open(&app, &state);
-            state.windows.lock().unwrap().opening = false;
-            if let Err(reason) = result {
-                eprintln!("Cannot capture screen: {reason}");
-                crate::tray::restore(&app);
-                let message = json!(format!("无法截图：{reason}"));
-                for (name, view) in app.webview_windows() {
-                    if name.starts_with("main") {
-                        let _ = view.eval(format!("window.alert({message})"));
-                    }
+            // Keep the opening guard through the prompt so repeated hotkeys cannot
+            // stack dialogs. No application lock is held during user interaction.
+            while let Err(error) = open(&app, &state) {
+                eprintln!("Cannot capture screen: {}", error.message());
+                if !native::show_failure(&error, true) {
+                    break;
                 }
+                // Give the window compositor time to remove the prompt.
+                std::thread::sleep(Duration::from_millis(200));
             }
+            state.windows.lock().unwrap().opening = false;
         });
     });
     app.manage(Trigger(callback.clone()));
@@ -172,8 +186,15 @@ pub fn routes(router: Router, app: AppHandle) -> Router {
     )
 }
 
-fn open(app: &AppHandle, state: &Desktop) -> Result<()> {
-    let frame = native::capture(None)?;
+fn open(app: &AppHandle, state: &Desktop) -> std::result::Result<(), native::CaptureError> {
+    let frame = native::capture(None);
+    // Snapshot the menu before releasing its nested event loop. CEF must
+    // be able to process window creation and errors even on capture failure.
+    native::dismiss_after_frame();
+    open_overlay(app, state, frame?).map_err(native::CaptureError::Other)
+}
+
+fn open_overlay(app: &AppHandle, state: &Desktop, frame: native::Frame) -> Result<()> {
     let scale = frame.scale.max(1.0);
     let ticket = Uuid::new_v4().to_string();
     let label = format!("capture-{ticket}");
@@ -184,27 +205,42 @@ fn open(app: &AppHandle, state: &Desktop) -> Result<()> {
         r#"if (location.origin==="http://{}") {{Object.defineProperty(window,"toolboxCapture",{{value:{config}}});}}"#,
         state.host
     );
+    let (ready, painted) = mpsc::channel();
     let shot = Shot {
         x: frame.x,
         y: frame.y,
         width: frame.width,
         height: frame.height,
         scale,
+        #[cfg(target_os = "macos")]
+        menu: native::MenuBar::snapshot(&frame),
         first: Some(frame.rgba),
+        ready: Some(ready),
         pinned: false,
+        pin_bounds: None,
+        lowered: false,
+        live: None,
     };
+    let session = Arc::new(Session {
+        shot: Mutex::new(shot),
+        #[cfg(target_os = "macos")]
+        focus: native::CaptureFocus::remember(),
+    });
     state
         .windows
         .lock()
         .unwrap()
         .shots
-        .insert(ticket.clone(), Arc::new(Mutex::new(shot)));
+        .insert(ticket.clone(), session);
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url));
     #[cfg(windows)]
     let builder = {
         use tauri_runtime_cef::{RuntimeStyle, WebviewWindowBuilderCefExt};
         builder.browser_runtime_style(RuntimeStyle::Alloy)
     };
+    // Give the webview keyboard focus only after the frozen menu is on top.
+    #[cfg(target_os = "macos")]
+    let builder = builder.focused(false);
     let result = builder
         .title("Super Toolbox · 截图")
         .decorations(false)
@@ -246,8 +282,31 @@ fn open(app: &AppHandle, state: &Desktop) -> Result<()> {
     if let Err(e) = window
         .set_position(position)
         .and_then(|_| window.set_size(PhysicalSize::new(frame.width, frame.height)))
-        .and_then(|_| window.show())
+    {
+        let _ = window.destroy();
+        return Err(err(e));
+    }
+    // Only expose the overlay once its canvas (or error view) is ready. A
+    // destroyed window drops its sender and a broken page must not trap input.
+    match painted.recv_timeout(Duration::from_secs(5)) {
+        Ok(()) => {}
+        Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = window.destroy();
+            return Err("截图界面加载超时".into());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Err(error) = native::set_capture_overlay(&window, true) {
+        let _ = window.destroy();
+        return Err(error);
+    }
+    // Window activation and CEF's keyboard focus are separate. Without
+    // focusing the webview, Esc may go to the previous view until a click.
+    if let Err(e) = window
+        .show()
         .and_then(|_| window.set_focus())
+        .and_then(|_| window.as_ref().set_focus())
     {
         let _ = window.destroy();
         return Err(err(e));
@@ -255,10 +314,79 @@ fn open(app: &AppHandle, state: &Desktop) -> Result<()> {
     Ok(())
 }
 
+fn restore_layer(window: &tauri::WebviewWindow<tauri::DynRuntime>, shot: &mut Shot) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    native::set_capture_overlay(window, !shot.pinned)?;
+    #[cfg(windows)]
+    window.set_always_on_top(true).map_err(err)?;
+    shot.lowered = false;
+    Ok(())
+}
+
+fn pin_size(input: &Value, scale: f64, limit: PhysicalSize<u32>) -> Result<PhysicalSize<u32>> {
+    // Keep the context menu usable even for a tiny crop on a Retina/HiDPI display.
+    let minimum = tauri::LogicalSize::new(128., 112.).to_physical::<u32>(scale);
+    let width = number(input, "width")?.max(0) as u32;
+    let height = number(input, "height")?.max(0) as u32;
+    Ok(PhysicalSize::new(
+        width.max(minimum.width).min(limit.width),
+        height.max(minimum.height).min(limit.height),
+    ))
+}
+
+fn editor_bounds(work: &PhysicalRect<i32, u32>) -> PhysicalRect<i32, u32> {
+    let dx = work.size.width / 20;
+    let dy = work.size.height / 20;
+    PhysicalRect {
+        position: PhysicalPosition::new(work.position.x + dx as i32, work.position.y + dy as i32),
+        size: PhysicalSize::new(work.size.width - 2 * dx, work.size.height - 2 * dy),
+    }
+}
+
+fn edit_pin(
+    window: &tauri::WebviewWindow<tauri::DynRuntime>,
+    shot: &mut Shot,
+    editing: bool,
+) -> Result<()> {
+    let apply = |bounds: PhysicalRect<i32, u32>| {
+        window
+            .set_position(bounds.position)
+            .and_then(|_| window.set_size(bounds.size))
+            .map_err(err)
+    };
+    match (editing, shot.pin_bounds) {
+        (true, None) => {
+            let monitor = window
+                .current_monitor()
+                .map_err(err)?
+                .ok_or("无法定位钉图显示器")?;
+            let original = PhysicalRect {
+                position: window.outer_position().map_err(err)?,
+                size: window.inner_size().map_err(err)?,
+            };
+            if let Err(e) = apply(editor_bounds(monitor.work_area())) {
+                let _ = apply(original);
+                return Err(e);
+            }
+            shot.pin_bounds = Some(original);
+        }
+        (false, Some(original)) => {
+            apply(original)?;
+            shot.pin_bounds = None;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn pixels(bytes: Vec<u8>, shot: &Shot) -> Result<Response> {
+    raw_pixels((bytes, shot.width, shot.height))
+}
+
+fn raw_pixels((bytes, width, height): (Vec<u8>, u32, u32)) -> Result<Response> {
     Response::builder()
-        .header("x-width", shot.width)
-        .header("x-height", shot.height)
+        .header("x-width", width)
+        .header("x-height", height)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(Body::from(bytes))
         .map_err(err)
@@ -356,10 +484,6 @@ fn dispatch(app: &AppHandle, ticket: &str, op: &str, body: Bytes) -> Result<Resp
     }
     let id = format!("capture-{ticket}");
     let window = app.get_webview_window(&id).ok_or("截图已结束")?;
-    if op == "close" {
-        window.destroy().map_err(err)?;
-        return done();
-    }
     if op == "persist" {
         return update(&state, &input, true);
     }
@@ -371,9 +495,29 @@ fn dispatch(app: &AppHandle, ticket: &str, op: &str, body: Bytes) -> Result<Resp
         .get(ticket)
         .cloned()
         .ok_or("截图已结束")?;
-    let mut shot = session.lock().unwrap();
+    if op == "close" {
+        if let Ok(shot) = session.shot.try_lock() {
+            if let Some(live) = &shot.live {
+                live.stop();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        session.focus.restore();
+        window.destroy().map_err(err)?;
+        return done();
+    }
+    let mut shot = session.shot.lock().unwrap();
+    if shot.lowered && matches!(op, "frame" | "liveStart" | "hideCopy") {
+        restore_layer(&window, &mut shot)?;
+    }
     match op {
         "first" => pixels(shot.first.take().ok_or("画面已读取")?, &shot),
+        "ready" => {
+            if let Some(sender) = shot.ready.take() {
+                sender.send(()).map_err(|_| "截图已结束")?;
+            }
+            done()
+        }
         "elements" if !shot.pinned => {
             let (x, y) = shot.target(&input)?;
             let u = shot.unit();
@@ -389,35 +533,163 @@ fn dispatch(app: &AppHandle, ticket: &str, op: &str, body: Bytes) -> Result<Resp
                 .collect();
             Ok(Json(rects).into_response())
         }
-        "frame" if !shot.pinned => {
-            let (x, y) = shot.target(&input)?;
-            #[cfg(windows)]
-            window.set_content_protected(true).map_err(err)?;
+        "liveStart" if !shot.pinned && shot.live.is_none() => {
             #[cfg(target_os = "macos")]
-            window.hide().map_err(err)?;
-            let captured = (|| {
-                std::thread::sleep(Duration::from_millis(80));
-                if input["auto"] == true {
-                    #[cfg(windows)]
-                    native::scroll(window.hwnd().map_err(err)?.0 as isize, x, y)?;
-                    #[cfg(target_os = "macos")]
-                    native::scroll(x, y)?;
-                    std::thread::sleep(Duration::from_millis(250));
-                }
-                native::capture(Some((shot.x, shot.y)))
-            })();
-            #[cfg(windows)]
-            window.set_content_protected(false).map_err(err)?;
-            #[cfg(target_os = "macos")]
+            if !objc2::available!(macos = 14.0) {
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            }
+            let x = number(&input, "x")? as u32;
+            let y = number(&input, "y")? as u32;
+            let w = number(&input, "width")? as u32;
+            let h = number(&input, "height")? as u32;
+            if w < 8
+                || h < 16
+                || w > 32760
+                || h > 32760
+                || w * h > 48_000_000
+                || x.saturating_add(w) > shot.width
+                || y.saturating_add(h) > shot.height
             {
-                window.show().map_err(err)?;
-                let _ = window.set_focus();
+                return Err("请重新框选有效的滚动区域".into());
             }
-            let f = captured?;
-            if f.width != shot.width || f.height != shot.height {
-                return Err("显示器尺寸发生变化，请重新截图".into());
+            match native::Live::start(
+                &window,
+                (shot.x, shot.y),
+                shot.scale,
+                [x, y, w, h],
+                #[cfg(target_os = "macos")]
+                shot.menu.clone(),
+            ) {
+                Ok(live) => {
+                    shot.live = Some(Arc::new(live));
+                    done()
+                }
+                #[cfg(target_os = "macos")]
+                Err(e @ native::CaptureError::Accessibility) => {
+                    shot.lowered = window.set_always_on_top(false).is_ok();
+                    drop(shot);
+                    native::show_failure(&e, false);
+                    Err("请授权辅助功能后重新截图".into())
+                }
+                Err(e) => {
+                    eprintln!("Live capture unavailable: {}", e.message());
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                }
             }
-            pixels(f.rgba, &shot)
+        }
+        "liveStop" if !shot.pinned => {
+            if let Some(live) = &shot.live {
+                live.stop();
+            }
+            done()
+        }
+        "liveInput" if !shot.pinned => {
+            let live = shot.live.as_ref().ok_or("实时截图未开始")?;
+            let [left, top, w, h] = live.region;
+            let (x, y) = (number(&input, "x")? as u32, number(&input, "y")? as u32);
+            if !(left..left + w).contains(&x) || !(top..top + h).contains(&y) {
+                return Err("滚动位置超出选区".into());
+            }
+            live.input(
+                shot.target(&input)?,
+                number(&input, "delta")?.clamp(-360, 360),
+                input["auto"] == true,
+            )?;
+            done()
+        }
+        "liveBackground" if !shot.pinned => {
+            let live = shot.live.clone().ok_or("实时截图已结束")?;
+            let screen = [shot.width, shot.height];
+            drop(shot);
+            match live.background(screen)? {
+                Some(frame) => raw_pixels(frame),
+                None => Ok(StatusCode::NO_CONTENT.into_response()),
+            }
+        }
+        "liveView" | "livePreview" if !shot.pinned => {
+            let live = shot.live.clone().ok_or("实时截图已结束")?;
+            drop(shot);
+            if op == "livePreview" {
+                return raw_pixels(live.preview());
+            }
+            let (frame, height, notice, prepended) = live.view()?;
+            Response::builder()
+                .header("x-height", height)
+                .header("x-notice", notice)
+                .header("x-prepended", if prepended { "1" } else { "0" })
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(frame.unwrap_or_default()))
+                .map_err(err)
+        }
+        "liveFinish" if !shot.pinned => {
+            let live = shot.live.as_ref().ok_or("实时截图已结束")?;
+            let image = live.finish()?;
+            shot.live = None;
+            raw_pixels(image)
+        }
+        "frame" if !shot.pinned && shot.live.is_none() => {
+            let (x, y) = shot.target(&input)?;
+            let target = (input["auto"] == true).then_some((x, y));
+            let delta = if input["up"] == true { -120 } else { 120 };
+            let previous = (shot.x, shot.y);
+            #[cfg(windows)]
+            let captured = {
+                window.set_content_protected(true).map_err(err)?;
+                let result = (|| {
+                    std::thread::sleep(Duration::from_millis(80));
+                    if let Some((x, y)) = target {
+                        native::scroll(window.hwnd().map_err(err)?.0 as isize, x, y, delta)?;
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    native::capture(Some(previous))
+                })();
+                window.set_content_protected(false).map_err(err)?;
+                result
+            };
+            #[cfg(target_os = "macos")]
+            let captured = native::capture_behind(&window, previous, target, delta);
+            let result = captured.and_then(|frame| {
+                if frame.width != shot.width || frame.height != shot.height {
+                    Err(native::CaptureError::Display("显示器尺寸发生变化"))
+                } else {
+                    Ok(frame)
+                }
+            });
+            match result {
+                Ok(frame) => {
+                    #[cfg(target_os = "macos")]
+                    let frame = {
+                        let mut frame = frame;
+                        shot.menu.restore(&mut frame.rgba, 0, 0, frame.width);
+                        frame
+                    };
+                    pixels(frame.rgba, &shot)
+                }
+                Err(error) => {
+                    // Keep the stitched image while allowing System Settings to
+                    // appear above the overlay. The next frame or pin restores it.
+                    shot.lowered = window.set_always_on_top(false).is_ok();
+                    drop(shot);
+                    native::show_failure(&error, false);
+                    // The overlay must pause without showing a duplicate error.
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                }
+            }
+        }
+        "hideCopy" if !shot.pinned => {
+            drop(shot);
+            #[cfg(target_os = "macos")]
+            session.focus.restore();
+            window.hide().map_err(err)?;
+            done()
+        }
+        "recoverCopy" if !shot.pinned => {
+            #[cfg(target_os = "macos")]
+            restore_layer(&window, &mut shot)?;
+            window.show().map_err(err)?;
+            window.set_focus().map_err(err)?;
+            window.as_ref().set_focus().map_err(err)?;
+            done()
         }
         "copy" => {
             if !body.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -441,7 +713,7 @@ fn dispatch(app: &AppHandle, ticket: &str, op: &str, body: Bytes) -> Result<Resp
             if folder.is_empty() {
                 let _ = window.set_always_on_top(false);
                 let dialog = native::save_dialog(format);
-                let _ = window.set_always_on_top(true);
+                restore_layer(&window, &mut shot)?;
                 let Some(file) = dialog? else {
                     return Ok(Json(false).into_response());
                 };
@@ -456,23 +728,66 @@ fn dispatch(app: &AppHandle, ticket: &str, op: &str, body: Bytes) -> Result<Resp
             }
             done()
         }
-        "pin" | "resize" => {
-            let width = number(&input, "width")?.clamp(110, shot.width as i32);
-            let height = number(&input, "height")?.clamp(70, shot.height as i32);
-            window
-                .set_size(PhysicalSize::new(width as u32, height as u32))
-                .map_err(err)?;
+        "pin" | "resize" if shot.pin_bounds.is_none() && shot.live.is_none() => {
+            let size = pin_size(
+                &input,
+                window.scale_factor().map_err(err)?,
+                PhysicalSize::new(shot.width, shot.height),
+            )?;
+            window.set_size(size).map_err(err)?;
             if !shot.pinned {
+                #[cfg(target_os = "macos")]
+                native::set_capture_overlay(&window, false)?;
+                #[cfg(windows)]
+                if shot.lowered {
+                    window.set_always_on_top(true).map_err(err)?;
+                }
+                shot.lowered = false;
                 let _ = window.set_title("Super Toolbox · 钉图");
                 let _ = window.center();
+                #[cfg(target_os = "macos")]
+                session.focus.forget();
                 shot.pinned = true;
             }
             done()
         }
-        "drag" if shot.pinned => {
+        "editPin" if shot.pinned => {
+            let editing = input["editing"].as_bool().ok_or("钉图编辑状态无效")?;
+            edit_pin(&window, &mut shot, editing)?;
+            done()
+        }
+        "drag" if shot.pinned && shot.pin_bounds.is_none() => {
             window.start_dragging().map_err(err)?;
             done()
         }
         _ => Err("未知截图操作".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_pins_fit_the_menu_without_exceeding_the_display() {
+        let input = json!({"width":30, "height":9000});
+        let limit = PhysicalSize::new(1920, 1080);
+        assert_eq!(
+            pin_size(&input, 2., limit).unwrap(),
+            PhysicalSize::new(256, 1080)
+        );
+        let tiny = PhysicalSize::new(100, 60);
+        assert_eq!(pin_size(&input, 1., tiny).unwrap(), tiny);
+    }
+
+    #[test]
+    fn pin_editor_uses_the_current_work_area_in_physical_pixels() {
+        let work = PhysicalRect {
+            position: PhysicalPosition::new(-2560, 60),
+            size: PhysicalSize::new(2560, 1400),
+        };
+        let bounds = editor_bounds(&work);
+        assert_eq!(bounds.position, PhysicalPosition::new(-2432, 130));
+        assert_eq!(bounds.size, PhysicalSize::new(2304, 1260));
     }
 }
