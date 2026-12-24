@@ -1,5 +1,7 @@
 // Set once at startup. Account changes reload the page so pending writes retain their original scope.
 let prefix = "";
+let accountId = "";
+export const isRootAccount = () => accountId === "root";
 
 export function userPrefix(id: string, service = "local") {
 	const scope = service === "local" ? "node-tools:" : "node-tools:service:" + service + ":";
@@ -7,6 +9,7 @@ export function userPrefix(id: string, service = "local") {
 }
 
 export function initializeUserStorage(id: string, preserveLegacyRoot = true, service = "local") {
+	accountId = id;
 	prefix = service === "local" && preserveLegacyRoot && id === "root" ? "" : userPrefix(id, service);
 }
 

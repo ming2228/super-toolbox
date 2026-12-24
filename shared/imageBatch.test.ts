@@ -1,6 +1,6 @@
 import {describe,it} from "node:test";
 import assert from "node:assert/strict";
-import {batchLayout,createBatchSettings,resolveBatchCrop,validateBatchSettings} from "./imageBatch.ts";
+import {batchLayout,createBatchSettings,planBatchImage,resolveBatchCrop,validateBatchSettings} from "./imageBatch.ts";
 
 describe('batch color replacement', () => {
  it('rejects missing and invalid replacement rules at the batch boundary', () => {
@@ -13,6 +13,16 @@ describe('batch color replacement', () => {
  });
 });
 describe("batch image geometry",()=>{
+ it("reads pixels only for edge crops and limits the padding crop to its selected axis",()=>{
+  const pixels={width:3,height:3,data:new Uint8ClampedArray(36)};
+  const crop=validateBatchSettings({crop:{mode:'free',x:1,y:1,width:2,height:2}});
+  assert.deepEqual(planBatchImage(3,3,crop,()=>assert.fail('unexpected pixel read')).rect,{x:1,y:1,width:2,height:2});
+  const padding=(mode:string)=>validateBatchSettings({operation:'resize',resize:{mode,axisCrop:{mode:'transparent'}}});
+  assert.throws(()=>planBatchImage(3,3,padding('padWidth'),()=>pixels),/没有剩余/);
+  pixels.data[19]=255;
+  assert.deepEqual(planBatchImage(3,3,padding('padWidth'),()=>pixels).rect,{x:0,y:1,width:3,height:1});
+  assert.deepEqual(planBatchImage(3,3,padding('padHeight'),()=>pixels).rect,{x:1,y:0,width:1,height:3});
+ });
  it("rejects free crops for padding axes while retaining standalone pixel/percentage crop",()=>{
   const config=createBatchSettings();assert.equal(config.resize.axisCrop.mode,'none');
   for(const unit of ['pixels','percent']) {

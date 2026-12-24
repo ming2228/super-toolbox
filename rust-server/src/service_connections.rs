@@ -400,7 +400,8 @@ pub(super) fn remote_api(path: &str) -> bool {
 
 fn destination(base: &str, uri: &Uri) -> Option<Url> {
     let path = uri.path();
-    if !remote_api(path) {
+    // The desktop client never proxies batch inputs to another service.
+    if !remote_api(path) || path.starts_with("/batchDownload/") || path.starts_with("/imageTools/") {
         return None;
     }
     for segment in path.split('/') {

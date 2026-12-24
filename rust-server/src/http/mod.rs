@@ -1,4 +1,5 @@
 mod collab;
+mod batch_access;
 mod connections;
 mod cos;
 mod debug_mcp;
@@ -209,6 +210,9 @@ async fn handle(
     req: Request,
 ) -> Response {
     let browser = req.extensions().get::<crate::accounts::Browser>().is_some();
+    if !batch_access::allowed(&req, state.desktop && !browser) {
+        return error(403, "仅允许本机批处理，远程访问请在客户端处理文件").into_response();
+    }
     if req.uri().path() == "/mcpSettings/lan" {
         return shared::lan::settings(&state.shared, &state.store, req)
             .await

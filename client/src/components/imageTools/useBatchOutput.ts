@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {usesLocalService} from '../../http/serviceContext.ts';
 import appDownloads from '../../http/appDownloads.ts';
+import {batchDestination} from '../../utils/batchOutput.ts';
 
 type BatchResult = {
  id: string;
@@ -18,7 +19,7 @@ export function useBatchOutput(job: BatchResult | null, label: string) {
  const [directory, setDirectory] = useState('');
  const notified = useRef('');
  useEffect(() => {
-  if (!usesLocalService()) return;
+  if (!usesLocalService() || batchDestination() !== 'directory') return;
   let disposed = false;
   void appDownloads.directory().then(({success, result, message}) => {
    if (disposed) return;

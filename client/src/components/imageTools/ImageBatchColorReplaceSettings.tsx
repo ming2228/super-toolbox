@@ -2,10 +2,18 @@ import {useEffect, useState} from 'react';
 import {Alert, Flex, Select, Spin, Typography} from 'antd';
 import type {ColorReplaceSettings,ImagePalette} from '../../../../shared/imageColorReplace.ts';
 import {imageBatchApi} from '../../http/imageTools.ts';
+import {batchDestination} from '../../utils/batchOutput.ts';
+import {readClientColorReference} from '../../utils/imageBatchClient.ts';
 import type {PixelBuffer} from '../../utils/imageToolsTypes.ts';
 import {ImageColorReplaceEditor, ImageColorReplacePreview} from './ImageColorReplaceEditor.tsx';
 
 export type ColorReferenceFile = {id: string; file: File};
+async function readReference(file: File, signal: AbortSignal) {
+ if (batchDestination() !== 'directory') return readClientColorReference(file, signal);
+ const {success, result, message} = await imageBatchApi.colorReference(file, signal);
+ if (!success || !result) throw new Error(message);
+ return {preview: {...result.preview, data: new Uint8ClampedArray(result.preview.data)}, palette: result.palette};
+}
 export default function ImageBatchColorReplaceSettings({value, onChange, files, disabled}: {
  value: ColorReplaceSettings; onChange: (value: ColorReplaceSettings) => void; files: ColorReferenceFile[]; disabled: boolean;
 }) {
@@ -18,10 +26,9 @@ export default function ImageBatchColorReplaceSettings({value, onChange, files, 
   let disposed=false; const controller=new AbortController(); setSource(null); setPalette(undefined); setError('');
   if(!file) {setLoading(false); return;}
   setLoading(true);
-  void imageBatchApi.colorReference(file,controller.signal).then(result=>{
+  void readReference(file,controller.signal).then(result=>{
    if(disposed) return;
-   if(!result.success || !result.result) throw new Error(result.message);
-   setSource({...result.result.preview,data:new Uint8ClampedArray(result.result.preview.data)});setPalette(result.result.palette);
+   setSource(result.preview);setPalette(result.palette);
   }).catch(reason=>{if(!disposed)setError(reason instanceof Error?reason.message:'参考图读取失败');})
    .finally(()=>{if(!disposed)setLoading(false);});
   return()=>{disposed=true;controller.abort();};

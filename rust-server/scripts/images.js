@@ -1,5 +1,4 @@
-import {batchLayout,resolveBatchCrop,validateBatchSettings} from "../../shared/imageBatch.ts";
-import {imageTrimBounds} from "../../shared/imageTrim.ts";
+import {planBatchImage,validateBatchSettings} from "../../shared/imageBatch.ts";
 import {extractImagePalette,replaceImageColors} from "../../shared/imageColorReplace.ts";
 
 globalThis.imagePlan=(raw,width,height,buffer)=>{
@@ -18,15 +17,8 @@ globalThis.imagePlan=(raw,width,height,buffer)=>{
             }
             return JSON.stringify({palette:extractImagePalette(input),preview:{width:w,height:h,data:pixels}});
         }
-        const {operation,crop,resize,colorReplace}=settings;
-        const axis=operation==="resize"&&(resize.mode==="padWidth"?"y":resize.mode==="padHeight"?"x":null);
-        const c=axis?resize.axisCrop:crop;
-        const sides={...c.sides};
-        if(axis==="y")sides.left=sides.right=false;
-        if(axis==="x")sides.top=sides.bottom=false;
-        const rect=["transparent","color"].includes(c.mode)?imageTrimBounds(input,{...c,enabled:true,sides}):resolveBatchCrop(width,height,c);
-        if(!rect.width||!rect.height)throw Error("裁切后没有剩余图片");
-        if(operation==="colorReplace")data.set(replaceImageColors(input,colorReplace).data);
-        return JSON.stringify({rect,layout:batchLayout(rect.width,rect.height,resize)});
+        const plan=planBatchImage(width,height,settings,()=>input);
+        if(settings.operation==="colorReplace")data.set(replaceImageColors(input,settings.colorReplace).data);
+        return JSON.stringify(plan);
     }catch(e){return JSON.stringify({error:e.message});}
 };

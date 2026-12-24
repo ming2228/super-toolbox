@@ -1,4 +1,5 @@
 import {createColorReplaceSettings,validateColorReplaceSettings,type ColorReplaceSettings} from './imageColorReplace.js';
+import {imageTrimBounds,type PixelBuffer} from './imageTrim.js';
 export const MAX_BATCH_EDGE=16384;
 export const MAX_BATCH_PIXELS=32_000_000;
 export type BatchCrop={mode:'none'|'free'|'transparent'|'color';unit:'pixels'|'percent';x:number;y:number;width:number;height:number;color:{r:number;g:number;b:number;a:number};tolerance:number;sides:{top:boolean;bottom:boolean;left:boolean;right:boolean}};
@@ -103,4 +104,19 @@ export function batchLayout(sourceWidth:number,sourceHeight:number,resize:BatchR
  const height=resize.mode==='padHeight' || resize.mode==='padBoth'?resize.height:imageHeight;
  assertBatchSize(width,height);
  return {width,height,imageWidth,imageHeight,x:offset(width-imageWidth,resize.alignX,resize.x),y:offset(height-imageHeight,resize.alignY,resize.y)};
+}
+
+// Use validated settings. Only edge detection needs to read back the full image from a canvas.
+export function planBatchImage(width:number,height:number,settings:BatchSettings,readPixels:()=>PixelBuffer) {
+ const {operation,crop,resize}=settings;
+ const axis=operation==='resize' && (resize.mode==='padWidth'?'y':resize.mode==='padHeight'?'x':null);
+ const c=axis?resize.axisCrop:crop;
+ const sides={...c.sides};
+ if(axis==='y') sides.left=sides.right=false;
+ if(axis==='x') sides.top=sides.bottom=false;
+ const rect=c.mode==='transparent'||c.mode==='color'
+  ? imageTrimBounds(readPixels(),{...c,mode:c.mode,enabled:true,sides})
+  : resolveBatchCrop(width,height,c);
+ if(!rect.width || !rect.height) throw new Error('裁切后没有剩余图片');
+ return {rect,layout:batchLayout(rect.width,rect.height,resize)};
 }
