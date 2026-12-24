@@ -1,8 +1,12 @@
 import {usesLocalService} from "../http/serviceContext.ts";
+import {isDesktopApp} from "../http/apiBase.ts";
 import {useEffect, useRef, useState} from "react";
 import {Alert, App, Button, Drawer, Empty, Flex, Popconfirm, Tooltip, Typography} from "antd";
 import {DownloadOutlined} from "@ant-design/icons";
 import downloads, {type DownloadRecord} from "../http/appDownloads.ts";
+import {
+	browserDownloadLimit, browserDownloads, browserDownloadsChanged, clearBrowserDownloads, type BrowserDownload,
+} from "../utils/browserDownloads.ts";
 import {copyToClipboard} from "../utils/utils.ts";
 import {mergeDownloads} from "./downloadHistory.ts";
 
@@ -53,15 +57,29 @@ function DownloadDetails({record, history = false}: {record: DownloadRecord; his
 }
 
 export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
+	const desktop = isDesktopApp();
 	const {notification, message} = App.useApp();
 	const [visibleCount, setVisibleCount] = useState(50);
 	const [open, setOpen] = useState(false);
 	const [directory, setDirectory] = useState("");
-	const [records, setRecords] = useState<DownloadRecord[]>([]);
+	const [records, setRecords] = useState<(DownloadRecord | BrowserDownload)[]>([]);
 	const [error, setError] = useState("");
 	const history = useRef<{records: DownloadRecord[]; cursor?: number}>({records: []});
 
 	useEffect(() => {
+		if (desktop || !open) return;
+		const refresh = () => setRecords(browserDownloads());
+		refresh();
+		window.addEventListener(browserDownloadsChanged, refresh);
+		window.addEventListener("storage", refresh);
+		return () => {
+			window.removeEventListener(browserDownloadsChanged, refresh);
+			window.removeEventListener("storage", refresh);
+		};
+	}, [desktop, open]);
+
+	useEffect(() => {
+		if (!desktop) return;
 		let stopped = false;
 		let timer: number;
 		function receive(incoming: DownloadRecord[], silent = false) {
@@ -116,9 +134,18 @@ export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 			window.removeEventListener("node-tools-download", completed);
 			window.removeEventListener("node-tools-download-error", failed);
 		};
-	}, [notification]);
+	}, [desktop, notification]);
 
 	async function clear() {
+		if (!desktop) {
+			try {
+				clearBrowserDownloads();
+				setRecords([]);
+			} catch {
+				message.error("清空下载记录失败");
+			}
+			return;
+		}
 		const res = await downloads.clear();
 		if (!res.success) {
 			message.error(res.message || "清空下载记录失败");
@@ -132,10 +159,8 @@ export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 
 	return (
 		<>
-			<Tooltip title={collapsed ? "下载记录" : null} placement="right">
-				<Button block type="text" aria-label="下载记录" icon={<DownloadOutlined />} onClick={() => setOpen(true)}>
-					{collapsed ? null : "下载记录"}
-				</Button>
+			<Tooltip title="下载记录" placement={collapsed ? "right" : "top"}>
+				<Button type="text" aria-label="下载记录" icon={<DownloadOutlined />} onClick={() => setOpen(true)} />
 			</Tooltip>
 			<Drawer title="下载记录" size={480} open={open} onClose={() => setOpen(false)} destroyOnHidden
 				extra={
@@ -146,12 +171,19 @@ export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 				}
 			>
 				<Flex vertical gap={12}>
+					{!desktop && <Text type="secondary">
+						仅记录本工具在当前浏览器发起的最近 {browserDownloadLimit} 次下载。请在浏览器下载列表中确认文件是否已保存。
+					</Text>}
 					{directory && <Text type="secondary" style={{overflowWrap: "anywhere"}}>下载目录　{directory}</Text>}
 					{error && <Alert type="warning" showIcon title={error} />}
 					{!error && !records.length && <Empty description="暂无下载记录" />}
-					{records.slice(0, visibleCount).map(record => (
-						<div key={record.id} style={{borderTop: "1px solid #ffffff1f", paddingTop: 12}}>
-							<DownloadDetails record={record} history />
+					{records.slice(0, visibleCount).map((record, index) => (
+						<div key={"id" in record ? record.id : index} style={{borderTop: "1px solid #ffffff1f", paddingTop: 12}}>
+							{"id" in record ? <DownloadDetails record={record} history /> :
+								<Flex vertical gap={4}>
+									<Text strong ellipsis={{tooltip: record.name}}>{record.name}</Text>
+									<Text type="secondary">已发起 · {new Date(record.createdAt).toLocaleString("zh-CN")}</Text>
+								</Flex>}
 						</div>
 					))}
 					{records.length > visibleCount && <Button onClick={() => setVisibleCount(count => count + 50)}>显示更多</Button>}

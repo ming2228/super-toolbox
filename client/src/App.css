@@ -1540,35 +1540,30 @@ body {
 
 .app-sider-footer {
 	flex-shrink: 0;
-	padding: 12px 16px;
+	padding: 10px 4px;
 	border-top: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .app-sider.ant-layout-sider-collapsed .app-sider-footer {
-	padding: 12px 8px;
+	gap: 6px;
 }
 
-.app-sider-share {
-	display: flex;
-	gap: 8px;
-}
-
-.app-sider-share .ant-btn {
-	flex: 1;
-}
-
-.app-sider.ant-layout-sider-collapsed .app-sider-share {
-	flex-direction: column;
-}
-
-.app-sider.ant-layout-sider-collapsed .app-sider-share .ant-btn {
-	padding: 0 8px;
+.app-sider-footer > .ant-btn {
+	flex: none;
+	width: 32px;
+	height: 32px;
+	padding: 0;
+	font-size: 16px;
 }
 
 .app-sider-footer .ant-btn-text {
 	color: rgba(255, 255, 255, 0.85);
 }
 
+.app-sider-footer .ant-btn-text:not(:disabled):hover {
+	color: #fff;
+	background: rgba(255, 255, 255, 0.12);
+}
 
 .app-shell-content {
 	height: 100vh;

@@ -13,13 +13,18 @@ const insecure = (url: string) => /^http:/i.test(url.trim());
 const warning = "HTTP 会明文传输密码、登录凭证和工具数据。建议使用 HTTPS。";
 const errorText = (error: unknown) => error instanceof Error ? error.message : "操作失败，请重试";
 
-type Props = {collapsed?: boolean; username?: string; login?: boolean};
+type Props = {
+	username?: string;
+	login?: boolean;
+	onConnections?: (items: ServiceConnection[]) => void;
+	onForget?: (id: string) => void;
+};
 
 export function ServiceConnections(props: Props) {
 	return window.nodeToolsDesktop === true ? <DesktopConnections {...props} /> : null;
 }
 
-function DesktopConnections({collapsed, username, login}: Props) {
+function DesktopConnections({username, login, onConnections, onForget}: Props) {
 	const {message, modal} = App.useApp();
 	const active = activeServiceId();
 	const [connections, setConnections] = useState<ServiceConnection[]>([]);
@@ -33,15 +38,23 @@ function DesktopConnections({collapsed, username, login}: Props) {
 
 	useEffect(() => {
 		let cancelled = false;
+		setLoading(true);
 		getConnections().then(list => {
-			if (!cancelled) setConnections(list);
+			if (!cancelled) {
+				setError("");
+				setConnections(list);
+			}
 		}).catch(reason => {
 			if (!cancelled) setError(errorText(reason));
 		}).finally(() => {
 			if (!cancelled) setLoading(false);
 		});
 		return () => { cancelled = true; };
-	}, []);
+	}, [open]);
+
+	useEffect(() => {
+		if (!loading && !error) onConnections?.(connections);
+	}, [connections, loading, error, onConnections]);
 
 	async function run(key: string, action: () => Promise<void>) {
 		if (busy) return;
@@ -78,6 +91,7 @@ function DesktopConnections({collapsed, username, login}: Props) {
 			onOk: () => run("delete", async () => {
 				await deleteConnection(item.id);
 				setConnections(items => items.filter(entry => entry.id !== item.id));
+				onForget?.(item.id);
 				forgetService(item.id);
 			}),
 		});
@@ -91,7 +105,10 @@ function DesktopConnections({collapsed, username, login}: Props) {
 			const saved = id ? await updateConnection(id, data) : await createConnection(data);
 			setConnections(items => id ? items.map(entry => entry.id === id ? saved : entry) : [...items, saved]);
 			setEditing(undefined);
-			if (id && saved.id !== id) forgetService(id);
+			if (id && saved.id !== id) {
+				onForget?.(id);
+				forgetService(id);
+			}
 			message.success("服务连接已保存");
 		});
 	}
@@ -103,10 +120,11 @@ function DesktopConnections({collapsed, username, login}: Props) {
 		});
 	}
 
-	const trigger = (
-		<Button type={collapsed === undefined ? "default" : "text"} block={collapsed !== undefined}
-			icon={<ApiOutlined />} aria-label="服务连接" title={`服务连接 · ${name}`} onClick={() => setOpen(true)}>
-			{!collapsed && <Typography.Text ellipsis>服务连接 · {name}</Typography.Text>}
+	const trigger = onConnections ? (
+		<Button type="link" size="small" onClick={() => setOpen(true)}>管理连接</Button>
+	) : (
+		<Button icon={<ApiOutlined />} aria-label="服务连接" title={`服务连接 · ${name}`} onClick={() => setOpen(true)}>
+			<Typography.Text ellipsis>服务连接 · {name}</Typography.Text>
 		</Button>
 	);
 	return <>
@@ -147,7 +165,7 @@ function DesktopConnections({collapsed, username, login}: Props) {
 									<Button danger disabled={selected || !!busy} title={selected ? "请先切换到其他服务" : undefined}
 										onClick={() => remove(item)}>删除</Button>
 								</>}
-								{!selected && <Button type="primary" disabled={!!busy && item.id !== local.id}
+								{!onConnections && !selected && <Button type="primary" disabled={!!busy && item.id !== local.id}
 									onClick={() => select(item)}>切换</Button>}
 							</Flex>
 						</Flex>;

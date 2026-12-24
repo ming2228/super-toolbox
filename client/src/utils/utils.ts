@@ -1,3 +1,5 @@
+import {recordBrowserDownload} from "./browserDownloads.ts";
+
 export async function copyToClipboard(text: string): Promise<void> {
 	try {
 		if (navigator.clipboard?.writeText) {
@@ -38,6 +40,7 @@ export function startBrowserDownload(url: string, filename?: string): void {
 	document.body.appendChild(a);
 	a.click();
 	document.body.removeChild(a);
+	recordBrowserDownload(filename);
 }
 
 export default {copyToClipboard, startBrowserDownload};

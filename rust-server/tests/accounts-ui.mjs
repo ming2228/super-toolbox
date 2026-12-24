@@ -1,3 +1,4 @@
+import {checkSidebar} from "./sidebar-ui.mjs";
 import {logUi} from "./log-ui.mjs";
 import {generateKey, recoverRoot} from "./recovery-ui.mjs";
 import {sealShareInner} from "./share-fixture.mjs";
@@ -24,13 +25,19 @@ try {
     await page.reload();
     await button("我的密码").waitFor();
     assert.equal(await page.getByText(/锁定 Vault|设置密钥|迁移旧版加密数据/).count(),0);
+    await checkSidebar(page, {desktop: true});
     await logUi(page,true);
     const documents = [];
     const recordDocument = request => {
         if (request.resourceType() === "document") documents.push(request.url());
     };
     page.on("request", recordDocument);
+    async function openAccounts() {
+        await button("当前用户 root").click();
+        await menu("用户与权限").click();
+    }
     const menu = name => page.getByRole("menuitem", {name});
+    await menu("Git").waitFor();
     const draft = page.getByPlaceholder("输入文本或 Base64 字符串...");
     await menu("字符串工具").click();
     await draft.fill('{"keep":true}');
@@ -40,13 +47,13 @@ try {
     await menu("字符串工具").click();
     await draft.waitFor();
     assert.equal(await draft.inputValue(), '{"keep":true}');
-    await menu("用户与权限").click();
+    await openAccounts();
     await button("我的密码").waitFor();
     // Both mounted tools must update only their connection list, including the hidden KeepAlive page.
     const backup = await readFile(new URL("./fixtures/http-legacy.ntshare", import.meta.url));
     await menu("HTTP 客户端").click();
     await page.getByText("环境变量",{exact:true}).first().waitFor();
-    const sidebar = page.locator(".app-sider-share");
+    const sidebar = page.locator(".app-sider-footer");
     await button("导入",sidebar).click();
     await dialog.locator("input[type=file]").setInputFiles({name:"http.ntshare",mimeType:"application/json",buffer:backup});
     await dialog.locator("input[type=password]").fill("portable-key");
@@ -72,7 +79,7 @@ try {
     await redisPanel.waitFor();
     await menu("数据库管理").click();
     await mysqlPanel.waitFor();
-    await button("导入",page.locator(".app-sider-share")).click();
+    await button("导入",page.locator(".app-sider-footer")).click();
     await dialog.locator('input[type=file]').setInputFiles({
         name:"fixture.ntshare",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(envelope))
     });
@@ -93,7 +100,7 @@ try {
     await redisPanel.getByText("red-import").waitFor();
     page.off("request",recordList);
     assert.deepEqual(requests.sort(), ["/databaseManager/connections","/redis/config/status"]);
-    await menu("用户与权限").click();
+    await openAccounts();
     page.off("request", recordDocument);
     assert.deepEqual(documents, []);
     const key = await generateKey(page);
@@ -102,7 +109,7 @@ try {
     await dialog.locator("#confirm").fill(password);
     await button("确认",dialog).click();
     await dialog.waitFor({state:"hidden"});
-    await menu("服务端设置").click();
+    await button("服务端设置").click();
     await page.getByLabel("授权访问目录").waitFor();
     const mcpCard = page.locator(".ant-card").filter({has: page.getByLabel("授权访问目录")});
     const mcpSwitch = mcpCard.getByRole("switch",{name:"启用 MCP"});
@@ -159,7 +166,7 @@ try {
     assert.equal(await page.getByRole("switch", {name:"启用 MCP"}).count(), 0);
     await page.keyboard.press("Escape");
     await dialog.waitFor({state:"hidden"});
-    await menu("用户与权限").click();
+    await openAccounts();
     await button("创建下级").click();
     await dialog.locator("#username").fill("alice");
     await dialog.locator("#password").fill(password);
@@ -254,6 +261,7 @@ try {
     assert.equal(await menu("MCP 设置").count(),0);
     await menu("项目运行").waitFor();
     await menu("数据库管理").waitFor();
+    assert.deepEqual(await page.locator(".app-sider-footer button").evaluateAll(nodes => nodes.map(n => n.ariaLabel)), ["当前用户 alice", "下载记录"]);
     await menu("Redis 管理").click();
     await redisPanel.getByText("red-import · 来自 root").click({button:"right"});
     await page.getByText("转共享",{exact:true}).waitFor();

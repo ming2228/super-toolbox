@@ -70,13 +70,17 @@ describe("keepAlivePaths", () => {
 });
 
 describe("account tool access", () => {
-	it("keeps the original browser routes and excludes account management from tools", () => {
-		assert.deepEqual([...allowedToolPaths()], [...KEEP_ALIVE_PATHS]);
+	it("requires root for Git even when a legacy account still lists it", () => {
+		assert.deepEqual([...allowedToolPaths(undefined, "root")], [...KEEP_ALIVE_PATHS]);
+		assert.equal(allowedToolPaths().has("/git"), false);
+		const child = allowedToolPaths(["git", "redis"], "alice");
+		assert.equal(child.has("/git"), false);
+		assert.equal(toolDestination(child, "/git"), "/redis");
 		assert.equal(matchKeepAlivePath("/accounts"), null);
 	});
 
 	it("restricts direct access and last-route restoration to exact feature codes", () => {
-		const allowed = allowedToolPaths(["git", "redis", "/quick-sql", "unknown"]);
+		const allowed = allowedToolPaths(["git", "redis", "/quick-sql", "unknown"], "root");
 		assert.deepEqual([...allowed], ["/redis", "/git"]);
 		assert.equal(toolDestination(allowed, "/git"), "/git");
 		assert.equal(toolDestination(allowed, "/quick-sql"), "/redis");

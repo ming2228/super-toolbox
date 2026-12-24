@@ -1,3 +1,5 @@
+import {readCredential, writeCredential, credentialKey} from "./sessionStore.ts";
+import type {ServiceConnection} from "./serviceConnections.ts";
 import {normalizeServer} from "./webServer.ts";
 import {isDesktopApp} from "./apiBase.ts";
 import http from "./defaultInstance.ts";
@@ -54,13 +56,26 @@ export async function session(): Promise<Session | null> {
  return data;
 }
 // The editable login target must never inherit a previous service's headers.
-async function webAuth<T>(server: string, path: string, body: object): Promise<T> {
- const url = normalizeServer(server);
- if (!url || isDesktopApp()) throw new Error("服务地址无效");
+type LoginTarget = string | ServiceConnection;
+async function targetAuth<T>(target: LoginTarget, path: string, body: object): Promise<T> {
+ const headers: Record<string, string> = {"Content-Type": "application/json"};
+ let url: string;
+ if (typeof target === "string") {
+  url = normalizeServer(target);
+  if (!url || isDesktopApp()) throw new Error("服务地址无效");
+ } else {
+  if (!isDesktopApp() || !window.nodeToolsSession || !target.id || target.id === "local" || target.id === activeServiceId()) {
+   throw new Error("请选择其他服务");
+  }
+  // Only send desktop credentials to the built-in proxy, never to the typed URL.
+  url = window.location.origin;
+  headers["X-Node-Tools-Desktop"] = window.nodeToolsSession;
+  headers["X-Node-Tools-Service"] = target.id;
+ }
  try {
   const response = await fetch(url + path, {
    method: "POST", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
-   headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+   headers, body: JSON.stringify(body),
    signal: AbortSignal.timeout(15000),
   });
   const data = await response.json();
@@ -75,10 +90,19 @@ async function webAuth<T>(server: string, path: string, body: object): Promise<T
  }
 }
 
-export async function login(username: string, password: string, server?: string) {
+export async function login(username: string, password: string, server?: LoginTarget) {
+ if (server && typeof server !== "string") {
+  const key = credentialKey(server.id);
+  const before = readCredential(key)?.token;
+  const data = await targetAuth<Authenticated>(server, "/accounts/login", {username, password});
+  if (!data?.id || !data.token || typeof data.token !== "string") throw new Error("登录凭证无效");
+  if (readCredential(key)?.token !== before) throw new Error("登录状态已变更，请刷新页面");
+  writeCredential(key, data);
+  return;
+ }
  const save = usesLocalService() ? undefined : prepareLogin(server);
  if (server !== undefined) {
-  const data = await webAuth<Authenticated>(server, "/accounts/login", {username, password});
+  const data = await targetAuth<Authenticated>(server, "/accounts/login", {username, password});
   if (!data?.id || typeof data.token !== "string") throw new Error("登录凭证无效");
   return save?.(data);
  }
@@ -128,8 +152,8 @@ export async function generateRecoveryKey(currentPassword: string) {
 export async function revokeRecoveryKey(currentPassword: string) {
  return unwrap(await http.post<null>("/accounts/recovery/revoke", {currentPassword}));
 }
-export async function recoverAccount(username: string, recoveryKey: string, password: string, server?: string) {
+export async function recoverAccount(username: string, recoveryKey: string, password: string, server?: LoginTarget) {
  const body = {username: username.trim(), recoveryKey: recoveryKey.trim(), password};
- if (server !== undefined) return webAuth<null>(server, "/accounts/recover", body);
+ if (server !== undefined) return targetAuth<null>(server, "/accounts/recover", body);
  return unwrap(await http.post<null>("/accounts/recover", body));
 }

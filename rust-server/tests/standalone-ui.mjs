@@ -1,3 +1,4 @@
+import {checkSidebar} from "./sidebar-ui.mjs";
 import {logUi} from "./log-ui.mjs";
 import {generateKey, recoverRoot} from "./recovery-ui.mjs";
 // Runs against an isolated Rust test workspace, without a desktop token.
@@ -41,7 +42,8 @@ try {
         await lanPage.locator("#password").fill(password);
         await lanPage.locator("button[type=submit]").click();
         await signedIn(lanPage);
-        await lanPage.goto(lan+"/accounts");
+        await lanPage.getByRole("menuitem",{name:/\bGit$/}).waitFor();
+        await checkSidebar(lanPage, {local: false});
         await checkRootGrants(lanPage,false);
         const menu = name => lanPage.getByRole("menuitem",{name}).click();
         await menu("JSON 编辑器");
@@ -62,6 +64,8 @@ try {
         assert.equal(conversion.postDataJSON().sources.length,3);
         await lanPage.waitForFunction(()=>["First","Second","Third"].every(n=>
             document.querySelector('textarea[placeholder="转换结果将显示在这里"]').value.includes(n)));
+        // The settings view may still be fetching Git credential metadata.
+        await lanPage.unrouteAll({behavior:"wait"});
         await lanPage.close();
         const remote = await browser.newPage();
         const api = process.env.TEST_REMOTE;
@@ -80,6 +84,24 @@ try {
         await remote.goto(origin+"/accounts");
         await signedIn(remote);
         assert.deepEqual(leaks, []);
+        const switchTo = async (url, loginPassword) => {
+            await remote.getByRole("button", {name:"当前用户 root"}).click();
+            await remote.getByRole("menuitem", {name:"切换服务"}).click();
+            const form = remote.getByRole("dialog");
+            await form.locator("#server").fill(url);
+            if (loginPassword) {
+                await form.locator("#username").fill("root");
+                await form.locator("#password").fill(loginPassword);
+            }
+            await Promise.all([
+                remote.waitForEvent("domcontentloaded"),
+                form.getByRole("button", {name:loginPassword ? "登录并切换" : "使用已保存的登录"}).click(),
+            ]);
+            await signedIn(remote);
+            assert.equal(await remote.evaluate(() => sessionStorage.getItem("node-tools:web-server")), url);
+        };
+        await switchTo(origin, password);
+        await switchTo(api);
         await remote.close();
     }
     await root.goto(origin+"?server=bad");
@@ -91,7 +113,7 @@ try {
     await signedIn(root);
     await root.reload();
     await signedIn(root);
-    await root.goto(origin+"/accounts");
+    await checkSidebar(root);
     await checkRootGrants(root,true);
     await logUi(root,false);
     await root.goto(origin+"/server-settings");
@@ -113,6 +135,13 @@ try {
     await signedIn(root);
     await root.goto(origin+"/accounts");
     const key = await generateKey(root,password);
+    await root.getByRole("button", {name:"下载记录"}).click();
+    const drawer = root.getByRole("dialog");
+    await drawer.getByText("super-toolbox-recovery.txt", {exact:true}).waitFor();
+    assert.equal(await drawer.getByText("打开文件").count(), 0);
+    await drawer.getByText("清空记录", {exact:true}).click();
+    await root.locator(".ant-popconfirm").getByRole("button", {name:/清\s*空/}).click();
+    await drawer.getByText("暂无下载记录").waitFor();
     await second.locator("#server").fill(origin);
     await recoverRoot(second,key);
     await root.reload();

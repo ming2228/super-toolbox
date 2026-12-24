@@ -241,40 +241,15 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 		}
 	};
 
-	const triggers = collapsed ? (
-		<Flex className="app-sider-share" vertical>
-			<Tooltip title="导出" placement="right">
-				<Button
-					type="text"
-					aria-label="导出"
-					icon={<ExportOutlined />}
-					onClick={() => setExportOpen(true)}
-				/>
-			</Tooltip>
-			<Tooltip title="导入" placement="right">
-				<Button
-					type="text"
-					aria-label="导入"
-					icon={<ImportOutlined />}
-					onClick={() => setImportOpen(true)}
-				/>
-			</Tooltip>
-		</Flex>
-	) : (
-		<Flex className="app-sider-share">
-			<Button block={false} icon={<ExportOutlined />} onClick={() => setExportOpen(true)}>
-				导出
-			</Button>
-			<Button block={false} icon={<ImportOutlined />} onClick={() => setImportOpen(true)}>
-				导入
-			</Button>
-		</Flex>
-	);
-
 	return (
 		<>
 			{contextHolder}
-			{triggers}
+			<Tooltip title="导出" placement={collapsed ? "right" : "top"}>
+				<Button type="text" aria-label="导出" icon={<ExportOutlined />} onClick={() => setExportOpen(true)} />
+			</Tooltip>
+			<Tooltip title="导入" placement={collapsed ? "right" : "top"}>
+				<Button type="text" aria-label="导入" icon={<ImportOutlined />} onClick={() => setImportOpen(true)} />
+			</Tooltip>
 
 			<Modal
 				title="导出"

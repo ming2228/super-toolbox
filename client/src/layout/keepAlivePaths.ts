@@ -75,8 +75,9 @@ export function writeSiderCollapsed(collapsed: boolean): void {
 	}
 }
 
-export function allowedToolPaths(features?: readonly string[]) {
-	return new Set(KEEP_ALIVE_PATHS.filter(path => !features || features.includes(path.slice(1))));
+export function allowedToolPaths(features?: readonly string[], accountId?: string) {
+	return new Set(KEEP_ALIVE_PATHS.filter(path =>
+		(path !== "/git" || accountId === "root") && (!features || features.includes(path.slice(1)))));
 }
 
 export function toolDestination(allowed: ReadonlySet<KeepAlivePath>, preferred: KeepAlivePath) {

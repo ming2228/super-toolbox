@@ -1,6 +1,6 @@
 import {useEffect, useMemo, useState} from "react";
-import {Button, Flex, Layout, Menu} from "antd";
-import {MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ControlOutlined} from "@ant-design/icons";
+import {Button, Flex, Layout, Menu, Tooltip} from "antd";
+import {MenuFoldOutlined, MenuUnfoldOutlined, SettingOutlined} from "@ant-design/icons";
 import {Navigate, useLocation, useNavigate} from "react-router-dom";
 import {CanReceiveSharesContext} from "./keepAliveActive";
 import {KeepAliveOutlet} from "./KeepAliveOutlet";
@@ -19,7 +19,6 @@ import {isLocalRunnerService} from "../http/serviceContext.ts";
 import {isDesktopApp} from "../http/apiBase.ts";
 import {currentFeatures, type Session} from "../http/accounts.ts";
 import {AccountButton} from "./AccountAccess";
-import {ServiceConnections} from "./ServiceConnections";
 import ServerSettingsPage from "../pages/ServerSettingsPage";
 import AccountsPage from "../pages/AccountsPage";
 import {DownloadHistoryButton} from "./DownloadHistoryButton";
@@ -69,7 +68,7 @@ export default function AppLayout({account}: {account?: Session}) {
 		};
 	}, [account, features]);
 	const allowed = useMemo(() => {
-		const paths = allowedToolPaths(features);
+		const paths = allowedToolPaths(features, account?.id);
 		const local = isLocalRunnerService();
 		if (!account || (account.id === "root" && !local)) paths.delete("/project-runner");
 		return paths;
@@ -79,14 +78,7 @@ export default function AppLayout({account}: {account?: Session}) {
 	const serverSettings = account?.id === "root" && features?.includes("server-settings");
 	const serverOpen = serverSettings && pathname === "/server-settings";
 	const selected = accountsOpen || serverOpen ? pathname : matched && allowed.has(matched) ? matched : null;
-	const toolItems = useMemo(() => {
-		const items = TOOL_MENU_ITEMS.filter(item => allowed.has(item.path));
-		return [
-			...toMenuItems(items),
-			...(serverSettings ? [{key: "/server-settings", icon: <ControlOutlined />, label: "服务端设置"}] : []),
-			...(account ? [{key: "/accounts", icon: <TeamOutlined />, label: "用户与权限"}] : []),
-		];
-	}, [account, allowed, serverSettings]);
+	const toolItems = useMemo(() => toMenuItems(TOOL_MENU_ITEMS.filter(item => allowed.has(item.path))), [allowed]);
 
 	const onCollapse = (next: boolean) => {
 		setCollapsed(next);
@@ -122,10 +114,13 @@ export default function AppLayout({account}: {account?: Session}) {
 					items={toolItems}
 					onClick={({key}) => navigate(key)}
 				/>
-				<Flex vertical className="app-sider-footer" gap={8}>
-					<ServiceConnections collapsed={collapsed} username={account?.username} />
-					{account && <AccountButton account={account} collapsed={collapsed} />}
-					{account && isDesktopApp() && <DownloadHistoryButton collapsed={collapsed} />}
+				<Flex vertical={collapsed} align="center" justify="space-evenly" className="app-sider-footer">
+					{serverSettings && <Tooltip title="服务端设置" placement={collapsed ? "right" : "top"}>
+						<Button type={serverOpen ? "primary" : "text"} icon={<SettingOutlined />} aria-label="服务端设置"
+							aria-current={serverOpen ? "page" : undefined} onClick={() => navigate("/server-settings")} />
+					</Tooltip>}
+					{account && <AccountButton account={account} collapsed={collapsed} active={!!accountsOpen} />}
+					{account && (isDesktopApp() || isLocalRunnerService()) && <DownloadHistoryButton collapsed={collapsed} />}
 					{(!account || account.id === "root") && <DataShareButtons collapsed={collapsed} />}
 				</Flex>
 			</Sider>
