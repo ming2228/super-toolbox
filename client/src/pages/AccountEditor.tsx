@@ -4,8 +4,8 @@ import {newPasswordRule} from "../utils/accountPassword.ts";
 import {usesLocalService} from "../http/serviceContext.ts";
 import {useState} from "react";
 import {Alert, Checkbox, Flex, Form, Input, Modal, Radio, Select, Tabs, Typography} from "antd";
-import type {Account, Role, RoleItem, Snapshot, ResourceShare} from "../http/accounts";
-import {grantOptions, grantRequest, initialGrant, type GrantFields, userOptions} from "./accountOptions";
+import type {Account, ProjectLevel, Role, RoleItem, Snapshot, ResourceShare} from "../http/accounts";
+import {canGrant, grantOptions, grantRequest, initialGrant, newGrantItem, type GrantFields, userOptions} from "./accountOptions";
 import {TOOL_MENU_ITEMS} from "../layout/toolMenu";
 
 export type Editor =
@@ -22,32 +22,44 @@ const featureNames = new Map(TOOL_MENU_ITEMS.map(item => [item.path.slice(1), it
 featureNames.set("server-settings", "服务端设置");
 export const featureTitle = (feature: string) => featureNames.get(feature) ?? feature;
 
-function FeaturePicker({available, value = [], onChange}: {
-	available: string[];
+export const projectLevels = {query: "查询权限", full: "完整权限"};
+
+function FeaturePicker({me, value = [], onChange}: {
+	me: Account;
 	value?: RoleItem[];
 	onChange?: (items: RoleItem[]) => void;
 }) {
+	const available = grantOptions(me);
 	const features = [...new Set([...available, ...value.map(item => item.feature)])];
 	if (!features.length) return <Typography.Text type="secondary">你还没有可转授的功能。</Typography.Text>;
-	return <div style={{maxHeight: "38vh", overflowY: "auto", paddingRight: 8}}>
+	return <Flex vertical gap={8}>
 		{features.map(feature => {
 			const selected = value.find(item => item.feature === feature);
 			const allowed = available.includes(feature);
-			const update = (checked: boolean, delegate: boolean) => {
+			const update = (item?: RoleItem) => {
 				const next = value.filter(item => item.feature !== feature);
-				if (checked) next.push({feature, delegate});
+				if (item) next.push(item);
 				onChange?.(next);
 			};
-			return <Flex key={feature} justify="space-between" align="center" style={{minHeight: 34}}>
+			return <Flex key={feature} wrap gap={8} align="center" style={{minHeight: 34}}>
 				<Checkbox checked={!!selected} disabled={!allowed && !selected}
-					onChange={e => update(e.target.checked, false)}>
+					onChange={e => update(e.target.checked ? newGrantItem(feature) : undefined)}>
 					{featureTitle(feature)}{!allowed && "（已失效）"}
 				</Checkbox>
-				<Checkbox checked={!!selected?.delegate} disabled={!selected || !allowed}
-					onChange={e => update(true, e.target.checked)}>可转授权</Checkbox>
+				{feature === "project-runner" && <Select<ProjectLevel> aria-label="项目运行权限等级" style={{width: 128}}
+					disabled={!selected || !allowed} value={selected?.level ?? "query"}
+					options={[{value: "query", label: projectLevels.query},
+						{value: "full", label: projectLevels.full, disabled: me.delegableProjectLevel !== "full"}]}
+					onChange={level => selected && update({...selected, level})} />}
+				<Checkbox style={{marginLeft: "auto"}} aria-label={featureTitle(feature) + "可转授权"}
+					checked={!!selected?.delegate} disabled={!selected || !allowed}
+					onChange={e => selected && update({...selected, delegate: e.target.checked})}>可转授权</Checkbox>
 			</Flex>;
 		})}
-	</div>;
+		{value.some(item => item.feature === "project-runner") &&
+			<Alert type="warning" showIcon title="项目运行权限覆盖所有当前和未来的信任项目。"
+				description="查询权限可查看配置、日志、源码和调试现场，也可查看和下载 JDK 与 Maven。完整权限还可管理和删除工具、修改配置、执行代码和控制共享实例。持有相应 MCP 密钥的客户端也可访问授权项目，请仅授权给可信账号。" />}
+	</Flex>;
 }
 
 type Fields = GrantFields & {
@@ -58,11 +70,11 @@ type Fields = GrantFields & {
 	name: string;
 };
 
-function RoleTree({me, roleId, sent, features, changes, onChange}: {
-	me: Account; roleId?: string; sent: ResourceShare[]; features: string[]; changes: Change[]; onChange: (next: Change[]) => void;
+function RoleTree({me, roleId, sent, changes, onChange}: {
+	me: Account; roleId?: string; sent: ResourceShare[]; changes: Change[]; onChange: (next: Change[]) => void;
 }) {
 	const lists = useConnections(me.features);
-	return <ShareResourceTree {...lists} sent={sent} recipients={[{roleId, features}]}
+	return <ShareResourceTree {...lists} sent={sent} recipients={[{roleId}]}
 		changes={changes} onChange={onChange} />;
 }
 
@@ -87,12 +99,13 @@ export default function AccountEditor({snapshot, editor, me, accounts, roles, bu
 	const kind = Form.useWatch("kind", form) ?? defaults.kind;
 	const [changes, setChanges] = useState<Change[]>([]);
 	const [tab, setTab] = useState("features");
-	const items = Form.useWatch("items", form) ?? role?.items ?? [];
-	const features = items.map(i => i.feature);
 	const sent = (snapshot.shares ?? []).filter(s => role && s.by === me.id && s.roleId === role.id);
-	const delta = roleChanges(sent, features, changes);
-	const picker = <Form.Item name="items" label="选择功能" rules={[{required: true, type: "array", min: 1, message: "至少选择一项功能"}]}>
-		<FeaturePicker available={grantOptions(me.delegable)} />
+	const picker = <Form.Item name="items" label="选择功能" rules={[
+		{required: action === "grant", type: "array", message: "至少选择一项功能"},
+		{validator: (_, items: RoleItem[]) => canGrant(me, items) ? Promise.resolve()
+			: Promise.reject(new Error("所选权限超出可转授范围，请降低等级或取消选择"))}
+	]}>
+		<FeaturePicker me={me} />
 	</Form.Item>;
 	const choices = userOptions(accounts, me.id, action === "move" ? editor.user : undefined);
 
@@ -103,14 +116,14 @@ export default function AccountEditor({snapshot, editor, me, accounts, roles, bu
 			case "resetPassword": return onSave({action, id: editor.user.id, password});
 			case "create": return onSave({action, username, password});
 			case "move": return onSave({action, id: editor.user.id, parentId});
-			case "saveRole": return onSave({action, id: role?.id, name, items, changes: delta});
+			case "saveRole": return onSave({action, id: role?.id, name, items, changes: roleChanges(changes)});
 			case "grant": return onSave(grantRequest(values));
 		}
 	}
 
 	return <Modal open width={action === "saveRole" ? 680 : undefined} title={action === "resetPassword" ? `重置「${editor.user.username}」的密码` : titles[action]} onCancel={onClose} onOk={() => form.submit()}
 		confirmLoading={busy} okText={clear ? "清空密码" : "确认"} okButtonProps={{danger: clear}} cancelText="取消">
-		<Form form={form} layout="vertical" onFinish={submit} onFinishFailed={() => setTab("features")} initialValues={action === "grant" ? defaults : {name: role?.name, items: role?.items}}>
+		<Form form={form} layout="vertical" onFinish={submit} onFinishFailed={() => setTab("features")} initialValues={action === "grant" ? defaults : {name: role?.name, items: role?.items ?? []}}>
 			{action === "create" && <Form.Item name="username" label="用户名"
 				rules={[{required: true, pattern: /^\S{1,48}$/u, message: "请输入 1 至 48 个字符，不能包含空白"}]}>
 				<Input autoComplete="off" />
@@ -165,10 +178,10 @@ export default function AccountEditor({snapshot, editor, me, accounts, roles, bu
 				<Tabs activeKey={tab} onChange={setTab} items={[
 					{key: "features", label: "功能权限", forceRender: true, children: picker},
 					{key: "shares", label: "数据共享", children:
-						<RoleTree me={me} roleId={role?.id} sent={sent} features={features} changes={changes} onChange={setChanges} />}
+						<RoleTree me={me} roleId={role?.id} sent={sent} changes={changes} onChange={setChanges} />}
 				]} />
-				<Typography.Paragraph type="secondary">取消功能权限会同时撤销该类资源共享。</Typography.Paragraph>
-				<ChangeSummary changes={delta.map(c => ({...c, roleId: role?.id}))} sent={sent} />
+				<Typography.Paragraph type="secondary">角色可只配置数据共享。调整功能权限不会撤销已共享的资源。</Typography.Paragraph>
+				<ChangeSummary changes={changes} sent={sent} />
 			</>}
 			{action === "grant" && scope === "all" && <Alert type="warning" showIcon title="授权将覆盖所有层级的当前及未来下级。" />}
 		</Form>

@@ -1,4 +1,4 @@
-import type {Account, RoleItem, Snapshot} from "../http/accounts";
+import type {Account, Grant, RoleItem, Snapshot} from "../http/accounts";
 
 export function isBelow(user: Account, id: string, accounts: Map<string, Account>) {
 	let parent = user.parentId ?? user.custodianId;
@@ -18,8 +18,19 @@ export function userOptions(accounts: Map<string, Account>, me: string, moving?:
 	}).map(user => ({value: user.id, label: user.username}));
 }
 
-export function grantOptions(delegable: string[]) {
-	return delegable.filter(feature => feature !== "lan-share" && feature !== "server-settings" && feature !== "project-runner");
+export function grantOptions(me: Account) {
+	return ["project-runner", "mcp-settings"].filter(feature => me.delegable.includes(feature) &&
+		(feature !== "project-runner" || !!me.delegableProjectLevel));
+}
+
+export function canGrant(me: Account, items: RoleItem[]) {
+	const allowed = grantOptions(me);
+	return items.every(item => allowed.includes(item.feature) &&
+		(item.feature !== "project-runner" || item.level !== "full" || me.delegableProjectLevel === "full"));
+}
+
+export function newGrantItem(feature: string): RoleItem {
+	return feature === "project-runner" ? {feature, delegate: false, level: "query"} : {feature, delegate: false};
 }
 
 export type GrantFields = {
@@ -45,8 +56,9 @@ export function grantRequest(values: GrantFields) {
 		: {action: "assign", targets, items: values.items};
 }
 
-export function grantedItems(items: RoleItem[], activeFeatures?: string[]) {
-	return activeFeatures ? items.filter(item => activeFeatures.includes(item.feature)) : items;
+export function grantedItems(items: RoleItem[], {activeFeatures, activeProjectLevel}: Grant) {
+	return items.filter(item => !activeFeatures || activeFeatures.includes(item.feature))
+		.map(item => item.feature === "project-runner" && activeProjectLevel ? {...item, level: activeProjectLevel} : item);
 }
 
 export function shareRecipients({users, me}: Snapshot) {

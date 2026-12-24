@@ -12,14 +12,11 @@ impl Tree {
     // handle survives removal of any one source while another still applies.
     pub(in crate::accounts) fn sync_shares(&mut self) {
         self.role_shares.retain(|r| {
-            self.roles.iter().any(|role| {
-                role.id == r.role_id
-                    && role.owner_id == r.by
-                    && role
-                        .items
-                        .iter()
-                        .any(|i| Some(i.feature.as_str()) == feature(&r.kind))
-            })
+            feature(&r.kind).is_some()
+                && self
+                    .roles
+                    .iter()
+                    .any(|role| role.id == r.role_id && role.owner_id == r.by)
         });
         // A dynamic role still exists while a former member is outside
         // the subtree. Keep that suspended handle for dependent reshares.
@@ -48,7 +45,7 @@ impl Tree {
             for g in self.grants.iter().filter(|g| {
                 g.by == r.by
                     && g.role_id.as_ref() == Some(&r.role_id)
-                    && g.sources.contains_key(feature(&r.kind).unwrap())
+                    && !r.excluded_grants.contains(&g.id)
             }) {
                 let targets: Vec<_> = match &g.to {
                     Some(to) => vec![to],
@@ -157,20 +154,26 @@ impl Tree {
                 return Err("重复的共享变更".into());
             }
             if let Some(id) = role {
-                let role = self
-                    .roles
+                self.roles
                     .iter()
                     .find(|r| r.owner_id == actor && r.id == id)
                     .ok_or("无权编辑此角色")?;
-                if delegate.is_some() && !role.items.iter().any(|i| i.feature == f) {
-                    return Err("请先为角色选择对应功能".into());
-                }
-                self.role_shares
-                    .retain(|r| !(r.role_id == id && r.kind == kind && r.resource_id == resource));
-                if let Some(delegate) = delegate {
+                // Changing delegation cannot reactivate recipients excluded at migration.
+                if let Some(index) = self
+                    .role_shares
+                    .iter()
+                    .position(|r| r.role_id == id && r.kind == kind && r.resource_id == resource)
+                {
+                    if let Some(delegate) = delegate {
+                        self.role_shares[index].delegate = delegate;
+                    } else {
+                        self.role_shares.remove(index);
+                    }
+                } else if let Some(delegate) = delegate {
                     self.role_shares.push(RoleShare {
                         by: actor.into(),
                         role_id: id.into(),
+                        excluded_grants: Default::default(),
                         kind: kind.into(),
                         resource_id: resource.into(),
                         delegate,
@@ -184,6 +187,7 @@ impl Tree {
                     direct.get(&(target.to_owned(), kind.to_owned(), resource.to_owned()))
                 {
                     let s = &mut self.shares[index];
+                    s.suspended_direct &= s.direct && delegate.is_some();
                     s.direct = delegate.is_some();
                     s.delegate = delegate.unwrap_or(false);
                 } else if let Some(delegate) = delegate {
@@ -207,6 +211,7 @@ impl Share {
             kind: kind.into(),
             resource_id: resource.into(),
             direct: false,
+            suspended_direct: false,
             delegate: false,
             roles: Default::default(),
         }

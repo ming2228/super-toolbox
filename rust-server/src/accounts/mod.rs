@@ -37,7 +37,7 @@ pub(crate) use tree::SharedResource;
 use tree::Tree;
 use uuid::Uuid;
 
-const FEATURES: &[&str] = &[
+const OPEN_FEATURES: &[&str] = &[
     "json-tools",
     "json-editor",
     "tencent-cos",
@@ -53,9 +53,9 @@ const FEATURES: &[&str] = &[
     "log-analyzer",
     "quick-sql",
     "http-client",
-    "git",
-    "mcp-settings",
 ];
+const PROJECT: &str = "project-runner";
+const MANAGED_FEATURES: &[&str] = &["mcp-settings", PROJECT];
 /// Set by the App's web listener, never by a client header.
 #[derive(Clone)]
 pub(crate) struct Browser(pub tokio::sync::watch::Receiver<()>);
@@ -68,8 +68,8 @@ pub(crate) enum Channel {
 impl Channel {
     fn root_features(self) -> &'static [&'static str] {
         match self {
-            Self::Desktop => &["lan-share", "server-settings"],
-            Self::Web => &["server-settings"],
+            Self::Desktop => &["lan-share", "server-settings", "git"],
+            Self::Web => &["server-settings", "git"],
         }
     }
 }
@@ -202,11 +202,12 @@ impl Accounts {
             })
             .optional()
             .map_err(err)?;
-        let tree = match raw {
-            Some(raw) => serde_json::from_str(&raw).map_err(err)?,
+        let mut tree = match raw {
+            Some(raw) => Tree::load(&raw).map_err(err)?,
             None => Tree::default(),
         };
         let (master, root) = keys::initialize(&mut db, data)?;
+        runner::migrate(&mut db, &mut tree)?;
         let data = data.join("user-data");
         std::fs::create_dir_all(&data).map_err(err)?;
         if data.is_symlink() {
@@ -296,21 +297,19 @@ impl Accounts {
             return Ok(Value::Null);
         };
         let id = &login.id;
-        let mut features = FEATURES
-            .iter()
-            .filter(|f| self.tree.allows(id, f))
-            .copied()
-            .collect::<Vec<_>>();
+        let mut features = OPEN_FEATURES.to_vec();
+        if self.tree.allows(id, "mcp-settings") {
+            features.push("mcp-settings");
+        }
         if id == "root" {
             features.extend_from_slice(channel.root_features());
-            if channel == Channel::Desktop || !self.desktop {
-                features.push("project-runner");
-            }
+        }
+        let project_level = self.tree.project_level(id, false);
+        if project_level.is_some() && (id != "root" || channel == Channel::Desktop || !self.desktop)
+        {
+            features.push(PROJECT);
         }
         let db = self.db.lock().map_err(err)?;
-        if id != "root" && runner::enabled(&db, id) {
-            features.push("project-runner");
-        }
         let has_password = password(&db, id)?.is_some();
         let has_recovery: bool = db
             .query_row(
@@ -319,7 +318,7 @@ impl Accounts {
                 |r| r.get(0),
             )
             .map_err(err)?;
-        let mut data = json!({"id":id,"username":self.tree.username(id),"features":features,"hasPassword":has_password,"hasRecoveryKey":has_recovery});
+        let mut data = json!({"id":id,"username":self.tree.username(id),"features":features,"projectLevel":project_level,"hasPassword":has_password,"hasRecoveryKey":has_recovery});
         if channel == Channel::Web {
             let Some((_, until)) = self.server.get(token) else {
                 return Ok(Value::Null);
@@ -501,7 +500,7 @@ impl Accounts {
                         let grant = if roles.is_some() {
                             json!({"action":"grant","to":to,"roleId":entry})
                         } else {
-                            json!({"action":"grant","to":to,"feature":entry["feature"],"delegate":entry["delegate"]})
+                            json!({"action":"grant","to":to,"feature":entry["feature"],"delegate":entry.get("delegate").unwrap_or(&Value::Bool(false)),"level":entry["level"]})
                         };
                         tree.grant(&actor, &grant)?;
                     }
@@ -532,11 +531,19 @@ impl Accounts {
             tx.execute("INSERT INTO pending_removal VALUES(?1)", [id])
                 .map_err(err)?;
         }
-        tx.execute(
-            "INSERT OR REPLACE INTO directory VALUES(1,?1)",
-            [serde_json::to_string(&tree).map_err(err)?],
-        )
-        .map_err(err)?;
+        runner::save_tree(&tx, &tree)?;
+        if !matches!(
+            action.as_str(),
+            "password" | "resetPassword" | "batchShares" | "shareResource" | "revokeShare"
+        ) {
+            for target in self.tree.project_changes(&tree) {
+                tx.execute(
+                    "INSERT INTO account_events(actor,action,target) VALUES(?1,'runner.grant',?2)",
+                    params![actor, target],
+                )
+                .map_err(err)?;
+            }
+        }
         tx.execute(
             "INSERT INTO account_events(actor,action,target) VALUES(?1,?2,?3)",
             params![actor, action, body["id"].as_str().or(body["to"].as_str())],
@@ -717,13 +724,10 @@ fn permitted(tree: &Tree, id: &str, path: &str) -> bool {
         "mindMap" => "mind-map",
         "quickSql" => "quick-sql",
         "httpClient" => "http-client",
-        "git" => "git",
         "mcpSettings" => "mcp-settings",
         "vault" | "appDownloads" => return true,
         "localFiles" if path == "/localFiles/fs/browse" => {
-            return tree.allows(id, "batch-download")
-                || tree.allows(id, "image-tools")
-                || tree.allows(id, "git")
+            return tree.allows(id, "batch-download") || tree.allows(id, "image-tools")
         }
         _ => return false,
     };

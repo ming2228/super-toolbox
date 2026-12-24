@@ -23,12 +23,6 @@ async fn create(router: &Router, token: &str, name: &str) -> Value {
         .clone()
 }
 
-async fn grant(router: &Router, root: &str, target: &Value) {
-    success(router,root,CHANGE,json!({"action":"assign","targets":[target],"items":[
-        {"feature":"database-manager","delegate":false},{"feature":"redis","delegate":false},{"feature":"tencent-cos","delegate":false}
-    ]})).await;
-}
-
 fn share(kind: &str, id: &Value, to: &Value, delegate: bool) -> Value {
     json!({"action":"shareResource","kind":kind,"to":to,"resourceId":id,"delegate":delegate})
 }
@@ -45,7 +39,6 @@ async fn desktop_shared_connections_and_private_sql() {
     )
     .await;
     let alice = create(&router, "", "alice").await;
-    grant(&router, "", &alice).await;
     assert_eq!(
         call(
             &router,
@@ -149,14 +142,11 @@ async fn standalone_reshare_resolves_offline_owner_and_revokes() {
     };
     let router = open();
     let r = login(&router, "root").await;
-    let alice = create(&router, &r, "alice").await;
-    grant(&router, &r, &alice).await;
+    create(&router, &r, "alice").await;
     let a = login(&router, "alice").await;
     let bob = create(&router, &a, "bob").await;
-    grant(&router, &r, &bob).await;
     let b = login(&router, "bob").await;
     let cid = create(&router, &b, "child").await;
-    grant(&router, &r, &cid).await;
     let cos = success(
         &router,
         &a,
@@ -249,7 +239,6 @@ async fn redis_share_uses_selected_db_and_rechecks_cached_connections() {
     )
     .await;
     let alice = create(&router, "", "alice").await;
-    grant(&router, "", &alice).await;
     assert!(server.try_wait().unwrap().is_none());
     let redis = success(
         &router,
@@ -320,7 +309,7 @@ async fn standalone_role_and_direct_batch_shares_merge_and_revoke() {
         CHANGE,
         json!({
             "action":"saveRole","name":"ops",
-            "items":[{"feature":"redis","delegate":false},{"feature":"tencent-cos","delegate":false}],
+            "items":[],
             "changes":[{"kind":"redis","resourceId":redis["id"],"delegate":false}]
         }),
     )
@@ -330,7 +319,7 @@ async fn standalone_role_and_direct_batch_shares_merge_and_revoke() {
     assert_eq!(saved["shares"][0]["roleId"], *role);
     assert_eq!(saved["shares"][0]["roleName"], "ops");
     assert_eq!(saved["shares"][0]["to"], "");
-    assert_eq!(call(&router, &a, REDIS, Value::Null).await["code"], 403);
+    assert_eq!(success(&router, &a, REDIS, Value::Null).await, json!([]));
     success(
         &router,
         &root,
@@ -439,14 +428,7 @@ async fn standalone_http_publish_share_unpublish_and_revoke() {
     let root = login(&router, "root").await;
     let alice = create(&router, &root, "alice").await;
     let a = login(&router, "alice").await;
-    assert_eq!(
-        call(&router, &a, COLLECTIONS, Value::Null).await["code"],
-        403
-    );
-    let grant = json!({"action":"assign","targets":[alice],"items":[
-        {"feature":"http-client","delegate":false}
-    ]});
-    success(&router, &root, CHANGE, grant).await;
+    success(&router, &a, COLLECTIONS, Value::Null).await;
     let col = success(&router, &root, COLLECTIONS, json!({"name":"example"})).await;
     let id = col["id"].as_str().unwrap();
     let draft = json!({"collectionId":id,"name":"orders","method":"GET","url":"https://example.invalid/orders"});
@@ -552,10 +534,6 @@ async fn http_role_reshare_downgrades_live_and_scopes_cached_rows() {
     let a = login(&router, "alice").await;
     let bob = create(&router, &a, "bob").await;
     let b = login(&router, "bob").await;
-    let grant = json!({"action":"assign","targets":[alice,bob],"items":[
-        {"feature":"http-client","delegate":true}
-    ]});
-    success(&router, &root, CHANGE, grant).await;
 
     let col = success(&router, &root, COLLECTIONS, json!({"name":"team"})).await;
     let cid = col["id"].as_str().unwrap();
@@ -599,7 +577,7 @@ async fn http_role_reshare_downgrades_live_and_scopes_cached_rows() {
     let editor = handle(true);
     let role = |id: &Value| {
         json!({"action":"saveRole","name":"team editors",
-        "items":[{"feature":"http-client","delegate":false}],
+        "items":[],
         "changes":[{"kind":"httpEditor","resourceId":id,"delegate":true}]})
     };
     assert_eq!(

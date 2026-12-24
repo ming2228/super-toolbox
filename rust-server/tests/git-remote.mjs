@@ -57,36 +57,44 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	const created = await remote("/accounts/change", {action:"create",username:"member",password});
 	const to = created.users.find(u => u.username === "member").id;
 	const login = async () => (await remote("/accounts/login",{username:"member",password})).token;
-	const member = await login();
-	await remote("/git/access", undefined, member, 403);
-	const grants = await remote("/accounts/change",{action:"grant",feature:"git",to,delegate:false});
+	const root = created.users.find(u => u.id === "root");
+	assert.ok(root.features.includes("git"));
+	assert.ok(!root.delegable.includes("git"));
+	for (const body of [
+		{action:"grant",feature:"git",to,delegate:false},
+		{action:"assign",targets:null,items:[{feature:"git",delegate:true}]},
+		{action:"saveRole",name:"git-role",items:[{feature:"mcp-settings"},{feature:"git"}]}
+	]) await remote("/accounts/change",body,undefined,400);
 	const user = await login();
-	assert.deepEqual(await remote("/git/access",undefined,user),{local:false,credentials:false,system:false});
+	await remote("/git/access",undefined,user,403);
+	await remote("/localFiles/fs/browse",{},user,403);
 	const attempt = {gitAdmin:true,localRoot:true,admin:true};
 	await remote("/git/credentials",undefined,user,403);
 	await remote("/git/credentials",{...attempt,action:"save"},user,403);
 	await remote("/git/credential-targets",undefined,user,403);
 	await remote("/git/credential-test",{...attempt,id:randomUUID(),url:"https://127.0.0.1:1/private.git"},user,403);
 	await remote("/git/ssh",{...attempt,action:"sshList"},user,403);
-	await remote("/git/repos",{path:"relative"},user,400);
-	await remote("/git/repos",{path:"//example.invalid/share"},user,400);
-	const memberRepo = await remote("/git/clone",{url,path:join(dir,"user-clone"),...attempt},user);
-	const route = "/git/repos/"+memberRepo.id;
-	const target = {...attempt,remote:"origin",url};
-	await remote(route+"/reveal", attempt, user,403);
-	await remote(route+"/remote",{...target,action:"fetch"},user);
-	for (const action of ["credentialSave","credentialClear","sshList","auth","selectAccount","promote"]) {
-		await remote(route+"/remote",{...target,action},user,403);
-	}
-	await remote(route+"/remote",{...target,action:"test",credentials:{remember:true}},user,403);
-	await remote(route+"/remote",{action:"add",remote:"newssh",url:"git@example.invalid:team/project.git"},user);
-	await remote(route+"/remote",{action:"test",remote:"newssh",url:"git@example.invalid:team/project.git"},user,403);
-	await remote("/git/repos",{path:source},user);
+	await remote("/git/repos",{path:"relative"},undefined,400);
+	await remote("/git/repos",{path:"//example.invalid/share"},undefined,400);
+	await remote("/git/repos",undefined,user,403);
+	await remote("/git/repos",{path:source},user,403);
+	await remote("/git/clone",{url,path:join(dir,"user-clone"),...attempt},user,403);
 	for (const unsafe of ["https://fixture-secret@example.invalid/repo", "https://example.invalid/repo?token=fixture-secret",
 		"ext::x", "--upload-pack=bad", "file:///some/path", "http://example.invalid/repo"]) {
 		await api("/clone", {url: unsafe, path}, 400);
 	}
 	const repo = await remote("/git/clone", {url, path});
+	const route = "/git/repos/"+repo.id;
+	const target = {...attempt,remote:"origin",url};
+	await remote(route+"/log", undefined, user,403);
+	await remote(route+"/reveal", attempt, user,403);
+	await remote(route+"/remote",{...target,action:"fetch"},user,403);
+	for (const action of ["credentialSave","credentialClear","sshList","auth","selectAccount","promote"]) {
+		await remote(route+"/remote",{...target,action},user,403);
+	}
+	await remote(route+"/remote",{...target,action:"test",credentials:{remember:true}},user,403);
+	await remote(route+"/remote",{action:"add",remote:"newssh",url:"git@example.invalid:team/project.git"},user,403);
+	await remote(route+"/remote",{action:"test",remote:"newssh",url:"git@example.invalid:team/project.git"},user,403);
 	await remote("/git/repos/"+repo.id+"/reveal", attempt, undefined, 403);
 	await api("/clone", {url, path}, 400);
 	const endpoint = "/repos/" + repo.id + "/remote";
@@ -126,13 +134,9 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 		const http={remote:"local-http",url:"http://127.0.0.1:"+server.address().port+"/repo.git"};
 		await send("add",http);
 		const userRemote = route + "/remote";
-		await remote(userRemote,{...http,action:"add"},user);
-		await remote(userRemote,{...http,action:"test",credentials:{...creds,insecureConfirmed:true}},user);
-		assert.ok(authenticated > 0);
-		authenticated = 0;
-		await remote(userRemote,{...http,action:"test"},user,400);
-		await remote("/accounts/change",{action:"revoke",id:grants.grants.find(g=>g.to===to).id});
-		await remote("/git/access",undefined,await login(),403);
+		await remote(userRemote,{...http,action:"add"},user,403);
+		await remote(userRemote,{...http,action:"test",credentials:{...creds,insecureConfirmed:true}},user,403);
+		await remote(userRemote,{...http,action:"test"},user,403);
 		await send("credentialSave",{...http,...creds},400);
 		await send("test",{...http,credentials:creds},400);
 		await send("test",http,400);

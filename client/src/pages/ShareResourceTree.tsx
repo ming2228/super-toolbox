@@ -141,7 +141,7 @@ export function ShareResourceTree({sent, recipients, changes, onChange, connecti
 		</Flex>
 		{focus && <Tag closable onClose={() => setFocus(undefined)}>仅显示指定资源 · 关闭查看全部</Tag>}
 		{errors.length > 0 && <Alert type="warning" title={errors.join("、") + " 资源加载失败，请刷新重试"} />}
-		<Typography.Text type="secondary">分类勾选仅影响当前显示的连接。半选表示部分已授权，仅对已开通功能的对象生效。</Typography.Text>
+		<Typography.Text type="secondary">分类勾选仅影响当前显示的连接。半选表示部分已授权。</Typography.Text>
 		{showHttp && <Typography.Text type="secondary">
 			首次共享前，请持有人在 HTTP 客户端发版。勾选合集或文件夹会覆盖现有和未来新增的子资源。
 			默认授予使用者，可新增示例。编辑者还可新增请求和文件夹。两者都可保存个人修改。

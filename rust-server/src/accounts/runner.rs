@@ -8,58 +8,91 @@ pub(crate) struct Actor {
     pub(super) token: String,
     pub(super) channel: Channel,
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Grant {
     Query,
     Full,
 }
-// The former per-project maps must not grant access to all trusted projects.
-// Leave them dormant until root explicitly assigns an account-wide level.
-fn read(db: &Connection, id: &str) -> Result<Option<Grant>, String> {
-    let raw: Option<String> = db
-        .query_row("SELECT grants FROM project_access WHERE id=?1", [id], |r| {
-            r.get(0)
+// Move only account-wide grants. Old per-project maps stay dormant.
+// Committing both tables together prevents a revoked grant reappearing at restart.
+pub(super) fn migrate(db: &mut Connection, tree: &mut Tree) -> Result<(), String> {
+    let tx = db.transaction().map_err(err)?;
+    let rows = tx
+        .prepare("SELECT id, grants FROM project_access")
+        .map_err(err)?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
-        .optional()
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
         .map_err(err)?;
-    Ok(raw.and_then(|s| serde_json::from_str::<Grant>(&s).ok()))
-}
-pub(super) fn enabled(db: &Connection, id: &str) -> bool {
-    read(db, id).ok().flatten().is_some()
-}
-fn store(db: &Connection, id: &str, grant: Option<Grant>) -> Result<(), String> {
-    if let Some(level) = grant {
-        db.execute(
-            "INSERT OR REPLACE INTO project_access(id,grants) VALUES(?1,?2)",
-            params![id, serde_json::to_string(&level).map_err(err)?],
-        )
-        .map_err(err)?;
-    } else {
-        db.execute("DELETE FROM project_access WHERE id=?1", [id])
-            .map_err(err)?;
+    let mut changed = false;
+    for (id, raw) in rows {
+        if let Ok(level) = serde_json::from_str::<Grant>(&raw) {
+            if tree.below(&id, "root") {
+                tree.set_legacy_project_level(&id, Some(level));
+                tx.execute("DELETE FROM project_access WHERE id=?1", [id])
+                    .map_err(err)?;
+                changed = true;
+            }
+        }
     }
+    if changed {
+        save_tree(&tx, tree)?;
+    }
+    tx.commit().map_err(err)
+}
+
+pub(super) fn save_tree(db: &Connection, tree: &Tree) -> Result<(), String> {
+    db.execute(
+        "INSERT OR REPLACE INTO directory VALUES(1,?1)",
+        [serde_json::to_string(tree).map_err(err)?],
+    )
+    .map_err(err)?;
     Ok(())
 }
-#[cfg(test)]
+
 #[test]
-fn old_project_grants_cannot_grant_global_access() {
-    let db = Connection::open_in_memory().unwrap();
-    db.execute(
-        "CREATE TABLE project_access(id TEXT PRIMARY KEY, grants TEXT NOT NULL)",
-        [],
+fn migrate_only_account_wide_levels_and_never_resurrect_revoked_grants() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE project_access(id TEXT PRIMARY KEY, grants TEXT NOT NULL);
+        CREATE TABLE directory(id INTEGER PRIMARY KEY, tree TEXT NOT NULL);",
     )
     .unwrap();
-    db.execute(
-        "INSERT INTO project_access VALUES('guest',?1)",
-        [r#"{"/a":{"run":true,"debug":true,"manage":true}}"#],
+    let mut tree = Tree::default();
+    for (id, raw) in [
+        ("old", r#"{"/a":{"run":true}}"#),
+        ("guest", r#""query""#),
+        ("user", r#""full""#),
+    ] {
+        tree.apply("root", &json!({"action":"create","id":id,"username":id}))
+            .unwrap();
+        db.execute("INSERT INTO project_access VALUES(?1,?2)", [id, raw])
+            .unwrap();
+    }
+    tree.apply("root", &json!({"action":"disable","id":"user"}))
+        .unwrap();
+    migrate(&mut db, &mut tree).unwrap();
+    let raw: String = db
+        .query_row("SELECT tree FROM directory", [], |row| row.get(0))
+        .unwrap();
+    let mut tree = Tree::load(&raw).unwrap();
+    assert_eq!(tree.project_level("old", false), None);
+    assert_eq!(tree.project_level("guest", false), Some(Grant::Query));
+    assert_eq!(tree.project_level("guest", true), None);
+    assert_eq!(tree.project_level("user", false), None);
+    tree.apply("root", &json!({"action":"enable","id":"user"}))
+        .unwrap();
+    assert_eq!(tree.project_level("user", false), Some(Grant::Full));
+    tree.apply(
+        "root",
+        &json!({"action":"revoke","id":"legacy-project-guest"}),
     )
     .unwrap();
-    assert!(!enabled(&db, "guest"));
-    store(&db, "guest", Some(Grant::Query)).unwrap();
-    assert_eq!(read(&db, "guest").unwrap(), Some(Grant::Query));
-    store(&db, "guest", None).unwrap();
-    assert!(!enabled(&db, "guest"));
+    migrate(&mut db, &mut tree).unwrap();
+    assert_eq!(tree.project_level("guest", false), None);
 }
 impl Accounts {
     pub(crate) fn valid_actor(&self, actor: &Actor) -> bool {
@@ -71,11 +104,16 @@ impl Accounts {
         if !self.tree.active(id) {
             return Err("账号不可用".into());
         }
-        let db = self.db.lock().map_err(err)?;
-        read(&db, id)
+        Ok(self.tree.project_level(id, false))
+    }
+    pub(crate) fn legacy_project_grant(&self, id: &str) -> Result<Option<Grant>, String> {
+        if !self.tree.active(id) {
+            return Err("账号不可用".into());
+        }
+        Ok(self.tree.legacy_project_level(id))
     }
     pub(crate) fn edit_project_grant(
-        &self,
+        &mut self,
         target: &str,
         previous: Option<Grant>,
         grant: Option<Grant>,
@@ -85,16 +123,20 @@ impl Accounts {
         }
         let mut db = self.db.lock().map_err(err)?;
         let tx = db.transaction().map_err(err)?;
-        if read(&tx, target)? != previous {
+        if self.tree.legacy_project_level(target) != previous {
             return Err("授权已变更，请刷新后重试".into());
         }
-        store(&tx, target, grant)?;
+        let mut tree = self.tree.clone();
+        tree.set_legacy_project_level(target, grant);
+        save_tree(&tx, &tree)?;
         tx.execute(
             "INSERT INTO account_events(actor,action,target) VALUES('root','runner.grant',?1)",
             [target],
         )
         .map_err(err)?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        self.tree = tree;
+        Ok(())
     }
     pub(crate) fn record_project(
         &self,

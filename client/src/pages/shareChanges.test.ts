@@ -33,15 +33,17 @@ it("changes delegation only for shared users, preserving unrelated resources", (
 	assert.deepEqual(update(changes, shareMatrix([direct], users, changes)(redis), true, true), [other]);
 });
 
-it("keeps role and direct grants independent and removes grants for deleted features", () => {
-	const cells = shareMatrix([direct, role], [{roleId: "role", features: ["redis"]}], [])(redis);
+it("allows data-only roles and preserves shares unless explicitly revoked", () => {
+	const cells = shareMatrix([direct, role], [{roleId: "role"}], [])(redis);
 	assert.equal(selection(cells).checked, true);
 	assert.equal(selection(cells, true).checked, false);
 	assert.deepEqual(revoke(role), {...redis, roleId: "role", delegate: null});
 	const changes = update([], cells, true, true);
-	assert.deepEqual(roleChanges([role], ["redis"], changes), [{...redis, delegate: true}]);
-	assert.deepEqual(roleChanges([role], [], changes), [{...redis, delegate: null}]);
-	assert.deepEqual(roleChanges([], [], changes), []);
+	assert.deepEqual(roleChanges(changes), [{...redis, delegate: true}]);
+	assert.deepEqual(roleChanges(update([], cells, false)), [{...redis, delegate: null}]);
+	assert.deepEqual(roleChanges([]), []);
+	const draft = shareMatrix([], [{}], [])(redis);
+	assert.deepEqual(roleChanges(update([], draft, true)), [{...redis, delegate: false}]);
 });
 
 const collection = {id: "c:1", name: "API", parentId: null, delegate: true, editor: true};
@@ -65,14 +67,13 @@ it("grants only the HTTP parent and distinguishes inherited from independent chi
 
 it("switches a role between HTTP access levels, keeping delegation and supporting undo", () => {
 	const sent = [{...role, kind: "http" as const, resourceId: collection.id, delegate: true}];
-	const recipients = [{roleId: role.roleId, features: apiFeatures}];
+	const recipients = [{roleId: role.roleId}];
 	const grants = httpGrants(collection, shareMatrix(sent, recipients, []), new Set());
 	const changes = grants.switchEditor([], true);
-	assert.deepEqual(roleChanges(sent, apiFeatures, changes), [
+	assert.deepEqual(roleChanges(changes), [
 		{kind: "http", resourceId: "c:1", delegate: null},
 		{kind: "httpEditor", resourceId: "c:1", delegate: true}
 	]);
-	assert.deepEqual(roleChanges(sent, [], changes), [{kind: "http", resourceId: "c:1", delegate: null}]);
 	const edited = httpGrants(collection, shareMatrix(sent, recipients, changes), new Set());
 	assert.deepEqual(edited.switchEditor(changes, false), []);
 });

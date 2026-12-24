@@ -1,4 +1,4 @@
-// Keep the project-specific policy separate from account role delegation.
+// Resolve the current account grant before enforcing operation-specific limits.
 // No user-provided account id, project path or mode is authority by itself.
 use super::*;
 use crate::accounts::{
@@ -185,6 +185,29 @@ impl Manager {
         body: Value,
     ) -> Result<Value, String> {
         let admin = owner == "root" && actor.is_some();
+        if matches!(action, "permissions" | "savePermissions") {
+            if !admin {
+                return Err(DENIED.into());
+            }
+            let mut accounts = service.write().await;
+            if !actor.is_some_and(|a| accounts.valid_actor(a)) {
+                return Err(DENIED.into());
+            }
+            let target = body["target"].as_str().ok_or("请选择账号")?;
+            if action == "savePermissions" {
+                let level = |key: &str| -> Result<Option<Grant>, String> {
+                    let value = body.get(key).ok_or("请指定项目权限等级")?;
+                    serde_json::from_value(value.clone()).map_err(|_| "项目权限等级无效".into())
+                };
+                accounts.edit_project_grant(target, level("previous")?, level("grant")?)?;
+            }
+            let grant = if target.is_empty() {
+                None
+            } else {
+                accounts.legacy_project_grant(target)?
+            };
+            return Ok(json!({"grant":grant,"events":accounts.project_events()?}));
+        }
         let accounts = service.read().await;
         if actor.is_some_and(|a| !accounts.valid_actor(a)) {
             return Err(DENIED.into());
@@ -226,25 +249,6 @@ impl Manager {
             *guard = Some(self.load()?)
         }
         let p = guard.as_ref().unwrap();
-        if matches!(action, "permissions" | "savePermissions") {
-            if !admin {
-                return Err(DENIED.into());
-            }
-            let target = body["target"].as_str().ok_or("请选择账号")?;
-            if action == "savePermissions" {
-                let level = |key: &str| -> Result<Option<Grant>, String> {
-                    let value = body.get(key).ok_or("请指定项目权限等级")?;
-                    serde_json::from_value(value.clone()).map_err(|_| "项目权限等级无效".into())
-                };
-                accounts.edit_project_grant(target, level("previous")?, level("grant")?)?;
-            }
-            let grant = if target.is_empty() {
-                None
-            } else {
-                accounts.project_grant(target)?
-            };
-            return Ok(json!({"grant":grant,"events":accounts.project_events()?}));
-        }
         if matches!(action, "list" | "reload") {
             drop(guard);
             drop(accounts);

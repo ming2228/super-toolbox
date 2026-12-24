@@ -96,11 +96,12 @@ async fn desktop_users_roles_and_private_files() {
         .find(|u| u["username"] == "alice")
         .unwrap()["id"]
         .clone();
-    assert_eq!(call(&router,"",change,json!({"action":"assign","targets":[id,"missing"],"items":[{"feature":"json-editor","delegate":false}]})).await["success"],false);
+    assert_eq!(call(&router,"",change,json!({"action":"assign","targets":[id,"missing"],"items":[{"feature":"mcp-settings","delegate":false}]})).await["success"],false);
     let a = switch(&router, "", "alice").await;
-    assert_eq!(call(&router, &a, files, Value::Null).await["code"], 403);
+    assert_eq!(success(&router, &a, files, Value::Null).await, json!([]));
+    success(&router, &a, "/json/uuid", json!({})).await;
     assert_eq!(
-        call(&router, &a, "/json/uuid", json!({})).await["code"],
+        call(&router, &a, "/mcpSettings", Value::Null).await["code"],
         403
     );
     assert_eq!(
@@ -115,7 +116,7 @@ async fn desktop_users_roles_and_private_files() {
     );
     let root = switch(&router, &a, "root").await;
     assert_eq!(call(&router, &a, files, Value::Null).await["code"], 401);
-    let tree=success(&router,&root,change,json!({"action":"saveRole","name":"editor","items":[{"feature":"json-editor","delegate":true}]})).await;
+    let tree=success(&router,&root,change,json!({"action":"saveRole","name":"MCP","items":[{"feature":"mcp-settings","delegate":true}]})).await;
     success(
         &router,
         &root,
@@ -123,7 +124,7 @@ async fn desktop_users_roles_and_private_files() {
         json!({"action":"assign","targets":[id],"roleIds":[tree["roles"][0]["id"]]}),
     )
     .await;
-    success(&router,&root,change,json!({"action":"assign","targets":null,"items":[{"feature":"json-tools","delegate":false}]})).await;
+    success(&router,&root,change,json!({"action":"assign","targets":null,"items":[{"feature":"project-runner","level":"query","delegate":false}]})).await;
     drop(router);
     let router = app(tmp.path()).await;
     assert_eq!(
@@ -157,7 +158,7 @@ async fn desktop_users_roles_and_private_files() {
         &router,
         &a,
         change,
-        json!({"action":"grant","to":bob,"feature":"json-editor"}),
+        json!({"action":"grant","to":bob,"feature":"mcp-settings"}),
     )
     .await;
     let b = switch(&router, &a, "bob").await;
@@ -195,7 +196,7 @@ async fn desktop_users_roles_and_private_files() {
         &router,
         &root,
         change,
-        json!({"action":"grant","to":bob,"feature":"json-editor"}),
+        json!({"action":"grant","to":bob,"feature":"mcp-settings"}),
     )
     .await;
     let b = switch(&router, &root, "bob").await;
@@ -255,8 +256,8 @@ fn move_d_preserves_independent_ancestor_paths() {
         )
         .unwrap();
     }
-    for (i, actor) in lineage[..4].iter().enumerate() {
-        let feature = FEATURES[i];
+    for actor in &lineage[..4] {
+        let feature = "mcp-settings";
         if *actor != "root" {
             tree.apply(
                 "root",
@@ -270,9 +271,15 @@ fn move_d_preserves_independent_ancestor_paths() {
     for (parent, expected) in [("b", 3), ("a", 2)] {
         tree.apply("a", &json!({"action":"move","id":"d","parentId":parent}))
             .unwrap();
-        for (i, f) in FEATURES[..4].iter().enumerate() {
-            assert_eq!(tree.allows("d", f), i < expected);
-        }
+        let snapshot = tree.snapshot("root", Channel::Desktop);
+        let issuers: Vec<_> = snapshot["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|g| g["to"] == "d")
+            .map(|g| g["by"].as_str().unwrap())
+            .collect();
+        assert_eq!(issuers, &lineage[..expected]);
     }
 }
 
@@ -427,7 +434,7 @@ async fn standalone_sessions_setup_permissions_and_restart() {
     assert_ne!(t, u);
     let settings = "/mcpSettings/";
     assert_eq!(call(&router, t, settings, Value::Null).await["code"], 403);
-    let role=success(&router,r,change,json!({"action":"saveRole","name":"MCP","items":[{"feature":"mcp-settings","delegate":false},{"feature":"json-tools","delegate":false}]})).await;
+    let role=success(&router,r,change,json!({"action":"saveRole","name":"MCP","items":[{"feature":"mcp-settings","delegate":false}]})).await;
     let role_id = &role["roles"][0]["id"];
     let assign = json!({"action":"assign","targets":[id],"roleIds":[role_id]});
     let grants = success(&router, r, change, assign.clone()).await;
@@ -450,8 +457,7 @@ async fn standalone_sessions_setup_permissions_and_restart() {
     assert_eq!(list_tools(&router, token).await.0, 401);
     success(&router, r, change, assign).await;
     assert_eq!(list_tools(&router, token).await.0, 200);
-    assert_eq!(call(&router, t, files, Value::Null).await["code"], 403);
-    success(&router,r,change,json!({"action":"assign","targets":[id],"items":[{"feature":"json-editor","delegate":false}]})).await;
+    assert_eq!(success(&router, t, files, Value::Null).await, json!([]));
     success(
         &router,
         t,
@@ -662,13 +668,6 @@ async fn recovery_preserves_private_files_and_ends_only_owner_sessions() {
     assert_eq!(bob["hasRecoveryKey"], false);
     success(
         &router,
-        r,
-        change,
-        json!({"action":"grant","to":bob["id"],"feature":"json-editor"}),
-    )
-    .await;
-    success(
-        &router,
         b,
         files,
         json!({"id":"demo","name":"private","json_text":"{}"}),
@@ -875,22 +874,20 @@ async fn personal_mcp_keys_follow_live_permissions() {
         .find(|u| u["username"] == "alice")
         .unwrap()["id"];
     let grant = json!({"action":"grant","to":id,"feature":"mcp-settings"});
-    let strings = json!({"action":"grant","to":id,"feature":"json-tools"});
     let tree = success(&router, "", change, grant.clone()).await;
     let mcp_id = &tree["grants"][0]["id"];
-    let tree = success(&router, "", change, strings.clone()).await;
-    let strings_id = &tree["grants"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["id"] != *mcp_id)
-        .unwrap()["id"];
     let a = switch(&router, "", "alice").await;
     assert!(!tray.can_manage().await);
     assert!(tray.set_enabled(false).is_err());
     let info = success(&router, &a, settings, Value::Null).await;
     assert_eq!(info["keys"], json!([]));
-    assert_eq!(info["allowedPermissions"], json!(["strings"]));
+    let permissions = info["allowedPermissions"].as_array().unwrap();
+    for scope in ["strings", "redis.read", "database.read", "http.read"] {
+        assert!(permissions.contains(&json!(scope)));
+    }
+    for scope in ["git", "project", "logs.read"] {
+        assert!(!permissions.contains(&json!(scope)));
+    }
     assert_eq!(info["isRoot"], false);
     for path in ["/mcpSettings/lan", "/mcpSettings/log-directories"] {
         assert_eq!(
@@ -903,7 +900,7 @@ async fn personal_mcp_keys_follow_live_permissions() {
             &router,
             &a,
             keys,
-            json!({"name":"extra","permissions":["redis.read"]})
+            json!({"name":"extra","permissions":["git"]})
         )
         .await["code"],
         403
@@ -967,28 +964,15 @@ async fn personal_mcp_keys_follow_live_permissions() {
         &router,
         &root,
         change,
-        json!({"action":"revoke","id":strings_id}),
-    )
-    .await;
-    assert_eq!(list_tools(&router, token).await.1, json!([]));
-    assert_eq!(
-        rpc(&router, token, encode.clone()).await.1["error"]["code"],
-        -32602
-    );
-    success(&router, &root, change, strings).await;
-    assert!(rpc(&router, token, encode).await.1["result"]
-        .to_string()
-        .contains("YWJj"));
-    success(
-        &router,
-        &root,
-        change,
         json!({"action":"revoke","id":mcp_id}),
     )
     .await;
     assert_eq!(list_tools(&router, token).await.0, 401);
     assert_eq!(list_tools(&router, original).await.0, 200);
     success(&router, &root, change, grant).await;
+    assert!(rpc(&router, token, encode).await.1["result"]
+        .to_string()
+        .contains("YWJj"));
     let tree = success(
         &router,
         &root,
@@ -1096,6 +1080,7 @@ async fn app_browser_sessions_are_isolated_but_account_changes_are_shared() {
     assert_ne!(token, desktop_token);
     let features = browser["features"].as_array().unwrap();
     assert!(features.contains(&json!("server-settings")));
+    assert!(features.contains(&json!("git")));
     assert!(!features.contains(&json!("lan-share")));
     assert!(service.read().await.is_root_session(token, true));
     assert!(!service.read().await.is_root_session(token, false));
@@ -1322,7 +1307,7 @@ async fn persisted_web_sessions_renew_and_logout_independently() {
 }
 
 #[tokio::test]
-async fn project_grants_are_root_only_scoped_and_revocable() {
+async fn legacy_project_grants_are_root_only_scoped_and_revocable() {
     let tmp = tempfile::tempdir().unwrap();
     let router = app(tmp.path()).await;
     let change = "/accounts/change";
@@ -1516,4 +1501,59 @@ async fn project_mcp_key_follows_the_owner_across_downgrade_and_revoke() {
     .await;
     let (_, tools) = list_tools(&router, token).await;
     assert!(!has(&tools, "project_list"));
+
+    // The existing key also follows grants from the unified account editor.
+    let assigned = success(&router,&root,change,json!({"action":"assign","targets":[id],"items":[{"feature":"project-runner","level":"query"}]})).await;
+    let direct = assigned["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["feature"] == PROJECT)
+        .unwrap();
+    let role = success(&router,&root,change,json!({"action":"saveRole","name":"run","items":[{"feature":"project-runner","level":"full"}]})).await;
+    let role_id = &role["roles"][0]["id"];
+    success(
+        &router,
+        &root,
+        change,
+        json!({"action":"assign","targets":[id],"roleIds":[role_id]}),
+    )
+    .await;
+    let (_, tools) = list_tools(&router, token).await;
+    assert!(has(&tools, "project_start"));
+    success(
+        &router,
+        &root,
+        change,
+        json!({"action":"deleteRole","id":role_id}),
+    )
+    .await;
+    let (_, tools) = list_tools(&router, token).await;
+    assert!(has(&tools, "project_list") && !has(&tools, "project_start"));
+    success(
+        &router,
+        &root,
+        change,
+        json!({"action":"revoke","id":direct["id"]}),
+    )
+    .await;
+    let (_, tools) = list_tools(&router, token).await;
+    assert!(!has(&tools, "project_list"));
+    let audit = success(
+        &router,
+        &root,
+        "/projectRunner/permissions",
+        json!({"target":""}),
+    )
+    .await;
+    let grants = audit["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| {
+            event["action"] == "runner.grant" && event["target"] == id && event["actor"] == "root"
+        })
+        .count();
+    // Three legacy edits plus assign, role assignment, role deletion and revoke.
+    assert_eq!(grants, 7);
 }

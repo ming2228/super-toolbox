@@ -1,4 +1,4 @@
-import ProjectPermissions from "./ProjectPermissions";
+import ProjectAudit from "./ProjectAudit";
 import {isLocalRunnerService} from "../http/serviceContext";
 import {useLocation} from "react-router-dom";
 import ConnectionShares from "./ConnectionShares";
@@ -6,9 +6,9 @@ import RecoveryKeyButton from "./RecoveryKeyButton";
 import {useEffect, useState} from "react";
 import {Alert, App, Button, Drawer, Flex, Input, Popconfirm, Spin, Table, Tabs, Tag, Typography} from "antd";
 import {LockOutlined, PlusOutlined, ReloadOutlined, UserAddOutlined} from "@ant-design/icons";
-import {changeAccount, getAccounts, type Account, type Grant, type Role, type RoleItem, type Snapshot} from "../http/accounts";
-import {grantedItems, isBelow} from "./accountOptions";
-import AccountEditor, {type Editor, featureTitle} from "./AccountEditor";
+import {changeAccount, getAccounts, type Account, type Grant, type ProjectLevel, type Role, type RoleItem, type Snapshot} from "../http/accounts";
+import {canGrant, grantedItems, isBelow} from "./accountOptions";
+import AccountEditor, {type Editor, featureTitle, projectLevels} from "./AccountEditor";
 
 type AccountRow = Account & {children?: AccountRow[]};
 
@@ -31,11 +31,13 @@ const statusTags = {
 	deleted: <Tag color="error">已删除</Tag>
 };
 
-function permissions(items: RoleItem[]) {
-	if (!items.length) return <Typography.Text type="secondary">暂无功能</Typography.Text>;
-	return <Flex wrap gap={4}>{items.map(({feature, delegate}) =>
+function permissions(items: RoleItem[], delegableLevel?: ProjectLevel | null) {
+	if (!items.length) return <Typography.Text type="secondary">无额外功能权限</Typography.Text>;
+	return <Flex wrap gap={4}>{items.map(({feature, delegate, level}) =>
 		<Tag key={feature} color={delegate ? "blue" : undefined}>
-			{featureTitle(feature)}{delegate && " · 可转授"}
+			{featureTitle(feature)}{feature === "project-runner" && level && " · " + projectLevels[level]}
+			{delegate && (feature === "project-runner" && delegableLevel === "query" && level === "full"
+				? " · 仅可转授查询权限" : " · 可转授")}
 		</Tag>)}</Flex>;
 }
 
@@ -86,6 +88,7 @@ export default function AccountsPage() {
 	const me = accounts.get(snapshot.me)!;
 	const selected = detail && accounts.get(detail);
 	const myRoles = roles.filter(role => role.ownerId === me.id);
+	const assignableRoles = myRoles.filter(role => canGrant(me, role.items));
 	const username = (id: string) => accounts.get(id)?.username ?? snapshot?.names?.[id] ?? `上级（${id}）`;
 	const live = users.filter(user => !user.deleted);
 	const trash = users.filter(user => user.deleted);
@@ -99,8 +102,8 @@ export default function AccountsPage() {
 				{title: "授权范围", render: (_, g) => g.to === null ? allScope : username(g.to)},
 				{title: "授权内容", render: (_, g) => {
 					const role = roles.find(r => r.id === g.roleId);
-					if (role) return <Flex vertical gap={4}>角色 · {role.name}{permissions(grantedItems(role.items, g.activeFeatures))}</Flex>;
-					return g.feature ? permissions([{feature: g.feature, delegate: !!g.delegate}]) : "角色已不可见";
+					if (role) return <Flex vertical gap={4}>角色 · {role.name}{permissions(grantedItems(role.items, g))}</Flex>;
+					return g.feature ? permissions(grantedItems([{feature: g.feature, level: g.level, delegate: !!g.delegate}], g)) : "角色已不可见";
 				}},
 				{title: "操作", width: 80, render: (_, g) => g.by === me.id &&
 					<Popconfirm title={g.to === null ? "撤销对所有下级的此项授权？" : "撤销此项授权？"}
@@ -165,10 +168,12 @@ export default function AccountsPage() {
 		<Table<Role> rowKey="id" size="small" dataSource={myRoles} pagination={false}
 			locale={{emptyText: "暂无角色模板"}} scroll={{x: 620}} columns={[
 				{title: "名称", dataIndex: "name"},
-				{title: "功能", dataIndex: "items", render: permissions},
+				{title: "功能", render: (_, role) => permissions(role.items)},
 				{title: "绑定数", render: (_, role) => grants.filter(g => g.roleId === role.id).length},
 				{title: "操作", width: 170, render: (_, role) => <Flex>
-					<Button type="link" size="small" onClick={() => setEditor({action: "grant", role})}>绑定</Button>
+					<Button type="link" size="small" disabled={!assignableRoles.includes(role)}
+						title={assignableRoles.includes(role) ? undefined : "角色权限超出可转授范围，请先编辑角色"}
+						onClick={() => setEditor({action: "grant", role})}>绑定</Button>
 					<Button type="link" size="small" onClick={() => setEditor({action: "saveRole", role})}>编辑</Button>
 					<Popconfirm title="删除角色及其绑定？" okText="删除" cancelText="取消"
 						onConfirm={() => run({action: "deleteRole", id: role.id})}>
@@ -189,6 +194,7 @@ export default function AccountsPage() {
 				<Button type="primary" icon={<UserAddOutlined />} onClick={() => setEditor({action: "create"})}>创建下级</Button>
 			</Flex>
 		</Flex>
+		<Typography.Text type="secondary">普通工具默认开放。项目运行和 MCP 设置需要授权。Git、服务端设置和局域网共享仅限 root 使用。</Typography.Text>
 		<Spin spinning={busy}>
 			<Tabs defaultActiveKey={target ? "shares" : "users"} items={[
 				{key: "users", label: `用户层级 (${live.length})`, children: <Flex vertical gap={12}>
@@ -203,17 +209,18 @@ export default function AccountsPage() {
 				{key: "roles", label: "角色模板", children: roleList},
 				{key: "shares", label: "数据共享", children: <ConnectionShares snapshot={snapshot} initial={target}
 					busy={busy} run={run} />},
-				...(localRoot ? [{key: "projects", label: "项目授权", children: <ProjectPermissions snapshot={snapshot} />}] : []),
+				...(localRoot ? [{key: "projects", label: "项目操作记录", children: <ProjectAudit snapshot={snapshot} />}] : []),
 				{key: "grants", label: "授权记录", children: grantTable(grants)},
 				{key: "trash", label: `回收站 (${trash.length})`, children: userTable(trash)}
 			]} />
 		</Spin>
-		{editor && <AccountEditor snapshot={snapshot} editor={editor} me={me} accounts={accounts} roles={myRoles}
+		{editor && <AccountEditor snapshot={snapshot} editor={editor} me={me} accounts={accounts} roles={assignableRoles}
 			busy={busy} onSave={run} onClose={() => !busy && setEditor(undefined)} />}
 		{selected && <Drawer open size={760} title={`${selected.username} · 权限详情`} onClose={() => setDetail(undefined)}>
 			<Flex vertical gap={12}>
 				<Typography.Text strong>当前生效的功能</Typography.Text>
-				{permissions(selected.features.map(feature => ({feature, delegate: selected.delegable.includes(feature)})))}
+				{permissions(selected.features.map(feature => ({feature, delegate: selected.delegable.includes(feature),
+					level: feature === "project-runner" ? selected.projectLevel ?? undefined : undefined})), selected.delegableProjectLevel)}
 				{selected.id === "root" ? <Typography.Text>root 默认拥有全部功能。</Typography.Text> : <>
 					<Typography.Text strong>相关授权记录</Typography.Text>
 					<Typography.Text type="secondary">记录可能因层级、用户状态或转授权资格变化而失效。</Typography.Text>

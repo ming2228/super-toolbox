@@ -3,7 +3,7 @@ import type {HttpResource, ResourceShare} from "../http/accounts";
 export const featureByKind = {mysql: "database-manager", redis: "redis", cos: "tencent-cos",
 	http: "http-client", httpEditor: "http-client"};
 export type Resource = Pick<ResourceShare, "kind" | "resourceId">;
-export type Recipient = {to?: string; roleId?: string; features: string[]};
+export type Recipient = {to?: string; roleId?: string; features?: string[]};
 export type Change = Resource & {to?: string; roleId?: string; delegate: boolean | null};
 
 export function revoke({kind, resourceId, to, roleId}: ResourceShare): Change {
@@ -19,7 +19,8 @@ export function shareMatrix(sent: ResourceShare[], recipients: Recipient[], chan
 	const original = new Map(sent.map(s => [key(revoke(s)), s.delegate]));
 	const edits = new Map(changes.map(c => [key(c), c.delegate]));
 	return ({kind, resourceId}: Resource): Cell[] => recipients
-		.filter(r => r.features.includes(featureByKind[kind]))
+		// A role's feature grants are independent of its resource shares.
+		.filter(r => !r.to || r.features?.includes(featureByKind[kind]))
 		.map(({to, roleId}) => {
 			const target = {kind, resourceId, to, roleId};
 			const id = key(target);
@@ -47,10 +48,8 @@ export function update(changes: Change[], cells: Cell[], checked: boolean, deleg
 	return [...result.values()];
 }
 
-export function roleChanges(sent: ResourceShare[], features: string[], changes: Change[]) {
-	const allowed = (item: Resource) => features.includes(featureByKind[item.kind]);
-	return [...changes.filter(allowed), ...sent.filter(s => !allowed(s)).map(revoke)]
-		.map(({kind, resourceId, delegate}) => ({kind, resourceId, delegate}));
+export function roleChanges(changes: Change[]) {
+	return changes.map(({kind, resourceId, delegate}) => ({kind, resourceId, delegate}));
 }
 
 export function canShareHttp(item: HttpResource) {

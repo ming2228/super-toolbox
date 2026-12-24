@@ -1,20 +1,41 @@
 import assert from "node:assert/strict";
 import {it} from "node:test";
 import type {Account} from "../http/accounts.ts";
-import {grantedItems, grantOptions, grantRequest, initialGrant, shareRecipients, userOptions} from "./accountOptions.ts";
+import {canGrant, grantedItems, grantOptions, grantRequest, initialGrant, newGrantItem, shareRecipients, userOptions} from "./accountOptions.ts";
 
 function account(id: string, parentId: string | null, status: Account["status"] = "active"): Account {
 	return {id, username: id, parentId, status, custodianId: status === "orphan" ? "root" : null,
 		features: [], delegable: [], deleted: status === "deleted", disabled: status === "disabled"};
 }
 
-it("limits direct grants to active descendants and allows MCP settings but excludes LAN sharing", () => {
+it("limits direct grants to active descendants and excludes root-only features including Git", () => {
 	const users = [account("root", null), account("a", "root"), account("b", "a"),
 		account("c", null, "orphan"), account("d", "c", "frozen"), account("e", "a", "disabled"),
 		account("f", "root", "deleted")];
 	const accounts = new Map(users.map(user => [user.id, user]));
 	assert.deepEqual(userOptions(accounts, "root").map(option => option.value), ["a", "b"]);
-	assert.deepEqual(grantOptions(["redis", "lan-share", "server-settings", "project-runner", "mcp-settings", "git"]), ["redis", "mcp-settings", "git"]);
+	const me = users[0];
+	me.delegable = ["redis", "lan-share", "server-settings", "project-runner", "mcp-settings", "git", "future-tool"];
+	me.delegableProjectLevel = "full";
+	assert.deepEqual(grantOptions(me), ["project-runner", "mcp-settings"]);
+	assert.ok(canGrant(me, [{feature: "project-runner", level: "full", delegate: true}]));
+});
+
+it("defaults to query and caps role binding and re-delegation independently of usage rights", () => {
+	const me = account("a", "root");
+	me.delegable = ["project-runner"];
+	me.projectLevel = "full";
+	const item = newGrantItem("project-runner");
+	assert.deepEqual(item, {feature: "project-runner", delegate: false, level: "query"});
+	assert.deepEqual(grantOptions(me), []);
+	assert.equal(canGrant(me, [item]), false);
+	me.delegableProjectLevel = "query";
+	assert.deepEqual(grantOptions(me), ["project-runner"]);
+	assert.ok(canGrant(me, [item]));
+	assert.ok(canGrant(me, [{...item, delegate: true}]));
+	assert.equal(canGrant(me, [{...item, level: "full"}]), false);
+	assert.equal(canGrant(me, [item, newGrantItem("mcp-settings")]), false);
+	assert.ok(canGrant(me, []), "a role may grant only data shares");
 });
 
 it("allows cross-level moves and reassignment but excludes cycles and unchanged parents", () => {
@@ -39,7 +60,7 @@ it("preselects the clicked user or role in the multi-select fields", () => {
 });
 
 it("sends only the selected scope and mode when switching between grants and role bindings", () => {
-	const items = [{feature: "git", delegate: false}, {feature: "redis", delegate: true}];
+	const items = [newGrantItem("mcp-settings"), {...newGrantItem("project-runner"), delegate: true, level: "full" as const}];
 	const targets = ["a", "b"];
 	const roleIds = ["admin", "developer"];
 	const selection = {...initialGrant(), targets, roleIds, items};
@@ -50,11 +71,14 @@ it("sends only the selected scope and mode when switching between grants and rol
 	assert.deepEqual(grantRequest({...selection, scope: "all"}), {action: "assign", targets: null, items});
 });
 
-it("shows only active role features when supplied", () => {
-	const items = [{feature: "git", delegate: false}, {feature: "redis", delegate: true}];
-	assert.deepEqual(grantedItems(items), items);
-	assert.deepEqual(grantedItems(items, []), []);
-	assert.deepEqual(grantedItems(items, ["redis"]), [items[1]]);
+it("shows the effective project level after an upstream downgrade without editing the template", () => {
+	const items = [newGrantItem("mcp-settings"), {...newGrantItem("project-runner"), level: "full" as const}];
+	const grant = {id: "grant", by: "a", to: "b"};
+	assert.deepEqual(grantedItems(items, grant), items);
+	assert.deepEqual(grantedItems(items, {...grant, activeFeatures: []}), []);
+	assert.deepEqual(grantedItems(items, {...grant, activeFeatures: ["project-runner"], activeProjectLevel: "query"}),
+		[newGrantItem("project-runner")]);
+	assert.equal(items[1].level, "full");
 });
 
 it("includes all active descendants for editing, including recipients of existing grants", () => {

@@ -7,6 +7,16 @@ const {chromium} = createRequire(import.meta.url)("playwright");
 const {TEST_ORIGIN: origin} = process.env;
 assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
 const browser = await chromium.launch({channel:"chrome", headless:true});
+async function checkRootGrants(page, local) {
+    await page.getByRole("button",{name:"功能授权"}).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("checkbox",{name:"项目运行",exact:true}).waitFor();
+    await dialog.getByRole("checkbox",{name:"MCP 设置",exact:true}).waitFor();
+    assert.equal(await dialog.getByRole("checkbox").count(),4);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"});
+    assert.equal(await page.getByRole("tab",{name:"项目操作记录"}).count(),local ? 1 : 0);
+}
 try {
     const root = await browser.newPage();
     const second = await browser.newPage();
@@ -31,6 +41,8 @@ try {
         await lanPage.locator("#password").fill(password);
         await lanPage.locator("button[type=submit]").click();
         await signedIn(lanPage);
+        await lanPage.goto(lan+"/accounts");
+        await checkRootGrants(lanPage,false);
         const menu = name => lanPage.getByRole("menuitem",{name}).click();
         await menu("JSON 编辑器");
         await lanPage.locator(".json-editor-page").getByRole("button",{name:/新\s*建/}).click();
@@ -79,6 +91,8 @@ try {
     await signedIn(root);
     await root.reload();
     await signedIn(root);
+    await root.goto(origin+"/accounts");
+    await checkRootGrants(root,true);
     await logUi(root,false);
     await root.goto(origin+"/server-settings");
     await root.getByLabel("授权访问目录").waitFor();

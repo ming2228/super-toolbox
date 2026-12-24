@@ -195,22 +195,16 @@ async function cleanup(root, ids) {
     const ours = row => row.by === "root" && ids.includes(row.to);
     const changes = snapshot.shares.filter(s => ours(s) && ["http", "httpEditor"].includes(s.kind))
         .map(({kind, resourceId, to}) => ({kind, resourceId, to, delegate: null}));
-    try {
-        if (changes.length) await change(root, {action: "batchShares", changes});
-    } finally {
-        for (const grant of snapshot.grants.filter(g => ours(g) && g.feature === "http-client")) {
-            await change(root, {action: "revoke", id: grant.id});
-        }
-    }
+    if (changes.length) await change(root, {action: "batchShares", changes});
     const final = await tree(root);
     assert.equal(final.shares.length + final.grants.length, 0);
     assert.equal(final.users.length, ids.length + 1);
     for (const id of ids) {
         const user = final.users.find(u => u.id === id);
         assert.equal(user.parentId, "root");
-        assert.deepEqual(user.features, []);
+        assert.ok(user.features.includes("http-client"));
     }
-    console.log("Temporary shares and grants removed. Three direct users retained.");
+    console.log("Temporary shares removed. Three direct users retained.");
 }
 
 async function sendHealth(page, id) {
@@ -219,7 +213,7 @@ async function sendHealth(page, id) {
     assert.equal(JSON.parse(result.body).result, "rust");
 }
 
-async function checkDescendantSharing(root, page, owner, users) {
+async function checkDescendantSharing(page, owner, users) {
     const name = owner.username + "-" + fixture;
     console.log("Checking descendant and peer sharing for", owner.username);
     const {id: collectionId} = await http(page, "collections", {name});
@@ -250,7 +244,7 @@ async function checkDescendantSharing(root, page, owner, users) {
     const id = child.id;
     let recipient;
     try {
-        await change(root, {action: "grant", feature: "http-client", to: id, delegate: false});
+        assert.ok(child.features.includes("http-client"));
         await share(page, [username], name, false);
         const sent = (await tree(page)).shares.find(s => s.resourceId === resourceId && s.to === id);
         assert.ok(sent?.active && sent.by === owner.id && sent.kind === "http");
@@ -360,25 +354,26 @@ try {
     const pages = [];
     for (const user of users) {
         assert.equal(user.parentId, "root");
-        assert.deepEqual(user.features, []);
+        assert.ok(user.features.includes("http-client"));
+        assert.deepEqual(user.delegable, []);
         const page = await login(user.username, "test_user");
-        assert.equal((await call(page, "/httpClient/collections")).code, 403);
-        assert.equal(await page.getByRole("menuitem", {name: "HTTP 客户端"}).count(), 0);
+        await http(page, "collections");
+        await page.getByRole("menuitem", {name: "HTTP 客户端"}).waitFor();
         pages.push(page);
     }
-    console.log("All three accounts initially denied");
+    console.log("All three accounts can use HTTP without grants");
     try {
-        for (const user of users) {
-            await change(root, {action: "grant", feature: "http-client", to: user.id, delegate: false});
-        }
         await collaboration(root, ...pages);
         for (const [i, user] of users.entries()) {
-            await checkDescendantSharing(root, pages[i], user, users);
+            await checkDescendantSharing(pages[i], user, users);
         }
     } finally {
         await cleanup(root, users.map(user => user.id));
     }
-    for (const page of pages) assert.equal((await call(page, "/httpClient/collections")).code, 403);
+    for (const page of pages) {
+        const {collections} = await overview(page);
+        assert.ok(!collections.some(item => item.owner === "root" && item.name === fixture));
+    }
     console.log("HTTP collaboration Web test passed");
 } finally {
     await browser.close();

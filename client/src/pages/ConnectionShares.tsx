@@ -18,7 +18,7 @@ type Node = Recipient & {id: string; name: string; children: Node[]};
 function targets(snapshot: Snapshot, role: boolean) {
 	const {roles, me} = snapshot;
 	if (role) return roles.filter(r => r.ownerId === me).map<Node>(r => ({
-		id: r.id, roleId: r.id, name: r.name, features: r.items.map(i => i.feature), children: []
+		id: r.id, roleId: r.id, name: r.name, children: []
 	}));
 	const users = shareRecipients(snapshot);
 	const nodes = new Map<string, Node>();

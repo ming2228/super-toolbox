@@ -16,6 +16,8 @@ pub(super) struct Share {
     #[serde(default = "legacy_direct")]
     pub(super) direct: bool,
     #[serde(default)]
+    pub(super) suspended_direct: bool,
+    #[serde(default)]
     pub(super) roles: std::collections::BTreeMap<String, bool>,
     pub(super) delegate: bool,
 }
@@ -29,6 +31,8 @@ fn legacy_direct() -> bool {
 pub(super) struct RoleShare {
     pub(super) by: String,
     pub(super) role_id: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub(super) excluded_grants: std::collections::BTreeSet<String>,
     pub(super) kind: String,
     pub(super) resource_id: String,
     pub(super) delegate: bool,
@@ -36,7 +40,7 @@ pub(super) struct RoleShare {
 
 impl Share {
     pub(super) fn can_delegate(&self) -> bool {
-        (self.direct && self.delegate) || self.roles.values().any(|v| *v)
+        (self.direct && !self.suspended_direct && self.delegate) || self.roles.values().any(|v| *v)
     }
 }
 
@@ -68,6 +72,43 @@ fn supports(source: &str, requested: &str) -> bool {
 }
 
 impl Tree {
+    // The old account tree could retain a suspended share after losing a
+    // feature. Opening that feature must never reactivate a dormant source.
+    pub(super) fn migrate_shares(&mut self) {
+        let entitled = |id: &str, f: &str| {
+            id == ROOT
+                || self
+                    .grants
+                    .iter()
+                    .any(|g| g.sources.contains_key(f) && self.covers(g, id))
+        };
+        let suspended: HashSet<_> = self
+            .shares
+            .iter()
+            .filter(|s| {
+                s.direct
+                    && feature(&s.kind).is_some_and(|f| !entitled(&s.by, f) || !entitled(&s.to, f))
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        for share in &mut self.shares {
+            share.suspended_direct = suspended.contains(&share.id);
+        }
+        for entry in &mut self.role_shares {
+            if let Some(f) = feature(&entry.kind) {
+                entry.excluded_grants.extend(
+                    self.grants
+                        .iter()
+                        .filter(|g| {
+                            g.role_id.as_deref() == Some(&entry.role_id)
+                                && !g.sources.contains_key(f)
+                        })
+                        .map(|g| g.id.clone()),
+                );
+            }
+        }
+    }
+
     // Parents are always appended before their children. Each active grant
     // resolves to its original owner without copying any connection data.
     pub(super) fn active_shares(&self, kind: &str) -> HashMap<&str, &Share> {
@@ -77,7 +118,8 @@ impl Tree {
         };
         let mut delegable = HashMap::new();
         for share in self.shares.iter().filter(|s| supports(&s.kind, kind)) {
-            if !self.below(&share.to, &share.by)
+            if (share.suspended_direct && share.roles.is_empty())
+                || !self.below(&share.to, &share.by)
                 || !self.allows(&share.by, feature)
                 || !self.allows(&share.to, feature)
             {
@@ -151,6 +193,7 @@ impl Tree {
             .position(|s| s.direct && s.by == actor && s.id == id)
             .ok_or("无权撤销此共享")?;
         self.shares[index].direct = false;
+        self.shares[index].suspended_direct = false;
         self.shares[index].delegate = false;
         Ok(())
     }
@@ -202,7 +245,12 @@ impl Tree {
                 });
             }
             if s.direct {
-                rows.push(row.clone());
+                let mut direct = row.clone();
+                if s.suspended_direct {
+                    direct["active"] = json!(false);
+                    direct["reason"] = json!("旧共享已暂停，请重新授权");
+                }
+                rows.push(direct);
             }
             if incoming && self.below(actor, &s.by) {
                 for (role, delegate) in &s.roles {

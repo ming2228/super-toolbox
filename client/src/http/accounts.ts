@@ -5,14 +5,19 @@ import {usesLocalService, rememberUser, activeServiceId} from "./serviceContext.
 import {userPrefix} from "../utils/userStorage.ts";
 import {restoreAccountSession, prepareLogin, setAccountSession, validateSession} from "./accountSession.ts";
 
+export type ProjectLevel = import("./projectRunner").Grant;
 export type Account = {
  id: string; username: string; parentId: string | null; custodianId: string | null;
  status: "active" | "disabled" | "deleted" | "frozen" | "orphan";
  features: string[]; delegable: string[]; deleted: boolean; disabled: boolean;
+ projectLevel?: ProjectLevel | null; delegableProjectLevel?: ProjectLevel | null;
 };
-export type RoleItem = {feature: string; delegate: boolean};
+export type RoleItem = {feature: string; delegate: boolean; level?: ProjectLevel};
 export type Role = {id: string; name: string; ownerId: string; items: RoleItem[]};
-export type Grant = {activeFeatures?: string[]; id: string; by: string; to: string | null; roleId?: string; feature?: string; delegate?: boolean};
+export type Grant = Partial<RoleItem> & {
+ id: string; by: string; to: string | null; roleId?: string;
+ activeFeatures?: string[]; activeProjectLevel?: ProjectLevel | null;
+};
 export type ResourceKind = "mysql" | "redis" | "cos" | "http" | "httpEditor";
 export type HttpResource = {
  id: string; name: string; parentId: string | null; editor: boolean; delegate: boolean; by?: string;
