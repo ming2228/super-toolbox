@@ -441,6 +441,13 @@ pnpm test
 - 在调用栈中选中一帧，用监视计算 `order.amount + i`。支持只读字段、数组下标、比较、逻辑与算术，不执行 Java 方法或赋值。对象展开和 JSON 深度有限，快照记录当时的变量摘要与栈，最近 40 条事件在内存中保留。断点按配置写入 `.super-toolbox/local/`，请勿在条件、日志或源码里硬编码密钥。
 - 热替换前先将修改后的类编译到当前模块的 `target/classes`，再在调试页替换已加载的类。通常只改方法体，旧栈帧可能继续执行原方法。修改类结构请重新编译并重启。
 - JVM 主动连接服务端在本机临时监听的随机回环端口。仅支持本工具启动的进程。不要将调试服务通过代理转发出去。
-- 下级账号需要「MCP 设置」和项目授权。在「MCP 设置」为客户端勾选项目查询（`project.query`）或完整权限（`project.full`），重新连接客户端刷新工具列表。已有密钥不会自动获得新权限。每次调用受所属账号当前权限约束，降级或撤权即时生效。旧版 `project.debug` 仍限本机 root。
+- 在「MCP 设置」的权限树中，「常规权限」和「服务端权限」可独立全选。「服务端权限」默认不勾选，已有密钥不会自动获得 Git。悬浮或聚焦 ⓘ 可查看说明。
+- 在「服务端权限」中为密钥勾选「项目运行」（`project`）。本机直连的 root 具备完整权限。下级账号需要「MCP 设置」和项目授权，权限级别跟随账号，可由 root 或获准转授的上级分配。每次列出或调用工具都会按所属账号当前权限判断，升权、降权和撤权立即生效。客户端缓存了工具列表时可重新连接刷新。
+- 查询权限可读取配置、脱敏日志、Java 源码和调试现场。完整权限还可修改配置、构建、运行和调试项目，管理服务端共享的 JDK 和 Maven，包括删除托管安装。MCP 不能管理项目授权目录、扩展依赖下载目录或 Git 环境。
+- **升级提醒**　新版服务端读取旧密钥时，会将 `project.query`、`project.full`、`project.debug` 统一视为已勾选「项目运行」。无需更换密钥，停用状态保持不变。旧查询或 Java 调试密钥若属于 root 或完整权限账号，升级后也可执行代码和删除托管工具。请检查现有客户端，及时停用不再信任的密钥。
+- **Git 仅 root 可勾选**。勾选后，持有该密钥的客户端能登记、克隆和移除仓库，读取代码和差异，执行本地提交、分支、合并、冲突解决、Stash、Cherry-pick、撤销和重置等操作。放弃修改或硬重置可能删除文件，提交可能执行仓库钩子。请只向可信客户端授予此权限。
+- 从 `git_list_repos` 获取 repoId，用 `git_overview` 查看工作树，用 `git_status` 获取提交所需的 version。大结果如有 nextCursor，重复原查询并增加 cursor 参数，按顺序拼接 jsonFragment。内容变化后请重新查询。
+- `git_remotes` 返回目标地址、分支和提交。远端操作沿用 root 已配置的 Git 身份，读写权限由远端仓库决定。推送和删除远程分支要提供确认目标，目标或版本变化时先刷新。MCP 不提供管理凭据、信任 SSH 主机或更改 Git 环境的工具。
+- 完整权限可用 `project_environment_list` 查看工具及任务进度，用 `project_environment_versions` 查询版本，并通过 `project_environment_download` 指定下载源和发行版本。支持扫描、手动添加、切换共享默认值、取消任务及移除记录。先用 `project_environment_check` 读取启动配置的绑定，再用 `project_environment_bind` 同时提交 JDK 和 Maven 的原绑定与新选择，空字符串代表自动匹配。删除托管安装时须提供同一条记录的 ID 和目录，仍会检查归属和占用情况。
 - 用 `project_list` 分页查看项目（下一页传入返回的 nextOffset 作为 offset），用 `project_details` 查看配置。不要将隐藏值写回配置。完整权限可调用 `project_start` 后用 `project_wait` 等待目标状态，单次最多等待 30 秒。等待超时不会终止进程。
 - AI 可依次调用 `debug_list_projects`、`debug_set_breakpoint`、`debug_start`、`debug_wait_event`、`debug_get_stack`、`debug_get_variables`、`debug_evaluate`、`debug_resume`，完成后用 `debug_stop` 结束。等待事件时传入上次返回的 seq 作为 after。线程、栈帧和对象 ID 均为字符串，恢复后重新获取。

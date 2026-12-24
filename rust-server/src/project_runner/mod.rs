@@ -7,7 +7,6 @@ mod build;
 mod configs;
 mod debug;
 mod jdwp;
-pub(crate) use debug::debug_mcp;
 mod directories;
 mod environment;
 pub(crate) use environment::git as git_environment;

@@ -17,13 +17,21 @@ type McpKeyRow = {
 
 const KEY_SUMMARY_COLUMNS = "id, name, hint, enabled, permissions, created_at";
 
+// Upgrade all former project and Java debug keys on read, including authentication.
+function storedPermissions(raw: string): McpPermission[] {
+	const scopes: string[] = JSON.parse(raw);
+	return [...new Set(scopes.map(scope =>
+		["project.query", "project.full", "project.debug"].includes(scope) ? "project" : scope
+	))] as McpPermission[];
+}
+
 function toPublic(row: McpKeyRow): McpKeyInfo {
 	return {
 		id: row.id,
 		name: row.name,
 		hint: row.hint,
 		enabled: Boolean(row.enabled),
-		permissions: JSON.parse(row.permissions) as McpPermission[],
+		permissions: storedPermissions(row.permissions),
 		createdAt: row.created_at
 	};
 }
@@ -82,7 +90,7 @@ export function mcpKeyFromAuthorization(authorization: string | undefined): McpK
 export function getEnabledMcpPermissions(id: string): McpPermission[] | undefined {
 	const row = getVaultDb().prepare("SELECT permissions FROM mcp_key WHERE id = ? AND enabled = 1").get(id) as
 		{permissions: string} | undefined;
-	return row ? JSON.parse(row.permissions) as McpPermission[] : undefined;
+	return row ? storedPermissions(row.permissions) : undefined;
 }
 
 export function listMcpLogDirectories(): McpLogDirectory[] {

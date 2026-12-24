@@ -1,4 +1,5 @@
 import {registerProjectTools,effectiveScopes} from "./projectTools.js";
+import {registerGitTools,executeGitTool,gitFailure} from "./gitTools.js";
 import {registerLogTools} from "../core/mcp/logTools.ts";
 import {registerHttpTools} from "../core/mcp/httpTools.ts";
 import {z} from "zod";
@@ -20,10 +21,11 @@ function registry(scopes,keyId){
     registerRedisTools(tool,scopes);
     registerDatabaseTools(tool,scopes,keyId,workbench);
     registerProjectTools(tool,tools,scopes);
+    if(scopes.includes("git"))registerGitTools(tool,tools);
     return tools;
 }
 
-export async function mcp(body,authorization,allowedPermissions){
+export async function mcp(body,authorization,allowedPermissions,git){
     const key=mcpKeyFromAuthorization(authorization);
     if(!key)throw Object.assign(Error("无效的 MCP 密钥"),{statusCode:401});
     key.permissions=effectiveScopes(key.permissions,allowedPermissions);
@@ -54,7 +56,13 @@ export async function mcp(body,authorization,allowedPermissions){
             const parsed=tool.info.inputSchema.safeParse(params.arguments??{});
             if(!parsed.success)return error(-32602,"Invalid arguments");
             if(tool.projectRequest)return {...reply,projectRequest:tool.projectRequest(parsed.data)};
-            if(tool.debugAction)return {...reply,debugRequest:{...parsed.data,action:tool.debugAction}};
+            if(tool.gitRequest){
+                let input;
+                try {input=tool.gitRequest(parsed.data);}
+                catch(error){return {...reply,result:gitFailure(error.message)};}
+                if(!git)return {...reply,gitRequest:{method:input.method,path:input.path}};
+                return {...reply,result:await executeGitTool(git,input)};
+            }
             return {...reply,result:await tool.call(parsed.data,{mcpReq:{}})};
         }
         default:return error(-32601,"Method not found");

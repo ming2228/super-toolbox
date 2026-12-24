@@ -1,8 +1,5 @@
 use super::{local, ConnectInfo, Request, SocketAddr, Value};
 use serde_json::json;
-use std::path::PathBuf;
-
-pub(super) const SCOPE: &str = "project.debug";
 
 pub(super) fn direct(req: &Request, desktop: bool) -> bool {
     if req.extensions().get::<crate::accounts::Browser>().is_some()
@@ -98,13 +95,6 @@ fn pagination(input: &Value) -> (usize, usize) {
         input["startLine"].as_u64().unwrap_or(1).max(1) as usize,
         input["lineCount"].as_u64().unwrap_or(300) as usize,
     )
-}
-pub(super) async fn execute(dir: PathBuf, input: Value) -> Value {
-    let page = (input["action"] == "source").then(|| pagination(&input));
-    let result = tokio::task::spawn_blocking(move || crate::project_runner::debug_mcp(&dir, input))
-        .await
-        .unwrap_or_else(|_| Err("调试任务中断".into()));
-    format_result(result, page)
 }
 fn format_result(result: Result<Value, String>, page: Option<(usize, usize)>) -> Value {
     match result {

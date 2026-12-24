@@ -4,8 +4,8 @@ import {z} from "zod";
 import {toolRegistrar} from "../core/mcp/tools.ts";
 import {effectiveScopes,registerProjectTools} from "./projectTools.js";
 
-const query = "project.query", full = "project.full", debug = "project.debug";
-function registry(key, allowed = [query,full,debug]) {
+const query = "project.query", full = "project.full", project = "project";
+function registry(key, allowed = [query,full]) {
     const tools = new Map();
     const scopes = effectiveScopes(key, allowed);
     const tool = toolRegistrar({
@@ -18,19 +18,16 @@ function registry(key, allowed = [query,full,debug]) {
     return tools;
 }
 
-test("legacy scopes never grant project management", () => {
+test("project requires both a key selection and a current account grant", () => {
     assert.equal(registry(["logs.read","http.read"]).size,0);
-    const legacy = registry([debug]);
-    assert.equal(legacy.get("debug_start").debugAction,"start");
-    assert(!legacy.has("project_start"));
-    assert.equal(registry([debug],[query,full]).size,0);
-    assert.equal(registry([full],[]).size,0);
-    assert.deepEqual(effectiveScopes([query,"logs.read"],undefined),["logs.read"]);
+    assert.equal(registry([project],[]).size,0);
+    assert.deepEqual(effectiveScopes([project,"logs.read"],undefined),["logs.read"]);
+    assert.deepEqual(effectiveScopes([project],[query,full]),[full]);
+    assert.deepEqual(effectiveScopes([project],[query]),[query]);
 });
 
-test("query keys and downgraded accounts get the same read-only tools", () => {
-    const tools = registry([query]);
-    assert.deepEqual([...registry([full],[query]).keys()], [...tools.keys()]);
+test("a query account gets read-only tools", () => {
+    const tools = registry([project],[query]);
     for (const name of ["project_details","project_list","project_wait","project_status","project_logs","project_search_logs",
         "debug_get_stack","debug_get_variables","debug_list_sources","debug_get_snapshots"]) {
         assert(tools.has(name),name);
@@ -49,7 +46,7 @@ test("query keys and downgraded accounts get the same read-only tools", () => {
 });
 
 test("full tools expose strict schemas and route to server-owned actions", () => {
-    const tools = registry([full]);
+    const tools = registry([project]);
     assert(!tools.has("project_scan_trusted") && !tools.has("project_add_trusted"));
     for (const {info} of tools.values()) {
         assert.equal(z.toJSONSchema(info.inputSchema,{io:"input"}).additionalProperties,false);
@@ -63,4 +60,29 @@ test("full tools expose strict schemas and route to server-owned actions", () =>
         assert(!item.info.annotations.readOnlyHint);
         assert.equal(item.projectRequest({}).action,action);
     }
+});
+
+test("only full accounts with project access manage JDK and Maven, with fixed operations and no server administration", () => {
+    const prefix = "project_environment_";
+    const names = tools => [...tools.keys()].filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length));
+    for (const limited of [registry([project],[query]), registry([]), registry([project],[])]) {
+        assert.deepEqual(names(limited), []);
+    }
+    const tools = registry([project]);
+    assert.deepEqual(names(tools).sort(), [
+        "add","bind","cancel","check","delete","download","forget_root","list","remove","scan","toggle_default","versions"
+    ]);
+    const expected = {jdk:"",maven:""};
+    const binding = {id:"config", revision:"current", expected, bindings:{jdk:"tool",maven:""}};
+    const entry = tools.get(prefix+"bind");
+    assert.deepEqual(entry.projectRequest(entry.info.inputSchema.parse(binding)), {
+        scope:full,action:"environment",body:{...binding,scope:"profile",action:"bind"}
+    });
+    for (const [name,body] of [
+        ["list",{action:"saveStorage"}], ["scan",{action:"saveDirectory"}],
+        ["bind",{...binding,scope:"project"}], ["bind",{...binding,expected:undefined}],
+        ["add",{kind:"git",path:"/tmp"}], ["delete",{id:"missingDirectory"}],
+        ["download",{kind:"jdk",version:"17"}],
+    ]) assert.equal(tools.get(prefix+name).info.inputSchema.safeParse(body).success,false,name);
+    assert.equal(tools.get(prefix+"delete").info.annotations.destructiveHint,true);
 });

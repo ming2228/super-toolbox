@@ -33,7 +33,19 @@ pub(crate) async fn project_mcp(
             let list = manager
                 .authorized_mcp(accounts, owner, "list", body)
                 .await?;
-            Ok(project_page(list, offset))
+            Ok(inventory_page(list, offset, "projects"))
+        }
+        "environment" => {
+            let offset = body["offset"].as_u64().unwrap_or(0) as usize;
+            body.as_object_mut().unwrap().remove("offset");
+            let state = manager
+                .authorized_mcp(accounts, owner, action, body)
+                .await?;
+            if state.get("tools").is_some() {
+                Ok(inventory_page(state, offset, "tools"))
+            } else {
+                Ok(state)
+            }
         }
         "details" => {
             let mut info = manager
@@ -63,13 +75,13 @@ pub(crate) async fn project_mcp(
     }
 }
 
-// Keep project IDs usable even if there are hundreds of launch profiles.
+// Keep IDs, bindings and job progress usable instead of returning a text preview.
 // Each page advances both lists; either may be empty on the last page.
-fn project_page(mut list: Value, offset: usize) -> Value {
+fn inventory_page(mut list: Value, offset: usize, items: &str) -> Value {
     let mut total = 0;
     let mut count = 100;
-    for k in ["roots", "projects"] {
-        let Some(rows) = list[k].as_array_mut() else {
+    for k in ["roots", items] {
+        let Some(rows) = list.get_mut(k).and_then(Value::as_array_mut) else {
             continue;
         };
         total = total.max(rows.len());
@@ -92,8 +104,8 @@ fn project_page(mut list: Value, offset: usize) -> Value {
             }
         }
     }
-    for k in ["roots", "projects"] {
-        if let Some(rows) = list[k].as_array_mut() {
+    for k in ["roots", items] {
+        if let Some(rows) = list.get_mut(k).and_then(Value::as_array_mut) {
             rows.truncate(count);
         }
     }
@@ -229,10 +241,32 @@ mod tests {
     #[test]
     fn project_pages_keep_ids() {
         let list = json!({"roots":["/tmp"],"projects":(0..130).map(|id|json!({"id":id})).collect::<Vec<_>>()});
-        let first = project_page(list.clone(), 0);
+        let first = inventory_page(list.clone(), 0, "projects");
         assert_eq!(first["nextOffset"], 100);
-        let last = project_page(list, 100);
+        let last = inventory_page(list, 100, "projects");
         assert_eq!(last["projects"][29]["id"], 129);
         assert!(last.get("nextOffset").is_none());
+    }
+
+    #[test]
+    fn tool_pages_preserve_job_and_bindings_with_long_paths() {
+        let tools: Vec<_> = (0..130)
+            .map(|id| json!({"id":id,"home":"x".repeat(1500)}))
+            .collect();
+        let state = json!({"job":{"id":"scan"},"profile":"jdk","tools":tools});
+        let mut offset = 0;
+        loop {
+            let page = inventory_page(state.clone(), offset, "tools");
+            assert!(page.to_string().len() < 96_000);
+            assert_eq!(page["job"]["id"], "scan");
+            assert_eq!(page["profile"], "jdk");
+            assert_eq!(page["tools"][0]["id"], offset);
+            offset += page["tools"].as_array().unwrap().len();
+            if page.get("nextOffset").is_none() {
+                break;
+            }
+            assert_eq!(page["nextOffset"], offset);
+        }
+        assert_eq!(offset, 130);
     }
 }

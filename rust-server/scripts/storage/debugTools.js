@@ -14,15 +14,14 @@ export function registerDebugTools(tool, tools, scopes) {
     function add(name, action, description, fields = {}, effect = "read") {
         const schema = z.strictObject(action === "list" ? {} : {id, ...fields});
         const read = effect === "read" && action !== "evaluate";
-        const scope = scopes.includes("project.full") ? "project.full"
-            : read && scopes.includes("project.query") ? "project.query" : "project.debug";
+        const scope = scopes.includes("project.full") ? "project.full" : "project.query";
+        if (scope === "project.query" && !read) return;
         tool(scope, name, description, schema, () => {
             throw Error("需要本机调试服务");
         }, effect);
         const entry = tools.get(name);
         if (!entry) return;
-        if (scope === "project.debug") entry.debugAction = action;
-        else entry.projectRequest = data => action === "list"
+        entry.projectRequest = data => action === "list"
             ? {scope, action: "list", body: {}}
             : {scope, action: "debug", body: {...data, action}};
     }

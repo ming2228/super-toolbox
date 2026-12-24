@@ -31,12 +31,6 @@ pub(super) fn manager(data: &Path) -> Result<Arc<Manager>, String> {
         .and_then(Weak::upgrade)
         .ok_or_else(|| "本机调试管理器不可用".into())
 }
-pub(crate) fn debug_mcp(data: &Path, input: Value) -> Reply {
-    let manager = manager(data)?;
-    tokio::runtime::Handle::try_current()
-        .map_err(|_| "调试运行时不可用")?
-        .block_on(manager.debug_action(input))
-}
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
 }

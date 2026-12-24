@@ -31,6 +31,7 @@ impl Policy {
         }
         if id == "root" {
             permissions.push("logs.read");
+            permissions.push("git");
         }
         Self {
             owner: id.into(),

@@ -137,7 +137,10 @@ async function dispatch(req){
         mcp(body,req.authorization,req.allowedPermissions).then(result=>done({result}),e=>done({status:e.statusCode??400}));
         return ok({pending:id});
     }
-    if(req.op==="mcp")return ok(await mcp(body,req.authorization,req.allowedPermissions));
+    if(req.op==="mcp"){
+        const git = req.gitReady ? input => dispatch({...input,gitAdmin:req.gitAdmin,localRoot:false,headers:{}}) : undefined;
+        return ok(await mcp(body,req.authorization,req.allowedPermissions,git));
+    }
     if(req.op==="credentials"){
         const cfg=credentials(req);
         const replay=req.action?.startsWith("query/results/") && body!=null;
@@ -191,8 +194,8 @@ async function dispatch(req){
         const saved=method==="PATCH" && rest[0]==="keys"
             ? listMcpKeys().find(key=>key.id===rest[1])?.permissions??[] : [];
         if(body.enabled===true && (Array.isArray(body.permissions)?body.permissions:saved).some(p=>
-            ["project.debug","project.query","project.full"].includes(p)&&!req.allowedPermissions?.includes(p)))
-            fail("不能启用超出当前项目权限的密钥",403);
+            (p==="project"||p==="git")&&!req.allowedPermissions?.includes(p)))
+            fail("不能启用超出当前服务端权限的密钥",403);
         if(Array.isArray(body.permissions) && body.permissions.some(p=>!req.allowedPermissions?.includes(p)&&!saved.includes(p)))
             fail("不能授予未持有的 MCP 权限",403);
     }

@@ -1170,7 +1170,7 @@ async fn app_browser_sessions_are_isolated_but_account_changes_are_shared() {
 }
 
 #[tokio::test]
-async fn debug_mcp_requires_explicit_local_root_scope() {
+async fn legacy_project_and_debug_keys_follow_local_root_without_rotation() {
     let tmp = tempfile::tempdir().unwrap();
     let router = app(tmp.path()).await;
     let key = success(
@@ -1190,18 +1190,50 @@ async fn debug_mcp_requires_explicit_local_root_scope() {
     );
     let patch =
         |scope: &'static str| request(&router, "", &path, "PATCH", json!({"permissions":[scope]}));
-    assert_eq!(patch("project.debug").await["success"], true);
-    let (status, tools) = list_tools(&router, token).await;
-    assert_eq!(status, 200);
-    let tools = tools.as_array().unwrap();
-    for name in [
-        "debug_list_projects",
-        "debug_start",
-        "debug_wait_event",
-        "debug_hot_swap",
-    ] {
-        assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+    for scope in ["project.debug", "project.query", "project.full"] {
+        let bad = json!({"name":"invalid","permissions":[scope]});
+        assert_eq!(
+            call(&router, "", "/mcpSettings/keys", bad).await["code"],
+            403
+        );
+        assert_eq!(patch(scope).await["code"], 403);
     }
+    // Simulate old installations without issuing new keys or changing their enabled state.
+    let db = Connection::open(tmp.path().join("data/app-store.db")).unwrap();
+    for old in [
+        json!(["project.query"]),
+        json!(["project.full"]),
+        json!(["project.query", "project.full", "project.debug"]),
+        json!(["project.debug"]),
+    ] {
+        assert_eq!(
+            db.execute(
+                "UPDATE mcp_key SET permissions=?1 WHERE id=?2",
+                params![old.to_string(), key["key"]["id"].as_str().unwrap()]
+            )
+            .unwrap(),
+            1
+        );
+        let info = success(&router, "", "/mcpSettings/", Value::Null).await;
+        assert_eq!(info["keys"][0]["permissions"], json!(["project"]));
+        let (status, tools) = list_tools(&router, token).await;
+        assert_eq!(status, 200);
+        let tools = tools.as_array().unwrap();
+        for name in [
+            "project_environment_delete",
+            "project_start",
+            "debug_list_projects",
+            "debug_start",
+            "debug_wait_event",
+            "debug_hot_swap",
+        ] {
+            assert!(
+                tools.iter().any(|tool| tool["name"] == name),
+                "{old} -> {name}"
+            );
+        }
+    }
+    drop(db);
     let mut invalid = list.clone();
     invalid["params"]["arguments"] = json!({"action":"start"});
     assert_eq!(
@@ -1226,6 +1258,7 @@ async fn debug_mcp_requires_explicit_local_root_scope() {
     let denied: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(denied["error"]["code"], -32602);
     assert_eq!(patch("strings").await["success"], true);
+    assert_eq!(patch("project.debug").await["success"], false);
     assert_eq!(rpc(&router, token, list).await.1["error"]["code"], -32602);
 }
 
@@ -1407,7 +1440,7 @@ async fn legacy_project_grants_are_root_only_scoped_and_revocable() {
 }
 
 #[tokio::test]
-async fn project_mcp_key_follows_the_owner_across_downgrade_and_revoke() {
+async fn project_mcp_key_follows_the_owner_across_upgrade_downgrade_and_revoke() {
     let tmp = tempfile::tempdir().unwrap();
     let router = app(tmp.path()).await;
     let change = "/accounts/change";
@@ -1444,7 +1477,7 @@ async fn project_mcp_key_follows_the_owner_across_downgrade_and_revoke() {
         &router,
         "",
         save,
-        json!({"target":id,"grant":"full","previous":null}),
+        json!({"target":id,"grant":"query","previous":null}),
     )
     .await;
     let user = switch(&router, "", "runner").await;
@@ -1471,15 +1504,45 @@ async fn project_mcp_key_follows_the_owner_across_downgrade_and_revoke() {
         &router,
         &user,
         "/mcpSettings/keys",
-        json!({"name":"runner","permissions":["project.full"]}),
+        json!({"name":"runner","permissions":["project"]}),
     )
     .await;
     let token = key["token"].as_str().unwrap();
     let has =
         |tools: &Value, name: &str| tools.as_array().unwrap().iter().any(|t| t["name"] == name);
     let (_, tools) = list_tools(&router, token).await;
-    assert!(has(&tools, "project_start") && has(&tools, "project_list"));
+    assert!(has(&tools, "project_list") && !has(&tools, "project_start"));
+    assert!(!has(&tools, "project_environment_list") && !has(&tools, "debug_start"));
     let root = switch(&router, &user, "root").await;
+    success(
+        &router,
+        &root,
+        save,
+        json!({"target":id,"previous":"query","grant":"full"}),
+    )
+    .await;
+    let user = switch(&router, &root, "runner").await;
+    for action in ["saveDirectory", "deleteDirectory"] {
+        assert_eq!(
+            call(
+                &router,
+                &user,
+                &format!("/projectRunner/{action}"),
+                json!({})
+            )
+            .await["code"],
+            403
+        );
+    }
+    let root = switch(&router, &user, "root").await;
+    let (_, tools) = list_tools(&router, token).await;
+    assert!(has(&tools, "project_start") && has(&tools, "project_list"));
+    assert!(has(&tools, "project_environment_delete"));
+    let env = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"project_environment_list","arguments":{}}});
+    assert!(
+        rpc(&router, token, env.clone()).await.1["result"]["structuredContent"]["tools"].is_array()
+    );
     success(
         &router,
         &root,
@@ -1489,6 +1552,8 @@ async fn project_mcp_key_follows_the_owner_across_downgrade_and_revoke() {
     .await;
     let (_, tools) = list_tools(&router, token).await;
     assert!(has(&tools, "project_list") && !has(&tools, "project_start"));
+    assert!(!has(&tools, "project_environment_delete"));
+    assert_eq!(rpc(&router, token, env).await.1["error"]["code"], -32602);
     let (_,reply)=rpc(&router,token,json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_list","arguments":{}}})).await;
     assert_eq!(reply["result"]["structuredContent"]["grant"], "query");
     assert!(reply.get("projectRequest").is_none());
@@ -1554,6 +1619,6 @@ async fn project_mcp_key_follows_the_owner_across_downgrade_and_revoke() {
             event["action"] == "runner.grant" && event["target"] == id && event["actor"] == "root"
         })
         .count();
-    // Three legacy edits plus assign, role assignment, role deletion and revoke.
-    assert_eq!(grants, 7);
+    // Four legacy edits plus assign, role assignment, role deletion and revoke.
+    assert_eq!(grants, 8);
 }

@@ -69,6 +69,11 @@ fn environment_allowed(grant: Option<Grant>, action: &str) -> bool {
     }
 }
 
+fn mcp_environment_allowed(grant: Option<Grant>, action: &str) -> bool {
+    // Root MCP keys must also stay within the non-admin project tool set.
+    grant != Some(Grant::Query) && environment_allowed(Some(Grant::Full), action)
+}
+
 fn environment_event(action: &str) -> Option<&'static str> {
     Some(match action {
         "download" => "发起下载",
@@ -219,7 +224,12 @@ impl Manager {
         };
         let debug_action = body["action"].as_str().unwrap_or("");
         if action == "environment" {
-            if actor.is_none() || !environment_allowed(grant, debug_action) {
+            let permitted = if actor.is_some() {
+                environment_allowed(grant, debug_action)
+            } else {
+                mcp_environment_allowed(grant, debug_action)
+            };
+            if !permitted {
                 return Err(DENIED.into());
             }
             let target = environment_event(debug_action);
@@ -405,6 +415,44 @@ mod tests {
         }
         assert!(!environment_allowed(None, "alias"));
         assert!(!environment_allowed(None, "unexpected"));
+    }
+
+    #[test]
+    fn only_full_project_mcp_can_use_tools_and_never_admin_actions() {
+        for action in [
+            "list",
+            "check",
+            "versions",
+            "download",
+            "cancel",
+            "scan",
+            "forgetRoot",
+            "add",
+            "default",
+            "remove",
+            "delete",
+            "bind",
+        ] {
+            assert!(mcp_environment_allowed(None, action));
+            assert!(mcp_environment_allowed(Some(Grant::Full), action));
+            assert!(!mcp_environment_allowed(Some(Grant::Query), action));
+            assert!(!query_allowed("environment", action));
+        }
+        for action in [
+            "storage",
+            "previewStorage",
+            "saveStorage",
+            "cancelStorage",
+            "reveal",
+            "saveDirectory",
+            "deleteDirectory",
+            "savePermissions",
+            "unknown",
+        ] {
+            for grant in [None, Some(Grant::Full), Some(Grant::Query)] {
+                assert!(!mcp_environment_allowed(grant, action));
+            }
+        }
     }
 
     #[test]

@@ -358,17 +358,57 @@ async fn mcp(
         },
         None => store,
     };
-    let debug = direct && policy.owner == "root";
     let mut permissions = policy.permissions.clone();
-    if debug {
-        permissions.extend([debug_mcp::SCOPE, "project.query", "project.full"]);
+    if direct && policy.owner == "root" {
+        permissions.extend(["project.query", "project.full"]);
     }
-    let Ok(mut packet) = store
-        .call(serde_json::json!({"op":"mcp","allowedPermissions":permissions,"authorization":authorization,"body":body}))
-        .await
-    else {
+    let mut request = serde_json::json!({
+        "op":"mcp","allowedPermissions":permissions,"authorization":authorization,"body":body
+    });
+    let Ok(mut packet) = store.call(request.clone()).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    // Only a validated tool call can request a Git session. Recheck the key in
+    // its own workspace after preparing the shared executable, before any write.
+    if let Some(git) = packet["response"]["result"].get("gitRequest") {
+        use crate::project_runner::git_environment;
+        if policy.owner != "root"
+            || !permissions.contains(&"git")
+            || !allowed()
+            || !accounts.read().await.still_authorized(&policy)
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let method = git["method"].as_str().unwrap_or_default();
+        let path = git["path"].as_str().unwrap_or_default();
+        if !matches!(method, "GET" | "POST") || !path.starts_with("git/") {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        request["gitReady"] = Value::Bool(true);
+        request["gitAdmin"] = Value::Bool(policy.owner == "root");
+        let result = if git_environment::requires_git(method, path) {
+            let session = match git_environment::session(&state.dir, path).await {
+                Ok(session) => session,
+                Err(message) => {
+                    return Json(serde_json::json!({
+                        "jsonrpc":"2.0","id":body["id"],
+                        "result":{"isError":true,"content":[{"type":"text","text":message}]}
+                    }))
+                    .into_response()
+                }
+            };
+            if !allowed() || !accounts.read().await.still_authorized(&policy) {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            store.call_git(request, session).await
+        } else {
+            store.call(request).await
+        };
+        let Ok(done) = result else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        packet = done;
+    }
     if let Some(ticket) = packet["response"]["result"]["pending"]
         .as_str()
         .map(str::to_owned)
@@ -433,15 +473,6 @@ async fn mcp(
             return StatusCode::FORBIDDEN.into_response();
         }
     }
-    if let Some(input) = reply.as_object_mut().and_then(|r| r.remove("debugRequest")) {
-        if !debug {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-        reply["result"] = debug_mcp::execute(state.dir.clone(), input).await;
-        if !allowed() {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-    }
     Json(reply.take()).into_response()
 }
 
@@ -468,10 +499,15 @@ async fn dispatch(
             && debug_mcp::direct(&req, state.desktop)
             && (!state.desktop || req.headers().contains_key("x-node-tools-desktop"))
         {
+            settings.policy.permissions.push("project");
+        } else if settings.policy.permissions.contains(&"project.query") {
+            // Settings expose a single capability. RPC still resolves the live
+            // account level for each tool listing and call.
             settings
                 .policy
                 .permissions
-                .extend([debug_mcp::SCOPE, "project.query", "project.full"]);
+                .retain(|s| !matches!(*s, "project.query" | "project.full"));
+            settings.policy.permissions.push("project");
         }
     }
     let method = req.method().clone();

@@ -28,3 +28,10 @@
 	max-height: min(340px, 48vh);
 	overflow-y: auto;
 }
+
+.mcp-settings-server-title {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	vertical-align: top;
+}

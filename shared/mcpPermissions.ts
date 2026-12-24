@@ -17,9 +17,8 @@ export const MCP_PERMISSIONS = [
 	{value: "http.read", label: "HTTP 查询"},
 	{value: "http.execute", label: "HTTP 执行"},
 	...MCP_DATABASE_PERMISSIONS,
-	{value: "project.query", label: "项目运行（查询权限）"},
-	{value: "project.full", label: "项目运行（完整权限）"},
-	{value: "project.debug", label: "Java 项目调试（仅本机）"}
+	{value: "project", label: "项目运行"},
+	{value: "git", label: "Git"}
 ] as const;
 
 export type McpPermission = typeof MCP_PERMISSIONS[number]["value"];
