@@ -7,6 +7,8 @@ use tauri::{
     AppHandle, Manager, Runtime,
 };
 
+mod exit_prompt;
+
 static EXITING: AtomicBool = AtomicBool::new(false);
 
 type Create<R> = dyn Fn(&AppHandle<R>, String, bool) -> tauri::Result<()> + Send + Sync;
@@ -85,24 +87,7 @@ pub fn hide<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn confirm_exit() -> i64 {
-    use objc2_app_kit::NSAlert;
-    use objc2_foundation::NSString;
-    let alert = NSAlert::new(objc2::MainThreadMarker::new().expect("main thread"));
-    alert.setMessageText(&NSString::from_str("退出 Super Toolbox？"));
-    alert.setInformativeText(&NSString::from_str(
-        "退出将停止 MCP 和局域网共享服务。选择后台运行可将窗口收起到状态栏。",
-    ));
-    alert.addButtonWithTitle(&NSString::from_str("后台运行"));
-    alert
-        .addButtonWithTitle(&NSString::from_str("取消"))
-        .setKeyEquivalent(&NSString::from_str("\u{1b}"));
-    alert.addButtonWithTitle(&NSString::from_str("退出 App"));
-    alert.runModal() as i64
-}
-
-pub fn event<R: Runtime>(app: &AppHandle<R>, event: tauri::RunEvent) {
+pub fn event(app: &AppHandle<tauri::DynRuntime>, event: tauri::RunEvent) {
     match event {
         tauri::RunEvent::WindowEvent {
             label,
@@ -114,16 +99,14 @@ pub fn event<R: Runtime>(app: &AppHandle<R>, event: tauri::RunEvent) {
         }
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => restore(app),
-        #[cfg(target_os = "macos")]
-        tauri::RunEvent::ExitRequested { api, .. } if !EXITING.load(Ordering::Relaxed) => {
-            // CEF sends the same exit code for Cmd-Q and app.exit(0).
-            match confirm_exit() {
-                1002 => EXITING.store(true, Ordering::Relaxed),
-                1000 => {
-                    api.prevent_exit();
-                    hide(app);
-                }
-                _ => api.prevent_exit(),
+        tauri::RunEvent::ExitRequested { api, .. } if !EXITING.load(Ordering::Acquire) => {
+            // Both Cmd-Q and the tray's app.exit(0) arrive here. Only an
+            // explicit confirmation may bypass the check on the next request.
+            if node_tools_server::has_desktop_project_runs() {
+                api.prevent_exit();
+                exit_prompt::show(app);
+            } else {
+                EXITING.store(true, Ordering::Release);
             }
         }
         _ => {}
@@ -201,10 +184,7 @@ pub fn install<R: Runtime>(
         .on_menu_event(move |app, e| match e.id.as_ref() {
             "tray-open" => restore(app),
             "tray-capture" => (app.state::<crate::capture::Trigger>().0)(),
-            "tray-quit" => {
-                EXITING.store(true, Ordering::Relaxed);
-                app.exit(0);
-            }
+            "tray-quit" => app.exit(0),
             "tray-mcp" => {
                 if let Some(tray) = &target {
                     if let Ok(value) = toggle.is_checked() {

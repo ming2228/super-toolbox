@@ -28,7 +28,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
-pub use process::shutdown;
+pub use process::{has_desktop_project_runs, shutdown};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -497,7 +497,7 @@ impl Manager {
                 run.begin(
                     entry.launch_snapshot(debug),
                     action,
-                    goal,
+                    self.desktop,
                     cache,
                     cached,
                     shared,

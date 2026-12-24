@@ -85,6 +85,27 @@ pub fn shutdown() {
     }
 }
 
+// A launch spans compilation, JVM startup and every restart. Checking child
+// PIDs would miss the gaps between them and include unrelated Maven commands.
+static DESKTOP_LAUNCHES: AtomicUsize = AtomicUsize::new(0);
+
+pub fn has_desktop_project_runs() -> bool {
+    DESKTOP_LAUNCHES.load(Ordering::Relaxed) != 0
+}
+
+struct DesktopLaunch;
+impl DesktopLaunch {
+    fn new() -> Self {
+        DESKTOP_LAUNCHES.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+impl Drop for DesktopLaunch {
+    fn drop(&mut self) {
+        DESKTOP_LAUNCHES.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default, Clone)]
 pub(super) struct Run(Arc<Mutex<Live>>, pub(super) super::debug::Control);
 // The Maven process belongs to the build, not to the first launch.
@@ -533,11 +554,12 @@ impl Run {
         &self,
         project: Arc<Snapshot>,
         action: &str,
-        goal: Goal,
+        desktop: bool,
         cache: Cache,
         cached: Result<String, &'static str>,
         shared: Option<Arc<SharedBuild>>,
     ) -> Result<(), String> {
+        let goal = Goal::select(action, cached.is_ok());
         let build = goal != Goal::Cached;
         let mut s = self.0.lock().unwrap();
         if action == "restart" && s.status != Some("running") {
@@ -576,11 +598,13 @@ impl Run {
             return Ok(());
         }
         s.debug = action == "startDebug";
+        let launch = action == "start" || s.debug;
+        let desktop_launch = (desktop && launch).then(DesktopLaunch::new);
         if let Some(job) = shared {
             job.waiters.fetch_add(1, Ordering::AcqRel);
             s.build = Some(job);
             s.push("system", "共享同一启动配置正在执行的 Maven 编译".into());
-        } else if build && matches!(action, "start" | "startDebug") {
+        } else if build && launch {
             s.build = Some(SharedBuild::start(project.clone(), cache.clone()));
         }
         s.classpath = cached;
@@ -590,10 +614,10 @@ impl Run {
         }
         let rx = s.prepare(build);
         let run = self.clone();
-        let launch = action == "start" || s.debug;
         s.tools = Some((cache.jdk.clone(), cache.maven.clone()));
         s.active_snapshot = launch.then(|| project.clone());
         tokio::spawn(async move {
+            let _desktop_launch = desktop_launch;
             run.drive(project, goal, cache, launch, rx).await;
         });
         Ok(())
@@ -1074,7 +1098,7 @@ mod tests {
             let cached = cache.lookup(&project);
             let goal = Goal::select(action, cached.is_ok());
             assert_eq!(goal == Goal::Cached, action == "start", "{:?}", cached.as_ref().err());
-            run.begin(project.clone(), action, goal, cache.clone(), cached, None).unwrap();
+            run.begin(project.clone(), action, false, cache.clone(), cached, None).unwrap();
             tokio::time::timeout(Duration::from_secs(60), async {
                 while run.active() {
                     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -1098,6 +1122,50 @@ mod tests {
         run.0.lock().unwrap().status = Some("running");
         run.stop().unwrap();
         assert_eq!(run.0.lock().unwrap().cancelling, None);
+    }
+
+    #[tokio::test]
+    async fn desktop_exit_tracks_launches_through_restart_and_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let project: Arc<Snapshot> = Arc::new(serde_json::from_value(json!({
+            "root":root,"id":"demo","config":{
+                "name":"demo","module":".","main_class":"demo.Main","jdk":"",
+                "settings":"","profile":"","work_dir":root,"build_env":{},"run_env":{},
+                "missing":[],"vm_options":[],"args":[]
+            }
+        })).unwrap());
+        let cache = Cache::new(
+            &root.join("state"), &project, &super::super::Key::new([42; 32]), root.clone(), None,
+        );
+        let begin = |run: &Run, action, desktop, cached| {
+            run.begin(project.clone(), action, desktop, cache.clone(), cached, None).unwrap();
+        };
+        // The current-thread runtime cannot poll the launches until we yield.
+        // No Java or Maven installation is needed: both launches will fail.
+        let standalone = Run::default();
+        let manual = Run::default();
+        begin(&standalone, "start", false, Ok("cp".into()));
+        begin(&manual, "compile", true, Err("manual"));
+        assert!(!has_desktop_project_runs());
+
+        let normal = Run::default();
+        let debug = Run::default();
+        begin(&normal, "start", true, Ok("cp".into()));
+        assert!(has_desktop_project_runs());
+        begin(&debug, "startDebug", true, Err("missing cache"));
+        normal.0.lock().unwrap().status = Some("running");
+        begin(&normal, "restart", true, Ok("cp".into()));
+        assert_eq!(DESKTOP_LAUNCHES.load(Ordering::Relaxed), 2);
+        debug.stop().unwrap();
+        assert!(has_desktop_project_runs());
+        let runs = [standalone, manual, normal, debug];
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while runs.iter().any(Run::active) {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        assert!(!has_desktop_project_runs());
     }
 
     #[cfg(windows)]
@@ -1255,7 +1323,7 @@ mod tests {
             .begin(
                 e.launch_snapshot(false),
                 "restart",
-                Goal::Cached,
+                true,
                 cache,
                 Ok("cp".into()),
                 None,

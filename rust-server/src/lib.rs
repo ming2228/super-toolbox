@@ -10,7 +10,7 @@ pub use mcp_switch::{mcp_enabled, set_mcp_enabled, subscribe_mcp_changes, McpTra
 mod cors;
 mod desktop_logs;
 mod project_runner;
-pub use project_runner::shutdown as stop_project_runners;
+pub use project_runner::{has_desktop_project_runs, shutdown as stop_project_runners};
 mod desktop_services;
 mod service_connections;
 mod storage;
