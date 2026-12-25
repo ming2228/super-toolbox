@@ -1,5 +1,5 @@
 import {useEffect, useMemo, useState} from "react";
-import {Alert, Button, ConfigProvider, Flex, Input, Modal, Select, Typography} from "antd";
+import {Alert, App, Button, ConfigProvider, Flex, Input, Modal, Select, Typography} from "antd";
 import {FolderOpenOutlined} from "@ant-design/icons";
 import {envApi, type EnvSource, type EnvState, type ToolKind} from "../../http/runnerEnvironment";
 import DirectoryPicker from "./DirectoryPicker";
@@ -117,7 +117,7 @@ export default function EnvironmentDialog({state, kind, dialog, canBrowse, previ
 	const choice = source && series ? {series, source: source.source} : undefined;
 	const [value, setValue] = useState("");
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
+	const {notification} = App.useApp();
 	const [title, okText] = {
 		scan: ["扫描指定目录", "递归扫描"],
 		add: ["手动添加 " + name, "添加"],
@@ -136,10 +136,9 @@ export default function EnvironmentDialog({state, kind, dialog, canBrowse, previ
 		const request = forget ? envApi.forgetRoot(forget) : submit();
 		if (!request) return;
 		setBusy(true);
-		setError("");
 		const response = await request;
 		setBusy(false);
-		if (!response.success) return setError(response.message || "操作失败");
+		if (!response.success) return notification.error({title: forget ? "移除扫描目录失败" : title + "失败", description: response.message || "请重试", placement: "topRight"});
 		onChange(response.result, choice);
 		if (!forget) onClose();
 	}
@@ -160,7 +159,6 @@ export default function EnvironmentDialog({state, kind, dialog, canBrowse, previ
 								placeholder={loadError ? "暂无可用版本" : "正在加载"} onChange={next => {
 									setSeries(next);
 									setRelease(undefined);
-									setError("");
 								}} options={seriesList.map(value => ({label: name + " " + value, value}))} />
 						</Flex>
 						<Flex vertical gap={6} style={{flex: "2 1 216px", minWidth: 0}}>
@@ -171,7 +169,6 @@ export default function EnvironmentDialog({state, kind, dialog, canBrowse, previ
 								onChange={next => {
 									setPreferred(next);
 									setRelease(undefined);
-									setError("");
 								}} />
 						</Flex>
 						<Flex vertical gap={6} style={{flex: "2 1 180px", minWidth: 0}}>
@@ -179,7 +176,7 @@ export default function EnvironmentDialog({state, kind, dialog, canBrowse, previ
 							<Select aria-label="发行版本" value={version} loading={!sources}
 								placeholder={loadError ? "暂无可用版本" : "正在加载"} disabled={busy || !source}
 								options={source?.versions.map(value => ({value, label: value}))}
-								onChange={next => {setRelease(next); setError("");}} />
+								onChange={setRelease} />
 						</Flex>
 					</Flex>
 					{loadError && <Alert type="warning" showIcon title={loadError}
@@ -205,7 +202,6 @@ export default function EnvironmentDialog({state, kind, dialog, canBrowse, previ
 						<Button size="small" type="text" danger disabled={busy} onClick={() => apply(path)}>移除记录</Button>
 					</Flex>)}
 				</>}
-				{error && <Alert showIcon type="error" title={error} />}
 			</Flex>
 		</ConfigProvider>
 	</Modal>;

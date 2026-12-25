@@ -90,7 +90,7 @@ export default function EnvironmentCheck({profile}: {profile: Project | Profile}
 		{state && !jdk && state.major && [8, 11, 17, 21, 25].includes(state.major) &&
 			<Button type="link" size="small" disabled={saving} onClick={() => manage("jdk", String(state.major))}>下载 JDK {state.major}</Button>}
 		{state && !maven && <Button type="link" size="small" disabled={saving} onClick={() => manage("maven", "latest")}>下载 Maven</Button>}
-		<Button type="link" size="small" disabled={saving} onClick={() => manage(!maven && jdk ? "maven" : "jdk")}>管理 JDK 与 Maven</Button>
+		<Button type="link" size="small" disabled={saving} onClick={() => manage(!maven && jdk ? "maven" : "jdk")}>构建工具管理</Button>
 	</Flex>;
 	if (!id) return <Alert showIcon type={pending ? "info" : error || missing ? "warning" : "success"}
 		title={pending ? "正在检测服务端环境" : error || summary} description={!pending && missing && <>{state?.issue}{actions}</>} />;

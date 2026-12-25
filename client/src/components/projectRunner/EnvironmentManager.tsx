@@ -2,8 +2,8 @@ import {createContext, useContext, useEffect, useRef, useState, type ReactNode} 
 import {useKeepAliveActive} from "../../layout/keepAliveActive";
 import {isLocalRunnerService} from "../../http/serviceContext";
 import type {Grant} from "../../http/projectRunner";
-import {Alert, Button, Drawer, Divider, Modal, Flex, Progress, Segmented, Spin, Tag, Typography} from "antd";
-import {CoffeeOutlined, DownloadOutlined, FolderOpenOutlined, PlusOutlined, ReloadOutlined, SearchOutlined} from "@ant-design/icons";
+import {Alert, App, Button, Drawer, Divider, Modal, Flex, Progress, Select, Spin, Tag, Typography} from "antd";
+import {ToolOutlined, DownloadOutlined, FolderOpenOutlined, PlusOutlined, ReloadOutlined, SearchOutlined} from "@ant-design/icons";
 import {envApi, type EnvJob, type EnvState, type EnvTool, type ToolKind} from "../../http/runnerEnvironment";
 import EnvironmentDialog, {toolNames, type DownloadChoice, type EnvDialog} from "./EnvironmentDialog";
 
@@ -16,11 +16,10 @@ export function bytes(value: number) {
 	return (value / 1_000_000_000).toFixed(1) + " GB";
 }
 
-export function JobStatus({job, busy, onCancel, onRetry}: {
+export function JobStatus({job, busy, onCancel}: {
 	job: EnvJob;
 	busy: boolean;
 	onCancel: () => void;
-	onRetry?: () => void;
 }) {
 	const last = useRef<{done: number; time: number}>(undefined);
 	const [speed, setSpeed] = useState<number>();
@@ -37,8 +36,6 @@ export function JobStatus({job, busy, onCancel, onRetry}: {
 	if (job.status !== "running") return <Alert showIcon
 		type={job.status === "cancelled" ? "info" : job.status}
 		description={source}
-		action={job.status === "error" && onRetry &&
-			<Button size="small" disabled={busy} onClick={onRetry}>重新选择下载源</Button>}
 		title={job.message || job.phase} />;
 	const amount = download || job.kind === "storage" ? bytes : (value: number) => value + " 个目录";
 	return <Flex vertical gap={4} role="status">
@@ -66,12 +63,14 @@ export const useEnvironment = () => useContext(EnvironmentContext);
 
 export function EnvironmentButton() {
 	const {manage} = useEnvironment();
-	return <Button block icon={<CoffeeOutlined />} onClick={() => manage()}>管理 JDK 与 Maven</Button>;
+	return <Button type="text" aria-label="构建工具管理" title="构建工具管理" icon={<ToolOutlined />} onClick={() => manage()} />;
 }
 
 export default function EnvironmentManager({access, children}: {access: "root" | Grant; children: ReactNode}) {
 	const [removal, setRemoval] = useState<EnvTool>();
-	const [removalError, setRemovalError] = useState("");
+	const [removalFailed, setRemovalFailed] = useState(false);
+	const {notification} = App.useApp();
+	const notified = useRef<string>(undefined);
 	const active = useKeepAliveActive();
 	const editable = access === "root" || access === "full";
 	const localRoot = access === "root" && isLocalRunnerService();
@@ -81,7 +80,6 @@ export default function EnvironmentManager({access, children}: {access: "root" |
 	const [state, setState] = useState<EnvState>();
 	const [dialog, setDialog] = useState<EnvDialog>();
 	const [downloads, setDownloads] = useState<Partial<Record<ToolKind, DownloadChoice & {id?: string}>>>({});
-	const [error, setError] = useState("");
 	const [readError, setReadError] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [dismissed, setDismissed] = useState<string>();
@@ -96,7 +94,6 @@ export default function EnvironmentManager({access, children}: {access: "root" |
 	function manage(kind?: ToolKind, version?: string) {
 		if (kind) setKind(kind);
 		if (!running) setState(undefined);
-		setError("");
 		setReadError("");
 		setDialog(version ? {action: "download", version} : undefined);
 		setOpen(true);
@@ -109,6 +106,38 @@ export default function EnvironmentManager({access, children}: {access: "root" |
 			setRemoval(undefined);
 		}
 	}, [active]);
+
+	useEffect(() => {
+		if (active && readError) notification.error({
+			key: "build-tools-read", title: "读取构建工具失败", description: readError, placement: "topRight",
+		});
+	}, [active, readError, notification]);
+
+	useEffect(() => {
+		if (!active || job?.status !== "error" || job.id === dismissed || job.id === notified.current) return;
+		notified.current = job.id;
+		notification.error({
+			key: "build-tools-job", placement: "topRight",
+			title: job.kind === "download" ? "工具下载失败" : "工具扫描失败",
+			description: <Flex vertical gap={4}>
+				{job.source && <Text type="secondary">下载源　{job.source}</Text>}
+				{job.message || job.phase}
+			</Flex>,
+			duration: retryKind ? 0 : 8,
+			actions: retryKind && <Button size="small" onClick={() => {
+				notification.destroy("build-tools-job");
+				setOpen(true);
+				setKind(retryKind);
+				setDialog({action: "download"});
+			}}>重新选择下载源</Button>,
+		});
+	}, [active, job, dismissed, retryKind, notification]);
+
+	useEffect(() => {
+		if (running || dialog || removal || !active) notification.destroy("build-tools-job");
+	}, [running, dialog, removal, active, notification]);
+
+	useEffect(() => () => notification.destroy("build-tools-job"), [notification]);
 
 	// 关闭抽屉后继续跟踪正在运行的任务，完成时同步刷新启动配置和导入预览。
 	useEffect(() => {
@@ -141,7 +170,6 @@ export default function EnvironmentManager({access, children}: {access: "root" |
 
 	async function apply(request: ReturnType<typeof envApi.list>) {
 		setBusy(true);
-		setError("");
 		setReadError("");
 		const response = await request;
 		setBusy(false);
@@ -149,19 +177,19 @@ export default function EnvironmentManager({access, children}: {access: "root" |
 			if (!running) setDismissed(job?.id);
 			setState(response.result);
 		}
-		else if (state) setError(response.message || "操作失败");
+		else if (state) notification.error({title: "构建工具操作失败", description: response.message || "请重试", placement: "topRight"});
 		else setReadError(response.message || "无法读取运行环境");
 	}
 
 	async function removeTool() {
 		if (!removal || !editable || busy) return;
 		setBusy(true);
-		setRemovalError("");
-		setError("");
+		setRemovalFailed(false);
 		const response = await (removal.managed ? envApi.delete(removal) : envApi.remove(removal.id));
 		setBusy(false);
 		if (!response.success) {
-			setRemovalError(response.message || "操作失败，请刷新后重试");
+			setRemovalFailed(true);
+			notification.error({title: removal.managed ? "删除失败" : "移除失败", description: response.message || "请刷新后重试", placement: "topRight"});
 			return;
 		}
 		setDismissed(job?.id);
@@ -171,11 +199,11 @@ export default function EnvironmentManager({access, children}: {access: "root" |
 
 	return <EnvironmentContext.Provider value={{editable, revision, manage}}>
 		{children}
-		<Drawer title="JDK 与 Maven" open={active && open} size="min(820px, 95vw)" zIndex={1100}
+		<Drawer title="构建工具管理" open={active && open} size="min(820px, 95vw)" zIndex={1100}
 			onClose={() => setOpen(false)} extra={<Button icon={<ReloadOutlined />} loading={busy}
 			onClick={() => apply(envApi.list())}>刷新</Button>}>
 			{open && active && editable && removal && <Modal open title={removal.managed ? "删除服务端安装目录？" : "从列表移除？"}
-				okText={removal.managed ? removalError ? "重新检查并删除" : "确认删除" : "确认移除"}
+				okText={removal.managed ? removalFailed ? "重新检查并删除" : "确认删除" : "确认移除"}
 				okButtonProps={{danger: true}} cancelText="取消" cancelButtonProps={{disabled: busy}}
 				confirmLoading={busy} closable={!busy} keyboard={!busy} mask={{closable: false}}
 				onOk={removeTool} onCancel={() => setRemoval(undefined)}>
@@ -184,18 +212,15 @@ export default function EnvironmentManager({access, children}: {access: "root" |
 					<Text strong>{removal.managed ? removal.directory : removal.home}</Text>
 					<Text type="warning">使用此版本的启动配置将恢复自动匹配。{removal.isDefault && "默认版本也将取消。"}</Text>
 					{removal.managed && busy && <Flex gap={8}><Spin size="small" />正在检查占用，确认空闲后删除…</Flex>}
-					{removalError && <Alert type="error" showIcon title={removalError} />}
 				</Flex>
 			</Modal>}
 			<Flex vertical gap={12} style={{overflowWrap: "anywhere"}}>
-				{readError && <Alert type="error" showIcon title={readError}
-					action={<Button onClick={() => apply(envApi.list())} size="small">重新读取</Button>} />}
-				{error && <Alert type="error" showIcon title={error} />}
+				{readError && !state && <Button onClick={() => apply(envApi.list())}>重新读取</Button>}
 				{!state && !readError && <Spin />}
 				{state && <>
 					<Flex align="center" justify="space-between" gap={8} wrap>
-						<Segmented<ToolKind> value={kind} onChange={setKind}
-							options={(["jdk", "maven"] as const).map(value => ({
+						<Select<ToolKind> aria-label="构建工具类型" style={{width: 160}} value={kind} onChange={setKind}
+							options={(Object.keys(toolNames) as ToolKind[]).map(value => ({
 								value, label: toolNames[value] + " · " + state.tools.filter(item => item.kind === value).length,
 							}))} />
 						<Flex align="center" gap={8} wrap>
@@ -213,12 +238,8 @@ export default function EnvironmentManager({access, children}: {access: "root" |
 						<Text type="secondary">服务端下载目录</Text>
 						<Text copyable>{kind === "jdk" ? state.jdkDir : state.mavenDir}</Text>
 					</Flex>
-					{job && job.id !== dismissed && <JobStatus key={job.id} job={job} busy={busy}
-						onCancel={() => apply(envApi.cancel(job.id))}
-						onRetry={retryKind && (() => {
-							setKind(retryKind);
-							setDialog({action: "download"});
-						})} />}
+					{job && job.status !== "error" && job.id !== dismissed && <JobStatus key={job.id} job={job} busy={busy}
+						onCancel={() => apply(envApi.cancel(job.id))} />}
 					{!tools.length && <Text type="secondary">尚未添加 {toolNames[kind]}。{editable ? "可快速扫描服务端已有安装，或在线下载。" : "可在线下载。" }</Text>}
 					{tools.map(tool => <Flex key={tool.id} vertical gap={6}>
 						<Divider style={{marginBlock: 4}} />
@@ -236,7 +257,7 @@ export default function EnvironmentManager({access, children}: {access: "root" |
 								<Button size="small" type="link" disabled={disabled || (!!tool.issue && !tool.isDefault)}
 									onClick={() => apply(envApi.setDefault(tool.id))}>{tool.isDefault ? "取消默认" : "设为默认"}</Button>
 								<Button size="small" type="text" danger disabled={disabled || (tool.managed && !tool.directory)}
-									onClick={() => {setRemovalError(""); setRemoval(tool);}}>{tool.managed ? "删除" : "从列表移除"}</Button>
+									onClick={() => {setRemovalFailed(false); setRemoval(tool);}}>{tool.managed ? "删除" : "从列表移除"}</Button>
 							</Flex>}
 						</Flex>
 						{tool.issue && <Text type="danger">{tool.issue}{tool.managed && (editable ? " 请先删除该安装，再手动下载。" : " 请联系管理员处理。")}</Text>}
@@ -247,7 +268,6 @@ export default function EnvironmentManager({access, children}: {access: "root" |
 							if (choice) setDownloads(current => ({...current, [kind]: {...choice, id: next.job?.id}}));
 							setDismissed(job?.id);
 							setState(next);
-							setError("");
 						}} />}
 				</>}
 			</Flex>
