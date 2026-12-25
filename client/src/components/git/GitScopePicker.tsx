@@ -1,4 +1,4 @@
-import {useState, type ReactNode} from "react";
+import {useEffect, useState, type ReactNode} from "react";
 import {Button, Divider, Dropdown, Input, Popover, theme, Tooltip, Typography, type MenuProps} from "antd";
 import {CaretDownOutlined, CheckOutlined, LinkOutlined, RightOutlined, SearchOutlined} from "@ant-design/icons";
 import {remoteGroups, type RemoteBranch} from "./gitBranchPicker.ts";
@@ -13,6 +13,8 @@ type Props = {
 	selected?: string | null;
 	options: Choice[];
 	remoteBranches?: RemoteBranch[];
+	remoteContextItems?: (item: RemoteBranch, closePicker: () => void) => NonNullable<MenuProps["items"]>;
+	onOpenChange?: (visible: boolean) => void;
 	onRemoteSelect?: (item: RemoteBranch) => void;
 	disabled?: boolean;
 	selectionDisabled?: boolean;
@@ -22,9 +24,18 @@ type Props = {
 	contextItems: (item: Choice, closePicker: () => void) => NonNullable<MenuProps["items"]>;
 };
 
-export default function GitScopePicker({label, value, icon, selected, options, remoteBranches, onRemoteSelect, disabled, selectionDisabled, footer, actions, onSelect, contextItems}: Props) {
+export default function GitScopePicker({label, value, icon, selected, options, remoteBranches, remoteContextItems, onOpenChange, onRemoteSelect, disabled, selectionDisabled, footer, actions, onSelect, contextItems}: Props) {
 	const {token} = theme.useToken();
 	const [open, setOpen] = useState(false);
+	const [context, setContext] = useState<Choice | RemoteBranch>();
+	useEffect(() => {
+		if (!open) setContext(undefined);
+	}, [open]);
+	useEffect(() => {
+		if (!open || !onOpenChange) return;
+		onOpenChange(true);
+		return () => onOpenChange(false);
+	}, [open, onOpenChange]);
 	const [filter, setFilter] = useState("");
 	const [collapsed, setCollapsed] = useState<string[]>([]);
 	const groups = remoteGroups(open && remoteBranches ? remoteBranches : [], filter);
@@ -47,8 +58,12 @@ export default function GitScopePicker({label, value, icon, selected, options, r
 		{key: "title", label: item.name, disabled: true},
 		...contextItems(item, () => setOpen(false))
 	]});
-	// Let the nested Dropdown register with Popover so a menu click stays inside
-	// the picker and Escape dismisses just the topmost popup.
+	// Anchor one menu outside the scrolling rows. Scroll restoration in a long
+	// list must not dismiss the menu or switch its action to a different row.
+	const contextMenu = context && "remote" in context ? {items: [
+		{key:"title", label:context.remote + "/" + context.branch, disabled:true},
+		...(remoteContextItems?.(context, () => setOpen(false)) ?? [])
+	]} : context ? menu(context) : {items: []};
 	const content = <div className="git-picker-menu">
 		{open && hasOptions && <>
 			<Input autoFocus allowClear prefix={<SearchOutlined/>} placeholder={label === "当前仓库" ? "搜索仓库或路径" : "搜索本地或远端分支"}
@@ -61,18 +76,20 @@ export default function GitScopePicker({label, value, icon, selected, options, r
 						if (group.length === 1 && !collapsed.includes(group[0].remote)) chooseRemote(group[0]);
 					}
 				}}/>
-			<div className="git-picker-options">
+			<Dropdown trigger={["contextMenu"]} open={!!context} menu={contextMenu}
+				onOpenChange={visible => {if (!visible) setContext(undefined);}}>
+			<div className="git-picker-options" onContextMenuCapture={() => setContext(undefined)}
+				onWheel={() => setContext(undefined)}>
 				{remoteBranches && matches.length > 0 && <Typography.Text className="git-picker-section" type="secondary">本地分支</Typography.Text>}
-				{matches.map(item => <Dropdown key={item.key} trigger={["contextMenu"]} menu={menu(item)}>
-					<Button type="text" block aria-disabled={selectionDisabled} aria-pressed={selected === item.key} onClick={() => choose(item.key)}>
+				{matches.map(item => <Button key={item.key} onContextMenu={() => setContext(item)}
+					type="text" block aria-disabled={selectionDisabled} aria-pressed={selected === item.key} onClick={() => choose(item.key)}>
 						<span className="git-picker-text" title={item.detail || item.name}>
 							<span>{item.name}</span>
 							{item.detail && <Typography.Text type="secondary">{item.detail}</Typography.Text>}
 						</span>
 						{item.upstream && <Tooltip title={item.upstream}><LinkOutlined aria-label={`上游 ${item.upstream}`}/></Tooltip>}
 						{selected === item.key && <CheckOutlined/>}
-					</Button>
-				</Dropdown>)}
+				</Button>)}
 				{groups.size > 0 && <>
 					{matches.length > 0 && <Divider style={{margin:"6px 0"}}/>}
 					<Typography.Text className="git-picker-section" type="secondary">远端分支</Typography.Text>
@@ -84,7 +101,7 @@ export default function GitScopePicker({label, value, icon, selected, options, r
 								<span className="git-picker-text"><strong title={name}>{name}</strong></span>
 							</Button>
 							{expanded && items.map(item => <Button key={item.branch} type="text" block className="git-picker-remote"
-								aria-disabled={selectionDisabled} onClick={() => chooseRemote(item)}>
+								onContextMenu={() => setContext(item)} aria-disabled={selectionDisabled} onClick={() => chooseRemote(item)}>
 								<span className="git-picker-text"><span title={name + "/" + item.branch}>{item.branch}</span></span>
 							</Button>)}
 						</div>;
@@ -92,6 +109,7 @@ export default function GitScopePicker({label, value, icon, selected, options, r
 				</>}
 				{!matches.length && !groups.size && <Typography.Text type="secondary">无匹配结果</Typography.Text>}
 			</div>
+			</Dropdown>
 		</>}
 		{footer}
 		{hasOptions && <Divider style={{margin:"8px 0"}}/>}

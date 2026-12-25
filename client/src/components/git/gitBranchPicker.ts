@@ -24,3 +24,12 @@ export function trackedLocal(target: RemoteBranch, tracking: BranchSnapshot["tra
 	if (current && locals.includes(current)) return current;
 	return locals.includes(target.branch) ? target.branch : locals[0];
 }
+
+export function deletionTarget(data: BranchSnapshot | undefined, local: string | undefined) {
+	if (!data || !local) return;
+	const upstream = data.tracking.find(item => item.local === local)?.upstream;
+	if (!upstream) return;
+	const target = data.branches.find(item => item.remote + "/" + item.branch === upstream);
+	const url = target && data.remotes.find(entry => entry.name === target.remote)?.url;
+	if (target && url) return {...target, url};
+}

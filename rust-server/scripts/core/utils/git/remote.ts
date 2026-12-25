@@ -152,11 +152,11 @@ async function transfer(dir: string, url: string, auth: Auth, body: Body, admin:
 		if (helper && helper !== "none") options.push("-c", "credential.helper=" + helper);
 	}
 	const remote = {url, auth, admin, ...selected, credentials: body.credentials, warning: "", credentialUsed: false};
-	await run([...options, ...args], false, remote);
+	const stdout = await run([...options, ...args], false, remote);
 	if (remote.warning) body.authWarning = remote.warning;
-	if (body.action === "test" || body.action === "checkPush") {
-		return {authenticated: transport === "https" || transport === "http" ? remote.credentialUsed : null};
-	}
+	const result = body.action === "test" || body.action === "checkPush"
+		? {authenticated: transport === "https" || transport === "http" ? remote.credentialUsed : null} : undefined;
+	return {stdout, result};
 }
 
 async function clone(body: Body, admin: boolean) {
@@ -261,7 +261,8 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 	if (action === "selectAccount" || action === "promote") return chooseAccount(repo, name, url, body);
 	if (["credentialSave", "credentialClear", "sshScan", "sshTrust"].includes(String(action))) return manage(body);
 	const auth = admin ? await savedAuth(dir) : temporary;
-	const network = (...args: string[]) => transfer(dir, url, auth, body, admin, repo, "-c", "remote." + name + ".mirror=false", ...args);
+	const execute = (...args: string[]) => transfer(dir, url, auth, body, admin, repo, "-c", "remote." + name + ".mirror=false", ...args);
+	const network = async (...args: string[]) => (await execute(...args)).result;
 	if (action === "test") return network("ls-remote", "--", name, "HEAD");
 	const fetchBranches = () => network("fetch", "--prune", "--no-prune-tags", "--no-recurse-submodules", "--refmap=", "--", name,
 		`+refs/heads/*:refs/remotes/${name}/*`);
@@ -285,6 +286,15 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 		if (body.hash !== hash) throw new RemoteError("远程分支已变化，请刷新", 409);
 		if (action === "delete") {
 			if (body.confirm !== name + "/" + branch) throw new RemoteError("请确认删除的远程分支");
+			// Local remote-tracking HEAD may be stale or missing.
+			const {stdout} = await execute("ls-remote", "--symref", "--", name, "HEAD", target);
+			const lines = stdout.split(/\r?\n/);
+			const defaults = lines.filter(line => /^ref: refs\/heads\/[^\s]+\tHEAD$/.test(line));
+			if (defaults.length !== 1) throw new RemoteError("无法确认远端默认分支，已停止删除", 409);
+			if (defaults[0] === "ref: " + target + "\tHEAD") throw new RemoteError("不能删除远端默认分支", 409);
+			if (!lines.includes(hash + "\t" + target)) throw new RemoteError("远端分支已变化或不存在，请先抓取并检查", 409);
+			// Recheck the single push destination after the network round trip.
+			if ((await remoteInfo(dir, name)).url !== url) throw new RemoteError("远端地址已变化，请刷新后检查远端配置", 409);
 			// The lease prevents deleting a branch that advanced since the user inspected it.
 			return network("push", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${target}:${hash}`,
 				"--", name, ":" + target);

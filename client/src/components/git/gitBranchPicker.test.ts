@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {remoteGroups, trackedLocal} from "./gitBranchPicker.ts";
+import {deletionTarget, remoteGroups, trackedLocal} from "./gitBranchPicker.ts";
 
 const topic = {remote:"origin", branch:"feature/ui", hash:"abc"};
 const fork = {...topic, remote:"fork"};
@@ -20,4 +20,13 @@ test("tracking requires an exact upstream and prefers the current branch, then t
 	tracking.push({local:"feature/ui", upstream:"origin/feature/ui"});
 	assert.equal(trackedLocal(topic, tracking, "main"), "feature/ui");
 	assert.equal(trackedLocal(topic, tracking, "custom"), "custom");
+});
+
+test("deleting a local branch only offers the matching upstream and destination", () => {
+	const data = {repoId:"test", tracking:[{local:"custom", upstream:"fork/feature/ui"}],
+		remotes:[{name:"origin",url:"first"}, {name:"fork",url:"second"}], branches:[topic, fork]};
+	assert.deepEqual(deletionTarget(data, "custom"), {...fork, url:"second"});
+	assert.equal(deletionTarget(data, topic.branch), undefined);
+	assert.equal(deletionTarget({...data, branches:[topic]}, "custom"), undefined);
+	assert.equal(deletionTarget({...data, remotes:[]}, "custom"), undefined);
 });

@@ -346,8 +346,24 @@ export async function protectLocalFiles(root: string, changes: string, untracked
 	}
 }
 
+export type RemoteMergeSource = {remote: string; hash: string};
+
+async function mergeSourceHash(root: string, branch: string, remoteSource?: RemoteMergeSource): Promise<string> {
+	if (remoteSource === undefined) return (await gitOut(["-C", root, "rev-parse", "--verify", "refs/heads/" + branch])).trim();
+	const {remote, hash} = remoteSource;
+	const remotes = (await gitOut(["-C", root, "remote"])).split(/\r?\n/);
+	const ref = `refs/remotes/${remote}/${branch}`;
+	const [name, tip, sym, type] = (await gitOut(["-C", root, "for-each-ref", "--count=1",
+		"--format=%(refname)%00%(objectname)%00%(symref)%00%(objecttype)", ref])).trim().split("\0");
+	if (!remotes.includes(remote) || name !== ref || sym || type !== "commit" || tip !== hash) {
+		throw fail(409, "远端分支已变化，请刷新后重试");
+	}
+	return tip;
+}
+
 export async function mergeBranch(
-	repoPath: string, branch: string, targetBranch: string, worktreePath?: string, confirmUnrelated?: string
+	repoPath: string, branch: string, targetBranch: string, worktreePath?: string, confirmUnrelated?: string,
+	remoteSource?: RemoteMergeSource
 ): Promise<GitMergeResult> {
 	assertBranchName(branch);
 	assertBranchName(targetBranch);
@@ -356,15 +372,17 @@ export async function mergeBranch(
 	const listed = await systemBranches(worktree);
 	if (!listed.current || listed.current !== targetBranch) throw fail(400, "当前分支已变化，请刷新后重新确认合并方向");
 	await assertNoOperation(worktree);
-	if (branch === listed.current) throw fail(400, "不能合并分支自身");
-	if (!listed.branches.includes(branch)) throw fail(400, "分支不存在");
+	if (remoteSource === undefined) {
+		if (branch === listed.current) throw fail(400, "不能合并分支自身");
+		if (!listed.branches.includes(branch)) throw fail(400, "分支不存在");
+	}
 	if ((await readWorkingFiles(repoPath, worktreePath)).length) {
 		throw fail(400, "存在未提交修改，请先提交或暂存到 Stash 后再合并");
 	}
 	// Git's ort strategy may overwrite ignored files even with --no-overwrite-ignore.
 	// Inspect the actual merged tree, including rename and directory conflicts.
 	const root = (await gitOut(["-C", worktree, "rev-parse", "--show-toplevel"])).replace(/\r?\n$/, "");
-	const source = (await gitOut(["-C", root, "rev-parse", "--verify", "refs/heads/" + branch])).trim();
+	const source = await mergeSourceHash(root, branch, remoteSource);
 	// Bind consent to both tips so a changed branch requires a fresh decision.
 	const confirmation = listed.head + ":" + source;
 	if (confirmUnrelated !== undefined && confirmUnrelated !== confirmation) {
@@ -378,11 +396,15 @@ export async function mergeBranch(
 	if (!/^[0-9a-f]{40,64}$/.test(tree)) throw fail(400, "无法预检合并结果");
 	const changes = await gitOut(["-C", root, "diff", "--name-only", "--no-renames", "-z", "HEAD", tree, "--"]);
 	await protectLocalFiles(root, changes);
-	if ((await gitOut(["-C", root, "rev-parse", "HEAD", "refs/heads/" + branch])).trim() !== [listed.head, source].join("\n")) {
+	if (await mergeSourceHash(root, branch, remoteSource) !== source ||
+		(await gitOut(["-C", root, "branch", "--show-current"])).trim() !== targetBranch ||
+		(await gitOut(["-C", root, "rev-parse", "HEAD"])).trim() !== listed.head) {
 		throw fail(409, "分支已变化，请刷新后重新确认合并");
 	}
+	// A concurrent fetch must not change the commit after the overwrite check.
+	const mergeRef = remoteSource === undefined ? `refs/heads/${branch}` : source;
 	try {
-		await gitOut(["-C", worktree, "merge", ...options, "--no-overwrite-ignore", "--no-edit", "--no-autostash", "--no-squash", "--commit", "--", `refs/heads/${branch}`]);
+		await gitOut(["-C", worktree, "merge", ...options, "--no-overwrite-ignore", "--no-edit", "--no-autostash", "--no-squash", "--commit", "--", mergeRef]);
 	} catch (err) {
 		const state = await systemBranches(worktree);
 		if (state.merge?.conflicts.length) return {...state, status: "conflicts"};

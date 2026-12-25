@@ -352,7 +352,9 @@ export default function GitPage() {
 	const repo = repos.find(item => item.id === repoId);
 	const worktreePath = worktree && worktree.repoId === repoId ? worktree.path : repo?.path;
 	const [reloadTick, setReloadTick] = useState(0);
-	const [access, setAccess] = useState<GitAccess>({local: false, credentials: false, system: false});
+	// Wait for permissions before mounting GitRemote. Changing its access key mid-menu
+	// clears and repopulates remote rows, dismissing a right-click selection.
+	const [access, setAccess] = useState<GitAccess>();
 	useEffect(() => {
 		let active = true;
 		void gitApi.access().then(res => {
@@ -387,6 +389,8 @@ export default function GitPage() {
 	const [switchPrompt, setSwitchPrompt] = useState<{target: SwitchTarget; state: Selection}>();
 	const [switching, setSwitching] = useState(false);
 	const {modal} = App.useApp();
+	const [branchPickerOpen, setBranchPickerOpen] = useState(false);
+	const [branchSource, setBranchSource] = useState<string>();
 	const [action, setAction] = useState<GitAction | "stash/manage">();
 	const [cloneRequested, setCloneRequested] = useState(false);
 	const [syncing, setSyncing] = useState(false);
@@ -400,7 +404,7 @@ export default function GitPage() {
 	const [resetRequest, setResetRequest] = useState<CommitActionRequest | null>(null);
 	const [resetMode, setResetMode] = useState<ResetMode>("mixed");
 	const [hardResetConfirmed, setHardResetConfirmed] = useState(false);
-	const [mergeRequest, setMergeRequest] = useState<{source: string; target: string; repoId: string; worktree?: string} | null>(null);
+	const [mergeRequest, setMergeRequest] = useState<{source: string; target: string; repoId: string; worktree?: string; remoteSource?: RemoteBranch} | null>(null);
 	const [merging, setMerging] = useState(false);
 	const [resolvingConflict, setResolvingConflict] = useState(false);
 	const conflictDrafts = useRef(new Map<string, ConflictDraft>());
@@ -469,6 +473,7 @@ export default function GitPage() {
 		setChangeFiles([]);
 		setPickHash(undefined);
 		setAction(undefined);
+		setBranchSource(undefined);
 		setSearch("");
 		setByAuthor(false);
 		setAllBranches(false);
@@ -613,7 +618,8 @@ export default function GitPage() {
 	const [workspaceTick, setWorkspaceTick] = useState(0);
 	const [refsTick, setRefsTick] = useState(0);
 	const [stashTick, setStashTick] = useState(0);
-	useGitWatch(unavailable || environment.open || workspaceError || !version ? null : repoId, worktreeParam, busy || logLoading || overviewRepoId !== repoId, changes => {
+	// Stop outstanding polls while a context menu is open so a late refresh cannot dismiss it.
+	useGitWatch(unavailable || branchPickerOpen || environment.open || workspaceError || !version ? null : repoId, worktreeParam, busy || logLoading || overviewRepoId !== repoId, changes => {
 		if (changes.workspace) setWorkspaceTick(n => n + 1);
 		if (changes.refs) setRefsTick(n => n + 1);
 		if (changes.refs || (changes.stash && allBranches)) void fetchLog(0, skip);
@@ -734,13 +740,14 @@ export default function GitPage() {
 		if (!caps.merge || !mergeRequest?.source || merging) return;
 		setMerging(true);
 		try {
-			const {repoId, source, target, worktree} = mergeRequest;
-			const merge = (confirmation?: string) => gitApi.mergeBranch(repoId, source, target, worktree, confirmation);
+			const {repoId, source, target, worktree, remoteSource} = mergeRequest;
+			const label = remoteSource ? remoteSource.remote + "/" + source : source;
+			const merge = (confirmation?: string) => gitApi.mergeBranch(repoId, source, target, worktree, confirmation, remoteSource);
 			let res = await merge();
 			if (res.code === 200 && res.result?.status === "unrelated") {
 				const proceed = await modal.confirm({
 					title: "两个分支没有共同的提交历史",
-					content: <>是否将 <Text code>{source}</Text> 合并到 <Text code>{target}</Text>？合并后将保留双方的提交记录。出现冲突时可以处理冲突或中止合并。</>,
+					content: <>是否将 <Text code>{label}</Text> 合并到 <Text code>{target}</Text>？合并后将保留双方的提交记录。出现冲突时可以处理冲突或中止合并。</>,
 					okText: "允许合并", cancelText: "取消", autoFocusButton: "cancel"
 				});
 				if (!proceed) return;
@@ -757,7 +764,7 @@ export default function GitPage() {
 					setSelectedChangePath(res.result.merge?.conflicts[0] ?? null);
 					message.warning("合并存在冲突，请先处理冲突或中止合并");
 				} else {
-					message.success(`已将 ${mergeRequest.source} 合并到 ${mergeRequest.target}`);
+					message.success(`已将 ${label} 合并到 ${target}`);
 				}
 			} else {
 				message.error(res.message || "合并失败");
@@ -1072,7 +1079,7 @@ export default function GitPage() {
 	const selectedCommit = commits.find((c) => c.hash === selectedHash) ?? null;
 	const branch = currentBranch || (activeWorktree ? branchLabel(activeWorktree) : "") || "未选择分支";
 	const reveal = async () => {
-		if (!access.local || !repoId) return;
+		if (!access?.local || !repoId) return;
 		const res = await gitApi.reveal(repoId, worktreeParam);
 		if (!res.success) message.error(res.message || "无法打开仓库目录");
 	};
@@ -1154,6 +1161,24 @@ export default function GitPage() {
 		}
 		setTrackRequest({remote: target.remote, branch: target.branch, hash: target.hash, url});
 		setTrackName(target.branch);
+	};
+	const deleteRemote = async (item: RemoteBranch, url: string) => {
+		if (!repoId || branchDisabled) return;
+		const ref = item.remote + "/" + item.branch;
+		if (!await modal.confirm({
+			title: "删除远程分支 " + ref + "？",
+			content: <>将从 <Text code>{url}</Text> 删除此分支。本地分支会保留。</>,
+			okText: "删除远程分支", cancelText: "取消", okButtonProps: {danger:true}, autoFocusButton: "cancel"
+		})) return;
+		setSyncing(true);
+		try {
+			const result = await gitApi.deleteRemoteBranch(repoId, {...item, url}, worktreeParam);
+			if (result.success) message.success("已删除远程分支 " + ref);
+			else modal.error({title: "远程分支 " + ref + " 删除失败", content: result.message});
+		} finally {
+			setSyncing(false);
+			refresh();
+		}
 	};
 	const latestCommit = latest?.hash === currentHead ? latest : commits.find(item => item.hash === currentHead);
 	const chooseTab = (value: GitMainTab) => {
@@ -1364,7 +1389,7 @@ export default function GitPage() {
 					</button>}
 					<Flex justify="center" gap={10} wrap>
 						<Button type="primary" icon={<HistoryOutlined/>} onClick={() => chooseTab("log")}>查看提交历史</Button>
-						{access.local && <Button icon={<FolderOpenOutlined/>} onClick={() => void reveal()}>打开仓库目录</Button>}
+						{access?.local && <Button icon={<FolderOpenOutlined/>} onClick={() => void reveal()}>打开仓库目录</Button>}
 					</Flex>
 				</div>
 			) : repoId && selectedChangePath && conflicts.includes(selectedChangePath) ? <GitConflictEditor
@@ -1434,7 +1459,7 @@ export default function GitPage() {
 						{label:"添加服务端仓库", icon:<PlusOutlined/>, disabled:unavailable || adding, run:openPicker},
 						{label:"克隆仓库", icon:<CloudDownloadOutlined/>, disabled:unavailable, run:() => setCloneRequested(true)},
 						...(repo ? [
-							...(access.local ? [{label:"打开仓库目录", icon:<FolderOpenOutlined/>, run:() => void reveal()}] : []),
+							...(access?.local ? [{label:"打开仓库目录", icon:<FolderOpenOutlined/>, run:() => void reveal()}] : []),
 							{label:"复制仓库地址", icon:<CopyOutlined/>, run:() => void copyMenuText(repo.path)},
 							{label:"从列表移除", icon:<DeleteOutlined/>, danger:true, run:() => modal.confirm({
 								title:`从列表移除 ${repo.name}？`, content:"磁盘上的仓库及文件会保留。", okText:"移除",
@@ -1444,9 +1469,27 @@ export default function GitPage() {
 					]} />
 				<GitScopePicker label="当前分支" value={repoId ? branch : "未选择分支"} icon={<BranchesOutlined/>}
 					options={branches.map(name => ({key:name, name, upstream:upstreams.get(name)}))}
-					remoteBranches={remoteData?.branches ?? []} onRemoteSelect={selectRemote}
+					onOpenChange={setBranchPickerOpen} remoteBranches={remoteData?.branches ?? []} onRemoteSelect={selectRemote}
 					selectionDisabled={!caps.switch} disabled={branchDisabled} selected={currentBranch}
 					onSelect={name => void switchTo({branch:name})}
+					remoteContextItems={(item, closePicker) => {
+						const url = remoteData?.remotes.find(entry => entry.name === item.remote)?.url;
+						return [
+							{key:"copy", label:"复制名称", onClick:() => void copyMenuText(item.branch)},
+							{key:"switch", label:"切换到此分支", disabled:branchDisabled || !caps.switch ||
+								trackedLocal(item, remoteData?.tracking ?? [], currentBranch) === currentBranch,
+								onClick:() => {closePicker(); selectRemote(item);}},
+							{key:"merge", label:"合并到当前分支（" + currentBranch + "）",
+								disabled:branchDisabled || listingTooLarge || !caps.merge || !currentBranch || degraded,
+								onClick:() => {
+									if (!repoId || !currentBranch) return;
+									closePicker();
+									setMergeRequest({source:item.branch, remoteSource:item, target:currentBranch, repoId, worktree:worktreeParam});
+								}},
+							{key:"delete", label:"删除远程分支", danger:true, disabled:branchDisabled || !url,
+								onClick:() => {closePicker(); if (url) void deleteRemote(item, url);}}
+						];
+					}}
 					contextItems={({name}, closePicker) => [
 						{key:"copy", label:"复制名称", onClick:() => void copyMenuText(name)},
 						name !== currentBranch ? {
@@ -1457,7 +1500,11 @@ export default function GitPage() {
 								closePicker();
 								setMergeRequest({source:name, target:currentBranch, repoId, worktree:worktreeParam});
 							}
-						} : null
+						} : null,
+						{key:"rename", label:"重命名分支", disabled:branchDisabled,
+							onClick:() => {closePicker(); setBranchSource(name); setAction("branches/rename");}},
+						{key:"delete", label:"删除分支", danger:true, disabled:branchDisabled || branches.length < 2 || name === currentBranch,
+							onClick:() => {closePicker(); setBranchSource(name); setAction("branches/delete");}}
 					]}
 					actions={[
 						{label:"创建分支", icon:<PlusOutlined/>, run:() => setAction("branches/create")},
@@ -1469,7 +1516,7 @@ export default function GitPage() {
 						{label:"删除分支", icon:<DeleteOutlined/>, disabled:branches.length < 2, danger:true, run:() => setAction("branches/delete")}
 					]} />
 				<div className="git-sync-area">
-					{!unavailable && <GitRemote onBranches={setRemoteSnapshot} access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick} onRefresh={refresh}
+					{!unavailable && access && <GitRemote onBranches={setRemoteSnapshot} access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick} onRefresh={refresh}
 						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded || !!workspaceError}
 						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>}
 					{repoId && <Tooltip title="刷新工作区">
@@ -1487,7 +1534,8 @@ export default function GitPage() {
 			<div className="git-task-actions">
 				<GitOperations repoId={unavailable ? null : repoId} worktree={worktreeParam} onRefresh={refresh} requested={action === "stash/manage" ? undefined : action}
 					disabled={busy || unavailable || Boolean(mergeState || revertState) || (action === "stash/push" && !caps.stashWrite) || (!!pickHash && !caps.cherryPick)} cherryPick={cherryPickState}
-					commitHash={pickHash} onHandled={() => {setPickHash(undefined); setAction(undefined);}} />
+					initialSource={branchSource} remoteData={remoteData} commitHash={pickHash}
+					onHandled={() => {setPickHash(undefined); setAction(undefined); setBranchSource(undefined);}} />
 			</div>
 			{repoId && action === "stash/manage" && <GitStash revision={stashTick} key={JSON.stringify([repoId, worktreeParam])}
 				repoId={repoId} worktree={worktreeParam} disabled={busy || unavailable || !caps.stashWrite} canApply={caps.stashApply}
@@ -1601,10 +1649,13 @@ export default function GitPage() {
 				onOk={() => void mergeSelectedBranch()}
 			>
 				<p>选择要合并到 <Text code>{mergeRequest?.target}</Text> 的分支</p>
-				<Select style={{width:"100%"}} showSearch placeholder="选择来源分支" disabled={merging}
+				{mergeRequest?.remoteSource ? <Alert type="info" showIcon
+					title={mergeRequest.remoteSource.remote + "/" + mergeRequest.source}
+					description={"使用上次抓取的提交 " + mergeRequest.remoteSource.hash.slice(0, 10) + "，不会切换或创建本地分支。"} />
+					: <Select style={{width:"100%"}} showSearch placeholder="选择来源分支" disabled={merging}
 					value={mergeRequest?.source || undefined}
 					options={branches.filter(b => b !== mergeRequest?.target).map(b => ({label:b, value:b}))}
-					onChange={source => setMergeRequest(prev => prev && {...prev, source})} />
+					onChange={source => setMergeRequest(prev => prev && {...prev, source})} />}
 				<p>当前分支将包含两个分支的改动。出现冲突时会保留现场供处理，可中止合并。</p>
 				{changeFiles.length > 0 && <Alert type="warning" showIcon message="请先提交未提交修改，或暂存到 Stash 后再合并。" />}
 			</Modal>

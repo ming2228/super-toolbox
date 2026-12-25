@@ -75,6 +75,39 @@ test("unrelated histories require explicit consent for the same tips before merg
 	assert.equal((await run("merge", body)).status, "merged");
 });
 
+test("branch actions pin remote merges and upstream selection", async t => {
+	const {git, run, head} = await isolatedRepository(t);
+	const local = {branch:"main", head, source:"main", sourceHead:head};
+	await run("branches/delete", local, 400, /最后一个本地分支/);
+	git("remote", "add", "fork", ".");
+	git("remote", "add", "origin", ".");
+	git("update-ref", "refs/remotes/fork/feature/ui", head);
+	git("branch", "--track", "other", "fork/feature/ui");
+	const other = {...local, source:"other"};
+	await run("branches/delete", local, 400, /不能删除当前分支/);
+	await run("branches/delete", {...other, expectedUpstream:"origin/feature/ui"}, 409, /上游分支/);
+	git("config", "remote.fork.fetch", "+refs/heads/release:refs/remotes/fork/feature/ui");
+	git("config", "branch.other.merge", "refs/heads/release");
+	await run("branches/delete", {...other, expectedUpstream:"fork/feature/ui"}, 409, /映射不一致/);
+	assert.equal(git("rev-parse", "other"), head);
+	git("config", "remote.fork.fetch", "+refs/heads/*:refs/remotes/fork/*");
+	git("config", "branch.other.merge", "refs/heads/feature/ui");
+	await run("branches/delete", {...other, expectedUpstream:"fork/feature/ui"});
+	assert.equal(git("rev-parse", "refs/remotes/fork/feature/ui"), head);
+	const hash = git("commit-tree", "HEAD^{tree}", "-p", head, "-m", "remote tip");
+	git("update-ref", "refs/remotes/fork/main", hash);
+	git("update-ref", "refs/remotes/origin/main", head);
+	git("symbolic-ref", "refs/remotes/fork/alias", "refs/remotes/fork/main");
+	const body = {branch:"main", targetBranch:"main", remoteSource:{remote:"fork", hash}};
+	await run("merge", {...body, branch:"alias"}, 409);
+	await run("merge", {...body, remoteSource:{remote:"origin",hash}}, 409);
+	await run("merge", {...body, remoteSource:{remote:"fork",hash:head}}, 409);
+	assert.equal(git("rev-parse", "HEAD"), head);
+	assert.equal((await run("merge", body)).status, "merged");
+	assert.equal(git("rev-parse", "HEAD"), hash);
+	assert.equal(git("branch", "--show-current"), "main");
+});
+
 test("snapshot checks size before hashing an oversized file", async t => {
 	const {repo, write, run} = await isolatedRepository(t);
 	await write("large.dat", "");

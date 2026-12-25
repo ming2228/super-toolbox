@@ -1,8 +1,9 @@
 import {useEffect, useState} from "react";
-import {Alert, Button, Flex, Input, Modal, Select, Spin, Typography, message} from "antd";
+import {Alert, App, Button, Checkbox, Flex, Input, Modal, Select, Spin, Typography, message} from "antd";
 import defaultInstance from "../../http/defaultInstance.ts";
 import {apiUrl} from "../../http/apiBase.ts";
-import type {GitBranchList} from "../../http/git.ts";
+import {deletionTarget, type BranchSnapshot} from "./gitBranchPicker.ts";
+import gitApi, {type GitBranchList} from "../../http/git.ts";
 
 type Props = {
 	repoId: string | null;
@@ -10,6 +11,8 @@ type Props = {
 	onRefresh: () => void;
 	disabled: boolean;
 	requested?: GitAction;
+	initialSource?: string;
+	remoteData?: BranchSnapshot;
 	commitHash?: string;
 	onHandled: () => void;
 	cherryPick?: GitBranchList["cherryPick"];
@@ -39,7 +42,9 @@ export default function GitOperations(props: Props) {
 	return props.repoId ? <Operations key={JSON.stringify([props.repoId, props.worktree])} {...props} repoId={props.repoId}/> : null;
 }
 
-function Operations({repoId, worktree, disabled, requested, onRefresh, onHandled, commitHash, cherryPick}: Props & {repoId: string}) {
+function Operations({repoId, worktree, disabled, requested, initialSource, remoteData, onRefresh, onHandled, commitHash, cherryPick}: Props & {repoId: string}) {
+	const {modal} = App.useApp();
+	const [deleteTarget, setDeleteTarget] = useState<ReturnType<typeof deletionTarget>>();
 	const [active, setActive] = useState<Action>();
 	const [snapshot, setSnapshot] = useState<Snapshot>();
 	const [error, setError] = useState("");
@@ -56,6 +61,7 @@ function Operations({repoId, worktree, disabled, requested, onRefresh, onHandled
 		setSnapshot(undefined);
 		setInput("");
 		setSource(undefined);
+		setDeleteTarget(undefined);
 		setError("");
 		if (!action) return;
 		let current = true;
@@ -66,18 +72,23 @@ function Operations({repoId, worktree, disabled, requested, onRefresh, onHandled
 			const state = res.result;
 			if (!state.current || !state.head) return setError("请先检出有提交的本地分支");
 			if (action.startsWith("cherry-pick/") !== Boolean(state.cherryPick)) return setError("Cherry-pick 状态已变化，请刷新后重试");
-			if (action === "branches/create" || action === "branches/rename") setSource(state.current);
+			if (action === "branches/create") setSource(state.current);
+			if (action === "branches/rename") setSource(initialSource ?? state.current);
+			if (action === "branches/delete") setSource(initialSource);
 			setSnapshot(state);
 		});
 		return () => {current = false;};
-	}, [base, query, action, commitHash]);
+	}, [base, query, action, commitHash, initialSource]);
 
 	const needsBranch = action?.startsWith("branches/");
 	const needsName = action === "branches/create" || action === "branches/rename";
 	const selected = snapshot?.branches.find(ref => ref.name === source);
 	const duplicate = action === "stash/push" && snapshot?.duplicate;
 	const affected = snapshot?.selection?.files.filter(file => action === "stash/push" || file.staged || snapshot.cherryPick?.conflicts.includes(file.path));
+	const deleting = action === "branches/delete";
+	const target = deleting ? deletionTarget(remoteData, source) : undefined;
 	const canRun = action && snapshot && !disabled && !busy && (!needsBranch || selected) &&
+		(!deleting || (snapshot.branches.length > 1 && selected?.name !== snapshot.current)) &&
 		(action !== "stash/push" || !!affected?.length) && (!needsName || input.trim()) &&
 		(action !== "cherry-pick/continue" || !snapshot.cherryPick?.conflicts.length);
 
@@ -95,20 +106,29 @@ function Operations({repoId, worktree, disabled, requested, onRefresh, onHandled
 			head: snapshot.head,
 			source: selected?.name,
 			sourceHead: selected?.hash,
+			expectedUpstream: deleting && deleteTarget ? deleteTarget.remote + "/" + deleteTarget.branch : undefined,
 			name: needsName ? input.trim() : undefined,
 			message: action === "stash/push" ? input : undefined,
 			hash: commitHash,
 			commit: snapshot.cherryPick?.commit
 		});
-		setBusy(false);
 		if (!result.success) {
+			setBusy(false);
 			setError(result.message);
 			onRefresh();
 			return;
 		}
-		if (result.result.status === "conflicts") message.warning("Cherry-pick 遇到冲突，请在工作区处理并保存后继续");
+		if (deleting && deleteTarget) {
+			const ref = deleteTarget.remote + "/" + deleteTarget.branch;
+			const remote = await gitApi.deleteRemoteBranch(repoId, deleteTarget, worktree);
+			if (!remote.success) {
+				modal.warning({title: "本地分支 " + source + " 已删除，但远程分支 " + ref + " 删除失败",
+					content: <div style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{remote.message}</div>});
+			} else message.success("已删除本地分支 " + source + " 和远程分支 " + ref);
+		} else if (result.result.status === "conflicts") message.warning("Cherry-pick 遇到冲突，请在工作区处理并保存后继续");
 		else if (result.result.status === "paused") message.warning("Cherry-pick 已暂停。检查暂存的修改后继续，若没有改动请中止。");
 		else message.success(labels[action] + "成功");
+		setBusy(false);
 		close();
 		onRefresh();
 	}
@@ -128,14 +148,22 @@ function Operations({repoId, worktree, disabled, requested, onRefresh, onHandled
 					<Typography.Text>当前分支 <strong>{snapshot.current}</strong> <Typography.Text code>{snapshot.head?.slice(0, 10)}</Typography.Text></Typography.Text>
 					{needsBranch && <>
 						<span>{action === "branches/create" ? "基于分支" : "选择分支"}</span>
-						<Select showSearch optionFilterProp="label" placeholder="选择本地分支" value={source} onChange={setSource}
+						<Select showSearch optionFilterProp="label" placeholder="选择本地分支" value={source} disabled={busy} onChange={value => {setSource(value); setDeleteTarget(undefined);}}
 							options={snapshot.branches.map(ref => ({
 								value: ref.name, label: ref.name + " · " + ref.hash.slice(0, 10),
 								disabled: action === "branches/delete" && ref.name === snapshot.current
 							}))}/>
 						{needsName && <Input placeholder="新分支名称" value={input} onChange={event => setInput(event.target.value)}/>}
 						{action === "branches/create" && <Typography.Text type="secondary">创建后仍停留在当前分支。</Typography.Text>}
-						{action === "branches/delete" && <Alert type="warning" showIcon title="仅删除已合入当前分支的本地分支。远程分支会保留。"/>}
+						{deleting && <>
+							{(deleteTarget || target) && <Checkbox checked={!!deleteTarget} disabled={busy}
+								onChange={event => setDeleteTarget(event.target.checked ? target : undefined)}>
+								同时删除远程分支 <Typography.Text code>{(deleteTarget ?? target)?.remote}/{(deleteTarget ?? target)?.branch}</Typography.Text>
+							</Checkbox>}
+							<Alert type="warning" showIcon title={snapshot.branches.length < 2 ? "不能删除最后一个本地分支" :
+								"仅删除已合入当前分支的本地分支。"} description={deleteTarget ?
+								"先删除本地分支，再删除远程分支。远程删除失败不会恢复本地分支。" : "远程分支会保留。"}/>
+						</>}
 					</>}
 					{action === "stash/push" && <>
 						{snapshot.duplicateUnavailable && <Alert type="warning" showIcon title="无法核对重复记录，保存仍会新增一条 Stash。"/>}

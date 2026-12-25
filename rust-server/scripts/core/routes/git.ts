@@ -1,6 +1,6 @@
 import {switchBranch, type SwitchInput} from "../utils/git/switch.js";
 import {registerGitOperations} from "../utils/git/operations.js";
-import {registerGitRemote} from "../utils/git/remote.js";
+import {registerGitRemote, remoteName} from "../utils/git/remote.js";
 import {browseSelection, prepareSelection, commitSelection, discardFile, readRevision, readSelection, readSelectionDiff} from "../utils/git/selection.js";
 import type {Router} from "../router.js";
 import {Result} from "../entity/Result.js";
@@ -26,6 +26,7 @@ import {
 	readWorkingDiff,
 	readWorkingFiles,
 	mergeBranch,
+	type RemoteMergeSource,
 	abortMerge,
 	readCommitPatch,
 	revertCommit,
@@ -218,12 +219,19 @@ export async function gitRoutes(router: Router) {
 		try {
 			const {id} = request.params as {id: string};
 			const {worktree} = request.query as {worktree?: string};
-			const body = request.body as {branch?: string; targetBranch?: string; confirmUnrelated?: string} | undefined;
+			const body = request.body as {
+				branch?: string; targetBranch?: string; confirmUnrelated?: string; remoteSource?: RemoteMergeSource
+			} | undefined;
 			if (typeof body?.branch !== "string" || typeof body.targetBranch !== "string") {
 				throw fail(400, "请选择要合并的分支和当前目标分支");
 			}
+			const {remoteSource} = body;
+			if (remoteSource !== undefined && (typeof remoteSource?.remote !== "string" || !remoteName.test(remoteSource.remote) ||
+				typeof remoteSource.hash !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(remoteSource.hash) || body.branch === "HEAD")) {
+				throw fail(400, "远端分支无效");
+			}
 			const repo = getGitRepo(id);
-			return Result.ok(await mergeBranch(repo.path, body.branch, body.targetBranch, worktree, body.confirmUnrelated));
+			return Result.ok(await mergeBranch(repo.path, body.branch, body.targetBranch, worktree, body.confirmUnrelated, remoteSource));
 		} catch (e) {
 			return handleError(e);
 		}

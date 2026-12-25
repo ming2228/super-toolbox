@@ -173,8 +173,15 @@ function switchBranch(id: string, target: SwitchTarget, state: Pick<Selection, "
 	});
 }
 
-function mergeBranch(id: string, branch: string, targetBranch: string, worktree?: string, confirmUnrelated?: string) {
-	return defaultInstance.post<GitMergeResult>(withWorktree(repoUrl(id, "/merge"), worktree), {branch, targetBranch, confirmUnrelated});
+function deleteRemoteBranch(id: string, target: {remote: string; branch: string; hash: string; url: string}, worktree?: string) {
+	return defaultInstance.post(withWorktree(repoUrl(id, "/remote"), worktree), {
+		action: "delete", ...target, confirm: target.remote + "/" + target.branch
+	}, {timeout: 150_000});
+}
+
+function mergeBranch(id: string, branch: string, targetBranch: string, worktree?: string, confirmUnrelated?: string,
+	remoteSource?: {remote: string; hash: string}) {
+	return defaultInstance.post<GitMergeResult>(withWorktree(repoUrl(id, "/merge"), worktree), {branch, targetBranch, confirmUnrelated, remoteSource});
 }
 
 function abortMerge(id: string, targetBranch: string, worktree?: string) {
@@ -257,6 +264,7 @@ export default {
 	compare,
 	commitChanges,
 	switchBranch,
+	deleteRemoteBranch,
 	mergeBranch,
 	abortMerge,
 	readConflict,

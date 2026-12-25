@@ -10,7 +10,7 @@ import {dropStash, duplicateStash, findStash, stashes, stashView, withStashLock}
 const actions = ["branches/create", "branches/rename", "branches/delete", "stash/push", "stash/apply", "stash/pop", "stash/drop",
 	"cherry-pick", "cherry-pick/continue", "cherry-pick/abort"] as const;
 type Action = typeof actions[number];
-type Body = {version?: string; branch: string; head: string; source?: string; sourceHead?: string; name?: string; message?: string; hash?: string; index?: number; commit?: string};
+type Body = {version?: string; branch: string; head: string; source?: string; sourceHead?: string; expectedUpstream?: string; name?: string; message?: string; hash?: string; index?: number; commit?: string};
 
 function fail(message: string, statusCode = 400): never {
 	throw Object.assign(new Error(message), {statusCode});
@@ -30,6 +30,17 @@ async function branchAction(root: string, action: Action, body: Body) {
 	const selected = refs.find(ref => ref.name === source);
 	if (!selected || selected.hash !== sourceHead || !source || source.startsWith("-")) fail("所选分支已变化，请刷新后重试", 409);
 	if (action === "branches/delete") {
+		if (refs.length < 2) fail("不能删除最后一个本地分支");
+		if (body.expectedUpstream !== undefined) {
+			// A custom fetch refspec can map a differently named remote branch to this tracking ref.
+			const info = await gitOut(["-C", root, "for-each-ref",
+				"--format=%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)", "refs/heads/" + source]);
+			const [ref, remote, target] = info.trim().split("\0");
+			if (ref !== "refs/remotes/" + body.expectedUpstream || !remote || !target?.startsWith("refs/heads/") ||
+				remote + "/" + target.slice("refs/heads/".length) !== body.expectedUpstream) {
+				fail("上游分支已变化或映射不一致，请刷新后重新确认", 409);
+			}
+		}
 		if (source === body.branch) fail("不能删除当前分支");
 		// branch -d can consider a branch merged into its upstream even when it is absent from HEAD.
 		if ((await gitOut(["-C", root, "merge-base", sourceHead, body.head])).trim() !== sourceHead) {
