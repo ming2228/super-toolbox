@@ -5,7 +5,7 @@ export const automaticQueryLimit = databaseQueryPageSize;
 type Token = {text: string; keyword: string; start: number; end: number; depth: number};
 export type MysqlTableChange = {kind: "create" | "drop"; tables: {database?: string; table: string}[]};
 type Statement = DatabaseSqlRange & {sql: string; originalSql: string; command: string; transactionContinues?: boolean; start: number; summary: string; autoLimit?: number;
-	sqlAtOffset?: (offset: number) => string; tableChange?: MysqlTableChange};
+	sqlAtOffset?: (offset: number, size?: number) => string; tableChange?: MysqlTableChange};
 type BatchOptions = {limitResults?: boolean; rejectExecutableComments?: boolean};
 const word = /[a-zA-Z0-9_$\u0080-\uffff]/;
 const queryKeywords = new Set(["SELECT", "TABLE", "VALUES"]);
@@ -184,8 +184,8 @@ function prepare(script: string, start: number, end: number, tokens: Token[], li
 	if (insertAt === undefined) return {sql, ...location, summary};
 	const head = script.slice(start, insertAt);
 	const suffix = script.slice(insertAt, end);
-	const sqlAtOffset = (offset: number) =>
-		`${head} LIMIT ${automaticQueryLimit}${offset ? ` OFFSET ${offset}` : ""} ${suffix}`.trim();
+	const sqlAtOffset = (offset: number, size: number = automaticQueryLimit) =>
+		`${head} LIMIT ${size}${offset ? ` OFFSET ${offset}` : ""} ${suffix}`.trim();
 	return {
 		sql: sqlAtOffset(0), ...location, summary, autoLimit: automaticQueryLimit, sqlAtOffset: tail ? undefined : sqlAtOffset
 	};

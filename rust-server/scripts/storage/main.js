@@ -145,7 +145,8 @@ async function dispatch(req){
     }
     if(req.op==="credentials"){
         const cfg=credentials(req);
-        const replay=req.action?.startsWith("query/results/") && body!=null;
+        const exporting=req.action==="export" && body?.source==="query";
+        const replay=exporting || (req.action?.startsWith("query/results/") && body!=null);
         if(req.area==="databaseManager" && (req.action==="query" || replay)){
             if(typeof body.sql!=="string"||body.sql.length>300000)fail("SQL 长度无效");
             const batch=new MysqlQueryBatch(body.sql,{limitResults:true});
@@ -167,6 +168,10 @@ async function dispatch(req){
                     }
                 }
                 if(stmt.sqlAtOffset){
+                    if(exporting && body.limit!=null){
+                        if(!Number.isSafeInteger(body.limit)||body.limit<1)fail("导出行数无效");
+                        stmt.exportSql=stmt.sqlAtOffset(0,body.limit);
+                    }
                     const a=stmt.sqlAtOffset(1),b=stmt.sqlAtOffset(2);
                     let i=0;
                     while(i<a.length&&a[i]===b[i])i++;

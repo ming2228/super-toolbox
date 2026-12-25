@@ -70,6 +70,7 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
             ["SHOW DATABASES", "SELECT CAST(SCHEMA_NAME AS BINARY) FROM information_schema.SCHEMATA"]
         ]);
         const rewritten=new Set();
+        let pauseExport;
         const proxy=createServer(client=>{
             const upstream=connect(+mysql,host);
             upstream.pipe(client);
@@ -90,6 +91,16 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
                         packet=Buffer.concat([packet.subarray(0,5),Buffer.from(statements.get(sql))]);
                         packet.writeUIntLE(packet.length-4,0,3);
                         rewritten.add(sql);
+                    }
+                    // Hold only the data query, after COUNT has returned. This makes the
+                    // in-progress assertion independent of how quickly MySQL serves two rows.
+                    if(pauseExport && (packet[4]===0x03 || packet[4]===0x16)){
+                        const text=packet.toString("utf8",5);
+                        if(text.startsWith(pauseExport.prefix)){
+                            pauseExport.sql=text;
+                            pauseExport.resume=()=>upstream.write(packet);
+                            continue;
+                        }
                     }
                     upstream.write(packet);
                 }
@@ -117,6 +128,43 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
                 assert.equal(column?.kind,"column",column?.message);
                 assert.equal(column.column.name,"title");
                 assert.ok(!rewritten.has(listing));
+            });
+            await t.test("progress exposes the executed SQL and counts before reading data",async()=>{
+                const {id}=await api(db,{...login,name:"progress",port:proxy.address().port,settings:{readOnly:true,transaction:"manual"}});
+                const conn=db+"/"+id+"/",session=randomUUID().replaceAll("-","");
+                async function check(input,prefix,total){
+                    pauseExport={prefix};
+                    let job;
+                    try{
+                        const {jobId}=await api(conn+"export",{session,format:"json",...input});
+                        job=conn+"export/"+jobId;
+                        for(let i=0;i<250&&!pauseExport.resume;i++)await delay(10);
+                        const p=await api(job+"/progress",{});
+                        assert.ok(pauseExport.resume,p.message??"data query not observed");
+                        assert.equal(p.status,"running");
+                        assert.equal(p.rows,0);
+                        assert.equal(p.totalRows,total);
+                        assert.equal(p.sql,pauseExport.sql);
+                        assert.ok(!JSON.stringify(p).includes(password));
+                        assert.equal((await api(job+"/progress",{omitSql:true})).sql,undefined);
+                        // Closing a tab must detach a pinned session even while it is exporting.
+                        if(input.source==="table")await api(conn+"session",{session,action:"close"});
+                        return p.sql;
+                    }finally{
+                        pauseExport.resume?.();
+                        pauseExport=undefined;
+                        if(job)await api(job+"/cancel",{});
+                    }
+                }
+                const sql="SELECT id FROM items ORDER BY id LIMIT 2 -- explicit limit";
+                const result=await api(conn+"query",{session,database:"fixture",sql});
+                const input={source:"query",sql,index:0,batchId:result.batchId,replayToken:result.results[0].replayToken};
+                assert.equal(await check({...input,limit:1},sql,2),sql);
+                const table={source:"table",database:"fixture",table:"items",filterColumn:"title",filter:"amp"};
+                const template=await check({...table,limit:2},"SELECT CAST(`id`",1);
+                assert.match(template,/WHERE LOCATE\(\?,CAST\(`title` AS CHAR\)\)>0 .* LIMIT 2$/);
+                assert.ok(!template.includes("amp"));
+                await api(conn+"session",{session,action:"rollback"},"POST",400);
             });
         }finally{proxy.close();}
     });
@@ -190,7 +238,85 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     assert.deepEqual(limited.result.rows,[["2",null]]);
     assert.equal(limited.result.hasNext,undefined);
     assert.equal(limited.result.sql,manual.results[0].sql);
+    const exportUrl=conn+"export";
+    const exportInput=(result,index=0)=>({source:"query",batchId:result.batchId,...replay(result,index),format:"json",threads:6});
+    async function exportFile(input,count) {
+        const {jobId}=await api(exportUrl,input);
+        const job=exportUrl+"/"+jobId;
+        for(let i=0;i<400;i++) {
+            const p=await api(job+"/progress",{});
+            assert.ok(p.totalRows===null||Number.isSafeInteger(p.totalRows));
+            if(p.status==="running"){await delay(25);continue;}
+            assert.equal(p.status,"done",p.message);
+            assert.equal(p.rows,count);
+            assert.equal(p.totalRows,count);
+            assert.ok(p.sql);
+            if(input.source==="query"&&!input.limit)assert.equal(p.sql,input.sql);
+            const response=await request(base+job+"/download",{method:"POST",body:"{}",
+                headers:{cookie,"content-type":"application/json","x-node-tools-database":"1"}});
+            assert.equal(response.headers.get("content-type"),"application/octet-stream");
+            const bytes=Buffer.from(await response.arrayBuffer());
+            await api(job+"/progress",{},"POST",400);
+            return bytes;
+        }
+        assert.fail("export timeout");
+    }
+    await t.test("verified query and filtered table exports",async()=>{
+        assert.deepEqual(JSON.parse(await exportFile({...exportInput(manual),limit:9},1)).rows,[["2",null]]);
+        const explicit=await query("SELECT id FROM items ORDER BY id DESC LIMIT 0, 2");
+        assert.deepEqual(JSON.parse(await exportFile({...exportInput(explicit),limit:1},2)).rows,[["2"],["1"]]);
+        // Duplicate column names are legal in the result but not in the derived count table.
+        const duplicate=await query("SELECT id AS v, title AS v FROM items ORDER BY id");
+        assert.deepEqual(JSON.parse(await exportFile(exportInput(duplicate),2)),{
+            columns:["v","v"],rows:[["1","sample"],["2",null]]
+        });
+        const input={source:"table",database:"fixture",table:"items",session,format:"csv",filterColumn:"title",filter:"amp"};
+        assert.equal((await exportFile(input,1)).toString(),"\uFEFFid,title\r\n1,sample\r\n");
+        assert.equal((await exportFile({...input,format:"xlsx"},1)).toString("ascii",0,2),"PK");
+        await query("CREATE TABLE export_rows (id INT PRIMARY KEY, payload VARBINARY(8))");
+        await query("INSERT INTO export_rows WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n<601) SELECT n, x'00FF' FROM seq");
+        const table={source:"table",database:"fixture",table:"export_rows",session,format:"json"};
+        assert.deepEqual(JSON.parse(await exportFile(table,601)).rows.at(-1),["601","0x00FF"]);
+        assert.deepEqual(JSON.parse(await exportFile({...table,limit:503},503)).rows.at(-1),["503","0x00FF"]);
+        await query("DROP TABLE export_rows");
+        await api(exportUrl,{...input,threads:7},"POST",400);
+        await api(exportUrl,{...input,limit:0},"POST",400);
+        const result=await query("SELECT 1; SELECT id,'"+"x".repeat(6000)+"' AS big FROM items ORDER BY id -- trailing comment");
+        assert.equal(result.results[1].rows[0][1].kind,"truncated");
+        const selected=exportInput(result,1);
+        await api(exportUrl,{...selected,sql:"SELECT 1"},"POST",400);
+        await api(exportUrl,{...selected,index:0},"POST",400);
+        await api(exportUrl,{...selected,sql:"DELETE FROM items"},"POST",400);
+        const data=JSON.parse(await exportFile({...selected,limit:1},1));
+        assert.deepEqual(data.columns,["id","big"]);
+        assert.deepEqual(data.rows,[["1","x".repeat(6000)]]);
+        const many=await query("SELECT a.id FROM items a, items b, items c, items d, items e, items f, items g, items h, items i, items j, items k, items l, items m, items n ORDER BY a.id");
+        assert.equal(many.results[0].autoLimit,500);
+        const all=JSON.parse(await exportFile(exportInput(many),16384));
+        assert.equal(all.rows.length,16384);
+        assert.deepEqual(all.rows.slice(8191,8193),[["1"],["2"]]);
+        assert.equal(JSON.parse(await exportFile({...exportInput(many),limit:507},507)).rows.length,507);
+        const {jobId}=await api(exportUrl,exportInput(many));
+        await api(exportUrl+"/"+jobId+"/cancel",{});
+        await api(exportUrl+"/"+jobId+"/download",{},"POST",400);
+    });
+    await t.test("type column diagnostics and DDL hover in a batch and session-bound export",async()=>{
+        await query("CREATE TEMPORARY TABLE sku_attr_shop(name varchar(32), type int)");
+        await query("INSERT INTO sku_attr_shop VALUES ('test',4)");
+        const sql="SELECT id FROM items; SELECT name FROM sku_attr_shop WHERE type = 4 AND name != '中文' GROUP BY name;";
+        assert.deepEqual(await api("/databaseManager/query/diagnostics",{sql}),[]);
+        const result=await query(sql);
+        for(const [word,kind] of [["sku_attr_shop","table"],["type","column"],["name","column"]]){
+            const info=await api(conn+"query/hover",{database:"fixture",sql,position:sql.indexOf(word)+1,session});
+            assert.equal(info?.kind,kind);
+            assert.equal(sql.slice(info.from,info.to),word);
+        }
+        assert.deepEqual(JSON.parse(await exportFile(exportInput(result,1),1)).rows,[["test"]]);
+        await query("DROP TEMPORARY TABLE sku_attr_shop");
+        await api(conn+"session",{session,action:"close"});
+    });
     const empty=await query("SELECT * FROM items WHERE id=0");
+    assert.deepEqual(JSON.parse(await exportFile(exportInput(empty),0)),{columns:["id","title"],rows:[]});
     assert.equal(empty.results[0].refreshable,true);
     assert.deepEqual(empty.results[0].columns,[]);
     const cte=await query("WITH t AS (SELECT * FROM items) SELECT * FROM t ORDER BY id");

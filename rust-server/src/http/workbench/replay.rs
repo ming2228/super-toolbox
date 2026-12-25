@@ -18,6 +18,10 @@ pub(super) struct Context {
     editable: bool,
 }
 impl Context {
+    pub(super) fn session_bound(&self) -> bool {
+        self.source.is_some()
+    }
+
     pub(super) async fn capture(session: &mut Session, stmt: &Value) -> Result<Self, Error> {
         let (database, mode): (Option<String>, String) =
             sqlx::query("SELECT DATABASE(), CAST(@@SESSION.sql_mode AS CHAR)")

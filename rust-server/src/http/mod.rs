@@ -289,6 +289,16 @@ async fn handle(
         return error(403, "仅限本机同源访问").into_response();
     }
     let path = req.uri().path().trim_start_matches('/').to_owned();
+    if let Some((id, op)) = path
+        .strip_prefix("databaseManager/connections/")
+        .and_then(|rest| rest.split_once('/'))
+    {
+        if req.method() == "POST" && (op == "export" || op.starts_with("export/")) {
+            return Box::pin(workbench::export::handle(&state, access, &path, id, op, req))
+                .await
+                .unwrap_or_else(|e| error(400, &e.to_string()).into_response());
+        }
+    }
     if path == "appDownloads" || path.starts_with("appDownloads/") {
         if !state.desktop {
             return error(403, "仅限桌面端").into_response();

@@ -263,11 +263,12 @@ pub(crate) async fn run(
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(1)
         .clamp(1, 10000);
-    let mut sql = format!("SELECT {} FROM {target}", fields.join(","));
+    let mut source = format!("FROM {target}");
     let filter = q.get("filterColumn").zip(q.get("filter"));
     if let Some((col, _)) = filter {
-        sql.push_str(&format!(" WHERE LOCATE(?,CAST({} AS CHAR))>0", ident(col)?))
+        source.push_str(&format!(" WHERE LOCATE(?,CAST({} AS CHAR))>0", ident(col)?))
     }
+    let mut sql = format!("SELECT {} {source}", fields.join(","));
     if !keys.is_empty() {
         sql.push_str(&format!(
             " ORDER BY {}",
@@ -276,6 +277,14 @@ pub(crate) async fn run(
                 .collect::<Result<Vec<_>, _>>()?
                 .join(",")
         ))
+    }
+    // Exports use the same projection, bound filter and primary-key order, without the preview page.
+    if action == "export" {
+        let names: Vec<_> = columns.iter().map(|c| &c["name"]).collect();
+        // The count needs the same filter but no projected casts or primary-key sort.
+        return Ok(
+            json!({"sql":sql,"countSource":format!("SELECT 1 {source}"),"columns":names,"binary":binary}),
+        );
     }
     sql.push_str(&format!(" LIMIT {} OFFSET {}", size + 1, (page - 1) * size));
     let mut query = sqlx::query(&sql);

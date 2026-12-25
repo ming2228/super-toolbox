@@ -10,6 +10,8 @@ use std::{
 use tokio::sync::Mutex as AsyncMutex;
 
 mod edits;
+pub(super) mod export;
+mod export_writer;
 mod replay;
 use sqlx::Connection;
 mod metadata;
@@ -49,16 +51,24 @@ struct Session {
 }
 type Slot = Arc<AsyncMutex<Option<Session>>>;
 #[derive(Clone, Default)]
-pub struct Workbench(Arc<Mutex<HashMap<(String, String), Slot>>>, Runs);
+pub struct Workbench(
+    Arc<Mutex<HashMap<(String, String), Slot>>>,
+    Runs,
+    export::Jobs,
+);
 
 impl Workbench {
     pub fn new() -> Self {
         let state = Self::default();
         let weak = Arc::downgrade(&state.0);
+        let jobs = Arc::downgrade(&state.2);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 let Some(map) = weak.upgrade() else { break };
+                if let Some(jobs) = jobs.upgrade() {
+                    jobs.lock().unwrap().retain(|_, job| job.is_recent());
+                }
                 map.lock().unwrap().retain(|_, slot| {
                     Arc::strong_count(slot) > 1
                         || slot.try_lock().is_ok_and(|s| {
@@ -71,6 +81,10 @@ impl Workbench {
         state
     }
     pub fn clear(&self, id: Option<&str>) {
+        self.2
+            .lock()
+            .unwrap()
+            .retain(|_, job| id.is_some_and(|v| v != job.connection));
         self.0
             .lock()
             .unwrap()
@@ -119,6 +133,12 @@ impl Workbench {
             );
         }
 
+        // A background export may still hold this session for a transaction or temporary table.
+        // Detach it now so the connection closes when the export releases its last reference.
+        if op == "session" && body["action"] == "close" {
+            self.0.lock().unwrap().remove(&key);
+            return Ok(Value::Null);
+        }
         let slot = {
             let mut map = self.0.lock().unwrap();
             if map.len() >= 32 && !map.contains_key(&key) {
@@ -134,10 +154,6 @@ impl Workbench {
                 map: self.1.clone(),
                 key: (key.0.clone(), key.1.clone(), id.into()),
             });
-        if op == "session" && body["action"] == "close" {
-            guard.take();
-            return Ok(Value::Null);
-        }
         let fingerprint = ring::digest::digest(&ring::digest::SHA256, &serde_json::to_vec(&cfg)?)
             .as_ref()
             .to_vec();
@@ -179,26 +195,7 @@ impl Workbench {
             {
                 return Err("会话或结果已过期".into());
             }
-            let mut conn = mysql::connect(&cfg).await?;
-            if cfg["settings"]["readOnly"] == true {
-                conn.execute("SET SESSION TRANSACTION READ ONLY").await?;
-            }
-            if manual {
-                conn.execute("SET autocommit=0").await?;
-            }
-            Session {
-                source: uuid::Uuid::new_v4().simple().to_string(),
-                edits: Default::default(),
-                result_edits: Default::default(),
-                metadata: vec![],
-                pinned: manual,
-                conn,
-                fingerprint,
-                pending: false,
-                batch: String::new(),
-                rows: vec![],
-                last: Instant::now(),
-            }
+            Session::open(&cfg, fingerprint, manual).await?
         };
         let result = match op {
             "session" => match body["action"].as_str() {
@@ -252,6 +249,29 @@ impl Workbench {
     }
 }
 impl Session {
+    async fn open(cfg: &Value, fingerprint: Vec<u8>, manual: bool) -> Result<Self, Error> {
+        let mut conn = mysql::connect(cfg).await?;
+        if cfg["settings"]["readOnly"] == true {
+            conn.execute("SET SESSION TRANSACTION READ ONLY").await?;
+        }
+        if manual {
+            conn.execute("SET autocommit=0").await?;
+        }
+        Ok(Self {
+            source: uuid::Uuid::new_v4().simple().to_string(),
+            edits: Default::default(),
+            result_edits: Default::default(),
+            metadata: vec![],
+            pinned: manual,
+            conn,
+            fingerprint,
+            pending: false,
+            batch: String::new(),
+            rows: vec![],
+            last: Instant::now(),
+        })
+    }
+
     async fn read_page(&mut self, sql: String) -> Result<(Vec<Value>, Vec<String>, bool), Error> {
         let mut rows = vec![];
         let mut names = vec![];
