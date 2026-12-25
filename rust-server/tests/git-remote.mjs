@@ -10,7 +10,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {startStandalone} from "./standalone.mjs";
 
-test("Git remote operations use a temporary bare repository and reject stale or unsafe requests", async t => {
+async function remoteFixture(t) {
 	const dir = await mkdtemp(join(tmpdir(), "toolbox-remote-"));
 	const env = {...process.env, GIT_CONFIG_GLOBAL: join(dir, "empty.gitconfig"), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
 		GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.invalid"};
@@ -33,6 +33,83 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 		return packet.result;
 	}
 	const git = (cwd, ...args) => execFileSync("git", args, {cwd, env, stdio: "pipe", encoding: "utf8"}).trim();
+	return {dir, env, base, request, api, git};
+}
+
+test("Git temporary transfers isolate remotes and preserve branch tracking", async t => {
+	const {dir, api, git} = await remoteFixture(t);
+	const source = join(dir, "source"), path = join(dir, "local");
+	const origin = join(dir, "origin.git"), mirror = join(dir, "mirror.git");
+	git(dir, "init", "-b", "main", source);
+	git(source, "commit", "--allow-empty", "-m", "base");
+	git(source, "branch", "obsolete");
+	for (const url of [origin, mirror]) git(dir, "clone", "--bare", source, url);
+	const {id} = await api("/clone", {url: origin, path});
+	const endpoint = "/repos/" + id + "/remote";
+	const state = () => api(endpoint);
+	const send = (action, body = {}, expected, message) =>
+		api(endpoint, {remote: "mirror", url: mirror, action, ...body}, expected, message);
+	await send("add");
+	await send("fetch");
+	git(path, "branch", "--track", "other", "mirror/main");
+	const initial = await state();
+	const guard = {current: "main", head: initial.head};
+	git(path, "config", "branch.main.pushRemote", "team/fork");
+	assert.equal((await state()).pushRemote, null);
+	await send("setPushRemote", {...guard, current: "other"}, 409);
+	await send("setPushRemote", {...guard, url: origin}, 409);
+	await send("setPushRemote", guard);
+	async function assertTracking() {
+		const snapshot = await state();
+		assert.equal(snapshot.pushRemote, "mirror");
+		assert.equal(snapshot.upstream, "origin/main");
+		assert.deepEqual(snapshot.tracking.find(row => row.local === "main"), {local: "main", upstream: "origin/main"});
+		assert.deepEqual(snapshot.tracking.find(row => row.local === "other"), {local: "other", upstream: "mirror/main"});
+	}
+	await assertTracking();
+
+	git(source, "commit", "--allow-empty", "-m", "release");
+	const release = git(source, "rev-parse", "HEAD");
+	git(source, "push", mirror, "HEAD:refs/heads/release", ":refs/heads/obsolete");
+	git(source, "commit", "--allow-empty", "-m", "mirror only");
+	git(source, "push", mirror, "main");
+	const pull = {...guard, branch: "release", temporary: true, confirm: "mirror/release"};
+	await send("pull", {...pull, temporary: false}, 400);
+	await send("pull", {...pull, confirm: "mirror/main"}, 400);
+	assert.equal(git(path, "rev-parse", "HEAD"), initial.head);
+	await send("pull", pull);
+	assert.equal(git(path, "rev-parse", "HEAD"), release);
+	assert.equal(git(path, "rev-parse", "mirror/main"), git(source, "rev-parse", "HEAD"));
+	assert.equal(git(path, "branch", "-r", "--list", "mirror/obsolete"), "");
+	assert.equal(git(path, "rev-parse", "origin/obsolete"), initial.head);
+	await assertTracking();
+
+	git(path, "commit", "--allow-empty", "-m", "local only");
+	const head = git(path, "rev-parse", "HEAD");
+	await send("setPushRemote", guard, 409);
+	const push = {...pull, head};
+	for (const action of ["checkPush", "push"]) {
+		await send(action, {...push, confirm: undefined}, 400);
+		await send(action, {...push, temporary: false}, 400);
+	}
+	await send("checkPush", push);
+	assert.equal(git(mirror, "rev-parse", "release"), release);
+	await send("push", push);
+	assert.equal(git(mirror, "rev-parse", "release"), head);
+	assert.equal(git(origin, "rev-parse", "main"), initial.head);
+	await assertTracking();
+
+	await send("pull", {...push, branch: "main", confirm: "mirror/main"}, 409, /^分支已分叉/);
+	git(source, "switch", "--orphan", "unrelated");
+	git(source, "commit", "--allow-empty", "-m", "new root");
+	git(source, "push", mirror, "unrelated");
+	await send("pull", {...push, branch: "unrelated", confirm: "mirror/unrelated"}, 409, /^没有共同历史/);
+	assert.equal(git(path, "rev-parse", "HEAD"), head);
+	await assertTracking();
+});
+
+test("Git remote operations use a temporary bare repository and reject stale or unsafe requests", async t => {
+	const {dir, env, base, request, api, git} = await remoteFixture(t);
 	const source = join(dir, "source"), url = join(dir, "bare.git"), path = join(dir, "本地 repo");
 	git(dir, "init", "-b", "main", source);
 	await writeFile(join(source, "本地修改.txt"), "base");

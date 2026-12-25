@@ -11,7 +11,7 @@ type Auth = {ssh: string; helper: string; key?: string};
 const helpers = ["osxkeychain", "manager", "manager-core", "libsecret", "cache"];
 const temporary: Auth = {ssh: "agent", helper: "none"};
 const defaults: Auth = {ssh: "agent", helper: "system"};
-const remoteName = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,126}$/;
+export const remoteName = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,126}$/;
 
 function field(value: unknown): string {
 	if (typeof value !== "string" || !value.trim() || value.length > 4096 || /[\x00-\x1f\x7f]/.test(value)) {
@@ -180,7 +180,7 @@ async function clone(body: Body, admin: boolean) {
 	}
 }
 
-async function remoteInfo(dir: string, name: string, repo?: string) {
+export async function remoteInfo(dir: string, name: string, repo?: string) {
 	const urls = await config(dir, "remote." + name + ".url");
 	const url = urls[0];
 	if (urls.length !== 1 || !url || !protocol(url)) return {name, url: null};
@@ -202,11 +202,19 @@ async function state(dir: string, admin: boolean, repo: string) {
 	const names = (await git(dir, "remote")).split("\n").filter(name => remoteName.test(name));
 	const remotes = await Promise.all(names.map(name => remoteInfo(dir, name, admin ? repo : undefined)));
 	const refs = await git(dir, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)", "refs/remotes", "refs/heads");
+	const preferred = (current && (await config(dir, `branch.${current}.pushRemote`)).at(-1))
+		|| (await config(dir, "remote.pushDefault")).at(-1) || "";
+	// A configured but unsupported destination must not silently fall back to another remote.
+	const pushRemote = !preferred || remoteName.test(preferred) ? preferred : null;
+	const tracking: Array<{local: string; upstream: string}> = [];
 	let upstream = "";
 	const branches: Array<{remote: string; branch: string; hash: string}> = [];
 	for (const line of refs.split("\n")) {
 		const [ref, hash, sym, tracked] = line.split("\0");
 		if (ref === "refs/heads/" + current) upstream = tracked;
+		if (ref.startsWith("refs/heads/") && tracked?.startsWith("refs/remotes/")) {
+			tracking.push({local: ref.slice("refs/heads/".length), upstream: tracked.slice("refs/remotes/".length)});
+		}
 		if (sym || !ref.startsWith("refs/remotes/")) continue;
 		const [, , remote, ...parts] = ref.split("/");
 		if (names.includes(remote)) branches.push({remote, branch: parts.join("/"), hash});
@@ -217,7 +225,7 @@ async function state(dir: string, admin: boolean, repo: string) {
 		const [ahead, behind] = text.split(/\s+/).map(Number);
 		counts = {ahead, behind};
 	}
-	return {current, head, upstream: upstream.replace(/^refs\/remotes\//, ""), counts, remotes, branches,
+	return {current, head, upstream: upstream.replace(/^refs\/remotes\//, ""), counts, remotes, branches, tracking, pushRemote,
 		auth: admin ? await savedAuth(dir) : temporary, systemHelper: admin ? await systemHelper(dir) : ""};
 }
 
@@ -255,9 +263,19 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 	const auth = admin ? await savedAuth(dir) : temporary;
 	const network = (...args: string[]) => transfer(dir, url, auth, body, admin, repo, "-c", "remote." + name + ".mirror=false", ...args);
 	if (action === "test") return network("ls-remote", "--", name, "HEAD");
-	if (action === "fetch") {
-		return network("fetch", "--prune", "--no-prune-tags", "--no-recurse-submodules", "--refmap=", "--", name,
-			`+refs/heads/*:refs/remotes/${name}/*`);
+	const fetchBranches = () => network("fetch", "--prune", "--no-prune-tags", "--no-recurse-submodules", "--refmap=", "--", name,
+		`+refs/heads/*:refs/remotes/${name}/*`);
+	if (action === "fetch") return fetchBranches();
+	const checkHead = async () => {
+		try { await assertNoOperation(dir); }
+		catch { throw new RemoteError("请先完成或中止正在进行的 Git 操作", 409); }
+		const {head, current} = await headState(dir);
+		if (!current || !head || current !== body.current || head !== body.head) throw new RemoteError("当前分支或提交已变化，请刷新", 409);
+		return {head, current};
+	};
+	if (action === "setPushRemote") {
+		const {current} = await checkHead();
+		return git(dir, "config", "--local", "--replace-all", `branch.${current}.pushRemote`, name);
 	}
 	const branch = await checkedBranch(dir, body.branch);
 	const remoteRef = `refs/remotes/${name}/${branch}`;
@@ -277,36 +295,39 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 		return git(dir, "branch", "--set-upstream-to=" + remoteRef, "--", local);
 	}
 	if (action !== "push" && action !== "checkPush" && action !== "pull") throw new RemoteError("不支持此远端操作");
-	const checkHead = async () => {
-		try { await assertNoOperation(dir); }
-		catch { throw new RemoteError("请先完成或中止正在进行的 Git 操作", 409); }
-		const {head, current} = await headState(dir);
-		if (!current || !head || current !== body.current || head !== body.head) throw new RemoteError("当前分支或提交已变化，请刷新", 409);
-		return {head, current};
-	};
 	const {head, current} = await checkHead();
 	const upstream = await git(dir, "for-each-ref", "--format=%(upstream)", "refs/heads/" + current);
-	if (upstream !== remoteRef && (upstream || current !== branch)) throw new RemoteError("请先设置对应的上游分支");
+	const oneTime = body.temporary === true;
+	const destination = name + "/" + branch;
+	if (oneTime && body.confirm !== destination) throw new RemoteError("请确认临时操作的远端分支");
+	if (!oneTime && upstream !== remoteRef && (upstream || current !== branch)) throw new RemoteError("请先设置对应的上游分支");
 	if (action === "push" || action === "checkPush") {
 		const preview = action === "checkPush";
-		if (!preview && body.confirm !== name + "/" + branch) throw new RemoteError("请确认推送目标");
+		if (!preview && body.confirm !== destination) throw new RemoteError("请确认推送目标");
 		// Push the exact object the user confirmed, even if an external process moves HEAD.
 		const result = await network("push", ...(preview ? ["--dry-run", "--no-verify"] : []),
 			"--no-follow-tags", "--recurse-submodules=no", "--", name, `${head}:${target}`);
 		if (preview) return result;
-		if (!upstream) {
+		if (!oneTime && !upstream) {
 			try { await git(dir, "branch", "--set-upstream-to=" + remoteRef, "--", current); }
 			catch { throw new RemoteError("推送已成功，请抓取后手动设置上游分支"); }
 		}
 		return;
 	}
-	if (!upstream) throw new RemoteError("请先设置上游分支");
-	await network("fetch", "--no-prune", "--no-recurse-submodules", "--refmap=", "--", name, `+${target}:${remoteRef}`);
+	if (!oneTime && !upstream) throw new RemoteError("请先设置上游分支");
+	await fetchBranches();
 	await checkHead();
-	const fetched = await git(dir, "rev-parse", "--verify", remoteRef);
+	// A deleted branch may still match a descendant or a symbolic reference.
+	const [ref, fetched, sym] = (await git(dir, "for-each-ref", "--count=1", "--format=%(refname)%00%(objectname)%00%(symref)", remoteRef)).split("\0");
+	if (ref !== remoteRef || !fetched || sym) throw new RemoteError(`远端分支不存在：${destination}，请刷新后重新选择`, 409);
 	const [ahead, behind] = (await git(dir, "rev-list", "--left-right", "--count", head + "..." + fetched)).split(/\s+/).map(Number);
-	if (ahead && behind) throw new RemoteError("本地与上游已分叉，无法快进。已保留本地提交，请手动合并", 409);
+	if (ahead && behind) {
+		const base = await run(["-C", dir, "merge-base", head, fetched], true);
+		const reason = base ? "分支已分叉" : "没有共同历史";
+		throw new RemoteError(`${reason}，无法快进。本地 ${current} 独有 ${ahead} 个提交，远程 ${destination} 独有 ${behind} 个提交。已保留本地提交，请核对后手动处理`, 409);
+	}
 	if (!behind) return;
+	await checkHead();
 	await git(dir, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetched);
 }
 

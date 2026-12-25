@@ -1,7 +1,11 @@
 import {useEffect, useState} from "react";
 import {Alert, Button, Divider, Dropdown, Flex, Form, Input, Modal, Popconfirm, Select, Space, Spin, Tabs, Tag, Typography, message, theme} from "antd";
-import {ArrowDownOutlined, ArrowUpOutlined, BranchesOutlined, CloudDownloadOutlined, CloudOutlined, DownOutlined, KeyOutlined, PlusOutlined, ReloadOutlined} from "@ant-design/icons";
+import {BranchesOutlined, CloudOutlined, DownOutlined, KeyOutlined, PlusOutlined, ReloadOutlined} from "@ant-design/icons";
 import {Link} from "react-router-dom";
+import GitTransfer from "./GitTransfer.tsx";
+import {fetchOthers, transferBody, type Target} from "./gitTransfer.ts";
+import type {BranchSnapshot} from "./gitBranchPicker.ts";
+import BranchComparison from "./BranchComparison.tsx";
 import type {GitAccess} from "../../http/git.ts";
 import http from "../../http/defaultInstance.ts";
 import {apiUrl} from "../../http/apiBase.ts";
@@ -12,6 +16,7 @@ import type {RemoteAccounts} from "./gitAccountsModel.ts";
 import "./GitRemote.css";
 
 type Props = {
+	onBranches: (state: BranchSnapshot | undefined) => void;
 	access: GitAccess;
 	repoId: string | null; worktree?: string; disabled: boolean; revision: number;
 	onRefresh: () => void; onCloned: (id: string) => void;
@@ -20,6 +25,7 @@ type Props = {
 type Pending = {action: string; body: object; url: string; remote: string; success: string; label: string};
 type RemoteBranch = {remote: string; branch: string; hash: string};
 type Snapshot = {
+	tracking: BranchSnapshot["tracking"]; pushRemote: string | null;
 	current: string; head: string; upstream: string; counts: {ahead: number; behind: number} | null;
 	branches: RemoteBranch[]; remotes: {name: string; url: string | null; saved?: boolean; https?: RemoteAccounts}[]; auth: Auth; systemHelper: string;
 };
@@ -95,13 +101,13 @@ export default function GitRemote(props: Props) {
 	return <RemotePanel key={JSON.stringify([props.repoId, props.worktree, props.access.credentials, props.access.system])} {...props}/>;
 }
 
-function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, onCloned, cloneRequested, onCloneHandled, onBusyChange}: Props) {
+function RemotePanel({onBranches, access, repoId, worktree, disabled, revision, onRefresh, onCloned, cloneRequested, onCloneHandled, onBusyChange}: Props) {
 	const {token} = theme.useToken();
 	const visible = useKeepAliveActive();
 	const [tab, setTab] = useState("");
 	const [pending, setPending] = useState<Pending>();
 	const [snapshot, setSnapshot] = useState<Snapshot>();
-	const [failure, setFailure] = useState<{title: string; message: string}>();
+	const [failure, setFailure] = useState<{title: string; message: string; compare?: {head:string; ref:string}}>();
 	const [unverified, setUnverified] = useState(false);
 	const [selectedRemote, setRemote] = useState("");
 	const [branch, setBranch] = useState("");
@@ -148,6 +154,11 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 		return () => {active = false;};
 	}, [endpoint, revision, refresh, visible]);
 
+	useEffect(() => {
+		onBranches(snapshot && repoId ? {repoId, worktree, branches:snapshot.branches,
+			tracking:snapshot.tracking ?? [], remotes:snapshot.remotes.map(({name,url}) => ({name,url}))} : undefined);
+	}, [snapshot, repoId, worktree, onBranches]);
+
 	const current = snapshot?.current || "";
 	const head = snapshot?.head || "";
 	const counts = snapshot?.counts;
@@ -160,12 +171,12 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 	const retry = pending?.url === address && pending?.remote === remote ? pending : undefined;
 	const branches = snapshot?.branches.filter(item => item.remote === remote) ?? [];
 	const selected = branches.find(item => item.branch === branch);
-	const target = upstream ? upstream.startsWith(remote + "/") ? upstream.slice(remote.length + 1) : "" : current;
+	const target = upstream.startsWith(remote + "/") ? upstream.slice(remote.length + 1) : current;
 	const sshBlocked = !!address && sshAddress(address) && !access.credentials;
 	const blocked = sshBlocked ? sshDenied : !address ? "请检查远端地址" : !current ? "请先检出本地分支" :
 		!head ? "请先创建提交" : !target ? "请先设置对应的上游分支" : "";
 	const locked = disabled || Boolean(busy);
-	const guard = {current, head, branch: target};
+	const guard = {current, head, branch: target, temporary: !!upstream && tracked !== remote, confirm: remote + "/" + target};
 	const confirm = remote + "/" + target;
 	const uncachedTarget = !blocked && !branches.some(item => item.branch === target);
 	const firstPushHint = `本地未记录 ${confirm}。可先抓取确认，首次推送会尝试创建远端分支 ${target}。`;
@@ -175,6 +186,19 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 		if (!key) {
 			setAuth(snapshot?.auth ?? initialAuth); setSource(""); setUrl(""); setPath(""); setNewAuth(initialAuth);
 			if (tracked) { setRemote(""); setBranch(""); }
+		}
+	};
+	const canUse = (item: {url: string | null}) => !!item.url && (!sshAddress(item.url) || access.credentials);
+	const pushMany = async (targets: Target[], report: (ref: string, result: {success: boolean; message: string}) => void, credentials?: Credentials) => {
+		if (locked || !snapshot || (credentials && targets.length !== 1)) return;
+		setBusy("push"); onBusyChange(true);
+		try {
+			for (const item of targets) {
+				const res = await http.post(endpoint, {action:"push", ...transferBody(snapshot, item, true), credentials}, {timeout});
+				report(item.ref, {success:res.success, message:res.message || "推送失败"});
+			}
+		} finally {
+			reload(); onRefresh(); setBusy(""); onBusyChange(false);
 		}
 	};
 	const submit = async (action: string, body: object, success: string, credentials?: Credentials) => {
@@ -187,23 +211,39 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 		setBusy(action); setError(""); setNotice(""); setUnverified(false); onBusyChange(true);
 		try {
 			const cloning = action === "clone";
+			const operation = {remote, url:address, confirm, setup:false, ...body};
+			if ((action === "pull" || action === "fetchAll") && snapshot) {
+				const warnings = await fetchOthers(snapshot.remotes, action === "pull" ? operation.remote : undefined,
+					async item => canUse(item) ? http.post(endpoint, {action:"fetch", remote:item.name, url:item.url}, {timeout})
+						: {success:false, message:sshDenied});
+				if (warnings.length) message.warning({content:<div style={{whiteSpace:"pre-wrap"}}>部分远端抓取失败{"\n"}{warnings.join("\n")}</div>, duration:8});
+				if (action === "fetchAll") {
+					reload(); onRefresh();
+					if (operation.setup) {changeTab("sync"); setUnverified(true); setNotice("请检查远端配置并为当前分支设置上游");}
+					else if (!warnings.length) message.success(success);
+					return;
+				}
+			}
 			const res = await http.post<{id: string; authWarning?: string; authenticated?: boolean | null}>(cloning ? apiUrl("/git/clone") : endpoint,
 				cloning ? {...body, credentials} : {action, remote, url: address, ...body, credentials}, {timeout});
 			if (!res.success) {
 				const label = new Map([["push", "推送"], ["pull", "拉取"], ["test", "测试连接"], ["checkPush", "预检推送"], ["fetch", "抓取"]]).get(action);
-				if ((action === "pull" && res.message?.startsWith("工作区内容与远端更新冲突")) ||
+				const diverged = action === "pull" && /^(分支已分叉|没有共同历史)/.test(res.message);
+				if (diverged || (action === "pull" && res.message?.startsWith("工作区内容与远端更新冲突")) ||
 					res.message?.startsWith("GitHub 拒绝推送")) {
 					setPending(undefined);
-					setFailure({title: (label || "远端操作") + "失败", message: res.message});
-				} else if (address && label && /认证失败|SSH|主机指纹/.test(res.message)) {
+					setFailure({title: (label || "远端操作") + "失败", message: res.message,
+						compare: diverged ? {head, ref:operation.confirm} : undefined});
+				} else if (operation.url && label && /认证失败|SSH|主机指纹/.test(res.message)) {
 					// Only retain the original target and guards. Never retain credentials for a retry.
-					setRemote(remote);
-					setPending({action, body, success, url: address, remote,
-						label: "重试" + label + (action === "push" || action === "pull" ? " " + confirm + " · " + head.slice(0, 8) : "")});
+					setRemote(operation.remote);
+					setPending({action, body, success, url: operation.url, remote: operation.remote,
+						label: "重试" + label + (action === "push" || action === "pull" ? " " + operation.confirm + " · " + head.slice(0, 8) : "")});
 					setError(res.message); setTab("auth");
 				} else if (tab) setError(res.message || "操作失败");
 				else message.error(res.message || "操作失败");
 				if (!cloning) reload();
+				if (action === "pull") onRefresh();
 				return;
 			}
 			if (res.result?.authWarning) message.warning("操作成功，但未能保存凭据，请在「服务端设置 → Git 凭据管理」中重试保存");
@@ -312,42 +352,19 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 			</>}
 		</>}
 	</Flex>;
-	const counter = (value: number) => <span className="git-remote-count" style={value ?
-		{color: token.colorPrimaryText, background: token.colorPrimaryBg} : {color: token.colorTextSecondary}}>
-		{value > 999 ? "999+" : value}
-	</span>;
-	const pullHint = blocked || (!upstream ? "请先设置上游分支" :
-		`从 ${upstream} 拉取（仅快进）${counts ? `，落后 ${counts.behind} 个提交` : ""}`);
-	const pushHint = blocked || `推送到 ${confirm}${counts ? `，领先 ${counts.ahead} 个提交` : ""}`;
 	const remoteLabel = tracked ? upstream : remote;
 	const toolbar = <>
-		<Button className="git-remote-pull" icon={<ArrowDownOutlined/>} title={pullHint} aria-label="拉取" aria-description={pullHint}
-			disabled={locked || !!blocked || !upstream} loading={busy === "pull"}
-			onClick={() => submit("pull", guard, "已快进或当前分支已是最新")}>
-			<span className="git-remote-action">拉取</span>{counts && counter(counts.behind)}
-		</Button>
-		<Popconfirm key={JSON.stringify([current, head, confirm, address])} disabled={locked || !!blocked} placement="bottomRight"
-			styles={{root: {maxWidth: "min(420px, 95vw)", overflowWrap: "anywhere"}}}
-			title={`推送 ${current} 到 ${confirm}？`} description={<div style={{overflowWrap: "anywhere"}}>
-				{address}<br/>本地提交 {head.slice(0, 10)}{!upstream && "，推送后设置上游"}。
-				{uncachedTarget && <div>{firstPushHint}</div>}
-			</div>} okText="确认推送" cancelText="取消" onConfirm={() => submit("push", {...guard, confirm}, "推送完成")}>
-			<Button className="git-remote-push" icon={<ArrowUpOutlined/>} title={pushHint} aria-label="推送" aria-description={pushHint}
-				disabled={locked || !!blocked} loading={busy === "push"}>
-				<span className="git-remote-action">推送</span>{counts && counter(counts.ahead)}
-			</Button>
-		</Popconfirm>
+		{snapshot && <GitTransfer key={JSON.stringify([current, head, upstream, snapshot.pushRemote, snapshot.remotes.map(r => [r.name,r.url])])}
+			state={snapshot} busy={busy} locked={locked} canUse={canUse} submit={submit} pushMany={pushMany}
+			openSettings={() => changeTab("sync")}/>}
 		<Dropdown trigger={["click"]} placement="bottomRight" disabled={locked} menu={{
 			items: [
-				{key: "fetch", icon: <CloudDownloadOutlined/>, label: "抓取", disabled: !address || sshBlocked, title: "更新本地计数并清理已失效的远程分支引用"},
-				{type: "divider"},
 				{key: "sync", icon: <BranchesOutlined/>, label: "管理远端与分支"},
 				{key: "add", icon: <PlusOutlined/>, label: "添加远端"},
 				{key: "auth", icon: <KeyOutlined/>, label: "连接认证"}
 			],
 			onClick: ({key}) => {
-				if (key === "fetch") void submit("fetch", {}, "抓取完成");
-				else changeTab(key);
+				changeTab(key);
 			}
 		}}>
 			<Button type="text" className="git-remote-menu" icon={<CloudOutlined/>} loading={busy === "fetch"}
@@ -369,6 +386,8 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 		<Modal title={failure?.title} open={!!failure} onCancel={() => setFailure(undefined)}
 			footer={<Button type="primary" onClick={() => setFailure(undefined)}>知道了</Button>}>
 			<div style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "55vh", overflowY: "auto"}}>{failure?.message}</div>
+			{failure?.compare && repoId && <BranchComparison repoId={repoId} worktree={worktree} from={failure.compare.head}
+				to={snapshot?.branches.find(b => b.remote + "/" + b.branch === failure.compare?.ref)?.hash}/>}
 		</Modal>
 		<Modal destroyOnHidden title={cloning ? "克隆仓库" : "远端管理"} open={Boolean(tab)} width={610} footer={null}
 			closable={!busy} mask={{closable: !busy}} keyboard={!busy} onCancel={() => changeTab("")}>

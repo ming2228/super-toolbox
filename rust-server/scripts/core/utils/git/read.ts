@@ -207,7 +207,7 @@ export async function readCommitFiles(repoPath: string, hash: string, worktreePa
 	return parseNameStatus(text);
 }
 
-function assertBranchName(name: string): void {
+export function assertBranchName(name: string): void {
 	if (!name || name.startsWith("-") || name.includes("..") || /[\0\s~^:?*\[\\]/.test(name) || name.endsWith("/") || name.endsWith(".lock")) {
 		throw fail(400, "分支名不合法");
 	}
@@ -342,18 +342,6 @@ export async function protectLocalFiles(root: string, changes: string, untracked
 			throw fail(400, `操作可能覆盖本地文件 ${relative}，请先移走该文件（包括被 Git 忽略的文件）`);
 		}
 	}
-}
-
-export async function switchBranch(repoPath: string, branch: string, worktreePath?: string): Promise<GitBranchList> {
-	assertBranchName(branch);
-	if ((await detectDriver()) === "unavailable") needsSystemGit();
-	const worktree = await resolveWorktree(repoPath, worktreePath);
-	const listed = await systemBranches(worktree);
-	if (!listed.branches.includes(branch)) throw fail(400, "分支不存在");
-	if (listed.current === branch) return listed;
-	await assertNoOperation(worktree);
-	await gitOut(["-C", worktree, "switch", "--no-overwrite-ignore", "--", branch]);
-	return systemBranches(worktree);
 }
 
 export async function mergeBranch(

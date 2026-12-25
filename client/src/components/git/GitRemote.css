@@ -83,3 +83,15 @@
 .git-auth-options .ant-form-item {
 	margin-bottom: 4px;
 }
+
+.git-remote-bar .git-transfer-more {
+	width: 23px;
+	padding-inline: 4px;
+	font-size: 10px;
+}
+@container (max-width: 365px) {
+	.git-remote-name { display: none; }
+}
+@container (max-width: 285px) {
+	.git-remote-action { display: none; }
+}

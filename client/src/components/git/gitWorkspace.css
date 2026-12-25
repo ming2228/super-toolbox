@@ -62,6 +62,8 @@
 .git-picker-options .ant-btn[aria-disabled=true] {color: var(--ant-color-text-disabled); cursor: not-allowed}
 .git-picker-options .ant-btn[aria-pressed=true] {color: var(--ant-color-primary, #1677ff)}
 .git-picker-options .git-picker-text .ant-typography {font-size: 11px}
+.git-picker-options .git-picker-section {display: block; padding: 3px 10px; font-size: 12px}
+.git-picker-options .git-picker-remote {padding-left: 34px}
 .git-sync-area {
 	display: flex;
 	flex: 1;

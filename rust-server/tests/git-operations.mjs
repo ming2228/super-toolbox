@@ -7,7 +7,7 @@ import {join} from "node:path";
 import {test} from "node:test";
 import {startStandalone} from "./standalone.mjs";
 
-test("branch, stash and cherry-pick operations in an isolated repository", async t => {
+async function isolatedRepository(t) {
 	const dir = await mkdtemp(join(tmpdir(), "git-operations-"));
 	const repo = join(dir, "repo");
 	await mkdir(repo);
@@ -44,6 +44,79 @@ test("branch, stash and cherry-pick operations in an isolated repository", async
 	const head = git("rev-parse", "HEAD");
 	const {id} = await api("", {path: repo});
 	const run = (action, body, code) => api("/" + id + "/" + action, body, code);
+	return {dir, repo, git, read, write, head, run};
+}
+
+test("switch requires a confirmed save even for non-conflicting changes", async t => {
+	const {dir, git, read, write, head, run} = await isolatedRepository(t);
+	git("branch", "topic");
+	const destination = {branch: "topic"};
+	async function confirm(save) {
+		const {branch, head, version} = await run("selection");
+		return {...destination, current: branch, head, version, save};
+	}
+	const current = () => git("branch", "--show-current");
+	await write("ignored.txt", "local");
+	await write("new.txt", "untracked");
+	await run("switch", destination, 409);
+	assert.equal(current(), "main");
+	await write("中文.txt", "staged");
+	git("add", "中文.txt");
+	await write("中文.txt", "unstaged");
+	await run("switch", destination, 409);
+	await run("switch", {...await confirm("temp"), branch:"topic/child", track:{remote:"origin", branch:"topic"}}, 409);
+	assert.equal(git("rev-parse", "HEAD"), head);
+	const stale = await confirm("stash");
+	await write("new.txt", "updated");
+	await run("switch", stale, 409);
+	assert.equal(current(), "main");
+	assert.equal(git("stash", "list"), "");
+	assert.equal(git("show", ":中文.txt"), "staged");
+	assert.equal(await read("中文.txt"), "unstaged\n");
+	await run("switch", await confirm("stash"));
+	assert.equal(current(), "topic");
+	assert.equal(git("status", "--porcelain"), "");
+	assert.equal(git("show", "stash^2:中文.txt"), "staged");
+	assert.equal(git("show", "stash:中文.txt"), "unstaged");
+	assert.equal(git("show", "stash^3:new.txt"), "updated");
+	assert.equal(await read("ignored.txt"), "local\n");
+
+	await run("switch", {branch: "main"});
+	await write("中文.txt", "partial");
+	git("add", "中文.txt");
+	await write("中文.txt", "final");
+	await write("other.txt", "other");
+	const hooks = join(dir, "hooks");
+	await mkdir(hooks);
+	git("config", "core.hooksPath", hooks);
+	await writeFile(join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n", {mode: 0o755});
+	const index = git("ls-files", "--stage");
+	await run("switch", await confirm("temp"), 400);
+	assert.equal(current(), "main");
+	assert.equal(git("rev-parse", "HEAD"), head);
+	assert.equal(git("ls-files", "--stage"), index);
+	assert.equal(await read("中文.txt"), "final\n");
+	assert.equal(await read("other.txt"), "other\n");
+	await rm(join(hooks, "pre-commit"));
+	await run("switch", await confirm("temp"));
+	assert.equal(current(), "topic");
+	assert.equal(git("status", "--porcelain"), "");
+	assert.equal(git("rev-parse", "main^"), head);
+	assert.equal(git("log", "-1", "--format=%s", "main"), "temp");
+	assert.equal(git("show", "main:中文.txt"), "final");
+	assert.equal(git("show", "main:other.txt"), "other");
+
+	await run("switch", {branch: "main"});
+	await write("again.txt", "save me");
+	await writeFile(join(hooks, "post-commit"), "#!/bin/sh\necho changed > late.txt\n", {mode: 0o755});
+	await run("switch", await confirm("temp"), 409);
+	assert.equal(current(), "main");
+	assert.equal(git("show", "HEAD:again.txt"), "save me");
+	assert.equal(await read("late.txt"), "changed\n");
+});
+
+test("branch, stash and cherry-pick operations in an isolated repository", async t => {
+	const {repo, git, read, write, head, run} = await isolatedRepository(t);
 	const guard = {branch: "main", head};
 	const source = {...guard, source: "main", sourceHead: head};
 

@@ -7,6 +7,8 @@ import {layoutCommitGraph} from "../../../shared/gitGraph.ts";
 import GitScopePicker from "../components/git/GitScopePicker.tsx";
 import GitOperations, {type GitAction} from "../components/git/GitOperations.tsx";
 import GitStash from "../components/git/GitStash.tsx";
+import {trackedLocal, type BranchSnapshot, type RemoteBranch} from "../components/git/gitBranchPicker.ts";
+import SwitchPrompt from "../components/git/SwitchPrompt.tsx";
 import GitRemote from "../components/git/GitRemote.tsx";
 import {saveDownload} from "../utils/saveDownload.ts";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
@@ -53,6 +55,7 @@ import {
 	UpOutlined
 } from "@ant-design/icons";
 import gitApi, {
+	type Selection, type SwitchTarget,
 	type GitAccess,
 	type GitCommit,
 	type GitFileChange,
@@ -377,6 +380,10 @@ export default function GitPage() {
 	const [branches, setBranches] = useState<string[]>([]);
 	const [currentBranch, setCurrentBranch] = useState<string | null>(null);
 	const [currentHead, setCurrentHead] = useState("");
+	const [remoteSnapshot, setRemoteSnapshot] = useState<BranchSnapshot>();
+	const [trackRequest, setTrackRequest] = useState<RemoteBranch & {url: string}>();
+	const [trackName, setTrackName] = useState("");
+	const [switchPrompt, setSwitchPrompt] = useState<{target: SwitchTarget; state: Selection}>();
 	const [switching, setSwitching] = useState(false);
 	const {modal} = App.useApp();
 	const [action, setAction] = useState<GitAction | "stash/manage">();
@@ -450,6 +457,8 @@ export default function GitPage() {
 	const refresh = () => setReloadTick(n => n + 1);
 	useEffect(() => {
 		setContextMenu(null);
+		setTrackRequest(undefined);
+		setSwitchPrompt(undefined);
 		setSnapshot(undefined);
 		setChecked([]);
 		setChangeFiles([]);
@@ -699,26 +708,6 @@ export default function GitPage() {
 			}
 		})();
 	}, [repoId, selectedChangePath, worktreeParam, degraded, stagedOnly, version, mergeState, cherryPickState, revertState]);
-
-	const switchTo = useCallback(
-		async (branch: string) => {
-			if (!caps.switch || !repoId || branch === currentBranch) return;
-			setSwitching(true);
-			try {
-				const res = await gitApi.switchBranch(repoId, branch, worktreeParam);
-				if (res.code === 200 && res.result) {
-					setCurrentBranch(res.result.current);
-					setBranches(res.result.branches);
-					setReloadTick((n) => n + 1);
-				} else {
-					message.error(res.message || "切换分支失败");
-				}
-			} finally {
-				setSwitching(false);
-			}
-		},
-		[repoId, currentBranch, worktreeParam, caps.switch]
-	);
 
 	const openContextMenu = (event: React.MouseEvent, commit: GitCommit) => {
 		event.preventDefault();
@@ -1041,6 +1030,63 @@ export default function GitPage() {
 	const noChanges = !changeFiles.length && !operationActive;
 	const scopeBusy = busy || reposLoading;
 	const workspaceReady = Boolean(repoId && overviewRepoId === repoId && version && !workspaceError);
+	const branchDisabled = !workspaceReady || scopeBusy || unavailable || operationActive;
+	const remoteData = remoteSnapshot && remoteSnapshot.repoId === repoId && remoteSnapshot.worktree === worktreeParam
+		? remoteSnapshot : undefined;
+	const upstreams = useMemo(() => new Map(remoteData?.tracking?.map(item => [item.local, item.upstream])), [remoteData]);
+	const duplicateName = !!trackRequest && (branches.includes(trackName.trim()) || trackName.trim() === currentBranch);
+	const switchTo = async (target: SwitchTarget, confirmed?: {state: Selection; save: "stash" | "temp"}) => {
+		if (branchDisabled || !caps.switch || !repoId || (!confirmed && target.branch === currentBranch)) return;
+		setSwitching(true);
+		try {
+			let state = confirmed?.state;
+			if (!state) {
+				const latest = await gitApi.selection(repoId, worktreeParam);
+				if (!latest.success || !latest.result) {
+					message.error(latest.message || "无法检查工作区");
+					return;
+				}
+				state = latest.result;
+				if (state.branch !== currentBranch || state.head !== currentHead || state.conflicts) {
+					message.error(state.conflicts ? "请先处理未解决的冲突" : "当前分支或提交已变化，请重新选择");
+					refresh();
+					return;
+				}
+				if (state.files.length) {
+					setTrackRequest(undefined);
+					setSwitchPrompt({target, state});
+					return;
+				}
+			}
+			const res = await gitApi.switchBranch(repoId, target, state, worktreeParam, confirmed?.save);
+			setSwitchPrompt(undefined);
+			setTrackRequest(undefined);
+			if (res.success && res.result) {
+				applyOperationState(res.result);
+				if (confirmed) message.success((confirmed.save === "stash" ? "已保存到 Stash" : "已创建 temp 提交") + "，已切换到 " + target.branch);
+			} else {
+				refresh();
+				modal.error({title:"分支切换未完成", content:res.message || "请检查工作区状态后重试"});
+			}
+		} finally {
+			setSwitching(false);
+		}
+	};
+	const selectRemote = (target: RemoteBranch) => {
+		if (!remoteData || branchDisabled || !caps.switch) return;
+		const local = trackedLocal(target, remoteData.tracking ?? [], currentBranch);
+		if (local) {
+			void switchTo({branch:local});
+			return;
+		}
+		const url = remoteData.remotes.find(item => item.name === target.remote)?.url;
+		if (!url) {
+			message.error("请检查远端地址");
+			return;
+		}
+		setTrackRequest({remote: target.remote, branch: target.branch, hash: target.hash, url});
+		setTrackName(target.branch);
+	};
 	const latestCommit = latest?.hash === currentHead ? latest : commits.find(item => item.hash === currentHead);
 	const chooseTab = (value: GitMainTab) => {
 		setTab(value);
@@ -1333,6 +1379,20 @@ export default function GitPage() {
 			"--git-text": token.colorText, "--git-subtle": token.colorTextSecondary,
 			"--git-green": token.colorSuccess, "--git-muted": token.colorTextTertiary
 		} as React.CSSProperties}>
+			{switchPrompt && <SwitchPrompt {...switchPrompt} busy={switching} disabled={branchDisabled}
+				canStash={caps.stashWrite} canCommit={caps.commit} onCancel={() => setSwitchPrompt(undefined)}
+				onSave={save => void switchTo(switchPrompt.target, {state:switchPrompt.state, save})}/>}
+			<Modal open={!!trackRequest} title="创建跟踪分支并切换" okText="创建并切换" cancelText="取消"
+				confirmLoading={switching} onCancel={() => {if (!switching) setTrackRequest(undefined);}}
+				okButtonProps={{disabled: branchDisabled || !caps.switch || !trackName.trim() || duplicateName}}
+				onOk={() => {if (trackRequest) void switchTo({branch:trackName.trim(), track:trackRequest});}}>
+				<Flex vertical gap={8}>
+					<span>新建本地分支，跟踪 <Text code>{trackRequest?.remote}/{trackRequest?.branch}</Text> 并切换到该分支。</span>
+					<Input aria-label="本地分支名称" placeholder="本地分支名称" disabled={switching} value={trackName}
+						status={duplicateName ? "error" : undefined} onChange={event => setTrackName(event.target.value)}/>
+					{duplicateName && <Text type="danger">该本地分支已存在，请使用其他名称。</Text>}
+				</Flex>
+			</Modal>
 			<header className="git-main-bar">
 				<GitScopePicker label="当前仓库" value={repo?.name || "选择仓库"} icon={<FolderOutlined/>}
 					options={repos.map(item => ({key:item.id, name:item.name, detail:item.path}))}
@@ -1359,9 +1419,10 @@ export default function GitPage() {
 						] : [])
 					]} />
 				<GitScopePicker label="当前分支" value={repoId ? branch : "未选择分支"} icon={<BranchesOutlined/>}
-					options={branches.map(name => ({key:name,name}))}
-					selectionDisabled={!caps.switch} disabled={!workspaceReady || scopeBusy || unavailable || operationActive} selected={currentBranch}
-					onSelect={name => void switchTo(name)}
+					options={branches.map(name => ({key:name, name, upstream:upstreams.get(name)}))}
+					remoteBranches={remoteData?.branches ?? []} onRemoteSelect={selectRemote}
+					selectionDisabled={!caps.switch} disabled={branchDisabled} selected={currentBranch}
+					onSelect={name => void switchTo({branch:name})}
 					contextItems={({name}, closePicker) => [
 						{key:"copy", label:"复制名称", onClick:() => void copyMenuText(name)},
 						name !== currentBranch ? {
@@ -1384,7 +1445,7 @@ export default function GitPage() {
 						{label:"删除分支", icon:<DeleteOutlined/>, disabled:branches.length < 2, danger:true, run:() => setAction("branches/delete")}
 					]} />
 				<div className="git-sync-area">
-					{!unavailable && <GitRemote access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick} onRefresh={refresh}
+					{!unavailable && <GitRemote onBranches={setRemoteSnapshot} access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick} onRefresh={refresh}
 						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded}
 						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>}
 					{repoId && <Tooltip title="刷新工作区">

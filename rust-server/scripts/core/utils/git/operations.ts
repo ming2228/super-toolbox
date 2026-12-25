@@ -51,13 +51,14 @@ async function branchAction(root: string, action: Action, body: Body) {
 	}
 }
 
-async function stashPush(root: string, message?: string) {
+export async function stashPush(root: string, message?: string, version?: string) {
 	if (message !== undefined && (typeof message !== "string" || /[\0\r\n]/.test(message))) fail("Stash 说明只能是一行");
 	// Stash resets to HEAD after saving. A staged deletion can hide a local, ignored replacement.
 	const cached = await gitOut(["-C", root, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
 	const working = await gitOut(["-C", root, "diff", "--name-only", "--no-renames", "-z", "--"]);
 	await protectLocalFiles(root, cached + working);
 	const before = (await stashes(root)).length;
+	if (version && (await readSelection(root)).version !== version) fail("工作区或暂存区已变化，请重新确认", 409);
 	await gitOut(["-C", root, "stash", "push", "--include-untracked", ...(message?.trim() ? ["-m", message.trim()] : [])]);
 	if ((await stashes(root)).length === before) fail("没有可保存的修改");
 }
@@ -131,7 +132,7 @@ async function run(root: string, action: Action, body: Body) {
 	await assertNoOperation(root);
 	if (await gitOut(["-C", root, "ls-files", "-u", "-z"])) fail("存在未解决的冲突，请先处理");
 	if (action.startsWith("branches/")) return branchAction(root, action, body);
-	if (action === "stash/push") return stashPush(root, body.message);
+	if (action === "stash/push") return stashPush(root, body.message, body.version);
 	if (typeof body.hash !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(body.hash)) fail("提交哈希不合法");
 	if (await gitOut(["-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"])) {
 		fail("存在未提交的修改，请先提交或保存到 Stash");

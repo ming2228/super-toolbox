@@ -135,7 +135,7 @@ async function snapshot(root: string) {
 	await flush();
 	const version = hash.digest("hex");
 	const {branch, head, files} = state;
-	return {value: {branch, head, files, version}, gitDir, merge, conflicts: state.conflicts,
+	return {value: {branch, head, files, version, untrackedCount: state.untracked.size, conflicts: state.conflicts}, gitDir, merge, conflicts: state.conflicts,
 		untracked: state.untracked, submodules: state.submodules};
 }
 

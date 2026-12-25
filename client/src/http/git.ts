@@ -120,7 +120,7 @@ function getChangeDiff(id: string, path: string, worktree?: string) {
 }
 
 export type WorkspaceFile = GitFileChange & {staged: boolean; unstaged: boolean};
-export type Selection = {branch: string | null; head: string; version: string; files: WorkspaceFile[]};
+export type Selection = {branch: string | null; head: string; version: string; files: WorkspaceFile[]; untrackedCount: number; conflicts: boolean};
 
 function selection(id: string, worktree?: string) {
 	return defaultInstance.get<Selection>(withWorktree(repoUrl(id, "/selection"), worktree));
@@ -141,8 +141,11 @@ function commitChanges(id: string, body: {title: string; description: string; ve
 	return defaultInstance.post<{hash: string}>(withWorktree(repoUrl(id, "/commit"), worktree), body);
 }
 
-function switchBranch(id: string, branch: string, worktree?: string) {
-	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/switch"), worktree), {branch});
+export type SwitchTarget = {branch: string; track?: {remote: string; branch: string; url: string; hash: string}};
+function switchBranch(id: string, target: SwitchTarget, state: Selection, worktree?: string, save?: "stash" | "temp") {
+	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/switch"), worktree), {
+		...target, current:state.branch, head:state.head, version:state.version, save
+	});
 }
 
 function mergeBranch(id: string, branch: string, targetBranch: string, worktree?: string) {

@@ -1,3 +1,4 @@
+import {switchBranch, type SwitchInput} from "../utils/git/switch.js";
 import {registerGitOperations} from "../utils/git/operations.js";
 import {registerGitRemote} from "../utils/git/remote.js";
 import {commitSelection, discardFile, readRevision, readSelection, readSelectionDiff} from "../utils/git/selection.js";
@@ -24,7 +25,6 @@ import {
 	compareCommits,
 	readWorkingDiff,
 	readWorkingFiles,
-	switchBranch,
 	mergeBranch,
 	abortMerge,
 	readCommitPatch,
@@ -203,10 +203,7 @@ export async function gitRoutes(router: Router) {
 		try {
 			const {id} = request.params as {id: string};
 			const {worktree} = request.query as {worktree?: string};
-			const {branch} = request.body as {branch?: string};
-			if (typeof branch !== "string") throw fail(400, "branch 必填");
-			const repo = getGitRepo(id);
-			return Result.ok(await switchBranch(repo.path, branch, worktree));
+			return Result.ok(await switchBranch(getGitRepo(id).path, request.body as SwitchInput, worktree));
 		} catch (e) {
 			return handleError(e);
 		}
