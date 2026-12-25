@@ -64,7 +64,9 @@ export type RevertGuard = {branch: string; head: string; commit?: string};
 export type ResetMode = "soft" | "mixed" | "hard";
 export type GitRevertResult = GitBranchList & {status: "reverted" | "conflicts"};
 
-export type GitMergeResult = GitBranchList & {status: "merged" | "conflicts"};
+export type GitMergeResult = GitBranchList & (
+	{status: "merged" | "conflicts"} | {status: "unrelated"; confirmation: string}
+);
 export type ConflictSide = {text: string | null; mode: string; size: number};
 export type GitConflict = {
 	path: string; version: string; working: string | null; markerSize: number; baseMerge?: string | null;
@@ -171,8 +173,8 @@ function switchBranch(id: string, target: SwitchTarget, state: Pick<Selection, "
 	});
 }
 
-function mergeBranch(id: string, branch: string, targetBranch: string, worktree?: string) {
-	return defaultInstance.post<GitMergeResult>(withWorktree(repoUrl(id, "/merge"), worktree), {branch, targetBranch});
+function mergeBranch(id: string, branch: string, targetBranch: string, worktree?: string, confirmUnrelated?: string) {
+	return defaultInstance.post<GitMergeResult>(withWorktree(repoUrl(id, "/merge"), worktree), {branch, targetBranch, confirmUnrelated});
 }
 
 function abortMerge(id: string, targetBranch: string, worktree?: string) {

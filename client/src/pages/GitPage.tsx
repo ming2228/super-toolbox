@@ -734,7 +734,22 @@ export default function GitPage() {
 		if (!caps.merge || !mergeRequest?.source || merging) return;
 		setMerging(true);
 		try {
-			const res = await gitApi.mergeBranch(mergeRequest.repoId, mergeRequest.source, mergeRequest.target, mergeRequest.worktree);
+			const {repoId, source, target, worktree} = mergeRequest;
+			const merge = (confirmation?: string) => gitApi.mergeBranch(repoId, source, target, worktree, confirmation);
+			let res = await merge();
+			if (res.code === 200 && res.result?.status === "unrelated") {
+				const proceed = await modal.confirm({
+					title: "两个分支没有共同的提交历史",
+					content: <>是否将 <Text code>{source}</Text> 合并到 <Text code>{target}</Text>？合并后将保留双方的提交记录。出现冲突时可以处理冲突或中止合并。</>,
+					okText: "允许合并", cancelText: "取消", autoFocusButton: "cancel"
+				});
+				if (!proceed) return;
+				res = await merge(res.result.confirmation);
+				if (res.result?.status === "unrelated") {
+					message.warning("请刷新后重新确认合并");
+					return;
+				}
+			}
 			if (res.code === 200 && res.result) {
 				setMergeState(res.result.merge);
 				if (res.result.status === "conflicts") {

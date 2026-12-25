@@ -218,12 +218,12 @@ export async function gitRoutes(router: Router) {
 		try {
 			const {id} = request.params as {id: string};
 			const {worktree} = request.query as {worktree?: string};
-			const body = request.body as {branch?: string; targetBranch?: string} | undefined;
+			const body = request.body as {branch?: string; targetBranch?: string; confirmUnrelated?: string} | undefined;
 			if (typeof body?.branch !== "string" || typeof body.targetBranch !== "string") {
 				throw fail(400, "请选择要合并的分支和当前目标分支");
 			}
 			const repo = getGitRepo(id);
-			return Result.ok(await mergeBranch(repo.path, body.branch, body.targetBranch, worktree));
+			return Result.ok(await mergeBranch(repo.path, body.branch, body.targetBranch, worktree, body.confirmUnrelated));
 		} catch (e) {
 			return handleError(e);
 		}

@@ -48,6 +48,33 @@ async function isolatedRepository(t) {
 	return {dir, repo, git, read, write, head, api, run, base, request};
 }
 
+test("unrelated histories require explicit consent for the same tips before merging", async t => {
+	const {git, write, read, run, head} = await isolatedRepository(t);
+	git("switch", "--orphan", "license");
+	await write("LICENSE", "license");
+	git("add", "LICENSE");
+	git("commit", "-m", "license");
+	git("switch", "main");
+	const body = {branch: "license", targetBranch: "main"};
+	const prompt = await run("merge", body);
+	assert.equal(prompt.status, "unrelated");
+	assert.ok(prompt.confirmation);
+	assert.equal(git("rev-parse", "HEAD"), head);
+	assert.equal(git("status", "--porcelain"), "");
+	assert.equal(git("ls-files", "LICENSE"), "");
+	git("commit", "--allow-empty", "-m", "new tip");
+	await run("merge", {...body, confirmUnrelated: prompt.confirmation}, 409, /分支已变化/);
+	const target = git("rev-parse", "HEAD");
+	const source = git("rev-parse", "license");
+	const {confirmation} = await run("merge", body);
+	const result = await run("merge", {...body, confirmUnrelated: confirmation});
+	assert.equal(result.status, "merged");
+	assert.equal(git("show", "-s", "--format=%P"), target + " " + source);
+	assert.equal(await read("LICENSE"), "license\n");
+	assert.equal(await read("中文.txt"), "base\n");
+	assert.equal((await run("merge", body)).status, "merged");
+});
+
 test("snapshot checks size before hashing an oversized file", async t => {
 	const {repo, write, run} = await isolatedRepository(t);
 	await write("large.dat", "");

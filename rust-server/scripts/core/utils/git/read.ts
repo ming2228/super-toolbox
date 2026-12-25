@@ -25,7 +25,9 @@ export type GitBranchList = {
 	cherryPick?: {commit: string; conflicts: string[]};
 	revert?: {commit: string; conflicts: string[]; empty?: boolean};
 };
-export type GitMergeResult = GitBranchList & {status: "merged" | "conflicts"};
+export type GitMergeResult = GitBranchList & (
+	{status: "merged" | "conflicts"} | {status: "unrelated"; confirmation: string}
+);
 export type GitRevertResult = GitBranchList & {status: "reverted" | "conflicts"};
 export type RevertGuard = {branch: string; head: string; commit?: string};
 export type ResetMode = "soft" | "mixed" | "hard";
@@ -345,7 +347,7 @@ export async function protectLocalFiles(root: string, changes: string, untracked
 }
 
 export async function mergeBranch(
-	repoPath: string, branch: string, targetBranch: string, worktreePath?: string
+	repoPath: string, branch: string, targetBranch: string, worktreePath?: string, confirmUnrelated?: string
 ): Promise<GitMergeResult> {
 	assertBranchName(branch);
 	assertBranchName(targetBranch);
@@ -363,7 +365,15 @@ export async function mergeBranch(
 	// Inspect the actual merged tree, including rename and directory conflicts.
 	const root = (await gitOut(["-C", worktree, "rev-parse", "--show-toplevel"])).replace(/\r?\n$/, "");
 	const source = (await gitOut(["-C", root, "rev-parse", "--verify", "refs/heads/" + branch])).trim();
-	const preview = await gitOut(["-C", root, "merge-tree", "--write-tree", "--no-messages", "HEAD", source], {okExit1: true});
+	// Bind consent to both tips so a changed branch requires a fresh decision.
+	const confirmation = listed.head + ":" + source;
+	if (confirmUnrelated !== undefined && confirmUnrelated !== confirmation) {
+		throw fail(409, "分支已变化，请刷新后重新确认合并");
+	}
+	const base = await gitOut(["-C", root, "merge-base", "HEAD", source], {okExit1: true});
+	if (!base.trim() && !confirmUnrelated) return {...listed, status: "unrelated", confirmation};
+	const options = base.trim() ? [] : ["--allow-unrelated-histories"];
+	const preview = await gitOut(["-C", root, "merge-tree", "--write-tree", "--no-messages", ...options, "HEAD", source], {okExit1: true});
 	const tree = preview.split("\n")[0];
 	if (!/^[0-9a-f]{40,64}$/.test(tree)) throw fail(400, "无法预检合并结果");
 	const changes = await gitOut(["-C", root, "diff", "--name-only", "--no-renames", "-z", "HEAD", tree, "--"]);
@@ -372,7 +382,7 @@ export async function mergeBranch(
 		throw fail(409, "分支已变化，请刷新后重新确认合并");
 	}
 	try {
-		await gitOut(["-C", worktree, "merge", "--no-overwrite-ignore", "--no-edit", "--no-autostash", "--no-squash", "--commit", "--", `refs/heads/${branch}`]);
+		await gitOut(["-C", worktree, "merge", ...options, "--no-overwrite-ignore", "--no-edit", "--no-autostash", "--no-squash", "--commit", "--", `refs/heads/${branch}`]);
 	} catch (err) {
 		const state = await systemBranches(worktree);
 		if (state.merge?.conflicts.length) return {...state, status: "conflicts"};
