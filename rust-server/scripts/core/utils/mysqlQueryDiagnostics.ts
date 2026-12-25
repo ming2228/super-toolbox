@@ -1,8 +1,7 @@
-import {MySQL} from "dt-sql-parser/dist/parser/mysql/index.js";
 import type {DatabaseSqlDiagnostic} from "../../../../shared/databaseManager.js";
+import {mysqlEditorParser} from "./mysqlEditorParser.js";
 import {MysqlQueryBatch, MysqlQuerySyntaxError} from "./mysqlQueryBatch.js";
 
-const parser = new MySQL();
 const diagnosticLimit = 20;
 
 function collectDiagnostics(script: string, noBackslashEscapes = false, ansiQuotes = false): DatabaseSqlDiagnostic[] {
@@ -11,7 +10,7 @@ function collectDiagnostics(script: string, noBackslashEscapes = false, ansiQuot
 	try {
 		for (let statement = batch.next(noBackslashEscapes, ansiQuotes); statement; statement = batch.next(noBackslashEscapes, ansiQuotes)) {
 			const {sql, start} = statement;
-			const errors = parser.validate(sql);
+			const errors = mysqlEditorParser.validate(sql);
 			if (!errors.length) continue;
 			const lines = sql.split("\n");
 			const offsets = [0];

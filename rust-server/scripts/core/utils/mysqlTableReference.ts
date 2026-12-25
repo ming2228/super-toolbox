@@ -1,10 +1,9 @@
-import {MySQL} from "dt-sql-parser/dist/parser/mysql/index.js";
 import {MySqlParser, type ProgramContext} from "dt-sql-parser/dist/lib/mysql/MySqlParser.js";
 import type {DatabaseSqlAliasKind} from "../../../../shared/databaseManager.js";
+import {mysqlEditorParser} from "./mysqlEditorParser.js";
 import {mysqlIdentifier, MysqlQueryBatch} from "./mysqlQueryBatch.js";
 
 type Rule = NonNullable<ProgramContext["parent"]>;
-const parser = new MySQL();
 const kind = (node: Rule) => MySqlParser.ruleNames[node.ruleIndex];
 const children = (node: Rule) => (node.children ?? []).filter((child): child is Rule => "ruleIndex" in child);
 const child = (node: Rule, name: string) => children(node).find((item) => kind(item) === name);
@@ -52,7 +51,7 @@ function mysqlSyntaxAt(script: string, position: number, sqlMode: string) {
 			// ANTLR positions are Unicode code points and the editor uses UTF-16.
 			const at = Array.from(script.slice(start, position)).length;
 			let invalid = false;
-			const tree = parser.parse(sql, () => {invalid = true;});
+			const tree = mysqlEditorParser.parse(sql, () => {invalid = true;});
 			if (invalid) return;
 			return {tree, at, start, sql, ansiQuotes, noBackslashEscapes: modes.includes("NO_BACKSLASH_ESCAPES")};
 		}
@@ -68,11 +67,12 @@ export function mysqlTableReference(script: string, position: number, sqlMode = 
 	const table = tableAt(tree, at);
 	const full = table && child(table, "fullId");
 	if (!table || !full) return;
-	const parts = children(full);
-	if (!parts.some((part) => contains(child(part, "uid") ?? part, at))) return;
-	const names = parts.map((part) => mysqlIdentifier(part.getText().replace(/^\./, ""), ansiQuotes));
-	if (names.length === 2 && names[0] && names[1]) return {database: names[0], table: names[1]};
-	if (names.length === 1 && names[0] && !cteDefinition(table, names[0], at, ansiQuotes, caseMode !== 0)) return {table: names[0]};
+	const parts = nameParts(full, ansiQuotes);
+	if (!parts.some(({start, stop}) => at >= start && at <= stop)) return;
+	const [first, second, ...other] = parts;
+	if (!first || other.length) return;
+	if (second) return {database: first.name, table: second.name};
+	if (!cteDefinition(table, first.name, at, ansiQuotes, caseMode !== 0)) return {table: first.name};
 }
 
 type TableReference = {database?: string; table: string};
@@ -97,7 +97,8 @@ function nameParts(node: Rule, ansiQuotes: boolean) {
 		const text = token.getText();
 		const name = mysqlIdentifier(text.replace(/^\./, ""), ansiQuotes);
 		if (!name || !token.start || !token.stop) return [];
-		parts.push({name, start: token.start.start + Number(text.startsWith(".")), stop: token.stop.stop});
+		// A dottedId may contain whitespace or comments between the dot and its identifier.
+		parts.push({name, start: text.startsWith(".") ? token.stop.start : token.start.start, stop: token.stop.stop});
 	}
 	return parts;
 }
@@ -230,7 +231,7 @@ export function mysqlHoverReference(script: string, position: number, sqlMode = 
 export function mysqlColumnDefinition(sql: string, name: string): string | undefined {
 	let invalid = false;
 	try {
-		const tree = parser.parse(sql, () => {invalid = true;});
+		const tree = mysqlEditorParser.parse(sql, () => {invalid = true;});
 		if (invalid) return;
 		const findColumn = (node: Rule): Rule | undefined => {
 			if (kind(node) === "createDefinition") {
