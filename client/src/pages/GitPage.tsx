@@ -1,3 +1,4 @@
+import {VirtualChanges} from "../components/git/VirtualChanges";
 import {pickServerDirectory} from "../utils/serverPathPicker.ts";
 import GitEnvironmentManager, {useGitEnvironment} from "../components/git/GitEnvironmentManager";
 import {gitCapabilities, unsupportedActions} from "../components/git/gitCapabilities";
@@ -115,7 +116,7 @@ function renderDiffText(text: string, tokens: HighlightLine | null | undefined) 
 
 function DiffView({text, loading, added}: {text: string; loading: boolean; added: boolean}) {
 	const {token} = theme.useToken();
-	const diff = text.length > 0 ? parseSideBySideDiff(text) : null;
+	const diff = useMemo(() => text.length > 0 ? parseSideBySideDiff(text) : null, [text]);
 	const rows = diff?.rows ?? [];
 	const showBefore = !added;
 	const [sideTokens, setSideTokens] = useState<{
@@ -404,7 +405,7 @@ export default function GitPage() {
 	const [resolvingConflict, setResolvingConflict] = useState(false);
 	const conflictDrafts = useRef(new Map<string, ConflictDraft>());
 	const [changeFiles, setChangeFiles] = useState<WorkspaceFile[]>([]);
-	const [snapshot, setSnapshot] = useState<{repoId: string; worktree?: string; version: string}>();
+	const [snapshot, setSnapshot] = useState<{repoId: string; worktree?: string; version: string; revision?: Selection["revision"]}>();
 	const [checked, setChecked] = useState<string[]>([]);
 	const [stagedOnly, setStagedOnly] = useState(false);
 	const [cherryPickState, setCherryPickState] = useState<GitBranchList["cherryPick"]>();
@@ -434,6 +435,7 @@ export default function GitPage() {
 	const diffSeq = useRef(0);
 	const workspaceSeq = useRef(0);
 	const changeDiffSeq = useRef(0);
+	const previews = useRef(new Map<string,string>());
 
 	// Recompute over the loaded pages so edges do not jump at page boundaries.
 	const graph = useMemo(() => layoutCommitGraph(commits.map(c => search ? {...c, parents: []} : c)), [commits, search]);
@@ -453,14 +455,16 @@ export default function GitPage() {
 	const conflicts = mergeState?.conflicts ?? revertState?.conflicts ?? cherryPickState?.conflicts ?? [];
 	const operationActive = Boolean(mergeState || revertState || cherryPickState);
 	const busy = committing || merging || switching || resolvingConflict || changesLoading || syncing;
-	const selectable = changeFiles.filter(f => !stagedOnly || f.staged);
-	const stagedFiles = changeFiles.filter(f => f.staged).map(f => f.path);
+	const large = version.startsWith("list:");
+	const stagedFiles = useMemo(() => changeFiles.filter(f => f.staged).map(f => f.path), [changeFiles]);
+	const selectedChangeFile = useMemo(() => changeFiles.find(f => f.path === selectedChangePath), [changeFiles, selectedChangePath]);
 	const refresh = () => setReloadTick(n => n + 1);
 	useEffect(() => {
 		setContextMenu(null);
 		setTrackRequest(undefined);
 		setSwitchPrompt(undefined);
 		setSnapshot(undefined);
+		previews.current.clear();
 		setChecked([]);
 		setChangeFiles([]);
 		setPickHash(undefined);
@@ -614,7 +618,7 @@ export default function GitPage() {
 		if (changes.refs) setRefsTick(n => n + 1);
 		if (changes.refs || (changes.stash && allBranches)) void fetchLog(0, skip);
 		setStashTick(n => n + 1);
-	});
+	}, large ? snapshot?.revision : undefined);
 
 	useEffect(() => {
 		const seq = ++workspaceSeq.current;
@@ -638,7 +642,7 @@ export default function GitPage() {
 			try {
 				const [branchRes, changeRes] = await Promise.all([
 					gitApi.listBranches(repoId, worktreeParam),
-					gitApi.selection(repoId, worktreeParam)
+					gitApi.browse(repoId, worktreeParam)
 				]);
 				if (seq !== workspaceSeq.current) return;
 				if (branchRes.code === 200 && branchRes.result && Array.isArray(branchRes.result.branches)) {
@@ -659,7 +663,11 @@ export default function GitPage() {
 						return;
 					}
 					setWorkspaceError("");
-					setSnapshot({repoId, worktree: worktreeParam, version});
+					setSnapshot({repoId, worktree: worktreeParam, version, revision:changeRes.result.revision});
+					const light = version.startsWith("list:");
+					const previous = branchRes.result.previous;
+					if (light && previous && branchRes.result.branches.includes(previous) && files.length === changeRes.result.untrackedCount && !files.some(f => f.staged))
+						setReturnBranch(previous);
 					const staged = files.filter(file => file.staged);
 					const onlyIndex = Boolean(branchRes.result.merge) || (staged.length > 0 && !branchRes.result.revert &&
 						!branchRes.result.cherryPick && (preserve ? stagedOnly : true));
@@ -670,7 +678,7 @@ export default function GitPage() {
 					setChangeFiles(files);
 					setSelectedChangePath((prev) =>
 						branchRes.result?.merge?.conflicts[0] ?? branchRes.result?.revert?.conflicts[0] ?? branchRes.result?.cherryPick?.conflicts[0] ??
-						(prev && files.some((file) => file.path === prev && (!onlyIndex || file.staged)) ? prev : staged[0]?.path ?? files[0]?.path ?? null)
+						(prev && files.some((file) => file.path === prev && (!onlyIndex || file.staged)) ? prev : light ? null : staged[0]?.path ?? files[0]?.path ?? null)
 					);
 				} else {
 					setChangeFiles([]);
@@ -702,18 +710,23 @@ export default function GitPage() {
 			setChangeDiffLoading(true);
 		}
 		previousDiff.current = key;
-		void (async () => {
+		const controller = new AbortController();
+		const timer = window.setTimeout(async () => {
 			try {
-				const res = await gitApi.selectionDiff(repoId, path, stagedOnly, worktreeParam);
-				if (seq !== changeDiffSeq.current) return;
-				if (res.code === 200 && typeof res.result === "string") setChangeDiff(res.result);
-				else if (res.code === 200) setChangeDiff("");
-				else { setChangeDiff(""); message.error(res.message || "读取未提交差异失败"); }
+				const res = await gitApi.selectionDiff(repoId, path, stagedOnly, worktreeParam, selectedChangeFile?.oldPath, large, controller.signal);
+				if (seq !== changeDiffSeq.current || controller.signal.aborted) return;
+				if (res.code === 200) {
+					if (res.result && typeof res.result !== "string") {
+						previews.current.set(path, res.result.fingerprint);
+						setChangeDiff(res.result.text);
+					} else setChangeDiff(res.result || "");
+				} else { setChangeDiff(""); message.error(res.message || "读取未提交差异失败"); }
 			} finally {
-				if (seq === changeDiffSeq.current) setChangeDiffLoading(false);
+				if (seq === changeDiffSeq.current && !controller.signal.aborted) setChangeDiffLoading(false);
 			}
-		})();
-	}, [repoId, selectedChangePath, worktreeParam, degraded, stagedOnly, version, mergeState, cherryPickState, revertState]);
+		}, large ? 100 : 0);
+		return () => {window.clearTimeout(timer); controller.abort();};
+	}, [repoId, selectedChangePath, worktreeParam, degraded, stagedOnly, snapshot, version, mergeState, cherryPickState, revertState]);
 
 	const openContextMenu = (event: React.MouseEvent, commit: GitCommit) => {
 		event.preventDefault();
@@ -978,7 +991,15 @@ export default function GitPage() {
 		if (!caps.restore || !repoId || !version || operationActive || busy) return;
 		setCommitting(true);
 		try {
-			const result = await gitApi.discard(repoId, file.path, version, worktreeParam);
+			let guard = version;
+			if (large) {
+				const prepared = await gitApi.prepareSelection(repoId, [file.path], version, worktreeParam, previews.current);
+				if (!prepared.success || !prepared.result) {message.error(prepared.message); return;}
+				guard = prepared.result.version;
+				if (!await modal.confirm({title:"放弃当前磁盘上的修改？", content:file.path + (file.status === "A" ? " 将从磁盘删除，无法撤销。" : " 的暂存区和工作区修改均会丢失，无法撤销。"),
+					okText:"确认放弃", okButtonProps:{danger:true}, cancelText:"取消", autoFocusButton:"cancel"})) return;
+			}
+			const result = await gitApi.discard(repoId, file.path, guard, worktreeParam);
 			if (result.code === 200) message.success("已放弃该文件的修改");
 			else message.error(result.message || "放弃修改失败");
 		} finally {
@@ -1000,7 +1021,18 @@ export default function GitPage() {
 		}
 		setCommitting(true);
 		try {
-			const res = await gitApi.commitChanges(repoId, {title, description: commitBody, version, paths: checked, stagedOnly}, worktreeParam);
+			if (checked.length > 2000) {message.warning("单次最多提交 2000 个文件，请搜索并分批勾选"); return;}
+			let guard = version;
+			if (large) {
+				const prepared = await gitApi.prepareSelection(repoId, checked, version, worktreeParam, previews.current);
+				if (!prepared.success || !prepared.result) {message.error(prepared.message); if (prepared.code === 409) refresh(); return;}
+				guard = prepared.result.version;
+			}
+			if ((large || checked.length >= 100) && !await modal.confirm({
+				title:"确认提交到 " + branch + "？", okText:"确认提交", cancelText:"取消", autoFocusButton:"cancel",
+				content:"将提交 " + checked.length + " 个文件的" + (stagedOnly ? "暂存版本" : "最新工作区版本") + "，包括筛选范围外已勾选的文件。请确认没有误选依赖、构建产物或敏感文件。"
+			})) return;
+			const res = await gitApi.commitChanges(repoId, {title, description: commitBody, version:guard, paths: checked, stagedOnly}, worktreeParam);
 			if (res.code === 200) {
 				setCommitTitle("");
 				setCommitBody("");
@@ -1042,7 +1074,7 @@ export default function GitPage() {
 	const upstreams = useMemo(() => new Map(remoteData?.tracking?.map(item => [item.local, item.upstream])), [remoteData]);
 	const duplicateName = !!trackRequest && (branches.includes(trackName.trim()) || trackName.trim() === currentBranch);
 	const switchTo = async (target: SwitchTarget, confirmed?: {state: Selection; save: "stash" | "temp"}) => {
-		if (branchDisabled || !caps.switch || !repoId || (!confirmed && target.branch === currentBranch)) return;
+		if (branchDisabled || large || !caps.switch || !repoId || (!confirmed && target.branch === currentBranch)) return;
 		setSwitching(true);
 		try {
 			let state = confirmed?.state;
@@ -1106,7 +1138,7 @@ export default function GitPage() {
 		} finally {setSwitching(false);}
 	};
 	const selectRemote = (target: RemoteBranch) => {
-		if (!remoteData || branchDisabled || !caps.switch) return;
+		if (!remoteData || large || branchDisabled || !caps.switch) return;
 		const local = trackedLocal(target, remoteData.tracking ?? [], currentBranch);
 		if (local) {
 			void switchTo({branch:local});
@@ -1271,67 +1303,23 @@ export default function GitPage() {
 		<Flex className="git-split">
 			<Flex vertical className="git-sidebar" data-clean={noChanges}>
 				{paneTabs}
-				{!operationActive && !!changeFiles.length && <Flex vertical gap={8} style={{padding: 10, borderBottom: `1px solid ${token.colorBorderSecondary}`}}>
+				{!operationActive && !!stagedFiles.length && <Flex vertical gap={8} style={{padding: 10, borderBottom: `1px solid ${token.colorBorderSecondary}`}}>
 					{!!stagedFiles.length && <Radio.Group optionType="button" buttonStyle="solid" block value={stagedOnly} disabled={busy} onChange={e => {
 						const staged = Boolean(e.target.value);
 						setStagedOnly(staged);
 						setChecked(staged ? stagedFiles : []);
 						setSelectedChangePath(staged ? stagedFiles[0] : changeFiles[0]?.path);
 					}} options={[{value:false, label:"工作区版本"}, {value:true, label:`已暂存版本 (${stagedFiles.length})`, disabled:!stagedFiles.length}]} />}
-					<Flex align="center" justify="space-between">
-						<Checkbox checked={checked.length === selectable.length && !!checked.length} disabled={!caps.commit || busy || !version}
-							indeterminate={checked.length > 0 && checked.length < selectable.length}
-							onChange={e => setChecked(e.target.checked ? selectable.map(f => f.path) : [])}>
-							全选 · {checked.length}/{selectable.length}
-						</Checkbox>
-						<Text type="secondary" style={{fontSize:12}}>{stagedOnly ? "保留后续编辑" : "包含未暂存的修改"}</Text>
-					</Flex>
 				</Flex>}
-				<div className="git-file-list">
-					{!changeFiles.length ? (
-						workspaceReady && <div className="git-file-hint">
-							<FileTextOutlined/> {operationActive ? "没有待处理的文件" : "暂无改动文件"}
-						</div>
-					) : (
-						changeFiles.map((file) => (
-							<div className="git-change-row"
-								key={file.path}
-								onClick={() => {
-									if (resolvingConflict) return;
-									if (stagedOnly && !file.staged && !operationActive) {setStagedOnly(false); setChecked([]);}
-									if (!stagedOnly || file.staged || !operationActive) setSelectedChangePath(file.path);
-								}}
-								style={{
-									display: "flex",
-									alignItems: "center",
-									gap: 8,
-									padding: "6px 8px",
-									cursor: "pointer",
-									background: file.path === selectedChangePath ? token.colorPrimaryBg : undefined
-								}}
-							>
-								{!revertState && !cherryPickState && !conflicts.length && <Checkbox aria-label={`选择 ${file.path}`}
-									disabled={!caps.commit || busy || !version || (stagedOnly && !file.staged) || Boolean(mergeState && file.staged)}
-									checked={checked.includes(file.path)}
-									onChange={e => setChecked(prev => e.target.checked ? [...prev, file.path] : prev.filter(p => p !== file.path))} />}
-								<Tag color={conflicts.includes(file.path) ? "warning" : undefined} style={{margin: 0}}>{conflicts.includes(file.path) ? "冲突" : file.status}</Tag>
-								<Text ellipsis title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
-									{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-								</Text>
-								{!operationActive && <>
-									<Text style={{fontSize:12,flexShrink:0}} type={file.staged ? "success" : "secondary"}>
-										{file.staged ? file.unstaged ? "部分暂存" : "已暂存" : "未暂存"}
-									</Text>
-									<Popconfirm disabled={!caps.restore || busy || !version} title={`放弃 ${file.path} 的修改？`} okText="确认放弃" cancelText="取消" okButtonProps={{danger:true}}
-										description={file.status === "A" ? "将从磁盘删除这个新增文件，无法撤销。" : "暂存区和工作区都将恢复到上次提交，无法撤销。"}
-										onConfirm={() => discard(file)}>
-										<Button className="git-discard" size="small" type="text" danger disabled={!caps.restore || busy || !version} onClick={event => event.stopPropagation()}>放弃</Button>
-									</Popconfirm>
-								</>}
-							</div>
-						))
-					)}
-				</div>
+				<VirtualChanges key={JSON.stringify([repoId, worktreeParam])} files={changeFiles} checked={checked} setChecked={setChecked}
+					selectedPath={selectedChangePath} onSelect={file => {
+						if (resolvingConflict) return;
+						if (stagedOnly && !file.staged && !operationActive) {setStagedOnly(false); setChecked([]);}
+						if (!stagedOnly || file.staged || !operationActive) setSelectedChangePath(file.path);
+					}} stagedOnly={stagedOnly} operationActive={operationActive} conflicts={conflicts}
+					showChecks={!revertState && !cherryPickState && !conflicts.length}
+					commitDisabled={!caps.commit || busy || !version} discardDisabled={!caps.restore || busy || !version}
+					onDiscard={discard} preflight={large} workspaceReady={workspaceReady}/>
 				{!noChanges && !revertState && !cherryPickState && !conflicts.length && <Flex vertical gap={8} className="git-compose">
 					<Input
 						value={commitTitle}
@@ -1398,8 +1386,8 @@ export default function GitPage() {
 					<Tag>{stagedOnly ? "已暂存版本" : "工作区版本"}</Tag>
 				</Flex>
 				<DiffView key={selectedChangePath} text={changeDiff} loading={changeDiffLoading}
-					added={changeFiles.find((file) => file.path === selectedChangePath)?.status === "A"}/>
-			</> : <div className="git-landing"><Text type="secondary">没有待预览的差异</Text></div>}
+					added={selectedChangeFile?.status === "A"}/>
+			</> : <div className="git-landing"><Text type="secondary">{large ? "点击文件查看差异" : "没有待预览的差异"}</Text></div>}
 			</Flex>
 		</Flex>
 	);
@@ -1454,7 +1442,7 @@ export default function GitPage() {
 				<GitScopePicker label="当前分支" value={repoId ? branch : "未选择分支"} icon={<BranchesOutlined/>}
 					options={branches.map(name => ({key:name, name, upstream:upstreams.get(name)}))}
 					remoteBranches={remoteData?.branches ?? []} onRemoteSelect={selectRemote}
-					selectionDisabled={!caps.switch} disabled={branchDisabled} selected={currentBranch}
+					selectionDisabled={!caps.switch || large} disabled={branchDisabled} selected={currentBranch}
 					onSelect={name => void switchTo({branch:name})}
 					contextItems={({name}, closePicker) => [
 						{key:"copy", label:"复制名称", onClick:() => void copyMenuText(name)},
@@ -1489,6 +1477,9 @@ export default function GitPage() {
 				</div>
 			</header>
 			<GitEnvironmentManager environment={environment} onChange={refresh}/>
+			{large && !workspaceError && <Alert type="warning" showIcon
+				title={"大工作区 · " + changeFiles.length + " 项变更，按需加载差异。请检查忽略规则，每批最多提交 2000 项。"}
+				action={returnBranch && caps.switch && !operationActive ? <Button size="small" disabled={busy} onClick={() => void recoverBranch()}>尝试返回 {returnBranch}</Button> : undefined}/>}
 			{!unavailable && unsupported && <Alert type="warning" showIcon
 				title={"当前 Git 不支持" + unsupported + "。可在「Git 环境」中切换版本。"}/>}
 			<div className="git-task-actions">

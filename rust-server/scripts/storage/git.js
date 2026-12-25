@@ -55,3 +55,5 @@ export default {
     renameSync:(p,q)=>invoke("rename",p,q),symlinkSync:(p,q)=>invoke("symlink",p,q),
     writeFileSync:(p,b,opts)=>invoke("write",p,b.base64,opts?.mode)
 };
+
+export const workspaceStatus=(root,mode,paths=[])=>invoke("status",root,mode,paths);

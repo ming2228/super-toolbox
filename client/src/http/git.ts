@@ -1,3 +1,5 @@
+import type {Revision} from "../components/git/gitRefresh";
+import {parseWorkspace} from "../components/git/parseWorkspace";
 import defaultInstance from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 
@@ -122,14 +124,33 @@ function getChangeDiff(id: string, path: string, worktree?: string) {
 }
 
 export type WorkspaceFile = GitFileChange & {staged: boolean; unstaged: boolean};
-export type Selection = {branch: string | null; head: string; version: string; files: WorkspaceFile[]; untrackedCount: number; conflicts: boolean};
+export type Selection = {revision?: Revision; branch: string | null; head: string; version: string; files: WorkspaceFile[]; untrackedCount: number; conflicts: boolean};
 
 function selection(id: string, worktree?: string) {
 	return defaultInstance.get<Selection>(withWorktree(repoUrl(id, "/selection"), worktree), undefined, workspaceRead);
 }
-function selectionDiff(id: string, path: string, stagedOnly: boolean, worktree?: string) {
+async function browse(id: string, worktree?: string): Promise<AppClient.Result<Selection>> {
+	const response = await defaultInstance.get<Selection & {large?: boolean; raw?: string}>(
+		withWorktree(repoUrl(id, "/selection?browse=1"), worktree), undefined, workspaceRead);
+	if (!response.success || !response.result?.large) return response;
+	try {
+		const {raw, version, revision} = response.result;
+		return {...response, result: {...parseWorkspace(raw ?? ""), version, revision}};
+	} catch (error) {
+		return {...response, success: false, code: 500, message: (error as Error).message, result: null as unknown as Selection};
+	}
+}
+
+function prepareSelection(id: string, paths: string[], version: string, worktree: string | undefined, seen: Map<string,string>) {
+	const previews = paths.filter(path => seen.has(path)).map(path => [path, seen.get(path)]);
+	return defaultInstance.post<{version: string}>(withWorktree(repoUrl(id, "/selection/prepare"), worktree), {paths, version, previews});
+}
+
+function selectionDiff(id: string, path: string, stagedOnly: boolean, worktree: string | undefined, oldPath: string | undefined, large: boolean, signal: AbortSignal) {
 	const q = new URLSearchParams({path, stagedOnly: stagedOnly ? "1" : "0"});
-	return defaultInstance.get<string>(withWorktree(repoUrl(id, "/selection/diff?" + q), worktree));
+	if (oldPath) q.set("oldPath", oldPath);
+	if (large) q.set("preview", "1");
+	return defaultInstance.get<string | {text:string; fingerprint:string}>(withWorktree(repoUrl(id, "/selection/diff?" + q), worktree), undefined, {signal});
 }
 function discard(id: string, path: string, version: string, worktree?: string) {
 	return defaultInstance.post<null>(withWorktree(repoUrl(id, "/discard"), worktree), {path, version});
@@ -220,14 +241,16 @@ export default {
 	renameRepo,
 	deleteRepo,
 	getOverview,
-	revision: (id: string, worktree: string | undefined, signal: AbortSignal) =>
+	revision: (id: string, worktree: string | undefined, signal: AbortSignal, large = false) =>
 		defaultInstance.get<{refs: string; worktree: string; stash: string}>(
-			withWorktree(repoUrl(id, "/revision"), worktree), undefined, {signal}),
+			withWorktree(repoUrl(id, large ? "/revision?large=1" : "/revision"), worktree), undefined, {signal}),
 	reveal,
 	listBranches,
 	getChanges,
 	getChangeDiff,
 	selection,
+	browse,
+	prepareSelection,
 	selectionDiff,
 	discard,
 	compare,

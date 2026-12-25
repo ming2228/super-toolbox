@@ -1,4 +1,4 @@
-import fs, {Buffer, createHash, type Stats} from "../../../storage/git.js";
+import fs, {workspaceStatus, Buffer, createHash, type Stats} from "../../../storage/git.js";
 import type {GitFileChange} from "./parse.js";
 import {assertRepoFilePath} from "./paths.js";
 import {commitMessage, gitIn, gitOut, readWorkingDiff, resolveWorktree} from "./read.js";
@@ -44,8 +44,16 @@ const maxBytes = 256 * 1024 * 1024;
 
 // Porcelain v2 includes the branch, HEAD, file modes and object IDs for every
 // index change. Use NUL records, preserving whitespace and newlines in names.
-async function status(root: string) {
-	const raw = await gitOut(["--no-optional-locks", "-C", root, "status", "--porcelain=v2", "--branch",
+function listing(root: string, mode: "browse" | "scope" | "poll", paths?: string[]) {
+	try {return workspaceStatus(root, mode, paths);}
+	catch (e) {
+		const message = (e as Error).message;
+		throw fail(message.startsWith("工作区过大") ? 413 : 400, message);
+	}
+}
+
+async function status(root: string, supplied?: string, scoped = false) {
+	const raw = supplied ?? await gitOut(["--no-optional-locks", "-C", root, "status", "--porcelain=v2", "--branch",
 		"--no-ahead-behind", "--renames", "--ignore-submodules=none", "--untracked-files=all", "-z"]);
 	if (raw.includes("\uFFFD")) throw fail(400, "文件路径编码无法安全识别");
 	const entries = raw.split("\0");
@@ -61,7 +69,7 @@ async function status(root: string) {
 		if (record.startsWith("# branch.oid ")) head = record.slice(13).replace(/^\(initial\)$/, "");
 		if (record.startsWith("# branch.head ")) branch = record.slice(14) === "(detached)" ? null : record.slice(14);
 		if (record[0] === "#") continue;
-		if (changes.size >= maxChanges) throw fail(413, "工作区过大，变更超过 2000 项，请检查 .gitignore 或分批处理");
+		if (!scoped && changes.size >= maxChanges) throw fail(413, "工作区过大，变更超过 2000 项，请检查 .gitignore 或分批处理");
 		if (record[0] === "?") {
 			const path = record.slice(2);
 			untracked.add(path);
@@ -85,16 +93,23 @@ async function status(root: string) {
 	return {branch, head, files: [...changes.values()], raw, conflicts, untracked, submodules};
 }
 
-// Polling only needs a change signal. Keep the content-based snapshot below
-// for commit/discard guards, where metadata alone would not be sufficient.
-export async function readRevision(repoPath: string, worktreePath?: string) {
-	const root = worktreePath && worktreePath !== repoPath ? await rootOf(repoPath, worktreePath) : repoPath;
-	const state = await status(root);
+async function refDigests(root: string, head = "", branch: string | null = null) {
 	const refs = await gitOut(["-C", root, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)",
 		"refs/heads", "refs/remotes", "refs/tags", "refs/stash"]);
 	// Dropping a non-top entry leaves refs/stash unchanged.
 	const branches = refs.replace(/^refs\/stash\0[^\n]*\n?/m, "");
 	const stash = branches === refs ? "" : await gitOut(["-C", root, "stash", "list", "--format=%H"]);
+	const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+	return {refs: digest([head, branch, branches]), stash: digest(stash)};
+}
+
+// Polling only needs a change signal. Keep the content-based snapshot below
+// for commit/discard guards, where metadata alone would not be sufficient.
+export async function readRevision(repoPath: string, worktreePath?: string, large = false) {
+	const root = worktreePath && worktreePath !== repoPath ? await rootOf(repoPath, worktreePath) : repoPath;
+	const poll = large ? listing(root, "poll") : undefined;
+	const state = await status(root, poll?.raw);
+	const refs = large ? await refDigests(root) : await refDigests(root, state.head, state.branch);
 	const metadata = state.files.filter(file => file.unstaged && file.status !== "D").map(file => {
 		const stat = fileStat(root, file.path.replace(/\/$/, ""));
 		return stat && [stat.size, stat.mtime, stat.executable];
@@ -102,18 +117,24 @@ export async function readRevision(repoPath: string, worktreePath?: string) {
 	const records = state.raw.replace(/^(?:# [^\0]*\0)+/, "");
 	const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 	return {
-		refs: digest([state.head, state.branch, branches]),
-		worktree: digest([records, metadata]),
-		stash: digest(stash)
+		...refs,
+		worktree: poll?.digest ?? digest([records, metadata])
 	};
 }
 
-async function snapshot(root: string) {
-	const state = await status(root);
+async function snapshot(root: string, scope?: string[], expected?: string, initial?: Awaited<ReturnType<typeof status>>, previews?: Map<string,string>) {
+	if (scope && (scope.length > maxChanges || scope.some(p => typeof p !== "string"))) throw fail(413, "请分批选择，每次最多 2000 个文件");
+	const filtered = scope && listing(root, "scope", scope);
+	if (expected && expected !== "list:" + filtered?.digest) throw fail(409, "工作区列表已变化，请刷新后重试");
+	const state = initial ?? await status(root, filtered?.raw, !!scope);
+	const selected = scope && new Set(scope);
+	if (selected && (selected.size !== scope?.length || state.files.filter(f => selected.has(f.path)).length !== selected.size))
+		throw fail(409, "选择的文件已变化，请刷新后重试");
 	const gitDir = (await gitOut(["-C", root, "rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");
 	const mergePath = fs.join(gitDir, "MERGE_HEAD");
 	const merge = fs.existsSync(mergePath) ? fs.readFileSync(mergePath, "utf8") : "";
 	const hash = createHash("sha256").update(JSON.stringify([root, state.raw, merge]));
+	if (filtered) hash.update(JSON.stringify([filtered.digest, scope]));
 	// Hash raw bytes in Git without writing objects, following symlinks or loading
 	// large binaries into QuickJS. Keep argument batches below the Windows limit.
 	// Check the entire byte budget before reading any file content. Include staged
@@ -121,6 +142,7 @@ async function snapshot(root: string) {
 	const pending: {name: string; stat?: Stats}[] = [];
 	let bytes = 0;
 	for (const file of state.files) {
+		if (selected && !selected.has(file.path)) continue;
 		for (const name of names(file)) {
 			if (name.endsWith("/")) continue;
 			const stat = fileStat(root, name);
@@ -129,10 +151,20 @@ async function snapshot(root: string) {
 			pending.push({name, stat});
 		}
 	}
+	function checkPreview(name: string, value: string) {
+		if (previews?.has(name) && previews.get(name) !== value) throw fail(409, "预览后文件内容已变化，请刷新并重新检查");
+	}
 	let batch: string[] = [];
 	let length = 0;
 	async function flush() {
-		if (batch.length) hash.update(await gitOut(["-C", root, "hash-object", "--no-filters", "--", ...batch]));
+		if (batch.length) {
+			const ids = await gitOut(["-C", root, "hash-object", "--no-filters", "--", ...batch]);
+			hash.update(ids);
+			if (previews?.size) {
+				const values = ids.trim().split(/\r?\n/);
+				batch.forEach((name,i) => checkPreview(name, values[i]));
+			}
+		}
 		batch = [];
 		length = 0;
 	}
@@ -143,11 +175,16 @@ async function snapshot(root: string) {
 			length += name.length + 3;
 			hash.update(stat.executable ? "x" : "f");
 		} else if (stat?.isSymbolicLink()) {
-			hash.update(JSON.stringify(["link", fs.readlinkSync(fs.join(root, name))]));
-		} else hash.update(stat ? "d" : "-");
+			const link = JSON.stringify(["link", fs.readlinkSync(fs.join(root, name))]);
+			checkPreview(name, createHash("sha256").update(link).digest("hex"));
+			hash.update(link);
+		} else {
+			checkPreview(name, stat ? "d" : "-");
+			hash.update(stat ? "d" : "-");
+		}
 	}
 	await flush();
-	const version = hash.digest("hex");
+	const version = (scope ? "scope:" : "") + hash.digest("hex");
 	const {branch, head, files} = state;
 	return {value: {branch, head, files, version, untrackedCount: state.untracked.size, conflicts: state.conflicts}, gitDir, merge, conflicts: state.conflicts,
 		untracked: state.untracked, submodules: state.submodules};
@@ -157,9 +194,33 @@ export async function readSelection(repoPath: string, worktreePath?: string) {
 	return (await snapshot(await rootOf(repoPath, worktreePath))).value;
 }
 
-async function guarded(root: string, version: string) {
+// Listing IDs describe status only. They cannot authorize a write.
+export async function browseSelection(repoPath: string, worktreePath?: string) {
+	const root = await rootOf(repoPath, worktreePath);
+	const {raw, digest, large} = listing(root, "browse");
+	const light = async () => ({large: true, version: "list:" + digest, revision:{...await refDigests(root), worktree:digest}});
+	if (large) return light();
+	const state = await status(root, raw);
+	try {return (await snapshot(root, undefined, undefined, state)).value;}
+	catch (e) {
+		if ((e as {statusCode?: number}).statusCode !== 413) throw e;
+		return {...await light(), raw};
+	}
+}
+
+export async function prepareSelection(repoPath: string, input: {paths: string[]; version: string; previews?: [string,string][]}, worktreePath?: string) {
+	if (!Array.isArray(input?.paths) || typeof input.version !== "string" || !input.version.startsWith("list:"))
+		throw fail(400, "请先读取工作区列表");
+	if (input.previews && (!Array.isArray(input.previews) || input.previews.length > maxChanges || input.previews.some(item =>
+		!Array.isArray(item) || item.length !== 2 || item.some(v => typeof v !== "string")))) throw fail(400, "预览版本无效");
+	const state = await snapshot(await rootOf(repoPath, worktreePath), input.paths, input.version, undefined, new Map(input.previews));
+	return {version: state.value.version};
+}
+
+async function guarded(root: string, version: string, paths: string[]) {
 	if (typeof version !== "string" || !version) throw fail(400, "请先加载文件列表");
-	const state = await snapshot(root);
+	if (version.startsWith("list:")) throw fail(409, "请先校验所选文件");
+	const state = await snapshot(root, version.startsWith("scope:") ? paths : undefined);
 	if (state.value.version !== version) throw fail(409, "分支、暂存区或工作区已变化，请刷新后重试");
 	if (state.conflicts) throw fail(400, "存在未解决的冲突，请先解决并暂存冲突文件");
 	for (const name of ["REVERT_HEAD", "CHERRY_PICK_HEAD", "rebase-merge", "rebase-apply", "sequencer"]) {
@@ -193,16 +254,34 @@ function validatePaths(root: string, files: FileChange[], selected: FileChange[]
 	}
 }
 
-export async function readSelectionDiff(repoPath: string, path: string, stagedOnly: boolean, worktreePath?: string) {
+export async function readSelectionDiff(repoPath: string, path: string, stagedOnly: boolean, worktreePath?: string, oldPath?: string, preview = false) {
 	const root = await rootOf(repoPath, worktreePath);
-	const {files, untracked, submodules} = await status(root);
+	const paths = oldPath ? [assertRepoFilePath(oldPath), assertRepoFilePath(path)] : [assertRepoFilePath(path)];
+	// Restrict status to the literal path(s), including both sides of a rename.
+	const raw = await gitOut(["--no-optional-locks", "--literal-pathspecs", "-C", root, "status", "--porcelain=v2",
+		"--renames", "--untracked-files=all", "-z", "--", ...paths]);
+	const {files, untracked, submodules} = await status(root, raw, true);
 	const file = files.find(item => item.path === path);
 	if (!file) throw fail(409, "文件状态已变化，请刷新后重试");
 	validatePaths(root, files, [file], submodules);
+	const stat = fileStat(root, path);
+	if (!stagedOnly && (stat?.size ?? 0) > 2 * 1024 * 1024) return "文件超过 2 MiB，已跳过差异预览";
+	async function fingerprint() {
+		if (stat?.isFile()) return (await gitOut(["-C", root, "hash-object", "--no-filters", "--", path])).trim();
+		if (stat?.isSymbolicLink()) return createHash("sha256").update(JSON.stringify(["link", fs.readlinkSync(fs.join(root, path))])).digest("hex");
+		return "-";
+	}
+	const before = preview && !stagedOnly ? await fingerprint() : undefined;
+	const text = await diffText(root, path, stagedOnly, file, untracked);
+	if (before && before !== await fingerprint()) throw fail(409, "预览期间文件内容已变化，请刷新");
+	return before ? {text, fingerprint: before} : text;
+}
+
+async function diffText(root: string, path: string, stagedOnly: boolean, file: FileChange, untracked: Set<string>) {
 	const args = ["--literal-pathspecs", "-c", "core.quotepath=false", "-C", root, "diff",
 		"-M", "--no-color", "--no-ext-diff", "--no-textconv"];
 	if (stagedOnly) return gitOut([...args, "--cached", "--", ...names(file)]);
-	if (!file.staged || !untracked.has(path)) return readWorkingDiff(repoPath, path, root);
+	if (!file.staged || !untracked.has(path)) return readWorkingDiff(root, path, root, file);
 	// HEAD vs working tree normally omits a replacement that is untracked
 	// after a staged deletion. Compare using a private copy of the HEAD tree.
 	const dir = fs.mkdtempSync();
@@ -265,7 +344,7 @@ export async function commitSelection(repoPath: string, body: CommitSelection, w
 		throw fail(400, "请选择要提交的文件和提交方式");
 	}
 	const root = await rootOf(repoPath, worktreePath);
-	const {value: {files}, gitDir, merge, submodules} = await guarded(root, body.version);
+	const {value: {files}, gitDir, merge, submodules} = await guarded(root, body.version, body.paths);
 	const requested = new Set(body.paths);
 	const selected = files.filter(file => requested.has(file.path));
 	if (selected.length !== body.paths.length || (!selected.length && !merge)) throw fail(400, "请选择有效且不重复的文件");
@@ -305,7 +384,7 @@ export async function commitSelection(repoPath: string, body: CommitSelection, w
 		try {fs.writeFileSync(lock, prepared);}
 		catch {throw fail(409, "无法锁定暂存区，请检查是否有其他 Git 操作正在进行");}
 		locked = true;
-		await guarded(root, body.version);
+		await guarded(root, body.version, body.paths);
 		const hooks = await guardCommitHooks(root, dir, partial, temporary);
 		await gitIn([...args, ...hooks, "commit", "-F", "-"], message, partial);
 		if (!body.stagedOnly && working.length) {
@@ -327,7 +406,7 @@ export async function commitSelection(repoPath: string, body: CommitSelection, w
 export async function discardFile(repoPath: string, body: {path: string; version: string}, worktreePath?: string) {
 	if (typeof body?.path !== "string") throw fail(400, "请选择一个文件");
 	const root = await rootOf(repoPath, worktreePath);
-	const {value: {files}, untracked, merge, submodules} = await guarded(root, body.version);
+	const {value: {files}, untracked, merge, submodules} = await guarded(root, body.version, [body.path]);
 	if (merge) throw fail(400, "请先完成或中止合并");
 	const file = files.find(item => item.path === body.path);
 	if (!file) throw fail(400, "只能放弃文件列表中的单个文件");

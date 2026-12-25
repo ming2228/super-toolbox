@@ -53,6 +53,51 @@ test("snapshot checks size before hashing an oversized file", async t => {
 	await write("large.dat", "");
 	await truncate(join(repo, "large.dat"), 256 * 1024 * 1024 + 1);
 	await run("selection", undefined, 413, /256 MiB/);
+	const light = await run("selection?browse=1");
+	assert.equal(light.large, true);
+	assert.ok(light.raw.includes("? large.dat"));
+	await run("selection/prepare", {paths: ["large.dat"], version:light.version}, 413, /256 MiB/);
+	assert.match(await run("selection/diff?path=large.dat"), /2 MiB/);
+});
+
+test("large listing supports scoped commits, safe discard and lightweight polling", async t => {
+	const {repo, git, write, read, run} = await isolatedRepository(t);
+	await mkdir(join(repo, "bulk"));
+	for (let i = 0; i < 2050; i += 50) {
+		await Promise.all(Array.from({length:50}, (_, offset) => write("bulk/" + (i + offset), "keep")));
+	}
+	await write("index.txt", "staged");
+	git("add", "index.txt");
+	await write("index.txt", "later");
+	const list = await run("selection?browse=1");
+	assert.equal(list.large, true);
+	assert.equal(list.raw.split("\0").filter(s => s.startsWith("? bulk/")).length, 2050);
+	assert.equal("list:" + (await run("revision?large=1")).worktree, list.version);
+	const path = "bulk/20";
+	assert.match(await run("selection/diff?path=" + path), /keep/);
+	const prepare = () => run("selection/prepare", {paths:[path], version:list.version});
+	await run("discard", {path, version:list.version}, 409);
+	const preview = await run("selection/diff?preview=1&path=" + path);
+	assert.match(preview.text, /keep/);
+	const guard = await prepare();
+	await run("discard", {path:"bulk/21", version:guard.version}, 409);
+	await write(path, "edit");
+	await run("selection/prepare", {paths:[path], version:list.version, previews:[[path,preview.fingerprint]]}, 409, /预览/);
+	await run("discard", {path, version:guard.version}, 409);
+	assert.equal(await read(path), "edit\n");
+	const commit = {title:"one file", paths:[path], stagedOnly:false};
+	await run("commit", {...commit, version:guard.version}, 409);
+	await run("commit", {...commit, ...await prepare()});
+	assert.equal(git("show","HEAD:" + path), "edit");
+	assert.equal(git("diff","--cached","--name-only"), "index.txt");
+	assert.equal(git("show",":index.txt"), "staged");
+	assert.equal(await read("index.txt"), "later\n");
+	await run("selection/prepare", {paths:["bulk/21"], version:list.version}, 409);
+	const fresh = await run("selection?browse=1");
+	const discard = await run("selection/prepare", {paths:["bulk/21"], version:fresh.version});
+	await run("discard", {path:"bulk/21", ...discard});
+	await assert.rejects(read("bulk/21"), {code:"ENOENT"});
+	assert.equal(await read("bulk/22"), "keep\n");
 });
 
 test("MCP settings respond while Git status is waiting for fsmonitor", {skip: process.platform === "win32"}, async t => {

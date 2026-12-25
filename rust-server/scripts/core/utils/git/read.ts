@@ -286,7 +286,7 @@ function worktreeFile(worktree: string, filePath: string): string {
 	return abs;
 }
 
-export async function readWorkingDiff(repoPath: string, filePath: string, worktreePath?: string): Promise<string> {
+export async function readWorkingDiff(repoPath: string, filePath: string, worktreePath?: string, known?: GitFileChange): Promise<string> {
 	const safe = assertRepoFilePath(filePath);
 	if ((await detectDriver()) === "unavailable") needsSystemGit();
 	const worktree = await resolveWorktree(repoPath, worktreePath);
@@ -298,7 +298,7 @@ export async function readWorkingDiff(repoPath: string, filePath: string, worktr
 	if (parentRelative === ".." || parentRelative.startsWith(`..${path.sep}`) || path.isAbsolute(parentRelative)) {
 		throw fail(400, "路径不合法");
 	}
-	const change = (await readWorkingFiles(repoPath, worktreePath)).find((file) => file.path === safe);
+	const change = known ?? (await readWorkingFiles(repoPath, worktreePath)).find((file) => file.path === safe);
 	const paths = change?.oldPath ? [change.oldPath, safe] : [safe];
 	let diff = "";
 	try {

@@ -77,3 +77,5 @@ declare const files: {
 	writeFileSync(path: string, data: Buffer, options?: {flag: "wx"; mode: 0o755 | 0o644}): void;
 };
 export default files;
+
+export function workspaceStatus(root: string, mode: "browse" | "scope" | "poll", paths?: string[]): {raw: string; digest: string; large: boolean};

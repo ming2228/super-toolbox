@@ -2,6 +2,7 @@
 // directly with an argument vector, never through a shell.
 mod credentials;
 mod ssh;
+mod status;
 mod vault;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -26,12 +27,17 @@ tokio::task_local! {
     pub(super) static SESSION: crate::project_runner::git_environment::Session;
 }
 
+pub(super) fn take_listing() -> Option<String> {
+    status::take_listing()
+}
+
 async fn git(
     mut args: Vec<String>,
     input: &str,
     buffer: bool,
     index_file: Option<&str>,
     options: &Value,
+    status_request: Option<&Value>,
 ) -> Result<Value, Error> {
     let mut command: Command = SESSION
         .try_with(|s| s.program.command())
@@ -126,8 +132,9 @@ async fn git(
         command.env("GIT_INDEX_FILE", index);
     }
     // Stop oversized porcelain results before crossing the JSON / QuickJS boundary.
-    let listing =
-        args.iter().any(|a| a == "--untracked-files=all") && args.iter().any(|a| a == "status");
+    let listing = status_request.is_none()
+        && args.iter().any(|a| a == "--untracked-files=all")
+        && args.iter().any(|a| a == "status");
     let limit = if listing {
         512 * 1024
     } else {
@@ -157,6 +164,8 @@ async fn git(
                 if out.len() as u64 > limit {
                     return Err(std::io::Error::other(if listing {
                         "工作区过大，Git 状态输出超过 512 KiB，请检查 .gitignore"
+                    } else if status_request.is_some() {
+                        "工作区过大，Git 状态输出超过 40 MiB，请检查 .gitignore"
                     } else {
                         "Git 输出过大"
                     }));
@@ -167,6 +176,12 @@ async fn git(
         )
     })
     .await??;
+    if let Some(request) = status_request {
+        if !status.success() {
+            return Err("无法读取 Git 工作区状态，请检查仓库和 Git 环境".into());
+        }
+        return status::response(out, request);
+    }
     let warning = if status.success() {
         remember.as_ref().and_then(|exchange| exchange.persist())
     } else {
@@ -254,6 +269,29 @@ pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
             .block_on(ssh::manage(&a[0]))
             .map_err(Into::into);
     }
+    if op == "status" {
+        let args = [
+            "--no-optional-locks",
+            "-C",
+            text(0)?,
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--no-ahead-behind",
+            "--renames",
+            "--ignore-submodules=none",
+            "--untracked-files=all",
+            "-z",
+        ];
+        return tokio::runtime::Handle::current().block_on(git(
+            args.into_iter().map(String::from).collect(),
+            "",
+            false,
+            None,
+            &Value::Null,
+            Some(&a),
+        ));
+    }
     if op == "git" {
         return tokio::runtime::Handle::current().block_on(git(
             serde_json::from_value(a[0].clone())?,
@@ -261,6 +299,7 @@ pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
             a[2] == true,
             a[3].as_str(),
             &a[4],
+            None,
         ));
     }
     if op == "tmp" {

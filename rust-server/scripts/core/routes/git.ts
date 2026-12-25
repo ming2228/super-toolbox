@@ -1,7 +1,7 @@
 import {switchBranch, type SwitchInput} from "../utils/git/switch.js";
 import {registerGitOperations} from "../utils/git/operations.js";
 import {registerGitRemote} from "../utils/git/remote.js";
-import {commitSelection, discardFile, readRevision, readSelection, readSelectionDiff} from "../utils/git/selection.js";
+import {browseSelection, prepareSelection, commitSelection, discardFile, readRevision, readSelection, readSelectionDiff} from "../utils/git/selection.js";
 import type {Router} from "../router.js";
 import {Result} from "../entity/Result.js";
 import fs, {revealWorktree} from "../../storage/git.js";
@@ -83,17 +83,21 @@ export async function gitRoutes(router: Router) {
 	});
 
 	router.get("/repos/:id/revision", async ({params, query}) => {
-		try {return Result.ok(await readRevision(getGitRepo(params.id).path, query.worktree));}
+		try {return Result.ok(await readRevision(getGitRepo(params.id).path, query.worktree, query.large === "1"));}
 		catch (e) {return handleError(e);}
 	});
 	router.get("/repos/:id/selection", async ({params, query}) => {
-		try {return Result.ok(await readSelection(getGitRepo(params.id).path, query.worktree));}
+		try {return Result.ok(await (query.browse === "1" ? browseSelection : readSelection)(getGitRepo(params.id).path, query.worktree));}
+		catch (e) {return handleError(e);}
+	});
+	router.post("/repos/:id/selection/prepare", async ({params, query, body}) => {
+		try {return Result.ok(await prepareSelection(getGitRepo(params.id).path, body as Parameters<typeof prepareSelection>[1], query.worktree));}
 		catch (e) {return handleError(e);}
 	});
 	router.get("/repos/:id/selection/diff", async ({params, query}) => {
 		try {
 			if (!query.path) throw fail(400, "请选择文件");
-			const diff = await readSelectionDiff(getGitRepo(params.id).path, query.path, query.stagedOnly === "1", query.worktree);
+			const diff = await readSelectionDiff(getGitRepo(params.id).path, query.path, query.stagedOnly === "1", query.worktree, query.oldPath, query.preview === "1");
 			return Result.ok(diff).setResult(diff);
 		} catch (e) {return handleError(e);}
 	});

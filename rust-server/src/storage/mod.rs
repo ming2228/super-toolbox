@@ -263,7 +263,24 @@ impl Worker {
         // Finish or roll back the original transaction before recovery. Never
         // replay a request: a remote write may already have taken effect.
         let mut fault = false;
-        let result = self.dispatch(job, &mut fault);
+        // Keep the large porcelain payload out of QuickJS and consume it only
+        // on this worker, for this authenticated HTTP listing.
+        let browse = self.host.git_worker
+            && job["method"] == "GET"
+            && job["query"]["browse"] == "1"
+            && job["path"]
+                .as_str()
+                .is_some_and(|p| p.trim_end_matches('/').ends_with("/selection"));
+        git::take_listing();
+        let mut result = self.dispatch(job, &mut fault);
+        if let (Some(raw), Ok(packet)) = (git::take_listing(), &mut result) {
+            if browse
+                && packet["response"]["success"] == true
+                && packet["response"]["result"]["large"] == true
+            {
+                packet["response"]["result"]["raw"] = Value::String(raw);
+            }
+        }
         if self.host.git_worker && !self.host.db.is_autocommit() {
             self.host
                 .db

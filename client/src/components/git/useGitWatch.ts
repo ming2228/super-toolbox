@@ -3,7 +3,7 @@ import git from "../../http/git.ts";
 import {useKeepAliveActive} from "../../layout/keepAliveActive.ts";
 import {changedParts, type Revision, type Changes} from "./gitRefresh.ts";
 
-export function useGitWatch(id: string | null, worktree: string | undefined, busy: boolean, update: (changes: Changes) => void) {
+export function useGitWatch(id: string | null, worktree: string | undefined, busy: boolean, update: (changes: Changes) => void, listing?: Revision) {
 	const active = useKeepAliveActive();
 	const baseline = useRef<{id: string; worktree?: string; revision: Revision} | null>(null);
 	const paused = useEffectEvent(() => busy);
@@ -12,11 +12,13 @@ export function useGitWatch(id: string | null, worktree: string | undefined, bus
 		if (!active || !id) return;
 		const controller = new AbortController();
 		let pending = false;
+		let lastCheck = 0;
 		async function check() {
-			if (!id || pending || document.hidden || paused()) return;
+			if (!id || pending || document.hidden || paused() || (listing && Date.now() - lastCheck < 15_000)) return;
 			pending = true;
+			lastCheck = Date.now();
 			try {
-				const result = await git.revision(id, worktree, controller.signal);
+				const result = await git.revision(id, worktree, controller.signal, !!listing);
 				if (controller.signal.aborted || paused()) return;
 				if (result.code === 413) {
 					notify({workspace:true, refs:false, stash:false});
@@ -32,8 +34,9 @@ export function useGitWatch(id: string | null, worktree: string | undefined, bus
 				pending = false;
 			}
 		}
-		void check();
-		const timer = window.setInterval(check, 3000);
+		if (listing) baseline.current = {id, worktree, revision:listing};
+		else void check();
+		const timer = window.setInterval(check, listing ? 30_000 : 3000);
 		window.addEventListener("focus", check);
 		document.addEventListener("visibilitychange", check);
 		return () => {
@@ -42,5 +45,5 @@ export function useGitWatch(id: string | null, worktree: string | undefined, bus
 			window.removeEventListener("focus", check);
 			document.removeEventListener("visibilitychange", check);
 		};
-	}, [id, worktree, active]);
+	}, [id, worktree, active, listing]);
 }
