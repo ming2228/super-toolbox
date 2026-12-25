@@ -7,7 +7,8 @@ import EnvironmentManager, {EnvironmentButton} from "../components/projectRunner
 import EnvironmentCheck from "../components/projectRunner/EnvironmentCheck";
 import ImportProfile, {ProfileDetails} from "../components/projectRunner/ImportProfile";
 import {forceLabel} from "./projectGrant";
-import {useNavigate} from "react-router-dom";
+import ProjectScanner from "../components/projectRunner/ProjectScanner";
+import TrustedDirectories from "../components/projectRunner/TrustedDirectories";
 import {cancellationLabel, compileItem, controlState, inactive, packaging, type Pending} from "../components/projectRunner/controlState";
 import {copyName} from "../components/projectRunner/profileFields";
 import ProfileEditor from "../components/projectRunner/ProfileEditor";
@@ -229,7 +230,8 @@ export default function ProjectRunnerPage() {
 	const [recoveryVersions, setRecoveryVersions] = useState<Record<string, number>>({});
 	const [editor, setEditor] = useState<{project?: Project; copyAs?: string}>();
 	const [adding, setAdding] = useState<string>();
-	const navigate = useNavigate();
+	const [dialog, setDialog] = useState<"scan" | "manage">();
+	const [removeError, setRemoveError] = useState("");
 	const latestRefresh = useRef<Promise<void> | null>(null);
 	const groups = useMemo(() => {
 		const byRoot = new Map(workspace?.roots.map(root => [root, [] as Project[]]));
@@ -273,11 +275,12 @@ export default function ProjectRunnerPage() {
 	}, [active, refresh]);
 
 	useEffect(() => {
+		if (!active || !workspace) setDialog(undefined);
 		if (!active || grant !== "full") {
 			setEditor(undefined);
 			setAdding(undefined);
 		}
-	}, [active, grant]);
+	}, [active, grant, !!workspace]);
 
 	const update = useCallback((project: Project, previous: Project) => {
 		// A list refresh or save can replace the project while a log request is in flight.
@@ -303,6 +306,13 @@ export default function ProjectRunnerPage() {
 		} finally {
 			setRecovering(undefined);
 		}
+	}
+
+	async function removeProject(path: string) {
+		setRemoveError("");
+		const response = await runner.removeProject(path);
+		if (!response.success) return setRemoveError(response.message);
+		await refresh();
 	}
 
 	function saved(project: Project) {
@@ -337,9 +347,12 @@ export default function ProjectRunnerPage() {
 			</Button>
 		</Dropdown>}
 	</Flex>;
+	const addButton = <Button type="text" aria-label="添加项目" title="添加项目" icon={<PlusOutlined />}
+		onClick={restricted ? () => setDialog("scan") : undefined} />;
 	const surface = {padding: 16, borderRadius: token.borderRadiusLG, background: token.colorBgContainer};
 	return <Flex vertical gap={12} style={{height: "100%", padding: 16, minWidth: 680, color: token.colorText}}>
 		{error && <Alert type="error" title={error} action={<Button onClick={() => refresh(true)}>刷新</Button>} />}
+		{removeError && <Alert type="error" showIcon title={removeError} closable onClose={() => setRemoveError("")} />}
 		{!restricted && recoveryError && <Alert type="error" showIcon title={recoveryError} closable onClose={() => setRecoveryError("")} />}
 		{(issues.length > 0 || !!workspace?.warnings?.length) && <Alert type="warning" showIcon title="项目配置提示"
 			description={<Flex vertical gap={8} style={{maxHeight: 140, overflow: "auto", overflowWrap: "anywhere"}}>
@@ -362,25 +375,34 @@ export default function ProjectRunnerPage() {
 					<Flex><Button type="text" aria-label="刷新项目" title={!restricted && root ? "重新扫描当前项目" : "刷新项目"} icon={<ReloadOutlined />}
 						disabled={!!recovering} loading={recovering?.action === "rescan" && recovering.root === root}
 						onClick={() => !restricted && root ? recover(root, "rescan") : refresh(true)} />
-					{!restricted && <Button type="text" aria-label="管理信任项目" title="管理信任项目" icon={<PlusOutlined />}
-						onClick={() => navigate("/server-settings#trusted-projects")} />}</Flex>
+					{restricted ? addButton : <Dropdown trigger={["click"]} menu={{items: [
+						{key: "scan", label: "扫描项目", onClick: () => setDialog("scan")},
+						{key: "manage", label: "管理信任目录", onClick: () => setDialog("manage")},
+					]}}>{addButton}</Dropdown>}
+					<EnvironmentButton /></Flex>
 				</Flex>
-				<EnvironmentButton />
 				<div style={{flex: 1, overflowY: "auto"}}>
 					{Array.from(groups, ([path, configs]) => {
 						const name = path.split(/[\\/]/).filter(Boolean).pop() || path;
 						const running = configs.flatMap(p => [p.normalRun, p.debugRun]).filter(p => !inactive(p)).length;
-						return <Button key={path} type="text" block aria-label={"项目 " + path}
-							aria-pressed={root === path} onClick={() => setSelectedRoot(path)}
-							style={{height: "auto", display: "block", textAlign: "left", padding: 10, marginBottom: 4,
-								background: root === path ? token.colorPrimaryBg : undefined}}>
-							<Flex align="center" gap={4} justify="space-between">
-								<Typography.Text strong ellipsis>{name}</Typography.Text>
-								<Tag>{configs.length} 个方案</Tag>
-							</Flex>
-							<Typography.Text type="secondary" ellipsis={{tooltip: path}} style={{display: "block"}}>{path}</Typography.Text>
-							{!!running && <Tag color="processing">{running} 个实例活动中</Tag>}
-						</Button>;
+						return <Flex key={path} align="center" style={{marginBottom: 4, borderRadius: token.borderRadius,
+							background: root === path ? token.colorPrimaryBg : undefined}}>
+							<Button type="text" aria-label={"项目 " + path}
+								aria-pressed={root === path} onClick={() => setSelectedRoot(path)}
+								style={{height: "auto", display: "block", textAlign: "left", padding: 8, minWidth: 0, flex: 1}}>
+								<Flex align="center" gap={4} justify="space-between">
+									<Typography.Text strong ellipsis>{name}</Typography.Text>
+									<Tag>{configs.length} 个方案</Tag>
+								</Flex>
+								<Typography.Text type="secondary" ellipsis={{tooltip: path}} style={{display: "block"}}>{path}</Typography.Text>
+								{!!running && <Tag color="processing">{running} 个实例活动中</Tag>}
+							</Button>
+							<Popconfirm title="移出项目？" description={<div style={{maxWidth: 280, overflowWrap: "anywhere"}}>
+								仅从当前账号的项目栏移出 {path}，保留项目文件和启动配置。
+							</div>} okText="移出" cancelText="取消" onConfirm={() => removeProject(path)}>
+								<Button type="text" size="small" aria-label={"移出项目 " + path} title="移出项目" icon={<DeleteOutlined />} />
+							</Popconfirm>
+						</Flex>;
 					})}
 				</div>
 				<Typography.Text type="secondary">配置保存在项目的 .super-toolbox 目录。外部修改后请点击刷新。</Typography.Text>
@@ -393,8 +415,16 @@ export default function ProjectRunnerPage() {
 					{selector}
 					<Typography.Text type="secondary" style={{overflowWrap: "anywhere"}}>{root}</Typography.Text>
 					<Empty style={{margin: "auto"}} description={grant === "full" ? "当前项目暂无启动方案，请新建启动配置。" : "暂无启动方案，请联系管理员。"} />
-				</> : <Empty style={{margin: "auto"}} description={restricted ? "暂无可用项目，请联系管理员" : "请点击项目栏的 + 管理信任项目。"} />}
+				</> : <Empty style={{margin: "auto"}} description="请点击项目栏的 + 扫描并添加项目。" />}
 			</Flex>
+			{active && dialog === "scan" && <ProjectScanner roots={workspace.roots} canManage={!restricted}
+				onCancel={() => setDialog(undefined)} onAdd={path => {
+					setDialog(undefined);
+					setSelectedRoot(path);
+					void refresh();
+				}} />}
+			{active && !restricted && dialog === "manage" && <TrustedDirectories
+				onCancel={() => setDialog(undefined)} onChange={() => void refresh()} />}
 			{active && grant === "full" &&  adding && <ImportProfile initialRoot={adding} workspace={workspace} onCancel={() => setAdding(undefined)} onImport={saved} />}
 			{active && grant === "full" &&  editor && <ProfileEditor initialRoot={root} workspace={workspace} project={editor.project} copyAs={editor.copyAs} onCancel={() => setEditor(undefined)} onSave={saved} />}
 		</Flex></EnvironmentManager>}

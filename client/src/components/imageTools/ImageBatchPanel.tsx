@@ -1,3 +1,4 @@
+import {pickServerDirectory} from "../../utils/serverPathPicker.ts";
 import {randomId} from "../../utils/randomId.ts";
 import {reportBatchError, useBatchOutput} from './useBatchOutput.ts';
 import {useEffect,useRef,useState,type ChangeEvent,type DragEvent} from 'react';
@@ -131,7 +132,7 @@ export default function ImageBatchPanel({visible}:{visible:boolean}) {
     {clientSide ? <Typography.Text type="secondary">图片仅在本机处理。单张直接{destination==='app'?'保存':'下载'}，多张打包为 ZIP。每批输出合计最多 {batchByteLimit/1024/1024} MiB。</Typography.Text> : <Flex vertical gap={8} className="image-batch-output-directory">
      <label htmlFor="image-batch-output-directory"><Typography.Text strong>输出目录</Typography.Text></label>
      <Input id="image-batch-output-directory" aria-label="批量输出目录" placeholder="输入输出目录的绝对路径" value={directory} disabled={busy} onChange={(event:ChangeEvent<HTMLInputElement>)=>setDirectory(event.target.value)}/>
-     <Button block icon={<FolderOpenOutlined/>} disabled={busy} onClick={()=>setPickerOpen(true)}>选择输出目录</Button>
+     <Button block icon={<FolderOpenOutlined/>} disabled={busy} onClick={()=>pickServerDirectory(setDirectory, () => setPickerOpen(true))}>选择输出目录</Button>
      <Typography.Text type="secondary">输出到运行本工具的电脑；保留原文件，重名自动编号。</Typography.Text>
     </Flex>}
     <Typography.Text type="secondary">当前功能：{settings.operation==='resize'?'统一尺寸':settings.operation==='colorReplace'?'颜色替换':'裁切图片'}</Typography.Text>

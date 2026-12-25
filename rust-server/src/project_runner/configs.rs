@@ -40,19 +40,25 @@ impl Projects {
 
 impl Manager {
     pub(super) async fn list(&self, reload: bool) -> Result<Value, String> {
-        self.scoped_list(reload, None, false).await
+        self.scoped_list(reload, None, false, None).await
     }
     pub(super) async fn scoped_list(
         &self,
         reload: bool,
         grant: Option<crate::accounts::runner::Grant>,
         read_only_key: bool,
+        owner: Option<&str>,
     ) -> Result<Value, String> {
         let read_only = read_only_key || grant == Some(crate::accounts::runner::Grant::Query);
-        self.sync_projects(reload, read_only, None).await?;
+        self.sync_projects(reload, read_only, None, owner).await?;
         let guard = self.projects.lock().await;
         let p = guard.as_ref().unwrap();
-        let roots = &p.roots;
+        let roots = p
+            .roots
+            .iter()
+            .filter(|r| owner.is_none_or(|id| p.trust.visible(id, r)))
+            .cloned()
+            .collect::<BTreeSet<_>>();
         let mut projects = p
             .entries
             .values()

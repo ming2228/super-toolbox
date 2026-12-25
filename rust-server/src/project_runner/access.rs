@@ -251,12 +251,21 @@ impl Manager {
             }
             return Ok(result);
         }
-        if !admin && !allowed(grant.unwrap_or(Grant::Full), action, debug_action) {
+        let sidebar = actor.is_some()
+            && matches!(
+                action,
+                "startScan" | "scanStatus" | "stopScan" | "addProjects" | "removeProject"
+            );
+        if !sidebar && !admin && !allowed(grant.unwrap_or(Grant::Full), action, debug_action) {
             return Err(DENIED.into());
         }
         let mut guard = self.projects.lock().await;
         if guard.is_none() {
             *guard = Some(self.load()?)
+        }
+        if sidebar {
+            let input = serde_json::from_value(body).map_err(|_| "运行参数无效")?;
+            return self.sidebar_action(guard.as_mut().unwrap(), owner, action, input);
         }
         let p = guard.as_ref().unwrap();
         if matches!(action, "list" | "reload") {
@@ -267,6 +276,7 @@ impl Manager {
                     action == "reload",
                     grant,
                     actor.is_none() && body["readOnly"] == true,
+                    actor.map(|a| a.id.as_str()),
                 )
                 .await;
         }

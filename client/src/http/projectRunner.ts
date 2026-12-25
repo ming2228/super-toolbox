@@ -57,9 +57,10 @@ export type RunStatus = {
 	exitCode: number | null;
 };
 
-export type Directory = {path: string; recursive: boolean; projects: string[]};
+export type Directory = {path: string; trustSubdirectories: boolean};
 export type DirectorySettings = {desktop: boolean; directories: Directory[]; revision: string};
-type DirectoryInput = Omit<Directory, "path"> & {revision: string; root: string; original?: string};
+export type ProjectScan = {id: string; running: boolean; projects: string[]; visited: number; directoryCount: number; skipped: number};
+type DirectoryInput = {revision: string; root: string; original?: string; trustSubdirectories: boolean};
 export type Discovery = {modules: string[]; mains: {module: string; mainClass: string}[]; profile: string; required: string[]; suggested: string[]; optional: string[]; profiles: string[]};
 export type ConfigFields = Pick<Profile, "name" | "module" | "mainClass" | "jdk" | "shortenCommandLine" | "settings" | "profile" | "workDir" | "springProfile" | "buildLogEncoding" | "runLogEncoding">;
 type ConfigInput = {
@@ -90,13 +91,16 @@ export const runner = {
 	editValues: ({id, root, revision}: Project, readOnly?: boolean) => http.post<EditValues>(path + "editValues", {id, root, revision, readOnly}),
 	directories: () => http.post<DirectorySettings>(path + "directories", {}),
 	browse: (root: string) => http.post<{path: string; name: string}[]>(path + "browse", {root}),
-	scan: (root: string) => http.post<string[]>(path + "scan", {root}),
+	startScan: () => http.post<ProjectScan>(path + "startScan", {}),
+	scanStatus: (id: string) => http.post<ProjectScan>(path + "scanStatus", {id}),
+	stopScan: (id: string) => http.post<ProjectScan>(path + "stopScan", {id}),
+	addProjects: (id: string, projects: string[]) => http.post<unknown>(path + "addProjects", {id, projects}),
+	removeProject: (root: string) => http.post<unknown>(path + "removeProject", {root}),
 	saveDirectory: (input: DirectoryInput) => http.post<DirectorySettings>(path + "saveDirectory", input),
 	deleteDirectory: (revision: string, original: string) => http.post<DirectorySettings>(path + "deleteDirectory", {revision, original}),
 	rescan: (root: string) => http.post<unknown>(path + "rescan", {root}),
 	restore: (root: string) => http.post<unknown>(path + "restore", {root}),
 	list: (reload = false) => http.post<Workspace>(path + (reload ? "reload" : "list"), {}),
-	pick: () => http.post<string | null>(path + "pick", {}, {timeout: 0}),
 	preview: (root: string) => http.post<Profile[]>(path + "preview", {root}),
 	discover: (root: string, profile?: string, module?: string) => http.post<Discovery>(path + "discover", {root, profile, module}),
 	saveConfig: (input: ConfigInput) => http.post<Project>(path + "saveConfig", input),

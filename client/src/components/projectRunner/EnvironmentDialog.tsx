@@ -1,3 +1,4 @@
+import {pickServerDirectory} from "../../utils/serverPathPicker.ts";
 import {useEffect, useMemo, useState} from "react";
 import {Alert, App, Button, ConfigProvider, Flex, Input, Modal, Select, Typography} from "antd";
 import {FolderOpenOutlined} from "@ant-design/icons";
@@ -23,7 +24,7 @@ export function DirectoryInput({label, value, onChange, canBrowse}: {
 	return <Flex gap={8} wrap>
 		<Input aria-label={label} placeholder="输入服务端绝对路径" value={value} style={{flex: "1 1 220px"}}
 			onChange={event => onChange(event.target.value)} />
-		{canBrowse && <Button icon={<FolderOpenOutlined />} onClick={() => setBrowsing(true)}>选择目录</Button>}
+		{canBrowse && <Button icon={<FolderOpenOutlined />} onClick={() => pickServerDirectory(onChange, () => setBrowsing(true))}>选择目录</Button>}
 		{canBrowse && browsing && <DirectoryPicker onCancel={() => setBrowsing(false)} onConfirm={path => {
 			onChange(path);
 			setBrowsing(false);

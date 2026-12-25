@@ -23,6 +23,9 @@ fn prepare(
     seen: Option<Arc<Files>>,
     scan: Scan,
 ) -> Result<Option<Change>, String> {
+    if !files::exists(root, true)? {
+        return Err("项目目录不可用".into());
+    }
     let before = files::read(root)?;
     let has_runs = before.keys().any(|key| key.starts_with("run/"));
     if scan == Scan::Restore {
@@ -119,6 +122,7 @@ impl Manager {
         reload: bool,
         read_only: bool,
         target: Option<(&Path, Scan)>,
+        owner: Option<&str>,
     ) -> Result<(), String> {
         let guard = self.projects.lock().await;
         let p = guard.as_ref().unwrap();
@@ -130,6 +134,7 @@ impl Manager {
         let roots = p
             .roots
             .iter()
+            .filter(|r| owner.is_none_or(|id| p.trust.visible(id, r)))
             .filter(|r| target.is_none_or(|(root, _)| root == r.as_path()))
             .filter(|r| reload || (!p.disk.contains_key(*r) && !p.warnings.contains_key(*r)))
             .cloned()

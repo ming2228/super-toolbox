@@ -2,7 +2,7 @@ use super::{vault, Input, Manager, Projects};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -10,7 +10,10 @@ use std::{
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Directory {
     path: PathBuf,
-    recursive: bool,
+    #[serde(default, rename = "trustSubdirectories")]
+    trust_subdirectories: bool,
+    // Only old trust files carry preselected projects.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     projects: BTreeSet<PathBuf>,
 }
 
@@ -18,12 +21,18 @@ pub(super) struct Directory {
 pub(super) struct Trust {
     pub(super) revision: String,
     directories: Vec<Directory>,
+    #[serde(default)]
+    known: BTreeSet<PathBuf>,
+    #[serde(default)]
+    sidebars: BTreeMap<String, BTreeSet<PathBuf>>,
 }
 impl Default for Trust {
     fn default() -> Self {
         Self {
             revision: uuid::Uuid::new_v4().to_string(),
             directories: vec![],
+            known: Default::default(),
+            sidebars: Default::default(),
         }
     }
 }
@@ -33,7 +42,7 @@ impl Trust {
             .iter()
             .map(|path| Directory {
                 path: path.clone(),
-                recursive: false,
+                trust_subdirectories: false,
                 projects: BTreeSet::from([path.clone()]),
             })
             .collect();
@@ -42,14 +51,63 @@ impl Trust {
             ..Default::default()
         }
     }
-    pub(super) fn roots(&self) -> BTreeSet<PathBuf> {
+    fn legacy(&self) -> BTreeSet<PathBuf> {
         self.directories
             .iter()
             .flat_map(|d| d.projects.iter().cloned())
             .collect()
     }
+    pub(super) fn paths(&self) -> Vec<(PathBuf, bool)> {
+        self.directories
+            .iter()
+            .map(|d| (d.path.clone(), d.trust_subdirectories))
+            .collect()
+    }
+    // Explicit nested directories are scan boundaries, so the closest rule wins.
+    pub(super) fn reconcile(&mut self) -> BTreeSet<PathBuf> {
+        let mut rules = BTreeMap::new();
+        for d in &mut self.directories {
+            // Legacy collections could contain selected descendants even without
+            // an explicit trustSubdirectories grant. Only keep exact selections.
+            d.projects.retain(|p| p == &d.path);
+            rules.insert(d.path.as_path(), d.trust_subdirectories);
+        }
+        self.known.retain(|root| {
+            root.ancestors()
+                .find_map(|path| rules.get(path).map(|recursive| path == root || *recursive))
+                .unwrap_or(false)
+        });
+        let roots = self.roots();
+        for sidebar in self.sidebars.values_mut() {
+            sidebar.retain(|r| roots.contains(r));
+        }
+        roots
+    }
+    pub(super) fn roots(&self) -> BTreeSet<PathBuf> {
+        let mut roots = self.legacy();
+        roots.extend(self.known.iter().cloned());
+        roots
+    }
+    pub(super) fn visible(&self, owner: &str, root: &Path) -> bool {
+        self.sidebars.get(owner).map_or_else(
+            || self.directories.iter().any(|d| d.projects.contains(root)),
+            |sidebar| sidebar.contains(root),
+        )
+    }
+    pub(super) fn set_visible(&mut self, owner: &str, root: PathBuf, visible: bool) {
+        if !self.sidebars.contains_key(owner) {
+            self.sidebars.insert(owner.into(), self.legacy());
+        }
+        let sidebar = self.sidebars.get_mut(owner).unwrap();
+        if visible {
+            self.known.insert(root.clone());
+            sidebar.insert(root);
+        } else {
+            sidebar.remove(&root);
+        }
+    }
     pub(super) fn view(&self, desktop: bool) -> Value {
-        json!({"desktop":desktop,"revision":self.revision,"directories":self.directories})
+        json!({"desktop":desktop,"revision":self.revision,"directories":self.directories.iter().map(|d| json!({"path":d.path,"trustSubdirectories":d.trust_subdirectories})).collect::<Vec<_>>()})
     }
 }
 
@@ -141,97 +199,26 @@ fn directory(path: &Path) -> Result<PathBuf, String> {
     }
     Ok(root)
 }
-fn pom(root: &Path) -> bool {
-    root.join("pom.xml")
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_file())
-}
-
-// Discover names only. Never enter symlinks, read IDEA values or grant new
-// projects as a side effect of refreshing a collection.
-fn discover(root: PathBuf) -> Result<BTreeSet<PathBuf>, String> {
-    let mut pending = vec![(root, 0)];
-    let mut found = BTreeSet::new();
-    let mut visited = 0;
-    while let Some((dir, depth)) = pending.pop() {
-        if pom(&dir) {
-            found.insert(dir);
-            if found.len() > 512 {
-                return Err("发现的项目过多，请选择更小的目录".into());
-            }
-            // A Maven reactor owns its modules.
-            continue;
-        }
-        if depth >= 12 {
-            continue;
-        }
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(_) if depth > 0 => continue,
-            Err(_) => return Err("无法读取项目集合目录".into()),
-        };
-        for e in entries.flatten() {
-            visited += 1;
-            if visited > 100000 {
-                return Err("目录过大，请缩小扫描范围".into());
-            }
-            let name = e.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if name.starts_with('.')
-                || matches!(
-                    name,
-                    "target" | "node_modules" | "dist" | "build" | "vendor" | "out"
-                )
-            {
-                continue;
-            }
-            if e.file_type().is_ok_and(|t| t.is_dir())
-                && e.path().canonicalize().ok().as_ref() == Some(&e.path())
-            {
-                pending.push((e.path(), depth + 1));
-            }
-        }
-    }
-    Ok(found)
-}
-
-fn validate(input: &Input) -> Result<Directory, String> {
-    let path = directory(&input.root)?;
-    let projects = if input.recursive {
-        if input.projects.is_empty() {
-            return Err("请至少选择一个要信任的 Maven 项目".into());
-        }
-        let found = discover(path.clone())?;
-        if !input.projects.is_subset(&found) {
-            return Err("所选项目不属于该集合或已变化，请重新扫描".into());
-        }
-        input.projects.clone()
-    } else {
-        if !pom(&path) {
-            return Err("该目录没有 pom.xml，请选择 Maven 项目根目录或改用项目集合".into());
-        }
-        BTreeSet::from([path.clone()])
-    };
-    Ok(Directory {
-        path,
-        recursive: input.recursive,
-        projects,
-    })
+pub(super) fn pom(root: &Path) -> bool {
+    super::files::exists(&root.join("pom.xml"), false).unwrap_or(false)
 }
 
 impl Manager {
     pub(super) fn trust_file(&self) -> PathBuf {
         self.file.with_file_name("java-trust.v1.enc")
     }
-    pub(super) async fn scan(root: PathBuf) -> Result<Value, String> {
-        tokio::task::spawn_blocking(move || Ok(json!(discover(directory(&root)?)?)))
-            .await
-            .map_err(|_| "扫描项目目录失败")?
-    }
     pub(super) async fn change(&self, action: &str, input: Input) -> Result<Value, String> {
         let save = action == "saveDirectory";
         let (input, entry) = tokio::task::spawn_blocking(move || {
-            let entry = if save { Some(validate(&input)?) } else { None };
+            let entry = if save {
+                Some(Directory {
+                    path: directory(&input.root)?,
+                    trust_subdirectories: input.trust_subdirectories,
+                    projects: BTreeSet::new(),
+                })
+            } else {
+                None
+            };
             Ok::<_, String>((input, entry))
         })
         .await
@@ -244,7 +231,7 @@ impl Manager {
         &self,
         p: &mut Projects,
         input: Input,
-        entry: Option<Directory>,
+        mut entry: Option<Directory>,
     ) -> Result<Value, String> {
         let mut trust = p.trust.clone();
         if trust.revision != input.revision {
@@ -256,22 +243,24 @@ impl Manager {
                 .iter()
                 .position(|d| d.path == original)
                 .ok_or("原目录不存在，请刷新")?;
+            if let Some(next) = entry.as_mut().filter(|d| d.path == original) {
+                if next.trust_subdirectories == trust.directories[i].trust_subdirectories {
+                    return Ok(trust.view(self.desktop));
+                }
+                next.projects = std::mem::take(&mut trust.directories[i].projects);
+            }
             trust.directories.remove(i);
         } else if entry.is_none() {
             return Err("请选择要删除的目录".into());
         }
         if let Some(entry) = entry {
-            if trust
-                .directories
-                .iter()
-                .any(|d| d.path == entry.path || !d.projects.is_disjoint(&entry.projects))
-            {
-                return Err("目录或所选项目已获授权，请编辑原有目录".into());
+            if trust.directories.iter().any(|d| d.path == entry.path) {
+                return Err("目录已获授权，请编辑原有目录".into());
             }
             trust.directories.push(entry);
             trust.directories.sort_by(|a, b| a.path.cmp(&b.path));
         }
-        let roots = trust.roots();
+        let roots = trust.reconcile();
         if p.entries
             .values()
             .any(|e| !roots.contains(&e.snapshot.root) && e.active())
@@ -280,6 +269,7 @@ impl Manager {
         }
         trust.revision = uuid::Uuid::new_v4().to_string();
         vault::save_trust(&self.trust_file(), &self.key, &trust)?;
+        p.scans.clear();
         p.disk.retain(|root, _| roots.contains(root));
         p.warnings.retain(|root, _| roots.contains(root));
         p.roots = roots;
@@ -369,12 +359,14 @@ mod tests {
         assert_eq!(settings(&fixture(&root)).await["directories"], json!([]));
     }
     #[tokio::test]
-    async fn collection_requires_explicit_choices_and_never_follows_links() {
+    async fn scan_and_select_projects_per_account() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let base = root.join("collection");
         let a = base.join("one");
-        let b = base.join("group/two");
+        let b = (0..16)
+            .fold(base.clone(), |dir, _| dir.join("group"))
+            .join("two");
         let outside = root.join("outside");
         for path in [
             &a,
@@ -387,22 +379,144 @@ mod tests {
         }
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, base.join("linked")).unwrap();
-        assert_eq!(
-            discover(base.clone()).unwrap(),
-            BTreeSet::from([a.clone(), b.clone()])
-        );
         let m = fixture(&root);
-        let s = settings(&m).await;
-        let mut input = edit(&s, &base);
-        input.recursive = true;
-        assert!(validate(&input).is_err());
-        input.projects.insert(outside);
-        assert!(validate(&input).is_err());
-        input.projects = BTreeSet::from([a.clone()]);
-        m.execute("saveDirectory", input).await.unwrap();
-        project(&base.join("later"));
-        let listed = m.execute("list", Input::default()).await.unwrap();
-        assert_eq!(listed["roots"], json!([a]));
-        assert!(m.execute("preview", edit(&s, &b)).await.is_err());
+        let saved = m
+            .execute(
+                "saveDirectory",
+                Input {
+                    trust_subdirectories: true,
+                    ..edit(&settings(&m).await, &base)
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            saved["directories"],
+            json!([{"path":base,"trustSubdirectories":true}])
+        );
+        let mut p = m.load().unwrap();
+        assert!(p.roots.is_empty());
+        let mut scan = m
+            .sidebar_action(&mut p, "guest", "startScan", Input::default())
+            .unwrap();
+        let id = scan["id"].as_str().unwrap().to_string();
+        let request = || Input {
+            id: id.clone(),
+            ..Default::default()
+        };
+        assert!(m
+            .sidebar_action(&mut p, "other", "stopScan", request())
+            .is_err());
+        while scan["running"] == true {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            scan = m
+                .sidebar_action(&mut p, "guest", "scanStatus", request())
+                .unwrap();
+        }
+        let stopped = m
+            .sidebar_action(&mut p, "guest", "stopScan", request())
+            .unwrap();
+        assert_eq!(
+            stopped["projects"],
+            json!(BTreeSet::from([a.clone(), b.clone()]))
+        );
+        let select = |path: &Path| Input {
+            projects: BTreeSet::from([path.into()]),
+            ..request()
+        };
+        assert!(m
+            .sidebar_action(&mut p, "guest", "addProjects", select(&outside))
+            .is_err());
+        assert!(p.roots.is_empty());
+        #[cfg(unix)]
+        {
+            fs::rename(&a, base.join("moved")).unwrap();
+            std::os::unix::fs::symlink(&outside, &a).unwrap();
+            assert!(m
+                .sidebar_action(&mut p, "guest", "addProjects", select(&a))
+                .is_err());
+        }
+        m.sidebar_action(&mut p, "guest", "addProjects", select(&b))
+            .unwrap();
+        let mut reopened = m.load().unwrap();
+        assert!(reopened.trust.visible("guest", &b));
+        assert!(!reopened.trust.visible("root", &b));
+        assert!(!b.join(".super-toolbox").exists());
+        m.sidebar_action(&mut reopened, "guest", "removeProject", edit(&saved, &b))
+            .unwrap();
+        let removed = m.load().unwrap();
+        assert!(!removed.trust.visible("guest", &b));
+        assert!(removed.checked_root(&b).is_ok());
+        m.commit(
+            &mut p,
+            Input {
+                original: Some(base),
+                ..edit(&saved, &b)
+            },
+            None,
+        )
+        .unwrap();
+        assert!(p.roots.is_empty());
+        assert!(m
+            .sidebar_action(&mut p, "guest", "addProjects", select(&b))
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn changing_scope_revokes_descendants_and_expires_scans() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("collection");
+        let child = base.join("child");
+        project(&child);
+        let m = fixture(&root);
+        let mut input = edit(&settings(&m).await, &base);
+        input.trust_subdirectories = true;
+        let saved = m.execute("saveDirectory", input).await.unwrap();
+        let mut p = m.load().unwrap();
+        p.trust.set_visible("guest", child.clone(), true);
+        p.roots = p.trust.roots();
+        m.sidebar_action(&mut p, "guest", "startScan", Input::default())
+            .unwrap();
+        let mut change = edit(&saved, &base);
+        change.original = Some(base.clone());
+        m.commit(
+            &mut p,
+            change,
+            Some(Directory {
+                path: base.clone(),
+                trust_subdirectories: false,
+                projects: Default::default(),
+            }),
+        )
+        .unwrap();
+        assert!(p.scans.is_empty());
+        assert!(!p.trust.visible("guest", &child));
+        assert!(p.checked_root(&child).is_err());
+        let reopened = m.load().unwrap();
+        assert_eq!(reopened.trust.paths(), vec![(base, false)]);
+        assert!(reopened.roots.is_empty());
+        assert!(pom(&child));
+    }
+
+    #[test]
+    fn old_directories_keep_only_exact_projects() {
+        let base = PathBuf::from("collection");
+        let child = base.join("project");
+        let separate = base.join("explicit");
+        let mut trust: Trust = serde_json::from_value(json!({
+            "revision":"old",
+            "directories":[{"path":base,"recursive":true,"projects":[child]}, {"path":separate,"projects":[separate]}],
+            "known":[child,separate],"sidebars":{"guest":[child,separate]}
+        })).unwrap();
+        assert_eq!(trust.reconcile(), BTreeSet::from([separate.clone()]));
+        assert_eq!(
+            trust.paths(),
+            vec![(base, false), (separate.clone(), false)]
+        );
+        assert!(!trust.visible("guest", &child));
+        assert!(!trust.visible("root", &child));
+        assert!(trust.visible("guest", &separate));
+        assert!(trust.visible("root", &separate));
     }
 }

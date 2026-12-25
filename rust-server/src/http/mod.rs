@@ -210,6 +210,20 @@ async fn handle(
     req: Request,
 ) -> Response {
     let browser = req.extensions().get::<crate::accounts::Browser>().is_some();
+    if req.uri().path() == "/localFiles/fs/pick" {
+        if !state.desktop
+            || req.method() != "POST"
+            || req.extensions().get::<crate::accounts::Authenticated>().is_none()
+            || !debug_mcp::direct(&req, true)
+        {
+            return error(403, "仅限 App 内置服务选择本机目录").into_response();
+        }
+        return match tokio::task::spawn_blocking(|| crate::desktop_logs::picker::pick(true)).await {
+            Ok(Ok(path)) => crate::ok(path).into_response(),
+            Ok(Err(message)) => error(400, &message).into_response(),
+            Err(_) => error(500, "系统目录选择失败").into_response(),
+        };
+    }
     if !batch_access::allowed(&req, state.desktop && !browser) {
         return error(403, "仅允许本机批处理，远程访问请在客户端处理文件").into_response();
     }

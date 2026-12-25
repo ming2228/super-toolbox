@@ -104,6 +104,10 @@ export function setProjectEnabled(id: string, enabled: boolean) {
 	return defaultInstance.post<LocalFilesProject>(BASE + `/projects/${id}/enabled`, {enabled});
 }
 
+export function pickHostDirectory() {
+	return defaultInstance.post<string | null>(BASE + "/fs/pick", {}, {timeout: 0});
+}
+
 export function browseHostFs(dirPath?: string) {
 	const q = dirPath ? `?path=${encodeURIComponent(dirPath)}` : "";
 	return defaultInstance.get<HostFsBrowseResult>(BASE + "/fs/browse" + q);
@@ -416,6 +420,7 @@ export default {
 	updateProject,
 	setProjectEnabled,
 	deleteProject,
+	pickHostDirectory,
 	browseHostFs,
 	getLanAddresses,
 	resolveMediaMeta,

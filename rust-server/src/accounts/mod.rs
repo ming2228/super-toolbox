@@ -730,7 +730,7 @@ fn permitted(tree: &Tree, id: &str, path: &str) -> bool {
         "httpClient" => "http-client",
         "mcpSettings" => "mcp-settings",
         "vault" | "appDownloads" => return true,
-        "localFiles" if path == "/localFiles/fs/browse" => {
+        "localFiles" if matches!(path, "/localFiles/fs/browse" | "/localFiles/fs/pick") => {
             return tree.allows(id, "batch-download") || tree.allows(id, "image-tools")
         }
         _ => return false,
@@ -900,7 +900,7 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
         });
         return next.run(req).await;
     }
-    if channel == Channel::Web || server_settings || kind == Some("http") {
+    if channel == Channel::Web || server_settings || kind == Some("http") || req.uri().path() == "/localFiles/fs/pick" {
         // Hold only this user's workspace until completion. A long query must
         // not block logins, cancellation or session expiry for the whole team.
         let _workspace = login.workspace.clone();

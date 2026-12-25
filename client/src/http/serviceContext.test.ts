@@ -28,6 +28,13 @@ it("pins requests to their original service, even if navigation is cancelled", a
 	})});
 	attachAccountSession(client);
 	assert.equal(context.isLocalRunnerService(), false, "a desktop proxy on localhost is still a remote connection");
+	const {pickServerDirectory} = await import("../utils/serverPathPicker.ts");
+	const {default: localFiles} = await import("./localFiles.ts");
+	const pick = t.mock.method(localFiles, "pickHostDirectory", async () => null);
+	const browse = t.mock.fn(() => {});
+	await pickServerDirectory(() => assert.fail("must not select a client path"), browse);
+	assert.equal(browse.mock.callCount(), 1);
+	assert.equal(pick.mock.callCount(), 0);
 	context.switchService(second);
 	assert.equal(navigation, "/?service=" + second);
 	assert.equal(entries.get(current), first);

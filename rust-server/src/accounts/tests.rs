@@ -1397,8 +1397,20 @@ async fn legacy_project_grants_are_root_only_scoped_and_revocable() {
         false
     );
     let guest = switch(&router, token, "guest").await;
-    let list = success(&router, &guest, "/projectRunner/list", json!({})).await;
+    assert_eq!(success(&router, &guest, "/projectRunner/list", json!({})).await["roots"], json!([]));
+    let mut scan = success(&router, &guest, "/projectRunner/startScan", json!({})).await;
+    for _ in 0..200 {
+        if scan["running"] != true {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        scan = success(&router, &guest, "/projectRunner/scanStatus", json!({"id":scan["id"]})).await;
+    }
     paths.sort();
+    assert_eq!(scan["running"], false);
+    assert_eq!(scan["projects"], json!(paths));
+    success(&router, &guest, "/projectRunner/addProjects", json!({"id":scan["id"],"projects":paths})).await;
+    let list = success(&router, &guest, "/projectRunner/list", json!({})).await;
     assert_eq!(list["roots"], json!(paths));
     assert_eq!(list["grant"], "query");
     assert!(list.get("scanRoots").is_none());
@@ -1425,6 +1437,7 @@ async fn legacy_project_grants_are_root_only_scoped_and_revocable() {
         );
     }
     let root = switch(&router, &guest, "root").await;
+    assert_eq!(success(&router, &root, "/projectRunner/list", json!({})).await["roots"], json!([]));
     success(
         &router,
         &root,

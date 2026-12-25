@@ -1,3 +1,4 @@
+import {pickServerDirectory} from "../utils/serverPathPicker.ts";
 import GitEnvironmentManager, {useGitEnvironment} from "../components/git/GitEnvironmentManager";
 import {gitCapabilities, unsupportedActions} from "../components/git/gitCapabilities";
 import {useGitWatch} from "../components/git/useGitWatch.ts";
@@ -951,21 +952,21 @@ export default function GitPage() {
 		}
 	}, []);
 
-	const openPicker = () => {
+	const openPicker = () => pickServerDirectory(confirmAdd, () => {
 		setBrowse(null);
 		setDirectory("");
 		setPickerOpen(true);
 		void loadBrowse();
-	};
+	});
 
-	const confirmAdd = async () => {
-		if (!browse || browse.path === "") {
+	const confirmAdd = async (path?: string) => {
+		if (!path) {
 			message.warning("请进入具体目录后再选择（不能选盘符根列表）");
 			return;
 		}
 		setAdding(true);
 		try {
-			const res = await gitApi.addRepo({path: browse.path});
+			const res = await gitApi.addRepo({path});
 			if (res.code === 200 && res.result) {
 				setPickerOpen(false);
 				await loadRepos(res.result.id);
@@ -1346,7 +1347,7 @@ export default function GitPage() {
 							options={worktrees.map(w => ({value:w.path, label:w.path, title:w.path}))}/>
 					</Flex>}
 					actions={[
-						{label:"添加服务端仓库", icon:<PlusOutlined/>, disabled:unavailable, run:openPicker},
+						{label:"添加服务端仓库", icon:<PlusOutlined/>, disabled:unavailable || adding, run:openPicker},
 						{label:"克隆仓库", icon:<CloudDownloadOutlined/>, disabled:unavailable, run:() => setCloneRequested(true)},
 						...(repo ? [
 							...(access.local ? [{label:"打开仓库目录", icon:<FolderOpenOutlined/>, run:() => void reveal()}] : []),
@@ -1448,7 +1449,7 @@ export default function GitPage() {
 					<h2>打开 Git 仓库</h2>
 					<Text type="secondary">选择服务所在电脑上的仓库，或从远端克隆。</Text>
 					<Flex gap={10} wrap justify="center">
-						<Button type="primary" icon={<PlusOutlined/>} onClick={openPicker}>添加服务端仓库</Button>
+						<Button type="primary" icon={<PlusOutlined/>} loading={adding} onClick={openPicker}>添加服务端仓库</Button>
 						<Button icon={<CloudDownloadOutlined/>} onClick={() => setCloneRequested(true)}>克隆仓库</Button>
 					</Flex>
 				</>}
@@ -1521,7 +1522,7 @@ export default function GitPage() {
 				title="选择服务端 Git 仓库目录"
 				open={pickerOpen}
 				onCancel={() => setPickerOpen(false)}
-				onOk={() => void confirmAdd()}
+				onOk={() => void confirmAdd(browse?.path)}
 				okText="添加当前目录"
 				confirmLoading={adding}
 				okButtonProps={{disabled: pickerLoading || !browse || !browse.path || directory !== browse.path}}

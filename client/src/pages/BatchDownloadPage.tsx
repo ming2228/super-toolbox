@@ -1,3 +1,4 @@
+import {pickServerDirectory} from "../utils/serverPathPicker.ts";
 import {reportBatchError, useBatchOutput} from '../components/imageTools/useBatchOutput.ts';
 import {useDeferredValue, useEffect, useMemo, useRef, useState} from 'react';
 import {Alert, Button, Flex, Input, Progress, Select, Typography} from 'antd';
@@ -132,7 +133,7 @@ export default function BatchDownloadPage() {
    </Typography.Text> : <Flex vertical gap={8}>
     <div className="batch-download-directory">
      <Input id="batch-download-directory" aria-label="输出目录" value={directory} disabled={busy} placeholder="输入输出目录的绝对路径" onChange={event => setDirectory(event.target.value)}/>
-     <Button icon={<FolderOpenOutlined/>} disabled={busy} onClick={() => setPickerOpen(true)}>选择输出目录</Button>
+     <Button icon={<FolderOpenOutlined/>} disabled={busy} onClick={() => pickServerDirectory(setDirectory, () => setPickerOpen(true))}>选择输出目录</Button>
     </div>
     <Typography.Text type="secondary">保存到运行本工具的电脑；重名自动编号，不覆盖已有文件。</Typography.Text>
    </Flex>}

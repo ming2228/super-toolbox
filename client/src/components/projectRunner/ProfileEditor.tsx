@@ -1,6 +1,5 @@
 import {useEffect, useState} from "react";
 import {Alert, AutoComplete, Button, Flex, Form, Input, InputNumber, Modal, Select, Typography} from "antd";
-import {Link} from "react-router-dom";
 import {runner, type ConfigFields, type Discovery, type Project, type Workspace} from "../../http/projectRunner";
 import {buildDraft, buildEnvironment, type BuildDraft, commandLineModes, environment, logEncodingFields, logEncodings, refreshBuildDraft, variables, type Variable} from "./profileFields";
 
@@ -167,7 +166,7 @@ export default function ProfileEditor({workspace: {roots, grant}, initialRoot, p
 		okButtonProps={{disabled: loading || !trusted || !loaded || !build}} cancelButtonProps={{disabled: busy}}
 		closable={!busy} keyboard={!busy} mask={{closable: false}} style={{top: "5vh"}}>
 		<Typography.Paragraph type="secondary">共享配置写入 .super-toolbox，端口仅本机生效。环境变量值在本机加密保存，不回写 IDEA。{copyAs ? "副本保留原参数和环境变量，保存前请检查名称和端口。原配置不变。" : project ? "保存后保留日志，运行中的实例重启后使用新配置。仅修改端口、启动变量或启动参数时可复用编译缓存。" : "编译和启动会在本机执行项目代码。"}</Typography.Paragraph>
-		{!roots.length ? <Alert type="info" title={grant ? "暂无可用项目，请联系管理员。" : <>请前往<Link to="/server-settings#trusted-projects" onClick={onCancel}>服务端设置</Link>添加项目运行信任目录。</>} /> :
+		{!roots.length ? <Alert type="info" title="请先点击项目栏的 + 扫描并添加项目。" /> :
 			<Form.Item label="项目根目录" style={{marginBottom: 12}}>
 				<Select showSearch aria-label="项目根目录" value={root} placeholder="选择已授权的项目" loading={loading}
 					disabled={busy || !!project || !!initialRoot} options={roots.map(value => ({value}))}
@@ -178,7 +177,7 @@ export default function ProfileEditor({workspace: {roots, grant}, initialRoot, p
 						setRoot(value);
 					}} />
 			</Form.Item>}
-		{root && !trusted && <Alert type="warning" title="项目授权已撤销，请关闭窗口并检查信任目录。" />}
+		{root && !trusted && <Alert type="warning" title="当前项目已不可用，请关闭窗口并刷新项目栏。" />}
 		<Form form={form} initialValues={{...project, ...logEncodingFields(project), name: copyAs ?? project?.name, shortenCommandLine: project?.shortenCommandLine ?? "auto"}} layout="vertical" autoComplete="off" onFinish={save}
 			disabled={busy || !trusted || loading || !loaded} scrollToFirstError style={{maxHeight: "58vh", overflowY: "auto", paddingInline: 4}}>
 			<div style={grid}>

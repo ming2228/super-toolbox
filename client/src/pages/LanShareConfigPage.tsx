@@ -1,3 +1,4 @@
+import {pickServerDirectory} from "../utils/serverPathPicker.ts";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {
 	Alert,
@@ -305,38 +306,43 @@ export default function LanShareConfigPage() {
 		setModalOpen(true);
 	};
 
+	const browseDirectory = (index: number | null, current?: string) => {
+		setPickerMode(index === null ? "inbox" : "project");
+		setPickerFolderIndex(index);
+		setBrowse(null);
+		setPickerOpen(true);
+		void loadBrowse(current?.trim() || undefined);
+	};
+
 	const openPicker = (index: number) => {
 		const folders = form.getFieldValue("folders") as ProjectFormValues["folders"] | undefined;
-		const current = folders?.[index]?.rootPath?.trim();
-		setPickerMode("project");
-		setPickerFolderIndex(index);
-		setPickerOpen(true);
-		void loadBrowse(current || undefined);
+		return pickServerDirectory(path => selectFolder(index, path), () => browseDirectory(index, folders?.[index]?.rootPath));
 	};
 
 	const openInboxPicker = () => {
 		if (!inboxAdmin) return;
-		setPickerMode("inbox");
-		setPickerFolderIndex(null);
-		setPickerOpen(true);
-		void loadBrowse(inboxStoragePath.trim() || undefined);
+		return pickServerDirectory(setInboxStoragePath, () => browseDirectory(null, inboxStoragePath));
 	};
 
 	const confirmPick = () => {
-		if (!browse || browse.path === "") {
+		if (!browse?.path) {
 			message.warning("请进入具体目录后再选择（不能选盘符根列表）");
 			return;
 		}
 		if (pickerMode === "inbox") {
 			if (!inboxAdmin) return;
 			setInboxStoragePath(browse.path);
-			setPickerOpen(false);
-			return;
+		} else if (pickerFolderIndex !== null) {
+			selectFolder(pickerFolderIndex, browse.path);
 		}
-		if (pickerFolderIndex == null) return;
+		setPickerOpen(false);
+		setPickerFolderIndex(null);
+	};
+
+	const selectFolder = (index: number, path: string) => {
 		const folders = [...(form.getFieldValue("folders") as ProjectFormValues["folders"])];
-		const prev = folders[pickerFolderIndex];
-		const dirName = browse.path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || "";
+		const prev = folders[index];
+		const dirName = path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || "";
 		const nextName = dirName || prev?.name || "";
 		let nextAlias = prev?.alias?.trim() ? prev.alias : "";
 		if (!nextAlias && dirName) {
@@ -348,15 +354,13 @@ export default function LanShareConfigPage() {
 				nextAlias = slug;
 			}
 		}
-		folders[pickerFolderIndex] = {
+		folders[index] = {
 			...prev,
-			rootPath: browse.path,
+			rootPath: path,
 			name: nextName,
 			alias: nextAlias || prev?.alias || ""
 		};
 		form.setFieldsValue({folders});
-		setPickerOpen(false);
-		setPickerFolderIndex(null);
 	};
 
 	const handleSubmit = async () => {
@@ -986,7 +990,7 @@ export default function LanShareConfigPage() {
 				}}
 				onOk={confirmPick}
 				okText="选择当前目录"
-				okButtonProps={{disabled: !browse || browse.path === ""}}
+				okButtonProps={{disabled: pickerLoading || !browse?.path}}
 				width={560}
 				destroyOnHidden
 			>

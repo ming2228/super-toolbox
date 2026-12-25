@@ -8,6 +8,7 @@ mod configs;
 mod debug;
 mod jdwp;
 mod directories;
+mod discovery;
 mod environment;
 pub(crate) use environment::git as git_environment;
 mod files;
@@ -179,6 +180,7 @@ struct Projects {
     converted: BTreeSet<PathBuf>,
     warnings: BTreeMap<PathBuf, String>,
     trust: directories::Trust,
+    scans: BTreeMap<String, discovery::Scan>,
     roots: BTreeSet<PathBuf>,
     entries: BTreeMap<String, Entry>,
 }
@@ -248,8 +250,9 @@ struct Input {
     #[serde(rename = "copyFrom")]
     copy_from: String,
     original: Option<PathBuf>,
+    #[serde(rename = "trustSubdirectories")]
+    trust_subdirectories: bool,
     revision: String,
-    recursive: bool,
     projects: BTreeSet<PathBuf>,
     id: String,
     name: String,
@@ -336,7 +339,7 @@ impl Manager {
         // list only. A persisted empty list is a deliberate revocation.
         p.trust = vault::read_trust(&self.trust_file(), &self.key)?
             .unwrap_or_else(|| directories::Trust::initial(&p.roots));
-        p.roots = p.trust.roots();
+        p.roots = p.trust.reconcile();
         Ok(p)
     }
     async fn execute(&self, action: &str, input: Input) -> Result<Value, String> {
@@ -350,9 +353,6 @@ impl Manager {
             return tokio::task::spawn_blocking(move || directories::browse(input.root))
                 .await
                 .map_err(|_| "读取目录失败")?;
-        }
-        if action == "scan" {
-            return Self::scan(input.root).await;
         }
         if matches!(action, "saveDirectory" | "deleteDirectory") {
             return self.change(action, input).await;
@@ -369,7 +369,7 @@ impl Manager {
                 sync::Scan::Rescan
             };
             drop(guard);
-            self.sync_projects(true, false, Some((&input.root, scan)))
+            self.sync_projects(true, false, Some((&input.root, scan)), None)
                 .await?;
             return Ok(json!({}));
         }
@@ -450,7 +450,9 @@ impl Manager {
             | "startDebug" => {
                 let launch = matches!(action, "start" | "restart" | "startDebug");
                 let root = &entry.snapshot.root;
-                if p.warnings.contains_key(root)
+                p.checked_root(root)?;
+                if !directories::pom(root)
+                    || p.warnings.contains_key(root)
                     || p.disk.get(root).map(AsRef::as_ref) != Some(&files::read(root)?)
                 {
                     return Err("项目配置已变化或不可用，请刷新确认后再运行".into());

@@ -1,6 +1,5 @@
 import {useEffect, useState} from "react";
 import {Alert, Descriptions, Flex, InputNumber, Modal, Select, Typography} from "antd";
-import {Link} from "react-router-dom";
 import {runner, type EditValues, type Profile, type Project, type Workspace} from "../../http/projectRunner";
 import EnvironmentCheck from "./EnvironmentCheck";
 import {commandLineModes, logEncodingFields, logEncodings} from "./profileFields";
@@ -55,7 +54,7 @@ export function ProfileDetails({profile: p, readOnly = true}: {profile: Profile 
 	</Flex>;
 }
 
-export default function ImportProfile({workspace: {roots, projects, grant}, initialRoot, onCancel, onImport}: {
+export default function ImportProfile({workspace: {roots, projects}, initialRoot, onCancel, onImport}: {
 	workspace: Workspace;
 	initialRoot?: string;
 	onCancel: () => void;
@@ -112,7 +111,7 @@ export default function ImportProfile({workspace: {roots, projects, grant}, init
 			<Alert showIcon type="warning" title="只导入可信项目。编译和启动会在本机执行项目代码。从 .idea 和 .run 只读导入，保存到 .super-toolbox。" />
 			{roots.length ? <Select showSearch aria-label="项目根目录" value={root} placeholder="选择项目根目录"
 				options={roots.map(value => ({value}))} onChange={setRoot} disabled={busy || !!initialRoot} loading={busy} /> :
-				<Alert type="info" title={grant ? "暂无可用项目，请联系管理员。" : <>请前往<Link to="/server-settings#trusted-projects" onClick={onCancel}>服务端设置</Link>添加项目运行信任目录。</>} />}
+				<Alert type="info" title="请先点击项目栏的 + 扫描并添加项目。" />}
 			{!!profiles.length && <Select aria-label="运行配置" disabled={busy} value={selected?.name}
 				options={profiles.map(p => ({value: p.name}))}
 				onChange={name => {setPort(null); setSelected(profiles.find(p => p.name === name)); setError("");}} />}
