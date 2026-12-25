@@ -5,10 +5,14 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     Mutex as StdMutex,
 };
+use tokio::sync::{Notify, Semaphore};
+
+pub(super) static SCANS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Default)]
 struct Progress {
     running: AtomicBool,
+    stopped: Notify,
     visited: AtomicUsize,
     skipped: AtomicUsize,
     found: StdMutex<BTreeSet<PathBuf>>,
@@ -35,15 +39,13 @@ impl Scan {
         };
         let progress = scan.progress.clone();
         progress.running.store(true, Relaxed);
-        tokio::task::spawn_blocking(move || {
-            progress.walk(directories);
-            progress.running.store(false, Relaxed);
-        });
+        tokio::spawn(progress.run(&SCANS, directories));
         scan
     }
 
     fn stop(&self) {
         self.progress.running.store(false, Relaxed);
+        self.progress.stopped.notify_one();
     }
 
     fn view(&self) -> Value {
@@ -55,6 +57,21 @@ impl Scan {
 }
 
 impl Progress {
+    async fn run(self: Arc<Self>, pool: &'static Semaphore, directories: Vec<(PathBuf, bool)>) {
+        let permit = tokio::select! {
+            biased;
+            _ = self.stopped.notified() => return,
+            permit = pool.acquire() => permit.expect("scan pool stays open"),
+        };
+        let progress = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            progress.walk(directories);
+        })
+        .await;
+        self.running.store(false, Relaxed);
+    }
+
     fn walk(&self, mut pending: Vec<(PathBuf, bool)>) {
         let explicit: BTreeSet<_> = pending.iter().map(|(path, _)| path.clone()).collect();
         while let Some((dir, recursive)) = pending.pop() {
@@ -176,6 +193,32 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stopping_a_queued_scan_does_not_wait_for_a_slot() {
+        static POOL: Semaphore = Semaphore::const_new(0);
+        let scan = Scan {
+            id: new_revision(),
+            directory_count: 1,
+            progress: Arc::default(),
+        };
+        scan.progress.running.store(true, Relaxed);
+        let pending = scan
+            .progress
+            .clone()
+            .run(&POOL, vec![(PathBuf::new(), false)]);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("scan bypassed the limit"),
+            _ = std::future::ready(()) => {}
+        }
+        scan.stop();
+        tokio::time::timeout(std::time::Duration::from_secs(1), pending)
+            .await
+            .unwrap();
+        assert_eq!(scan.view()["visited"], 0);
+    }
 
     #[test]
     fn stopping_preserves_results_and_ignores_pending_directories() {

@@ -350,42 +350,96 @@ impl Encoding {
     }
 }
 
-pub(super) async fn drain<R: AsyncRead + Unpin>(
+const MAX_LINE: usize = 1024 * 1024;
+const OMITTED: &str = "[单行日志超过 1 MiB，已省略]";
+
+pub(super) async fn drain_batches<R: AsyncRead + Unpin>(
     mut reader: R,
     encoding: Encoding,
     redactor: Arc<Redactor>,
-    emit: impl Fn(LogText) + Send,
+    emit: impl Fn(Vec<LogText>) + Send,
 ) {
     let mut state = Views::default();
     let mut chunk = Zeroizing::new([0u8; 4096]);
     let mut line = Zeroizing::new(Vec::with_capacity(chunk.len()));
+    let mut oversized = false;
     loop {
         let count = match reader.read(&mut chunk[..]).await {
             Ok(n) => n,
             Err(_) => {
-                emit("[日志读取失败]".to_owned().into());
+                emit(vec!["[日志读取失败]".to_owned().into()]);
                 return;
             }
         };
         if count == 0 {
-            if !line.is_empty() {
-                emit(redactor.render(&encoding.decode(&line), &mut state));
+            if oversized {
+                emit(vec![OMITTED.to_owned().into()]);
+            } else if !line.is_empty() {
+                emit(vec![redactor.render(&encoding.decode(&line), &mut state)]);
             }
             return;
         }
+        let mut batch = Vec::new();
         for part in chunk[..count].split_inclusive(|b| *b == b'\n') {
             let data = part.strip_suffix(b"\n").unwrap_or(part);
             line.extend_from_slice(data);
+            if oversized || line.len() > MAX_LINE {
+                // Never emit fragments of a credential. Keep a short overlap
+                // to detect a PEM header split across reads of the omitted line.
+                for (i, _) in line.iter().enumerate().filter(|(_, b)| **b == b'-') {
+                    if line[i..].starts_with(b"-----BEGIN ") {
+                        state.sensitive.pem = true;
+                    }
+                    if line[i..].starts_with(b"-----END ") {
+                        state.sensitive.pem = false;
+                    }
+                }
+                oversized = true;
+                let len = line.len();
+                if len > 10 {
+                    line.copy_within(len - 10.., 0);
+                    line[10..].zeroize();
+                    line.truncate(10);
+                }
+            }
             if data.len() != part.len() {
-                emit(redactor.render(&encoding.decode(&line), &mut state));
+                if oversized {
+                    state.sensitive.continuation = true;
+                    state.sensitive.next_value = true;
+                    batch.push(OMITTED.to_owned().into());
+                } else {
+                    batch.push(redactor.render(&encoding.decode(&line), &mut state));
+                }
+                oversized = false;
                 line.as_mut_slice().zeroize();
                 line.clear();
-                if line.capacity() > 1024 * 1024 {
+                if line.capacity() > MAX_LINE {
                     line.shrink_to(chunk.len());
+                }
+                if batch.len() == 64 {
+                    emit(std::mem::take(&mut batch));
                 }
             }
         }
+        // Flush every read, even when a quiet process prints only one line.
+        if !batch.is_empty() {
+            emit(batch);
+        }
+        tokio::task::yield_now().await;
     }
+}
+
+#[cfg(test)]
+pub(super) async fn drain<R: AsyncRead + Unpin>(
+    reader: R,
+    encoding: Encoding,
+    redactor: Arc<Redactor>,
+    emit: impl Fn(LogText) + Send,
+) {
+    drain_batches(reader, encoding, redactor, move |batch| {
+        batch.into_iter().for_each(&emit)
+    })
+    .await;
 }
 
 #[cfg(test)]
@@ -400,6 +454,43 @@ mod tests {
         })
         .await;
         out.into_inner().unwrap()
+    }
+
+    #[tokio::test]
+    async fn omitted_pem_end_restores_the_masked_view() {
+        let input = format!(
+            "-----BEGIN KEY-----\n{}-----END KEY-----\nnext\nordinary\n",
+            "x".repeat(MAX_LINE + 1)
+        );
+        let lines = collect(Redactor::default(), &input).await;
+        assert_eq!(lines[1], OMITTED);
+        assert_eq!(lines[3], "ordinary");
+    }
+
+    #[tokio::test]
+    async fn batches_preserve_order_and_omit_unbounded_lines() {
+        let data = format!(
+            "{}{}\npassword=sample\n{}",
+            "line\n".repeat(130),
+            "x".repeat(MAX_LINE + 1),
+            "y".repeat(MAX_LINE + 1)
+        );
+        let lines = Mutex::new(Vec::new());
+        drain_batches(
+            data.as_bytes(),
+            Encoding::Utf8,
+            Arc::new(Redactor::default()),
+            |batch| {
+                assert!(batch.len() <= 64);
+                lines.lock().unwrap().extend(batch);
+            },
+        )
+        .await;
+        let lines = lines.into_inner().unwrap();
+        assert_eq!(lines.len(), 133);
+        assert_eq!(lines[130].get(Mode::Raw), OMITTED);
+        assert!(!lines[131].get(Mode::Strict).contains("sample"));
+        assert_eq!(lines[132].get(Mode::Raw), OMITTED);
     }
 
     #[tokio::test]

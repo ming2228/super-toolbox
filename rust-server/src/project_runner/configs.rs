@@ -88,6 +88,16 @@ impl Manager {
 
     pub(super) async fn configure(&self, action: &str, input: Input) -> Result<Value, String> {
         let root = input.root;
+        let permit = if action == "editValues" {
+            None
+        } else {
+            Some(
+                discovery::SCANS
+                    .acquire()
+                    .await
+                    .expect("scan pool stays open"),
+            )
+        };
         let guard = self.projects.lock().await;
         let p = guard.as_ref().unwrap();
         p.checked_root(&root)?;
@@ -119,6 +129,7 @@ impl Manager {
         let path = root.clone();
         let operation = action.to_owned();
         let result = tokio::task::spawn_blocking(move || -> Result<Output, String> {
+            let _permit = permit;
             match operation.as_str() {
                 "discover" => Ok(Output::View(idea::manual::discover(
                     &path,

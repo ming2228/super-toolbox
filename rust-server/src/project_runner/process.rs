@@ -1,6 +1,6 @@
 use super::{
     build::{self, Cache, Goal},
-    logs::{drain, LogText, Mode, Redactor},
+    logs::{drain_batches, LogText, Mode, Redactor},
     Snapshot,
 };
 use serde_json::{json, Value};
@@ -19,6 +19,38 @@ use tokio::{
     process::Command,
     sync::{oneshot, watch},
 };
+
+const LOG_BYTES: usize = 16 * 1024 * 1024;
+static BUILDS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+// Disk writes and log redaction share two workers across all processes.
+// The process supervisor and stop signals stay on the service runtime.
+fn log_runtime() -> Result<&'static tokio::runtime::Runtime, &'static str> {
+    static RUNTIME: std::sync::OnceLock<Result<tokio::runtime::Runtime, &'static str>> =
+        std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("project-log")
+                .enable_all()
+                .build()
+                .map_err(|_| "无法启动项目日志线程")
+        })
+        .as_ref()
+        .map_err(|e| *e)
+}
+
+async fn build_slot<'a>(
+    slots: &'a tokio::sync::Semaphore,
+    stop: &mut oneshot::Receiver<()>,
+) -> Result<tokio::sync::SemaphorePermit<'a>, &'static str> {
+    tokio::select! {
+        biased;
+        _ = stop => Err("已停止"),
+        slot = slots.acquire() => slot.map_err(|_| "编译队列已关闭"),
+    }
+}
 
 // Track only process groups created here. Desktop exit may terminate the async
 // runtime before a future is dropped, so the App also invokes shutdown().
@@ -283,7 +315,7 @@ impl Live {
         }
         self.bytes += log.bytes();
         self.buffer.push_back((self.seq, stream, log));
-        while self.buffer.len() > 3000 {
+        while self.buffer.len() > 3000 || self.bytes > LOG_BYTES {
             if let Some((_, _, s)) = self.buffer.pop_front() {
                 self.bytes -= s.bytes();
             }
@@ -545,7 +577,8 @@ impl Run {
         let job = s.build.as_ref()?;
         (s.status == Some("compiling")
             && job.inputs == cache.inputs
-            && s.active_snapshot.as_ref()?.config.build_log_encoding == project.config.build_log_encoding
+            && s.active_snapshot.as_ref()?.config.build_log_encoding
+                == project.config.build_log_encoding
             && s.active_snapshot.as_ref()?.config.main_class == project.config.main_class)
             .then(|| job.clone())
     }
@@ -716,6 +749,15 @@ impl Run {
         stop: &mut oneshot::Receiver<()>,
         mask: Arc<Redactor>,
     ) -> Result<(), &'static str> {
+        // Acquire before invalidating the cache and recheck paths after queuing.
+        let slot = if goal != Goal::Cached {
+            if BUILDS.available_permits() == 0 {
+                self.log("正在等待 Maven 编译名额");
+            }
+            Some(build_slot(&BUILDS, stop).await?)
+        } else {
+            None
+        };
         let c = &p.config;
         if p.root.canonicalize().ok().as_ref() != Some(&p.root)
             || ![p.root.join(&c.module), PathBuf::from(&c.work_dir)]
@@ -772,7 +814,8 @@ impl Run {
                 cmd.arg("clean");
             }
             if goal == Goal::Clean {
-                self.child(cmd, true, c.build_log_encoding, stop, mask).await?;
+                self.child(cmd, true, c.build_log_encoding, stop, mask)
+                    .await?;
                 self.log("编译缓存已清除");
                 return Ok(());
             }
@@ -784,7 +827,8 @@ impl Run {
                 "-DincludeScope=runtime",
                 "-Dmdep.outputFile=target/node-tools-classpath.txt",
             ]);
-            self.child(cmd, true, c.build_log_encoding, stop, mask.clone()).await?;
+            self.child(cmd, true, c.build_log_encoding, stop, mask.clone())
+                .await?;
             if goal.package() {
                 let files = build::artifacts(&p.root.join(&c.module).join("target"));
                 self.log(if files.is_empty() {
@@ -814,6 +858,7 @@ impl Run {
                 self.log("编译完成");
             }
         }
+        drop(slot);
         if !launch {
             return Ok(());
         }
@@ -857,6 +902,7 @@ impl Run {
         stop: &mut oneshot::Receiver<()>,
         mask: Arc<Redactor>,
     ) -> Result<(), &'static str> {
+        let logs = log_runtime()?.handle();
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -911,17 +957,36 @@ impl Run {
         #[cfg(windows)]
         let group_id = child.id().ok_or("子进程不可用")?;
         let group = OwnedChild::register(group_id);
-        let a = self.clone();
-        let b = self.clone();
-        let mut out = tokio::spawn(drain(
-            child.stdout.take().unwrap(),
-            encoding,
-            mask.clone(),
-            move |line| a.0.lock().unwrap().push_log("out", line),
-        ));
-        let mut err = tokio::spawn(drain(child.stderr.take().unwrap(), encoding, mask, move |line| {
-            b.0.lock().unwrap().push_log("err", line)
-        }));
+        let accepting = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let deliver = |stream| {
+            let run = self.clone();
+            let active = accepting.clone();
+            move |batch: Vec<LogText>| {
+                // Release the state lock between disk writes so stop and status
+                // need not wait for a whole batch, even on a slow filesystem.
+                for line in batch {
+                    let mut live = run.0.lock().unwrap();
+                    if !active.load(Ordering::Acquire) {
+                        break;
+                    }
+                    live.push_log(stream, line);
+                }
+            }
+        };
+        let mut drains = tokio::task::JoinSet::new();
+        drains.spawn_on(
+            drain_batches(
+                child.stdout.take().unwrap(),
+                encoding,
+                mask.clone(),
+                deliver("out"),
+            ),
+            logs,
+        );
+        drains.spawn_on(
+            drain_batches(child.stderr.take().unwrap(), encoding, mask, deliver("err")),
+            logs,
+        );
         let result = tokio::select! {
             res=child.wait()=>res,
             _=stop=>{
@@ -969,13 +1034,17 @@ impl Run {
         // The child has already exited. A detached descendant can keep an
         // inherited pipe open, so bound only the final drain, never JVM exit.
         if tokio::time::timeout(Duration::from_secs(5), async {
-            let _ = tokio::join!(&mut out, &mut err);
+            while let Some(result) = drains.join_next().await {
+                if result.is_err() {
+                    self.log("日志处理任务异常结束");
+                }
+            }
         })
         .await
         .is_err()
         {
-            out.abort();
-            err.abort();
+            accepting.store(false, Ordering::Release);
+            drains.abort_all();
             self.log("进程已退出，日志管道未关闭，已停止读取");
         }
         let status = result.map_err(|_| "进程状态读取失败")?;
@@ -1070,15 +1139,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         fs::create_dir_all(root.join("src/main/java/demo")).unwrap();
-        fs::write(root.join("src/main/java/demo/Main.java"), r#"package demo;
+        fs::write(
+            root.join("src/main/java/demo/Main.java"),
+            r#"package demo;
             public class Main { public static void main(String[] args) throws Exception {
                 System.out.write(new byte[]{(byte)0xd6,(byte)0xd0,(byte)0xce,(byte)0xc4,10});
                 System.out.flush();
-            }}"#).unwrap();
-        fs::write(root.join("pom.xml"), r#"<project><modelVersion>4.0.0</modelVersion>
+            }}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("pom.xml"),
+            r#"<project><modelVersion>4.0.0</modelVersion>
             <groupId>demo</groupId><artifactId>app</artifactId><version>1</version>
             <properties><maven.compiler.source>8</maven.compiler.source>
-            <maven.compiler.target>8</maven.compiler.target></properties></project>"#).unwrap();
+            <maven.compiler.target>8</maven.compiler.target></properties></project>"#,
+        )
+        .unwrap();
         fs::create_dir(root.join("target")).unwrap();
         let stale = root.join("target/stale");
         fs::write(&stale, "old").unwrap();
@@ -1089,21 +1166,35 @@ mod tests {
                 "profile":"","work_dir":root,"build_env":{"MAVEN_ARGS":"-o"},"run_env":{},
                 "run_log_encoding":"gbk","missing":[],"vm_options":[],"args":[]
             }
-        })).unwrap();
-        let cache = Cache::new(&root.join("state"), &project, &Key::new([42; 32]),
-            env::var_os("JAVA_HOME").unwrap().into(), Some(env::var_os("RUNNER_MVN").unwrap().into()));
+        }))
+        .unwrap();
+        let cache = Cache::new(
+            &root.join("state"),
+            &project,
+            &Key::new([42; 32]),
+            env::var_os("JAVA_HOME").unwrap().into(),
+            Some(env::var_os("RUNNER_MVN").unwrap().into()),
+        );
         let project = Arc::new(project);
         for action in ["recompile", "start"] {
             let run = Run::default();
             let cached = cache.lookup(&project);
             let goal = Goal::select(action, cached.is_ok());
-            assert_eq!(goal == Goal::Cached, action == "start", "{:?}", cached.as_ref().err());
-            run.begin(project.clone(), action, false, cache.clone(), cached, None).unwrap();
+            assert_eq!(
+                goal == Goal::Cached,
+                action == "start",
+                "{:?}",
+                cached.as_ref().err()
+            );
+            run.begin(project.clone(), action, false, cache.clone(), cached, None)
+                .unwrap();
             tokio::time::timeout(Duration::from_secs(60), async {
                 while run.active() {
                     tokio::time::sleep(Duration::from_millis(30)).await;
                 }
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
             let lines = run.lines(0);
             assert_eq!(run.0.lock().unwrap().status, Some("stopped"), "{lines:?}");
             assert!(!stale.exists());
@@ -1128,18 +1219,33 @@ mod tests {
     async fn desktop_exit_tracks_launches_through_restart_and_cleanup() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        let project: Arc<Snapshot> = Arc::new(serde_json::from_value(json!({
-            "root":root,"id":"demo","config":{
-                "name":"demo","module":".","main_class":"demo.Main","jdk":"",
-                "settings":"","profile":"","work_dir":root,"build_env":{},"run_env":{},
-                "missing":[],"vm_options":[],"args":[]
-            }
-        })).unwrap());
+        let project: Arc<Snapshot> = Arc::new(
+            serde_json::from_value(json!({
+                "root":root,"id":"demo","config":{
+                    "name":"demo","module":".","main_class":"demo.Main","jdk":"",
+                    "settings":"","profile":"","work_dir":root,"build_env":{},"run_env":{},
+                    "missing":[],"vm_options":[],"args":[]
+                }
+            }))
+            .unwrap(),
+        );
         let cache = Cache::new(
-            &root.join("state"), &project, &super::super::Key::new([42; 32]), root.clone(), None,
+            &root.join("state"),
+            &project,
+            &super::super::Key::new([42; 32]),
+            root.clone(),
+            None,
         );
         let begin = |run: &Run, action, desktop, cached| {
-            run.begin(project.clone(), action, desktop, cache.clone(), cached, None).unwrap();
+            run.begin(
+                project.clone(),
+                action,
+                desktop,
+                cache.clone(),
+                cached,
+                None,
+            )
+            .unwrap();
         };
         // The current-thread runtime cannot poll the launches until we yield.
         // No Java or Maven installation is needed: both launches will fail.
@@ -1164,7 +1270,9 @@ mod tests {
             while runs.iter().any(Run::active) {
                 tokio::task::yield_now().await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert!(!has_desktop_project_runs());
     }
 
@@ -1177,7 +1285,14 @@ mod tests {
         let join = tokio::spawn(async move {
             let mut cmd = Command::new("cmd.exe");
             cmd.args(["/D", "/C", "ping.exe -n 30 127.0.0.1"]);
-            task.child(cmd, true, Default::default(), &mut rx, Arc::new(Redactor::default())).await
+            task.child(
+                cmd,
+                true,
+                Default::default(),
+                &mut rx,
+                Arc::new(Redactor::default()),
+            )
+            .await
         });
         for _ in 0..100 {
             if !run.lines(0).is_empty() {
@@ -1188,7 +1303,10 @@ mod tests {
         assert!(!run.lines(0).is_empty());
         run.stop().unwrap();
         assert_eq!(run.0.lock().unwrap().cancelling, Some("compile"));
-        let result = tokio::time::timeout(Duration::from_secs(4), join).await.unwrap().unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(4), join)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(result, Err("已停止"));
     }
 
@@ -1360,6 +1478,31 @@ mod tests {
         assert!(!s.launching() && !s.ready);
     }
 
+    #[tokio::test]
+    async fn cancelled_queue_does_not_consume_build_capacity() {
+        let slots = tokio::sync::Semaphore::new(1);
+        let first = slots.acquire().await.unwrap();
+        let (tx, mut rx) = oneshot::channel();
+        let mut pending = Box::pin(build_slot(&slots, &mut rx));
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        tx.send(()).unwrap();
+        assert_eq!(pending.await.unwrap_err(), "已停止");
+        drop(first);
+        assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[test]
+    fn live_logs_are_bounded_by_bytes() {
+        let run = Run::default();
+        let mut live = run.0.lock().unwrap();
+        for _ in 0..20 {
+            live.push("out", "x".repeat(1024 * 1024));
+        }
+        assert_eq!(live.buffer.len(), 16);
+        assert_eq!(live.bytes, LOG_BYTES);
+        assert_eq!(live.buffer.front().unwrap().0, 5);
+    }
+
     #[test]
     fn bounded_output_and_ready_status() {
         assert_eq!(
@@ -1423,8 +1566,14 @@ mod tests {
         let join = tokio::spawn(async move {
             let mut cmd = Command::new("/bin/sh");
             cmd.args(["-c", "trap '' TERM; echo ready; exec /bin/sleep 30"]);
-            task.child(cmd, false, Default::default(), &mut rx, Arc::new(Redactor::default()))
-                .await
+            task.child(
+                cmd,
+                false,
+                Default::default(),
+                &mut rx,
+                Arc::new(Redactor::default()),
+            )
+            .await
         });
         for _ in 0..100 {
             if !run.lines(0).is_empty() {
@@ -1456,8 +1605,14 @@ mod tests {
                 "-c",
                 r#"trap 'exit' TERM; (trap '' TERM; exec /bin/sleep 20) & echo $!; wait"#,
             ]);
-            task.child(cmd, false, Default::default(), &mut rx, Arc::new(Redactor::default()))
-                .await
+            task.child(
+                cmd,
+                false,
+                Default::default(),
+                &mut rx,
+                Arc::new(Redactor::default()),
+            )
+            .await
         });
         for _ in 0..100 {
             if !run.lines(0).is_empty() {

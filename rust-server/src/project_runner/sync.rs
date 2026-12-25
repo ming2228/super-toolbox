@@ -141,10 +141,18 @@ impl Manager {
             .collect::<Vec<_>>();
         drop(guard);
         for root in roots {
+            let permit = discovery::SCANS
+                .acquire()
+                .await
+                .expect("scan pool stays open");
             let guard = self.projects.lock().await;
             let p = guard.as_ref().unwrap();
             if p.trust.revision != revision {
                 return Err("信任目录已变化，请刷新".into());
+            }
+            // Another poll may have loaded this root while we waited for a slot.
+            if !reload && (p.disk.contains_key(&root) || p.warnings.contains_key(&root)) {
+                continue;
             }
             let old = p.snapshots(&root);
             // Query accounts see the existing snapshot, never import IDEA or
@@ -159,6 +167,7 @@ impl Manager {
             let observed = seen.clone();
             drop(guard);
             let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
                 prepare(&path, previous, converted, seen, scan)
             })
             .await
