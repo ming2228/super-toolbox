@@ -12,7 +12,7 @@ fn with_worker(test: impl FnOnce(Worker) + Send + 'static) {
             let dir = tempfile::tempdir().unwrap();
             let (tx, _rx) = mpsc::channel(32);
             let worker =
-                Worker::new(dir.path(), tx.downgrade(), false, Some(Key::new([17; 32]))).unwrap();
+                Worker::new(dir.path(), tx.downgrade(), false, Some(Key::new([17; 32])), false).unwrap();
             test(worker);
         })
         .unwrap()

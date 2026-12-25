@@ -18,7 +18,7 @@ export default {
 	getLan: () => instance.get<McpLan>(BASE + "/lan"),
 	setService: (serviceEnabled: boolean) => instance.put<McpLan>(BASE + "/lan", {serviceEnabled}, writeConfig),
 	setLan: (enabled: boolean) => instance.put<McpLan>(BASE + "/lan", {enabled}, writeConfig),
-	get: () => instance.get<McpSettings>(`${BASE}/`),
+	get: () => instance.get<McpSettings>(`${BASE}/`, undefined, {timeout: 15_000}),
 	createKey: (data: {name: string; permissions: McpPermission[]}) =>
 		instance.post<{key: McpKeyInfo; token: string}>(`${BASE}/keys`, data, writeConfig),
 	updateKey: (id: string, data: McpKeyPatch) =>

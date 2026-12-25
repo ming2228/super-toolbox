@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {once} from "node:events";
-import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, rm, truncate, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
@@ -24,12 +24,13 @@ async function isolatedRepository(t) {
 	const git = (...args) => execFileSync("git", args, {cwd: repo, env, stdio: "pipe", encoding: "utf8"}).trim();
 	const write = (path, content) => writeFile(join(repo, path), content + "\n");
 	const read = path => readFile(join(repo, path), "utf8");
-	async function api(path, body, expected = 200) {
+	async function api(path, body, expected = 200, message) {
 		const response = await request(base + "/git/repos" + path, {
 			method: body ? "POST" : "GET", headers: {"content-type": "application/json"}, body: JSON.stringify(body)
 		});
 		const packet = await response.json();
 		assert.equal(packet.code, expected, path + " " + packet.message);
+		if (message) assert.match(packet.message, message);
 		return packet.result;
 	}
 
@@ -43,9 +44,191 @@ async function isolatedRepository(t) {
 	git("commit", "-m", "base");
 	const head = git("rev-parse", "HEAD");
 	const {id} = await api("", {path: repo});
-	const run = (action, body, code) => api("/" + id + "/" + action, body, code);
-	return {dir, repo, git, read, write, head, run};
+	const run = (action, body, code, message) => api("/" + id + "/" + action, body, code, message);
+	return {dir, repo, git, read, write, head, api, run, base, request};
 }
+
+test("snapshot checks size before hashing an oversized file", async t => {
+	const {repo, write, run} = await isolatedRepository(t);
+	await write("large.dat", "");
+	await truncate(join(repo, "large.dat"), 256 * 1024 * 1024 + 1);
+	await run("selection", undefined, 413, /256 MiB/);
+});
+
+test("MCP settings respond while Git status is waiting for fsmonitor", {skip: process.platform === "win32"}, async t => {
+	const {git, dir, repo, run, base, request} = await isolatedRepository(t);
+	const hook = join(dir, "monitor");
+	await writeFile(hook, `#!/bin/sh
+touch .git/started
+i=0
+while [ ! -f .git/release ] && [ "$i" -lt 100 ]; do
+	sleep 0.05
+	i=$((i + 1))
+done
+exit 1
+`, {mode: 0o755});
+	git("config", "core.fsmonitor", hook);
+	let done = false;
+	const pending = run("selection").finally(() => { done = true; });
+	try {
+		for (let i = 0; i < 100 && !done; i++) {
+			if (await readFile(join(repo, ".git/started")).then(() => true, () => false)) break;
+			await new Promise(resolve => setTimeout(resolve, 30));
+		}
+		await readFile(join(repo, ".git/started"));
+		const settings = await (await request(base + "/mcpSettings/")).json();
+		assert.equal(settings.code, 200);
+		assert.equal(done, false);
+	} finally {
+		await writeFile(join(repo, ".git/release"), "");
+		await pending;
+	}
+});
+
+test("overlapping revision polls share a status scan and later polls refresh", {skip: process.platform === "win32"}, async t => {
+	const {git, dir, run, read} = await isolatedRepository(t);
+	const hook = join(dir, "poll-monitor");
+	await writeFile(hook, `#!/bin/sh
+echo scan >> .git/polls
+sleep 0.6
+exit 1
+`, {mode: 0o755});
+	git("config", "core.fsmonitor", hook);
+	// Git may invoke fsmonitor more than once per revision (including for-each-ref).
+	await run("revision");
+	const one = await read(".git/polls");
+	assert.match(one, /^scan/);
+	const polls = await Promise.all([run("revision"), run("revision"), run("revision")]);
+	assert.deepEqual(polls[1], polls[0]);
+	assert.deepEqual(polls[2], polls[0]);
+	assert.equal(await read(".git/polls"), one.repeat(2));
+	await run("revision");
+	assert.equal(await read(".git/polls"), one.repeat(3));
+});
+
+test("a blocked commit only queues reads of its own repository", async t => {
+	const {dir, git, read, write, head, api, run, base, request} = await isolatedRepository(t);
+	const other = join(dir, "other");
+	git("clone", "--no-local", ".", other);
+	const {id} = await api("", {path: other});
+	const linked = join(dir, "linked");
+	git("worktree", "add", "-b", "linked", linked);
+	const linkedRepo = await api("", {path: linked});
+	const hooks = join(dir, "hooks");
+	await mkdir(hooks);
+	await writeFile(join(hooks, "pre-commit"), `#!/bin/sh
+touch .git/started
+i=0
+while [ ! -f .git/release ]; do
+	[ "$i" -lt 200 ] || exit 1
+	sleep 0.05
+	i=$((i + 1))
+done
+`, {mode: 0o755});
+	git("config", "core.hooksPath", hooks);
+	await write("change.txt", "pending");
+	const {version} = await run("selection");
+	const commit = run("commit", {title: "blocked", version, paths: ["change.txt"], stagedOnly: false});
+	let commitDone = false, readDone = false;
+	const markCommit = () => { commitDone = true; };
+	commit.then(markCommit, markCommit);
+	let queued, linkedRead, linkedDone = false;
+	try {
+		for (let i = 0; i < 150 && !commitDone; i++) {
+			if (await read(".git/started").then(() => true, () => false)) break;
+			await new Promise(resolve => setTimeout(resolve, 30));
+		}
+		await read(".git/started");
+		queued = run("selection");
+		linkedRead = api("/" + linkedRepo.id + "/selection");
+		const markLinked = () => { linkedDone = true; };
+		linkedRead.then(markLinked, markLinked);
+		const markRead = () => { readDone = true; };
+		queued.then(markRead, markRead);
+		const created = await (await request(base + "/mcpSettings/keys", {
+			method: "POST", headers: {"content-type": "application/json", "x-node-tools-mcp-settings": "1"},
+			body: JSON.stringify({name: "during-commit", permissions: ["strings"]})
+		})).json();
+		assert.equal(created.code, 200, created.message);
+		const settings = await (await request(base + "/mcpSettings/")).json();
+		assert.equal(settings.code, 200, settings.message);
+		assert.ok(settings.result.keys.some(key => key.id === created.result.key.id));
+		assert.equal((await api("/" + id + "/selection")).head, head);
+		assert.equal(commitDone, false, "commit should still be waiting in pre-commit");
+		assert.equal(linkedDone, false, "linked worktree passed the blocked commit");
+		assert.equal(readDone, false, "read passed the blocked commit");
+	} finally {
+		await write(".git/release", "");
+		await Promise.all([commit, queued, linkedRead]);
+	}
+	const current = git("rev-parse", "HEAD");
+	assert.notEqual(current, head);
+	assert.equal((await queued).head, current);
+});
+
+test("switch warns before saving when nested ignore rules change", async t => {
+	const {git, repo, write, read, run} = await isolatedRepository(t);
+	await mkdir(join(repo, "sub"));
+	await write("sub/.gitignore", "cache/");
+	git("add", ".");
+	git("commit", "-m", "original rules");
+	git("switch", "-c", "other");
+	await write("sub/.gitignore", "tmp/");
+	git("commit", "-am", "changed rules");
+	git("switch", "main");
+	await write("local.txt", "keep");
+	const {branch, head, version} = await run("selection");
+	const request = {branch: "other", current: branch, head, version};
+	for (const save of ["stash", "temp"]) {
+		await run("switch", {...request, save, ignoreConfirmed: "true"}, 409, /^忽略规则将变化/);
+		assert.equal(git("stash", "list"), "");
+		assert.equal(git("rev-parse", "HEAD"), head);
+		assert.equal(await read("local.txt"), "keep\n");
+	}
+	await run("switch", {...request, save: "stash", ignoreConfirmed: true});
+	assert.equal(git("branch", "--show-current"), "other");
+	assert.equal(git("show", "stash^3:local.txt"), "keep");
+});
+
+test("only an explicitly confirmed oversized untracked workspace can return to the previous branch", async t => {
+	const {git, repo, write, read, run} = await isolatedRepository(t);
+	git("switch", "-c", "legacy");
+	git("rm", ".gitignore");
+	git("commit", "-m", "missing rules");
+	const head = git("rev-parse", "HEAD");
+	git("switch", "main");
+	await write(".gitignore", "cache/");
+	git("commit", "-am", "ignore cache");
+	git("branch", "another");
+	await run("switch", {branch: "legacy"}, 409, /^忽略规则将变化/);
+	await run("switch", {branch: "legacy", ignoreConfirmed: true});
+	const back = {branch: "main", current: "legacy", head, untrackedOnly: true, ignoreConfirmed: true};
+	await mkdir(join(repo, "cache"));
+	await write("cache/0", "keep");
+	await run("switch", back, 409, /未超出限制/);
+	for (let i = 1; i <= 2000; i += 50) {
+		await Promise.all(Array.from({length: 50}, (_, offset) => write("cache/" + (i + offset), "keep")));
+	}
+	await run("selection", undefined, 413);
+	for (const override of [{branch: "another"}, {head: ""}, {current: undefined}, {save: "temp"},
+		{track: {}}, {ignoreConfirmed: false}, {untrackedOnly: false}]) {
+		await run("switch", {...back, ...override}, 409);
+	}
+	await write("中文.txt", "changed");
+	await run("switch", back, 409);
+	git("add", "中文.txt");
+	await run("switch", back, 409);
+	git("restore", "--staged", "--worktree", "中文.txt");
+	await write(".gitignore", "local-only");
+	await run("switch", back, 400, /可能覆盖本地文件/);
+	assert.equal(await read(".gitignore"), "local-only\n");
+	assert.equal(git("branch", "--show-current"), "legacy");
+	await rm(join(repo, ".gitignore"));
+	await run("switch", back);
+	assert.equal(git("branch", "--show-current"), "main");
+	assert.equal(await read("cache/2000"), "keep\n");
+	assert.equal(git("status", "--porcelain"), "");
+});
 
 test("switch requires a confirmed save even for non-conflicting changes", async t => {
 	const {dir, git, read, write, head, run} = await isolatedRepository(t);

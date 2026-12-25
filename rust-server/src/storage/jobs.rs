@@ -1,4 +1,4 @@
-use super::{Job, Storage};
+use super::{Job, Queue};
 use crate::http::engine;
 use serde_json::{json, Value};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
@@ -64,8 +64,8 @@ impl Jobs {
                 .unwrap_or_else(|e| json!({"error":e}))
             };
             if let Some(tx) = weak.upgrade() {
-                let _ = Storage(tx)
-                    .call(json!({"op":"resume","id":id,"output":output}))
+                let _ = Queue(tx)
+                    .submit(json!({"op":"resume","id":id,"output":output}), None, None)
                     .await;
             }
         });

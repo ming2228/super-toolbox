@@ -50,6 +50,7 @@ export type GitFileChange = {
 };
 
 export type GitBranchList = {
+	previous?: string;
 	current: string | null;
 	head?: string;
 	detached: boolean;
@@ -90,8 +91,9 @@ function deleteRepo(id: string) {
 	return defaultInstance.post<null>(repoUrl(id, "/delete"), {});
 }
 
+const workspaceRead = {timeout: 25_000, timeoutErrorMessage: "读取 Git 工作区超时，已暂停自动刷新。请检查仓库和忽略规则后重试。"};
 function getOverview(id: string) {
-	return defaultInstance.get<GitOverview>(repoUrl(id, "/overview"));
+	return defaultInstance.get<GitOverview>(repoUrl(id, "/overview"), undefined, workspaceRead);
 }
 
 function withWorktree(path: string, worktree?: string): string {
@@ -105,7 +107,7 @@ function reveal(id: string, worktree?: string) {
 }
 
 function listBranches(id: string, worktree?: string) {
-	return defaultInstance.get<GitBranchList>(withWorktree(repoUrl(id, "/branches"), worktree));
+	return defaultInstance.get<GitBranchList>(withWorktree(repoUrl(id, "/branches"), worktree), undefined, workspaceRead);
 }
 
 function getChanges(id: string, worktree?: string) {
@@ -123,7 +125,7 @@ export type WorkspaceFile = GitFileChange & {staged: boolean; unstaged: boolean}
 export type Selection = {branch: string | null; head: string; version: string; files: WorkspaceFile[]; untrackedCount: number; conflicts: boolean};
 
 function selection(id: string, worktree?: string) {
-	return defaultInstance.get<Selection>(withWorktree(repoUrl(id, "/selection"), worktree));
+	return defaultInstance.get<Selection>(withWorktree(repoUrl(id, "/selection"), worktree), undefined, workspaceRead);
 }
 function selectionDiff(id: string, path: string, stagedOnly: boolean, worktree?: string) {
 	const q = new URLSearchParams({path, stagedOnly: stagedOnly ? "1" : "0"});
@@ -142,9 +144,10 @@ function commitChanges(id: string, body: {title: string; description: string; ve
 }
 
 export type SwitchTarget = {branch: string; track?: {remote: string; branch: string; url: string; hash: string}};
-function switchBranch(id: string, target: SwitchTarget, state: Selection, worktree?: string, save?: "stash" | "temp") {
+function switchBranch(id: string, target: SwitchTarget, state: Pick<Selection, "branch" | "head" | "version">, worktree?: string, save?: "stash" | "temp",
+	flags?: {ignoreConfirmed: true; untrackedOnly?: boolean}) {
 	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/switch"), worktree), {
-		...target, current:state.branch, head:state.head, version:state.version, save
+		...target, current:state.branch, head:state.head, version:state.version, save, ...flags
 	});
 }
 

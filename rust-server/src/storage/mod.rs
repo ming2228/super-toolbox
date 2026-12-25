@@ -2,6 +2,7 @@ use crate::accounts::Key;
 mod crypto;
 mod databases;
 mod git;
+mod git_pool;
 pub(crate) use git::open_directory;
 mod jobs;
 mod logs;
@@ -15,16 +16,24 @@ pub(crate) use sql::check_workspace;
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 use tokio::sync::{mpsc, oneshot};
 
 struct Job {
+    // Keep Git operations serialized even if the HTTP future is cancelled.
+    _git_guard: Option<git_pool::Lease>,
     input: Value,
     git: Option<crate::project_runner::git_environment::Session>,
     response: oneshot::Sender<Result<Value, String>>,
 }
 #[derive(Clone)]
-pub struct Storage(mpsc::Sender<Job>);
+pub struct Storage {
+    queue: Queue,
+    git_pool: Arc<git_pool::Pool>,
+}
+#[derive(Clone)]
+struct Queue(mpsc::Sender<Job>);
 
 fn wrap<T: serde::Serialize>(result: Result<T, String>) -> String {
     match result {
@@ -41,6 +50,7 @@ fn attach(
     mocks: Rc<mock::Listeners>,
     jobs: jobs::Jobs,
     user_key: Option<Key>,
+    git_worker: bool,
 ) -> rquickjs::Result<()> {
     let host = Object::new(ctx.clone())?;
     host.set(
@@ -142,7 +152,7 @@ fn attach(
     ctx.eval::<(), _>(include_str!(concat!(env!("OUT_DIR"), "/storage.js")))?;
     ctx.globals()
         .get::<_, Function>("initialize")?
-        .call::<_, Promise>(())?
+        .call::<_, Promise>((git_worker,))?
         .finish::<()>()
 }
 const STORAGE_MEMORY: usize = 192 * 1024 * 1024;
@@ -155,6 +165,7 @@ struct Worker {
     previous_fault: bool,
 }
 struct Host {
+    git_worker: bool,
     sender: mpsc::WeakSender<Job>,
     user_key: Option<Key>,
     mocks: Rc<mock::Listeners>,
@@ -168,31 +179,35 @@ impl Worker {
         sender: mpsc::WeakSender<Job>,
         allow_import: bool,
         user_key: Option<Key>,
+        git_worker: bool,
     ) -> Result<Self, String> {
         if user_key.is_some() {
             check_workspace(dir)?;
         }
         let db = Rc::new(sql::open(dir, allow_import && user_key.is_none())?);
-        db.execute(
-            "ATTACH DATABASE ? AS reading",
-            [dir.join("reading-progress.db").to_string_lossy().as_ref()],
-        )
-        .map_err(|e| e.to_string())?;
-        db.execute_batch("PRAGMA reading.journal_mode=WAL;
+        if !git_worker {
+            db.execute(
+                "ATTACH DATABASE ? AS reading",
+                [dir.join("reading-progress.db").to_string_lossy().as_ref()],
+            )
+            .map_err(|e| e.to_string())?;
+            db.execute_batch("PRAGMA reading.journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS reading.document_progress(
           content_md5 TEXT PRIMARY KEY,file_name TEXT NOT NULL,doc_type TEXT NOT NULL,
           page_number INTEGER NOT NULL DEFAULT 1,num_pages INTEGER NOT NULL DEFAULT 0,
           zoom REAL NOT NULL DEFAULT 1,scroll_ratio REAL NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS reading.idx_document_progress_updated ON document_progress(updated_at DESC);").map_err(|e|e.to_string())?;
-        db.execute(
-            "ATTACH DATABASE ? AS node_cache",
-            [dir.join("cache.db").to_string_lossy().as_ref()],
-        )
-        .map_err(|e| e.to_string())?;
-        db.execute_batch("PRAGMA node_cache.journal_mode=WAL;
+            db.execute(
+                "ATTACH DATABASE ? AS node_cache",
+                [dir.join("cache.db").to_string_lossy().as_ref()],
+            )
+            .map_err(|e| e.to_string())?;
+            db.execute_batch("PRAGMA node_cache.journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS node_cache.cache_entry(id TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL,type TEXT NOT NULL,end_time INTEGER NOT NULL);
           CREATE INDEX IF NOT EXISTS node_cache.cache_entry_end_time_idx ON cache_entry(end_time);").map_err(|e|e.to_string())?;
+        }
         let host = Host {
+            git_worker,
             clients: Rc::new(redis::Clients::default()),
             keys: Rc::new(crypto::Crypto::default()),
             db,
@@ -216,7 +231,11 @@ impl Host {
         let context = Context::full(&rt).map_err(|e| e.to_string())?;
         let tx = rusqlite::Transaction::new_unchecked(
             &self.db,
-            rusqlite::TransactionBehavior::Immediate,
+            if self.git_worker {
+                rusqlite::TransactionBehavior::Deferred
+            } else {
+                rusqlite::TransactionBehavior::Immediate
+            },
         )
         .map_err(|e| e.to_string())?;
         let initialized = context.with(|ctx| {
@@ -228,6 +247,7 @@ impl Host {
                 self.mocks.clone(),
                 jobs::Jobs::new(self.sender.clone()),
                 self.user_key.clone(),
+                self.git_worker,
             )
             .catch(&ctx)
             .map_err(|e| e.to_string())
@@ -244,6 +264,13 @@ impl Worker {
         // replay a request: a remote write may already have taken effect.
         let mut fault = false;
         let result = self.dispatch(job, &mut fault);
+        if self.host.git_worker && !self.host.db.is_autocommit() {
+            self.host
+                .db
+                .execute_batch("ROLLBACK")
+                .map_err(|e| e.to_string())?;
+            return Err("Git 数据库事务未完成".into());
+        }
         let repeated = self.previous_fault && fault;
         self.previous_fault = fault;
         if fault || self.last_check.elapsed().as_secs() >= 60 {
@@ -283,11 +310,18 @@ impl Worker {
             Some("dataShare/export" | "dataShare/preview" | "dataShare/commit")
         );
         let raw = job.to_string();
-        let tx = self
-            .host
-            .db
-            .unchecked_transaction()
-            .map_err(|e| e.to_string())?;
+        // Git reads and network/process waits must not keep a SQLite snapshot.
+        // Multi-statement Git writes use native.js savepoints at the write site.
+        let tx = if self.host.git_worker {
+            None
+        } else {
+            Some(
+                self.host
+                    .db
+                    .unchecked_transaction()
+                    .map_err(|e| e.to_string())?,
+            )
+        };
         // A backup temporarily holds JSON, ciphertext and decoded history at once.
         // Only the trusted storage VM processes this job, never request scripts.
         if backup {
@@ -328,7 +362,9 @@ impl Worker {
             *fault = packet.remove("runtimeFault").is_some();
         }
         if result["response"]["success"] == true {
-            tx.commit().map_err(|e| e.to_string())?;
+            if let Some(tx) = tx {
+                tx.commit().map_err(|e| e.to_string())?;
+            }
             // The JS import savepoint alone does not guarantee a committed change.
             if let Some(entries) = result["overwritten"].as_array() {
                 self.context.with(|ctx| {
@@ -356,16 +392,76 @@ impl Storage {
         Self::start(dir, true, None)
     }
     pub fn start(dir: PathBuf, allow_import: bool, user_key: Option<Key>) -> Result<Self, String> {
+        Ok(Self {
+            queue: Queue::start(dir.clone(), allow_import, user_key.clone(), false)?,
+            git_pool: Arc::new(git_pool::Pool::new(dir, user_key)),
+        })
+    }
+
+    pub async fn call(&self, mut input: Value) -> Result<Value, String> {
+        // Repository registration changes also need ordering, even though
+        // rename/delete don't require a Git executable or session.
+        if input["gitReady"] == true
+            || input["path"]
+                .as_str()
+                .is_some_and(|path| path.starts_with("git/"))
+        {
+            return self.git_pool.run(input, None).await;
+        }
+        // The trusted codec requests v3, then v2 if necessary. Release SQLite
+        // before network I/O, including calls back to a local mock listener.
+        let mut docs = vec![];
+        loop {
+            let result = self.queue.submit(input.clone(), None, None).await?;
+            let Some(doc) = result.get("fetchDoc") else {
+                return Ok(result);
+            };
+            if docs.len() >= 2 {
+                return Err("Swagger 地址发生变化".into());
+            }
+            let url = doc["url"].as_str().ok_or("缺少地址")?.to_owned();
+            let auth = doc["auth"].as_str().unwrap_or("").to_owned();
+            let mut response = portable::swagger(url.clone(), auth.clone()).await?;
+            response["url"] = json!(url);
+            response["auth"] = json!(auth);
+            docs.push(response);
+            input["docs"] = json!(docs);
+        }
+    }
+
+    pub(crate) async fn call_git(
+        &self,
+        input: Value,
+        session: crate::project_runner::git_environment::Session,
+    ) -> Result<Value, String> {
+        self.git_pool.run(input, Some(session)).await
+    }
+}
+
+impl Queue {
+    fn start(
+        dir: PathBuf,
+        allow_import: bool,
+        user_key: Option<Key>,
+        git_worker: bool,
+    ) -> Result<Self, String> {
         let (tx, mut rx) = mpsc::channel::<Job>(32);
         let (ready, result) = std::sync::mpsc::sync_channel(1);
         let runtime = tokio::runtime::Handle::current();
         let weak = tx.downgrade();
         std::thread::Builder::new()
-            .name("app-store".into())
+            .name(
+                if git_worker {
+                    "git-worker"
+                } else {
+                    "app-store"
+                }
+                .into(),
+            )
             .stack_size(WORKER_STACK)
             .spawn(move || {
                 let _guard = runtime.enter();
-                match Worker::new(&dir, weak, allow_import, user_key) {
+                match Worker::new(&dir, weak, allow_import, user_key, git_worker) {
                     Ok(mut worker) => {
                         let _ = ready.send(Ok(()));
                         // Promise::finish stops at the route result. Continue the remaining
@@ -385,15 +481,16 @@ impl Storage {
                                     job
                                 }
                             };
-                            if !job.response.is_closed() {
-                                let result = match job.git {
-                                    Some(session) => {
-                                        git::SESSION.sync_scope(session, || worker.call(job.input))
-                                    }
-                                    None => worker.call(job.input),
-                                };
-                                let _ = job.response.send(result);
+                            if job.response.is_closed() {
+                                continue;
                             }
+                            let result = match job.git {
+                                Some(session) => {
+                                    git::SESSION.sync_scope(session, || worker.call(job.input))
+                                }
+                                None => worker.call(job.input),
+                            };
+                            let _ = job.response.send(result);
                         }
                     }
                     Err(e) => {
@@ -405,43 +502,16 @@ impl Storage {
         result.recv().map_err(|e| e.to_string())??;
         Ok(Self(tx))
     }
-    pub async fn call(&self, mut input: Value) -> Result<Value, String> {
-        // The trusted codec requests v3, then v2 if necessary. Release SQLite
-        // before network I/O, including calls back to a local mock listener.
-        let mut docs = vec![];
-        loop {
-            let result = self.submit(input.clone(), None).await?;
-            let Some(doc) = result.get("fetchDoc") else {
-                return Ok(result);
-            };
-            if docs.len() >= 2 {
-                return Err("Swagger 地址发生变化".into());
-            }
-            let url = doc["url"].as_str().ok_or("缺少地址")?.to_owned();
-            let auth = doc["auth"].as_str().unwrap_or("").to_owned();
-            let mut response = portable::swagger(url.clone(), auth.clone()).await?;
-            response["url"] = json!(url);
-            response["auth"] = json!(auth);
-            docs.push(response);
-            input["docs"] = json!(docs);
-        }
-    }
-    pub(crate) async fn call_git(
-        &self,
-        input: Value,
-        session: crate::project_runner::git_environment::Session,
-    ) -> Result<Value, String> {
-        self.submit(input, Some(session)).await
-    }
-
     async fn submit(
         &self,
         input: Value,
         git: Option<crate::project_runner::git_environment::Session>,
+        guard: Option<git_pool::Lease>,
     ) -> Result<Value, String> {
         let (response, rx) = oneshot::channel();
         self.0
             .send(Job {
+                _git_guard: guard,
                 input,
                 response,
                 git,

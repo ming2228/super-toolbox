@@ -13,12 +13,16 @@ export function useGitWatch(id: string | null, worktree: string | undefined, bus
 		const controller = new AbortController();
 		let pending = false;
 		async function check() {
-			const initial = baseline.current?.id !== id || baseline.current?.worktree !== worktree;
-			if (!id || pending || document.hidden || (!initial && paused())) return;
+			if (!id || pending || document.hidden || paused()) return;
 			pending = true;
 			try {
 				const result = await git.revision(id, worktree, controller.signal);
-				if (controller.signal.aborted || !result.success || !result.result || (!initial && paused())) return;
+				if (controller.signal.aborted || paused()) return;
+				if (result.code === 413) {
+					notify({workspace:true, refs:false, stash:false});
+					return;
+				}
+				if (!result.success || !result.result) return;
 				const last = baseline.current;
 				baseline.current = {id, worktree, revision: result.result};
 				if (last?.id !== id || last.worktree !== worktree) return;

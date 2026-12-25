@@ -40,6 +40,7 @@ function handleError(err: unknown) {
 	const e = err as Error & {statusCode?: number};
 	if (e.statusCode === 404) return Result.error(404, e.message);
 	if (e.statusCode === 400) return Result.error(400, e.message);
+	if (e.statusCode === 413) return Result.error(413, e.message);
 	if (e.statusCode === 409) return Result.error(409, e.message);
 	return Result.errorMsg(e.message || "操作失败");
 }

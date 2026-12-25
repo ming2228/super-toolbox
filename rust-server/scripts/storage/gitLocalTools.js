@@ -43,7 +43,9 @@ export function registerGitLocalTools(add) {
         if (!paths.length && !stagedOnly) throw Error("请选择要提交的文件");
     });
     post("git_discard", "discard", "放弃单个文件的暂存及工作区修改。新增文件会从磁盘删除。", {path, version}, "destructive");
-    post("git_switch", "switch", "仅在工作区和暂存区干净时切换到已存在的本地分支。", {branch}, "write");
+    post("git_switch", "switch", "仅在工作区和暂存区干净时切换到已存在的本地分支。", {
+        branch, ignoreConfirmed: z.boolean().optional().describe("仅在提示忽略规则将变化且用户明确确认后设置为 true")
+    }, "write");
     post("git_merge", "merge", "将本地 branch 合并到当前 targetBranch。出现冲突时解决后用 git_commit 完成合并。",
         {branch, targetBranch: branch}, "external");
     post("git_merge_abort", "merge/abort", "中止当前 targetBranch 上的合并，放弃冲突解决结果。", {targetBranch: branch}, "destructive");

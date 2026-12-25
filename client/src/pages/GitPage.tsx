@@ -389,6 +389,7 @@ export default function GitPage() {
 	const [action, setAction] = useState<GitAction | "stash/manage">();
 	const [cloneRequested, setCloneRequested] = useState(false);
 	const [syncing, setSyncing] = useState(false);
+	const [returnBranch, setReturnBranch] = useState<string>();
 	const [workspaceError, setWorkspaceError] = useState("");
 	const [latest, setLatest] = useState<GitCommit>();
 	const [contextMenu, setContextMenu] = useState<GitContextMenu | null>(null);
@@ -608,7 +609,7 @@ export default function GitPage() {
 	const [workspaceTick, setWorkspaceTick] = useState(0);
 	const [refsTick, setRefsTick] = useState(0);
 	const [stashTick, setStashTick] = useState(0);
-	useGitWatch(unavailable || environment.open ? null : repoId, worktreeParam, busy || logLoading || overviewRepoId !== repoId, changes => {
+	useGitWatch(unavailable || environment.open || workspaceError || !version ? null : repoId, worktreeParam, busy || logLoading || overviewRepoId !== repoId, changes => {
 		if (changes.workspace) setWorkspaceTick(n => n + 1);
 		if (changes.refs) setRefsTick(n => n + 1);
 		if (changes.refs || (changes.stash && allBranches)) void fetchLog(0, skip);
@@ -617,10 +618,12 @@ export default function GitPage() {
 
 	useEffect(() => {
 		const seq = ++workspaceSeq.current;
+		setReturnBranch(undefined);
 		const preserve = Boolean(version);
 		if (!preserve) setSnapshot(undefined);
 		if (!repoId || overviewRepoId !== repoId) {setChangesLoading(false); return;}
 		if (degraded) {
+			setChangesLoading(false);
 			setBranches([]);
 			setCurrentBranch(null);
 			setMergeState(undefined);
@@ -672,7 +675,10 @@ export default function GitPage() {
 				} else {
 					setChangeFiles([]);
 					setSelectedChangePath(null);
-					setWorkspaceError(!branchRes.success ? branchRes.message : changeRes.message || "读取未提交修改失败");
+					setSnapshot(undefined);
+					if (changeRes.code === 413 && branchRes.success && branchRes.result?.current && branchRes.result.previous &&
+						branchRes.result.branches.includes(branchRes.result.previous)) setReturnBranch(branchRes.result.previous);
+					setWorkspaceError((!branchRes.success ? branchRes.message : changeRes.message) || "读取未提交修改失败");
 				}
 			} finally {
 				if (seq === workspaceSeq.current) setChangesLoading(false);
@@ -1058,7 +1064,19 @@ export default function GitPage() {
 					return;
 				}
 			}
-			const res = await gitApi.switchBranch(repoId, target, state, worktreeParam, confirmed?.save);
+			let res = await gitApi.switchBranch(repoId, target, state, worktreeParam, confirmed?.save);
+			if (res.code === 409 && res.message.startsWith("忽略规则将变化")) {
+				const proceed = await modal.confirm({
+					title:"切换到 " + target.branch + " 前请确认",
+					content:res.message, okText:"继续切换", cancelText:"不切换", autoFocusButton:"cancel"
+				});
+				if (!proceed) {
+					setSwitchPrompt(undefined);
+					setTrackRequest(undefined);
+					return;
+				}
+				res = await gitApi.switchBranch(repoId, target, state, worktreeParam, confirmed?.save, {ignoreConfirmed:true});
+			}
 			setSwitchPrompt(undefined);
 			setTrackRequest(undefined);
 			if (res.success && res.result) {
@@ -1071,6 +1089,21 @@ export default function GitPage() {
 		} finally {
 			setSwitching(false);
 		}
+	};
+	const recoverBranch = async () => {
+		if (!repoId || !currentBranch || !returnBranch || busy || !caps.switch || operationActive) return;
+		if (!await modal.confirm({
+			title:"尝试返回 " + returnBranch + "？", okText:"返回上一分支", cancelText:"取消",
+			content:"仅在没有已跟踪的修改、没有文件覆盖风险且上一分支恢复忽略规则时切换。未跟踪文件留在磁盘上，不会保存到 Stash 或提交。"
+		})) return;
+		setSwitching(true);
+		try {
+			const result = await gitApi.switchBranch(repoId, {branch:returnBranch},
+				{branch:currentBranch, head:currentHead, version:""}, worktreeParam, undefined,
+				{ignoreConfirmed:true, untrackedOnly:true});
+			if (result.success && result.result) applyOperationState(result.result);
+			else modal.error({title:"未能返回上一分支", content:result.message});
+		} finally {setSwitching(false);}
 	};
 	const selectRemote = (target: RemoteBranch) => {
 		if (!remoteData || branchDisabled || !caps.switch) return;
@@ -1446,7 +1479,7 @@ export default function GitPage() {
 					]} />
 				<div className="git-sync-area">
 					{!unavailable && <GitRemote onBranches={setRemoteSnapshot} access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick} onRefresh={refresh}
-						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded}
+						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded || !!workspaceError}
 						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>}
 					{repoId && <Tooltip title="刷新工作区">
 						<Button type="text" aria-label="刷新工作区" disabled={busy} icon={<ReloadOutlined spin={changesLoading}/>} onClick={refresh}/>
@@ -1515,7 +1548,13 @@ export default function GitPage() {
 					</Flex>
 				</>}
 			</div> : workspaceError ? <div className="git-landing">
-				<Text type="danger">{workspaceError}</Text><Button onClick={refresh}>重试</Button>
+				<Text type="danger">{workspaceError}</Text>
+				{workspaceError.startsWith("工作区过大") && <Text type="secondary">已暂停自动刷新。请检查依赖、构建产物和运行数据的忽略规则，避免将它们提交或存入 Stash。</Text>}
+				<Flex gap={10} wrap>
+					{returnBranch && caps.switch && !operationActive && <Button type="primary" loading={switching} disabled={busy}
+						onClick={() => void recoverBranch()}>尝试返回 {returnBranch}</Button>}
+					<Button disabled={busy} onClick={refresh}>重试</Button>
+				</Flex>
 			</div> : tab === "changes" ? changesPane : logPane}
 
 			<Dropdown

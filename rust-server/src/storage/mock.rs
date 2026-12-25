@@ -1,4 +1,4 @@
-use super::{Job, Storage};
+use super::{Job, Queue};
 use axum::{
     extract::Request,
     http::{HeaderName, HeaderValue, StatusCode},
@@ -43,7 +43,7 @@ impl Listeners {
             async move{
                 let Some(tx)=weak.upgrade() else{return StatusCode::SERVICE_UNAVAILABLE.into_response()};
                 let input=json!({"op":"mock","id":id,"method":req.method().as_str(),"url":req.uri().path()});
-                let Ok(packet)=Storage(tx).call(input).await else{return StatusCode::INTERNAL_SERVER_ERROR.into_response()};
+                let Ok(packet)=Queue(tx).submit(input, None, None).await else{return StatusCode::INTERNAL_SERVER_ERROR.into_response()};
                 let result=&packet["response"]["result"];
                 let Some(status)=result["status"].as_u64().filter(|s|(200..600).contains(s)) else{return StatusCode::NOT_FOUND.into_response()};
                 let mut response=Response::new(axum::body::Body::from(result["body"].as_str().unwrap_or("").to_owned()));

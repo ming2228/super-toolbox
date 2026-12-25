@@ -399,6 +399,8 @@ async fn mcp(
             return StatusCode::FORBIDDEN.into_response();
         }
         request["gitReady"] = Value::Bool(true);
+        request["gitPath"] = Value::String(path.to_owned());
+        request["method"] = Value::String(method.to_owned());
         request["gitAdmin"] = Value::Bool(policy.owner == "root");
         let result = if git_environment::requires_git(method, path) {
             let session = match git_environment::session(&state.dir, path).await {

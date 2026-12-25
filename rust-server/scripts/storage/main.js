@@ -55,9 +55,11 @@ async function register(prefix,install,options={}){
     }
     await install(app,{desktop:true,...options});
 }
-globalThis.initialize=async()=>{
-    ensureVaultDb();
+globalThis.initialize=async(gitWorker=false)=>{
+    // The primary worker completed migrations before the Git pool was created.
+    ensureVaultDb(gitWorker);
     workspace=initializeWorkspace();
+    if(gitWorker)return register("git",gitRoutes);
     await register("mysqlConn",mysqlConnRoutes);
     await register("dbMigrate",dbMigrateRoutes);
     await register("quickSql",quickSqlRoutes);

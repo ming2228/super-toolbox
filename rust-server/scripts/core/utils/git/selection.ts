@@ -38,6 +38,10 @@ export function fileStat(root: string, name: string): Stats | undefined {
 	}
 }
 
+// Reject rather than truncate. Every destructive action relies on a complete snapshot.
+const maxChanges = 2000;
+const maxBytes = 256 * 1024 * 1024;
+
 // Porcelain v2 includes the branch, HEAD, file modes and object IDs for every
 // index change. Use NUL records, preserving whitespace and newlines in names.
 async function status(root: string) {
@@ -57,6 +61,7 @@ async function status(root: string) {
 		if (record.startsWith("# branch.oid ")) head = record.slice(13).replace(/^\(initial\)$/, "");
 		if (record.startsWith("# branch.head ")) branch = record.slice(14) === "(detached)" ? null : record.slice(14);
 		if (record[0] === "#") continue;
+		if (changes.size >= maxChanges) throw fail(413, "工作区过大，变更超过 2000 项，请检查 .gitignore 或分批处理");
 		if (record[0] === "?") {
 			const path = record.slice(2);
 			untracked.add(path);
@@ -111,6 +116,19 @@ async function snapshot(root: string) {
 	const hash = createHash("sha256").update(JSON.stringify([root, state.raw, merge]));
 	// Hash raw bytes in Git without writing objects, following symlinks or loading
 	// large binaries into QuickJS. Keep argument batches below the Windows limit.
+	// Check the entire byte budget before reading any file content. Include staged
+	// files because Git filters can hide raw changes from the index.
+	const pending: {name: string; stat?: Stats}[] = [];
+	let bytes = 0;
+	for (const file of state.files) {
+		for (const name of names(file)) {
+			if (name.endsWith("/")) continue;
+			const stat = fileStat(root, name);
+			if (stat?.isFile()) bytes += stat.size;
+			if (bytes > maxBytes) throw fail(413, "工作区过大，待检查的文件超过 256 MiB，请检查 .gitignore 或分批处理");
+			pending.push({name, stat});
+		}
+	}
 	let batch: string[] = [];
 	let length = 0;
 	async function flush() {
@@ -118,19 +136,15 @@ async function snapshot(root: string) {
 		batch = [];
 		length = 0;
 	}
-	for (const file of state.files) {
-		for (const name of names(file)) {
-			if (name.endsWith("/")) continue;
-			const stat = fileStat(root, name);
-			if (stat?.isFile()) {
-				if (length + name.length > 12000) await flush();
-				batch.push(name);
-				length += name.length + 3;
-				hash.update(stat.executable ? "x" : "f");
-			} else if (stat?.isSymbolicLink()) {
-				hash.update(JSON.stringify(["link", fs.readlinkSync(fs.join(root, name))]));
-			} else hash.update(stat ? "d" : "-");
-		}
+	for (const {name, stat} of pending) {
+		if (stat?.isFile()) {
+			if (length + name.length > 12000) await flush();
+			batch.push(name);
+			length += name.length + 3;
+			hash.update(stat.executable ? "x" : "f");
+		} else if (stat?.isSymbolicLink()) {
+			hash.update(JSON.stringify(["link", fs.readlinkSync(fs.join(root, name))]));
+		} else hash.update(stat ? "d" : "-");
 	}
 	await flush();
 	const version = hash.digest("hex");

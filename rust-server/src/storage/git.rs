@@ -125,6 +125,14 @@ async fn git(
     if let Some(index) = index_file {
         command.env("GIT_INDEX_FILE", index);
     }
+    // Stop oversized porcelain results before crossing the JSON / QuickJS boundary.
+    let listing =
+        args.iter().any(|a| a == "--untracked-files=all") && args.iter().any(|a| a == "status");
+    let limit = if listing {
+        512 * 1024
+    } else {
+        40 * 1024 * 1024
+    };
     let mut child = command
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -134,7 +142,7 @@ async fn git(
         .stderr(Stdio::piped())
         .spawn()?;
     let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = child.stdout.take().unwrap().take(40 * 1024 * 1024 + 1);
+    let mut stdout = child.stdout.take().unwrap().take(limit + 1);
     let mut stderr = child.stderr.take().unwrap().take(1024 * 1024);
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -142,7 +150,19 @@ async fn git(
         tokio::try_join!(
             child.wait(),
             async move { stdin.write_all(input.as_bytes()).await },
-            stdout.read_to_end(&mut out),
+            async {
+                // Fail the join immediately so kill_on_drop also stops a writer
+                // blocked on a full pipe. A partial status must never look clean.
+                stdout.read_to_end(&mut out).await?;
+                if out.len() as u64 > limit {
+                    return Err(std::io::Error::other(if listing {
+                        "工作区过大，Git 状态输出超过 512 KiB，请检查 .gitignore"
+                    } else {
+                        "Git 输出过大"
+                    }));
+                }
+                Ok(())
+            },
             stderr.read_to_end(&mut err)
         )
     })
@@ -152,9 +172,6 @@ async fn git(
     } else {
         None
     };
-    if out.len() > 40 * 1024 * 1024 {
-        return Err("Git 输出过大".into());
-    }
     Ok(
         json!({"credentialUsed":remember.as_ref().is_some_and(|exchange|exchange.used()),"warning":warning,"code":status.code().unwrap_or(1),"stderr":String::from_utf8_lossy(&err),
         "stdout":if buffer{binary(&out)}else{json!(String::from_utf8_lossy(&out))}}),

@@ -614,10 +614,10 @@ function migrateRedisAccountDropHasFlags(database: Database): void {
 	}
 }
 
-export function ensureVaultDb(): Database {
+export function ensureVaultDb(schemaReady = false): Database {
 	if (!db) {
 		db = new Database();
-		initSchema(db);
+		if (!schemaReady) initSchema(db);
 	}
 	return db;
 }
