@@ -11,31 +11,3 @@ export function createImageJobQueue(): {enqueue: (job: () => Promise<void>, isCu
 		return result;
 	}};
 }
-
-export function createImageComputeScheduler(opts: {
-	wasmApply?: ApplyImageOpsFn;
-	workerApply?: ApplyImageOpsFn;
-	onFallback?: () => void;
-}): {apply: ApplyImageOpsFn} {
-	let wasmDead = !opts.wasmApply;
-	let toasted = false;
-	return {
-		async apply(src, ops) {
-			// Existing WASM builds cannot deserialize the new enum, even when trim is disabled.
-			// They also ignore color replacement fields, so use the worker whenever rules exist.
-			if (ops.trim.mode !== "color" && !ops.colorReplace?.rules.length && !wasmDead && opts.wasmApply) {
-				try {
-					return await opts.wasmApply(src, ops);
-				} catch {
-					wasmDead = true;
-					if (!toasted) {
-						toasted = true;
-						opts.onFallback?.();
-					}
-				}
-			}
-			if (!opts.workerApply) throw new Error("image compute unavailable");
-			return await opts.workerApply(src, ops);
-		}
-	};
-}

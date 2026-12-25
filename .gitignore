@@ -20,4 +20,3 @@ client/logs/
 # Local design/plan drafts (can grow large; keep off remote)
 docs/superpowers/
 .superpowers/
-rust/target/

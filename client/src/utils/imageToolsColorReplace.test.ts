@@ -3,7 +3,6 @@ import {test} from 'node:test';
 import {extractImagePalette, replaceImageColors, validateColorReplaceSettings} from '../../../shared/imageColorReplace.ts';
 import {applyImageOps} from './imageToolsPipeline.ts';
 import {createDefaultImageOps} from './imageToolsTypes.ts';
-import {createImageComputeScheduler} from './imageToolsCompute.ts';
 import {prepareColorReplacementPreview} from './imageToolsColorPreview.ts';
 
 const pixels = (data: number[]) => ({data: new Uint8ClampedArray(data), width: data.length / 4, height: 1});
@@ -55,16 +54,6 @@ test('pipeline replaces displayed colors after brightness and preserves geometry
  const result = applyImageOps(pixels([0,0,0,100]), ops);
  assert.deepEqual([...result.data], [0,0,255,100]);
  assert.equal(result.width, 1); assert.equal(result.height, 1);
-});
-
-test('uses the worker for color replacement so older WASM cannot silently ignore it', async () => {
- const ops = createDefaultImageOps('png');
- ops.colorReplace = {tolerance:0,rules:[{from:'#000000',to:'#ff0000'}]};
- const scheduler = createImageComputeScheduler({
-  wasmApply: source => source,
-  workerApply: (source, value) => applyImageOps(source, value)
- });
- assert.deepEqual([...(await scheduler.apply(pixels([0,0,0,255]), ops)).data], [255,0,0,255]);
 });
 
 test('color previews retain one-pixel crops and detect colors before preview reduction', async () => {
