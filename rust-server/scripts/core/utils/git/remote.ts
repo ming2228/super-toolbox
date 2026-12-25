@@ -4,6 +4,7 @@ import type {Router, RouteRequest} from "../../router.js";
 import {Result} from "../../entity/Result.js";
 import {assertNoOperation, resolveWorktree} from "./read.js";
 import {createGitRepo, getGitRepo, listGitRepos} from "./repoStore.js";
+import {githubRejection} from "./githubRejection.js";
 
 type Body = Record<string, unknown>;
 type Auth = {ssh: string; helper: string; key?: string};
@@ -61,6 +62,10 @@ async function run(args: string[], optional = false, remote?: {url: string; auth
 		const e = error as {code?: number; stderr?: string; message?: string};
 		if (optional && e.code === 1) return "";
 		const text = e.stderr || e.message || "";
+		if (remote && args.includes("push")) {
+			const rejection = githubRejection(text);
+			if (rejection) throw new RemoteError(rejection, 409);
+		}
 		if (args[2] === "merge" && args[3] === "--ff-only") {
 			// Extract only the indented file lists from Git's local overwrite diagnostics.
 			const lists = text.matchAll(/would be (?:overwritten|removed) by merge:\r?\n((?:\t[^\r\n]+\r?\n?)+)/g);

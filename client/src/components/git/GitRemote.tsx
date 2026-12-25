@@ -191,7 +191,8 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 				cloning ? {...body, credentials} : {action, remote, url: address, ...body, credentials}, {timeout});
 			if (!res.success) {
 				const label = new Map([["push", "推送"], ["pull", "拉取"], ["test", "测试连接"], ["checkPush", "预检推送"], ["fetch", "抓取"]]).get(action);
-				if (action === "pull" && res.message?.startsWith("工作区内容与远端更新冲突")) {
+				if ((action === "pull" && res.message?.startsWith("工作区内容与远端更新冲突")) ||
+					res.message?.startsWith("GitHub 拒绝推送")) {
 					setPending(undefined);
 					setFailure({title: (label || "远端操作") + "失败", message: res.message});
 				} else if (address && label && /认证失败|SSH|主机指纹/.test(res.message)) {

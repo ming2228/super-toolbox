@@ -27,7 +27,7 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 		const res = await request(base + "/git" + path, {method: body ? "POST" : "GET",
 			headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
 		const packet = await res.json();
-		assert.doesNotMatch(JSON.stringify(packet), /fixture-secret/);
+		assert.doesNotMatch(JSON.stringify(packet), /fixture-secret|security\/secret-scanning\/unblock-secret/);
 		assert.equal(packet.code, expected, path + " " + (body?.action || "") + " " + packet.message);
 		if (message) assert.match(packet.message, message);
 		return packet.result;
@@ -277,7 +277,29 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	await send("push", {...guard, confirm: "origin/main"}, 409);
 	await send("checkPush", guard, 409);
 	const head = git(path, "rev-parse", "HEAD");
-	await send("push", {...guard, head, confirm: "origin/main"});
+	const push = {...guard, head, confirm: "origin/main"};
+	const hook = join(url, "hooks", "pre-receive");
+	await writeFile(hook, `#!/bin/sh
+cat >&2 <<'EOF'
+error: GH013: Repository rule violations found for refs/heads/main.
+—— GITHUB PUSH PROTECTION ——————————————————————
+  Push cannot contain secrets
+  —— GitHub Personal Access Token ——————————————
+    locations:
+      - commit: ${head}
+        path: config/.env:7
+    TOKEN=fixture-secret
+    https://github.com/example/repo/security/secret-scanning/unblock-secret/fixture-id
+EOF
+exit 1
+`, {mode: 0o755});
+	try {
+		await send("push", push, 409, new RegExp(`(?=.*GH013)(?=.*${head.slice(0, 12)})(?=.*config/\\.env:7)`, "s"));
+		assert.equal(git(url, "rev-parse", "main"), git(source, "rev-parse", "HEAD"));
+	} finally {
+		await rm(hook);
+	}
+	await send("push", push);
 	assert.equal(git(url, "rev-parse", "main"), head);
 	git(path, "switch", "-c", "publish");
 	const publish = {current: "publish", branch: "publish", head};
