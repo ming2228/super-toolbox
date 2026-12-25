@@ -103,7 +103,8 @@ impl Control {
             let local = if let Some(addr) = state.listeners.keys().find(|a| a.ip().is_loopback()) {
                 *addr
             } else {
-                let socket = bind(Ipv4Addr::LOCALHOST, 47865)
+                let port = if option_env!("SUPER_TOOLBOX_DEBUG_BUILD").is_some() { 47875 } else { 47865 };
+                let socket = bind(Ipv4Addr::LOCALHOST, port)
                     .or_else(|_| bind(Ipv4Addr::LOCALHOST, 0))
                     .map_err(|e| e.to_string())?;
                 let addr = socket.local_addr().map_err(|e| e.to_string())?;

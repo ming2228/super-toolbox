@@ -3,7 +3,7 @@ import type {CaptureDocument} from "./annotations";
 
 declare global {
 	interface Window {
-		readonly toolboxCapture?: {mac:boolean; ticket?:string};
+		readonly toolboxCapture?: {mac:boolean; ticket?:string; defaultShortcut?:string};
 	}
 }
 export type Preferences = {

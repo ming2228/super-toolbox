@@ -11,7 +11,7 @@ const kinds = ["jdk", "maven", "git"] as const;
 
 export function storageParent(root: string) {
 	// Keep the separator of a disk root, including C:\ on Windows.
-	return root.replace(/[\\/]\.super-toolbox[\\/]*$/, (suffix, index) =>
+	return root.replace(/[\\/]\.super-toolbox(?:-debug)?[\\/]*$/, (suffix, index) =>
 		index === 0 || /^[A-Za-z]:$/.test(root.slice(0, index)) ? suffix[0] : "");
 }
 
@@ -102,7 +102,7 @@ function StorageDialog({state, migrateOnly, onChange, onClose}: {
 						<Button size="small" type="link" disabled={path === defaultPath} onClick={() => changePath(defaultPath)}>恢复默认</Button>
 					</Flex>
 					<DirectoryInput canBrowse label="扩展依赖下载父目录" value={value} onChange={changePath}/>
-					<Text type="secondary">自动在所选目录下创建 .super-toolbox。默认位置为 {state.defaultRoot}</Text>
+					<Text type="secondary">自动在所选目录下创建 {state.defaultRoot.split(/[\\/]/).pop()}。默认位置为 {state.defaultRoot}</Text>
 				</>}
 				{error && <Alert showIcon type="error" title={error} action={<Button size="small" onClick={() => {
 					setError("");

@@ -34,7 +34,7 @@ export default function CaptureSettings() {
 	async function save(hotkey:boolean,reset=false) {
 		if(!prefs || busy)return;
 		const {smart,magnifier,remember,format,autoMark,directory,watermark}=prefs;
-		const patch=hotkey?(reset?{enabled:true,shortcut:defaults.shortcut}:{enabled,shortcut})
+		const patch=hotkey?(reset?{enabled:true,shortcut:window.toolboxCapture?.defaultShortcut ?? defaults.shortcut}:{enabled,shortcut})
 			:{smart,magnifier,remember,format,autoMark,directory:directory.trim(),watermark,...(!remember?{tools:{}}:{})};
 		setBusy(hotkey?"shortcut":"preferences");
 		report("");

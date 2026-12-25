@@ -10,7 +10,11 @@ mod platform {
     use std::os::unix::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
 
-    const LABEL: &str = "local.nodetools.rust";
+    const LABEL: &str = if crate::DEBUG_CHANNEL {
+        "local.nodetools.rust.debug"
+    } else {
+        "local.nodetools.rust"
+    };
 
     fn agent() -> Result<PathBuf, String> {
         let home = std::env::home_dir()
@@ -113,6 +117,7 @@ mod platform {
             assert!(output.status.success());
             String::from_utf8(output.stdout).unwrap()
         };
+        assert_eq!(read("Label"), LABEL);
         assert_eq!(read("ProgramArguments.0"), exe.to_str().unwrap());
         assert_eq!(read("ProgramArguments.1"), "--background");
         assert_eq!(read("RunAtLoad"), "true");
@@ -136,7 +141,7 @@ mod platform {
 $ErrorActionPreference = 'Stop'
 $root = [Microsoft.Win32.Registry]::CurrentUser
 $path = 'Software\Microsoft\Windows\CurrentVersion\Run'
-$name = 'Super Toolbox'
+$name = $env:SUPER_TOOLBOX_LOGIN_NAME
 switch ($env:SUPER_TOOLBOX_LOGIN_ACTION) {
     'enable' {
         if ($env:SUPER_TOOLBOX_LOGIN_COMMAND.Length -gt 260) { throw 'Run command exceeds 260 characters' }
@@ -163,6 +168,7 @@ exit 0
         let output = Command::new(shell)
             .creation_flags(0x08000000) // CREATE_NO_WINDOW
             .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("SUPER_TOOLBOX_LOGIN_NAME", crate::APP_NAME)
             .env("SUPER_TOOLBOX_LOGIN_ACTION", action)
             .env("SUPER_TOOLBOX_LOGIN_COMMAND", command)
             .output()

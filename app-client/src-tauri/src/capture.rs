@@ -91,8 +91,10 @@ fn number(input: &Value, key: &str) -> Result<i32> {
         .map(|v| v.round() as i32)
         .ok_or_else(|| "坐标无效".into())
 }
+pub const DEFAULT_SHORTCUT: &str = if crate::DEBUG_CHANNEL { "Alt+Shift+A" } else { "Alt+A" };
+
 fn register(prefs: &Value, cb: &Arc<dyn Fn() + Send + Sync>) -> Result<()> {
-    let key = prefs["shortcut"].as_str().unwrap_or("Alt+A");
+    let key = prefs["shortcut"].as_str().unwrap_or(DEFAULT_SHORTCUT);
     native::register((prefs["enabled"] != false).then_some(key), cb.clone())
 }
 
@@ -103,6 +105,9 @@ pub fn setup(app: &AppHandle, data: PathBuf, host: String, token: String) {
         .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
+    if crate::DEBUG_CHANNEL && preferences["shortcut"].is_null() {
+        preferences["shortcut"] = json!(DEFAULT_SHORTCUT);
+    }
     let handle = app.clone();
     let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         let app = handle.clone();
@@ -242,7 +247,7 @@ fn open_overlay(app: &AppHandle, state: &Desktop, frame: native::Frame) -> Resul
     #[cfg(target_os = "macos")]
     let builder = builder.focused(false);
     let result = builder
-        .title("Super Toolbox · 截图")
+        .title(format!("{} · 截图", crate::APP_NAME))
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
@@ -743,7 +748,7 @@ fn dispatch(app: &AppHandle, ticket: &str, op: &str, body: Bytes) -> Result<Resp
                     window.set_always_on_top(true).map_err(err)?;
                 }
                 shot.lowered = false;
-                let _ = window.set_title("Super Toolbox · 钉图");
+                let _ = window.set_title(&format!("{} · 钉图", crate::APP_NAME));
                 let _ = window.center();
                 #[cfg(target_os = "macos")]
                 session.focus.forget();

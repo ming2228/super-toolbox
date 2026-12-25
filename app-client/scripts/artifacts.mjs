@@ -28,7 +28,7 @@ export function cleanBuild(target) {
     }
 }
 
-const installer = /^Super Toolbox_\d+\.\d+\.\d+(?:[-+][\w.+-]+)?_(?:aarch64|x64|x86_64|universal)\.dmg$/;
+const installer = /^Super Toolbox(?: Debug)?_\d+\.\d+\.\d+(?:[-+][\w.+-]+)?_(?:aarch64|x64|x86_64|universal)\.dmg$/;
 
 function installers(dir) {
     if (!existsSync(dir) || !lstatSync(dir).isDirectory()) return [];
@@ -52,22 +52,31 @@ const mac = {
 };
 
 export function publishMac(target, destination, keepCache, {
-    before = new Map(), custom = false, verify = mac.verify, trash = mac.trash
+    before = new Map(), custom = false, channel, verify = mac.verify, trash = mac.trash
 } = {}) {
     const after = snapshotMac(target);
     const fresh = [...after.keys()].filter(file => before.get(file) !== after.get(file));
-    if (!fresh.length && custom) return;
+    if (!fresh.length && custom) return false;
     if (fresh.length !== 1) throw Error("Expected one new Super Toolbox DMG. Build files retained.");
     const [src] = fresh;
     if (!lstatSync(src).size) throw Error("Invalid DMG. Build files retained.");
     verify(src);
     mkdirSync(destination, {recursive:true});
     if (!lstatSync(destination).isDirectory()) throw Error("Invalid release directory.");
-    const dest = path.join(destination, path.basename(src));
-    const previous = [...after.keys(), ...installers(destination), ...installers(path.join(destination,"previous"))]
+    let name = path.basename(src);
+    if (channel) {
+        if (!name.startsWith(channel.productName + "_" + channel.version + "_")) throw Error("Wrong DMG channel or version: " + name);
+        const arch = name.endsWith("_aarch64.dmg") ? "ARM64" : name.endsWith("_universal.dmg") ? "Universal" : "Intel";
+        destination = path.join(destination, "macOS", arch);
+        mkdirSync(destination, {recursive:true});
+        name = channel.filePrefix + "-macOS-" + arch + ".dmg";
+    }
+    const dest = path.join(destination, name);
+    const previous = channel ? [] : [...after.keys(), ...installers(destination), ...installers(path.join(destination,"previous"))]
         .filter(file => file !== src && file !== dest);
     // Preserve same-version rebuilds in the Trash too, without a gap at the release path.
     if (existsSync(dest)) {
+        if (channel?.debug) throw Error("Debug installer already exists: " + dest);
         if (!lstatSync(dest).isFile()) throw Error("Invalid installer destination.");
         const backup = dest.slice(0,-4) + "-previous-" + randomUUID() + ".dmg";
         linkSync(dest, backup);
@@ -79,9 +88,11 @@ export function publishMac(target, destination, keepCache, {
         trash(file);
         console.log("Moved to Trash:", file);
     }
-    if (custom) return;
-    if (ownedDirectory(target, "release","bundle","macos","Super Toolbox.app")) {
-        rmSync(path.join(target,"release","bundle","macos","Super Toolbox.app"), {recursive:true});
+    if (custom) return true;
+    const app = (channel?.productName ?? "Super Toolbox") + ".app";
+    if (ownedDirectory(target, "release","bundle","macos",app)) {
+        rmSync(path.join(target,"release","bundle","macos",app), {recursive:true});
     }
     if (!keepCache) cleanBuild(target);
+    return true;
 }

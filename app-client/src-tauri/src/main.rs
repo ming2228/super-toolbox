@@ -14,6 +14,18 @@ mod tray;
 use node_tools_server::Desktop;
 use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
+// The packaged Debug channel also uses Cargo's optimized release profile.
+const DEBUG_CHANNEL: bool = option_env!("SUPER_TOOLBOX_DEBUG_BUILD").is_some();
+const APP_NAME: &str = if DEBUG_CHANNEL {
+    "Super Toolbox Debug"
+} else {
+    "Super Toolbox"
+};
+const DISPLAY_VERSION: &str = match option_env!("SUPER_TOOLBOX_DISPLAY_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[tauri_runtime_cef::cef_entry_point]
 fn main() {
     let background = cfg!(any(target_os = "macos", windows))
@@ -45,15 +57,18 @@ fn main() {
                 let address = socket.local_addr()?;
                 if address.port() != listener::PREFERRED_PORT {
                     eprintln!(
-                        "Super Toolbox port {} is in use. Listening on http://{address}",
+                        "{APP_NAME} port {} is in use. Listening on http://{address}",
                         listener::PREFERRED_PORT
                     );
+                }
+                if DEBUG_CHANNEL {
+                    eprintln!("{APP_NAME} {DISPLAY_VERSION} listening on http://{address} (background={background})");
                 }
                 let host = address.to_string();
                 let web = app.path().resource_dir()?.join("web");
                 let build = std::fs::read_to_string(web.join("web-build.txt"))?;
                 let mut url = Url::parse(&format!("http://{host}/"))?;
-                url.query_pairs_mut().append_pair("build", &format!("{}-{}", env!("CARGO_PKG_VERSION"), build.trim()));
+                url.query_pairs_mut().append_pair("build", &format!("{DISPLAY_VERSION}-{}", build.trim()));
                 let token = uuid::Uuid::new_v4().to_string();
                 let media = uuid::Uuid::new_v4().to_string();
                 init = format!(
@@ -88,7 +103,7 @@ fn main() {
                                     use objc2_foundation::NSString;
                                     if let Some(main) = objc2::MainThreadMarker::new() {
                                         let alert = NSAlert::new(main);
-                                        alert.setMessageText(&NSString::from_str("无法启动 Super Toolbox 本地服务"));
+                                        alert.setMessageText(&NSString::from_str(&format!("无法启动 {APP_NAME} 本地服务")));
                                         alert.setInformativeText(&NSString::from_str(&format!("{error}\n请检查系统钥匙串、数据目录和剩余空间。请保留原数据及备份。")));
                                         alert.runModal();
                                     }
@@ -113,8 +128,8 @@ fn main() {
             };
             #[cfg(any(target_os = "macos", windows))]
             let init = format!(
-                "{init}\nif(window.nodeToolsDesktop) Object.defineProperty(window,'toolboxCapture',{{value:{{mac:{}}}}});\n{}",
-                cfg!(target_os = "macos"), include_str!("window-keys.js")
+                "{init}\nif(window.nodeToolsDesktop) Object.defineProperty(window,'toolboxCapture',{{value:{{mac:{},defaultShortcut:'{}'}}}});\n{}",
+                cfg!(target_os = "macos"), capture::DEFAULT_SHORTCUT, include_str!("window-keys.js")
             );
             let create = move |handle: &tauri::AppHandle<_>, label: String, visible: bool| {
                 let origin = url.origin();
@@ -129,7 +144,7 @@ fn main() {
                 };
                 builder
                     .visible(visible)
-                    .title("Super Toolbox")
+                    .title(APP_NAME)
                     .inner_size(1440., 950.)
                     .on_navigation(move |next| {
                         if next.origin() != origin {

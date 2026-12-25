@@ -2,7 +2,11 @@
 use ring::digest::{digest, SHA256};
 fn target(id: &str) -> String {
     let hash = digest(&SHA256, id.as_bytes());
-    let mut s = String::from("SuperToolbox/Git/");
+    let mut s = String::from(if option_env!("SUPER_TOOLBOX_DEBUG_BUILD").is_some() {
+        "SuperToolboxDebug/Git/"
+    } else {
+        "SuperToolbox/Git/"
+    });
     for byte in hash.as_ref() {
         use std::fmt::Write;
         write!(&mut s, "{byte:02x}").unwrap();

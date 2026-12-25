@@ -146,7 +146,12 @@ pub fn install<R: Runtime>(
     app: &AppHandle<R>,
     local: Option<McpTray>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let open = MenuItem::with_id(app, "tray-open", "启动界面", true, None::<&str>)?;
+    let open_label = if crate::DEBUG_CHANNEL {
+        "启动界面 (Debug)"
+    } else {
+        "启动界面"
+    };
+    let open = MenuItem::with_id(app, "tray-open", open_label, true, None::<&str>)?;
     let capture = MenuItem::with_id(app, "tray-capture", "截图", true, None::<&str>)?;
     let mcp = CheckMenuItem::with_id(app, "tray-mcp", "启用 MCP", false, false, None::<&str>)?;
     let startup = CheckMenuItem::with_id(
@@ -172,7 +177,7 @@ pub fn install<R: Runtime>(
     )?;
     let builder = TrayIconBuilder::with_id("node-tools")
         .menu(&menu)
-        .tooltip("Super Toolbox")
+        .tooltip(crate::APP_NAME)
         .show_menu_on_left_click(true);
     #[cfg(target_os = "macos")]
     let builder = builder.icon_templated(template());

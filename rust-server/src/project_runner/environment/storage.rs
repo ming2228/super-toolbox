@@ -10,7 +10,11 @@ use ring::digest::{digest, SHA256};
 use std::{collections::BTreeSet, fs};
 use uuid::Uuid;
 
-const NAME: &str = ".super-toolbox";
+const NAME: &str = if option_env!("SUPER_TOOLBOX_DEBUG_BUILD").is_some() {
+    ".super-toolbox-debug"
+} else {
+    ".super-toolbox"
+};
 const BUSY: &str = "正在迁移工具，请等待迁移结束";
 const CHANGED: &str = "工具目录或安装记录已变化，请重新确认迁移范围";
 const PATH_ERROR: &str = "保存目录不可用或存在链接，请重新选择本地目录";

@@ -1,7 +1,7 @@
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, TcpListener};
 
-pub const PREFERRED_PORT: u16 = 47863;
+pub const PREFERRED_PORT: u16 = if crate::DEBUG_CHANNEL { 47873 } else { 47863 };
 
 pub fn bind(preferred: u16) -> io::Result<TcpListener> {
     // Keep the bound socket so another process cannot claim the port between

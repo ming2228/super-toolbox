@@ -4,22 +4,22 @@ import path from "node:path";
 
 // The Tauri 3 alpha bundler expects obsolete CEF DLLs. Use the runtime
 // shipped by cef-dll-sys alongside the executable instead.
-export function buildWindowsInstaller(desktop, target, media) {
+export function buildWindowsInstaller(desktop, target, media, channel, compile = execFileSync) {
     const release = path.join(target, "release");
-    const config = JSON.parse(readFileSync(path.join(desktop, "src-tauri/tauri.conf.json"), "utf8"));
+    const {productName, identifier, version, build, displayVersion, iconDir, filePrefix, outputDir} = channel;
     const arch = {"34404":"x64", "43620":"arm64"};
     const binary = path.join(release, "super-toolbox.exe");
     const exe = readFileSync(binary);
     const cpu = arch[exe.readUInt16LE(exe.readUInt32LE(60) + 4)];
     if (!cpu) throw Error("Unsupported Windows executable architecture");
-    const out = path.join(release, "bundle/nsis");
+    const out = path.join(outputDir, "Windows", cpu);
     mkdirSync(out, {recursive:true});
     const temp = mkdtempSync(path.join(out, "build-"));
     const stage = path.join(temp, "files");
-    const installer = path.join(out, config.productName + "_" + config.version + "_" + cpu + "-setup.exe");
+    const installer = path.join(out, filePrefix + "-Windows-" + cpu + "-setup.exe");
     try {
         mkdirSync(stage);
-        copyFileSync(binary, path.join(stage, config.productName + ".exe"));
+        copyFileSync(binary, path.join(stage, productName + ".exe"));
         for (const name of readdirSync(release)) {
             if (/^(CREDITS\.html|vk_swiftshader_icd\.json)$|\.(dll|pak|dat|bin)$/i.test(name))
                 copyFileSync(path.join(release, name), path.join(stage, name));
@@ -45,13 +45,17 @@ export function buildWindowsInstaller(desktop, target, media) {
         const remove = path.join(temp, "remove.nsh");
         const {commands, size} = removalList(stage);
         writeFileSync(remove, "\uFEFF" + commands.join("\r\n"));
-        const cached = path.join(process.env.LOCALAPPDATA, "tauri/NSIS/makensis.exe");
-        const compiler = process.env.MAKENSIS || (existsSync(cached) ? cached : "makensis.exe");
+        const cached = process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "tauri/NSIS/makensis.exe");
+        const compiler = process.env.MAKENSIS || (cached && existsSync(cached) ? cached : "makensis.exe");
         const output = path.join(temp, path.basename(installer));
-        execFileSync(compiler, ["/V2", "/DVERSION=" + config.version, "/DSIZE=" + Math.ceil(size / 1024),
-            "/DICON_PATH=" + path.join(desktop, "src-tauri/icons/icon.ico"),
+        compile(compiler, ["/V2", "/DPRODUCT_NAME=" + productName, "/DAPP_ID=" + identifier,
+            "/DVERSION=" + displayVersion, "/DNUMERIC_VERSION=" + version + "." + build,
+            ...(channel.debug ? ["/DDEBUG_CHANNEL"] : []), "/DSIZE=" + Math.ceil(size / 1024),
+            "/DICON_PATH=" + path.join(iconDir, "icon.ico"),
             "/DSTAGE=" + stage, "/DREMOVE_LIST=" + remove, "/DOUTPUT=" + output,
             path.join(desktop, "scripts/windows.nsi")], {stdio:"inherit"});
+        if (!statSync(output).size) throw Error("Empty installer: " + output);
+        if (channel.debug && existsSync(installer)) throw Error("Debug installer already exists: " + installer);
         renameSync(output, installer);
         console.log("Installer:", installer);
     } finally {

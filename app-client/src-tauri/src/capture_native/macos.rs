@@ -732,7 +732,8 @@ fn prompt(title: &str, detail: &str, buttons: &[&str]) -> Option<usize> {
         let main = objc2::MainThreadMarker::new()?;
         let alert = NSAlert::new(main);
         alert.setMessageText(&NSString::from_str(title));
-        alert.setInformativeText(&NSString::from_str(detail));
+        let detail = detail.replace("Super Toolbox", crate::APP_NAME);
+        alert.setInformativeText(&NSString::from_str(&detail));
         for button in buttons {
             alert.addButtonWithTitle(&NSString::from_str(button));
         }

@@ -320,17 +320,22 @@ fn wheel_params(pt: POINT, pixels: i32) -> Result<(WPARAM, LPARAM), CaptureError
 
 pub fn show_failure(error: &CaptureError, allow_retry: bool) -> bool {
     let title = if allow_retry {
-        w!("Super Toolbox · 截图失败")
+        "截图失败"
     } else {
-        w!("Super Toolbox · 滚动截图已暂停")
+        "滚动截图已暂停"
     };
+    let title: Vec<u16> = format!("{} · {title}", crate::APP_NAME)
+        .encode_utf16()
+        .chain([0])
+        .collect();
     let dialog = |message: &str, buttons| {
+        let message = message.replace("Super Toolbox", crate::APP_NAME);
         let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
         unsafe {
             MessageBoxW(
                 null_mut(),
                 text.as_ptr(),
-                title,
+                title.as_ptr(),
                 buttons | MB_ICONWARNING | MB_SETFOREGROUND,
             )
         }

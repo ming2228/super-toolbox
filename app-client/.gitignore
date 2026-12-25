@@ -4,6 +4,7 @@
 /src-tauri/gen/
 
 /release/
+/debug/
 /.cef/
 
 /.macos-signing-identity

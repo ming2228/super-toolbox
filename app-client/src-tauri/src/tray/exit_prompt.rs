@@ -63,11 +63,13 @@ fn create(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow<DynRuntime>> {
     // No server, session or main window is needed. Only this instance's
     // exact action URLs are consumed, and none are allowed to load.
     let prefix = format!("https://exit.invalid/{}/", uuid::Uuid::new_v4());
-    let script = include_str!("exit_prompt.js").replace("__ACTION_PREFIX__", &prefix);
+    let script = include_str!("exit_prompt.js")
+        .replace("__ACTION_PREFIX__", &prefix)
+        .replace("Super Toolbox", crate::APP_NAME);
     let host = app.clone();
     let answered = AtomicBool::new(false);
     builder
-        .title("Super Toolbox")
+        .title(crate::APP_NAME)
         .inner_size(420., 192.)
         .resizable(false)
         .minimizable(false)

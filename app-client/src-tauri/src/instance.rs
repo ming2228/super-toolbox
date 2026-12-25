@@ -26,6 +26,10 @@ pub struct Instance(OwnedHandle);
 
 pub fn acquire(background: bool) -> io::Result<Option<Instance>> {
     let mut profile = DefaultHasher::new();
+    // Preserve the original event name for existing Release installations.
+    if crate::DEBUG_CHANNEL {
+        crate::APP_NAME.hash(&mut profile);
+    }
     for key in ["DATA", "CEF_CACHE"] {
         let path = node_tools_server::config_env::var_os(key)
             .map(PathBuf::from)

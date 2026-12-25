@@ -1,6 +1,6 @@
 {
   "productName": "Super Toolbox",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "identifier": "local.nodetools.rust",
   "app": { "windows": [] },
   "bundle": {

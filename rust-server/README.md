@@ -2,21 +2,37 @@
 
 使用 `./super-toolbox-server --version` 查看独立服务端版本，无需启动服务或解锁钥匙串。启动日志和 MCP 初始化响应也会显示服务端版本。
 
-桌面应用名称为 Super Toolbox，独立服务程序为 `super-toolbox-server`。原仓库、桌面应用标识 `local.nodetools.rust`、数据路径、钥匙串标识、MCP 地址和认证方式保持不变。服务端优先读取 `SUPER_TOOLBOX_*`，未设置时回退到对应的 `NODE_TOOLS_*`。保留已配置的 MCP 客户端名称和令牌变量即可。迁移时沿用原数据目录，勿同时启动两份服务写入同一目录。macOS 可能要求重新授权钥匙串，应用路径更改后请重新勾选开机启动。
+正式版桌面应用名称为 Super Toolbox，独立服务程序为 `super-toolbox-server`。原仓库、桌面应用标识 `local.nodetools.rust`、数据路径、钥匙串标识、MCP 地址和认证方式保持不变。服务端优先读取 `SUPER_TOOLBOX_*`，未设置时回退到对应的 `NODE_TOOLS_*`。保留已配置的 MCP 客户端名称和令牌变量即可。迁移时沿用原数据目录，勿同时启动两份服务写入同一目录。macOS 可能要求重新授权钥匙串，应用路径更改后请重新勾选开机启动。
 
 在仓库根目录执行。需要 Node.js、pnpm、Rust stable。打包桌面端另需 Tauri 3 平台工具链、CMake 和 Ninja。首次构建需要联网下载 CEF。依赖版本见两个 Cargo.lock 和 pnpm-lock.yaml。
 
 - 安装项目依赖：`pnpm install --frozen-lockfile`
 - 测试：`cargo test --locked --manifest-path rust-server/Cargo.toml`
 - 独立服务包：`pnpm --filter app-client run server`
-- Windows 桌面端默认交付 NSIS 安装包（`*-setup.exe`）。在 Windows 上执行 `pnpm --filter app-client run package`，在 `rust-server/target/release/bundle/nsis/` 查找安装程序。交付前验证安装、启动和卸载。
-- macOS 桌面端默认交付 `.dmg`。在 macOS 上执行 `pnpm --filter app-client run package`，在 `app-client/release/` 查找磁盘映像。
+- 桌面验收默认执行 `pnpm --filter app-client run package`，也可显式执行 `pnpm --filter app-client run package:debug`。验收通过后执行 `pnpm --filter app-client run package:release` 构建正式版。
+- macOS 生成 DMG，位于 `app-client/{debug,release}/macOS/{ARM64,Intel,Universal}/`。Windows 生成 NSIS 安装包（`*-setup.exe`），位于 `app-client/{debug,release}/Windows/{x64,arm64}/`。Windows 交付前验证安装、启动和卸载。
+
+### 桌面版本与隔离
+
+Debug 是用于验收的优化构建，保留行号信息、CEF 开发工具和启动诊断，使用生产 Web 资源。只在成功生成安装包后更新本机 `app-client/debug/<版本>.build`，同一工作区同一版本从 1 递增，换版本从 1 开始。计数文件不入库。正式版直接使用基础版本，独立服务包不消耗编号。升级基础版本时同步 app-client/package.json、Tauri 配置和桌面 Cargo 版本及锁文件。
+
+| 项目 | Debug | Release |
+| --- | --- | --- |
+| 名称 | Super Toolbox Debug | Super Toolbox |
+| 标识 | local.nodetools.rust.debug | local.nodetools.rust |
+| 示例版本 | 0.1.27-debug.1 | 0.1.27 |
+| 内置 HTTP 与 MCP 首选端口 | 47873 | 47863 |
+| 可选 Web 首选端口 | 47875 | 47865 |
+| 默认截图快捷键 | Alt+Shift+A | Alt+A |
+| 默认扩展依赖目录 | ~/.super-toolbox-debug | ~/.super-toolbox |
+
+两个渠道的应用数据、CEF 缓存和开机启动项默认独立。显式配置 SUPER_TOOLBOX_DATA 或 SUPER_TOOLBOX_CEF_CACHE 时应指定不同路径。同一项目的工作区文件、系统剪贴板和外部服务仍可共享。Windows 使用独立的安装目录、快捷方式、卸载项和四段数字版本。macOS 用基础版本作为短版本，Debug 用构建序号作为 CFBundleVersion。两个渠道沿用相同的本机签名配置，首次使用 Debug 截图时可能需要单独授权。
 
 Windows 默认先用 Tauri 编译桌面程序，再由 `app-client/scripts/windows.nsi` 生成当前用户安装包。需要 NSIS 3，可用 `MAKENSIS` 指定 makensis.exe，或使用 Tauri 本地 NSIS 缓存、系统 PATH。建议在 Visual Studio 开发者终端运行，脚本会从 `VCINSTALLDIR` 查找 VC143 运行库，也可用 `SUPER_TOOLBOX_VC_CRT` 指定对应架构的 CRT 目录。
 
 仅在明确要求时交付其他格式。Windows 的独立主程序和免安装 ZIP、macOS 的独立 `.app` 均不能替代默认安装包。
 
-完整打包先生成宿主平台服务端和 React 静态资源，再由 Tauri 将同一 Rust 库链接进桌面程序。macOS 默认打包将 DMG 保存到 app-client/release/，新包通过 hdiutil 校验并就位后，将发布目录、previous 子目录和默认构建目录里的旧版 Super Toolbox DMG 移到废纸篓。同版本重打包也保留旧包到废纸篓。桌面应用不启动独立服务端子进程，不携带 Node 运行时。打包时优先使用 SUPER_TOOLBOX_FFMPEG 指定的目标平台可执行文件，其次使用项目 ffmpeg-static 二进制。若两者均缺失，运行时需另行提供 FFmpeg。
+完整打包先生成宿主平台服务端和 React 静态资源，再由 Tauri 将同一 Rust 库链接进桌面程序。macOS 打包先用 hdiutil 校验，再按渠道和架构归档。保留其他编号和渠道的安装包，重打相同文件名时将旧包移入废纸篓。桌面应用不启动独立服务端子进程，不携带 Node 运行时。打包时优先使用 SUPER_TOOLBOX_FFMPEG 指定的目标平台可执行文件，其次使用项目 ffmpeg-static 二进制。若两者均缺失，运行时需另行提供 FFmpeg。
 
 ## 桌面后台运行
 
@@ -24,11 +40,11 @@ Windows 默认先用 Tauri 编译桌面程序，再由 `app-client/scripts/windo
 
 macOS 按 ⌘Q、从状态栏或 Windows 任务托盘选择「退出」时，仅当本 App 的「项目运行」有普通或 Debug 启动任务尚未结束，才会提示退出会停止本机服务。启动所需的编译和重启也在提醒范围内。单独构建、远端服务和独立服务的项目不触发提醒。
 
-选择「后台运行」会收起主窗口并保留项目进程。选择「取消」或按 Esc 会关闭提示并保持主窗口原来的显示状态。选择「退出 App」会停止本机项目并退出。主窗口已收起时也会显示退出提示。提示显示期间仍可按 Alt+A 截图，截图结束后可继续选择。
+选择「后台运行」会收起主窗口并保留项目进程。选择「取消」或按 Esc 会关闭提示并保持主窗口原来的显示状态。选择「退出 App」会停止本机项目并退出。主窗口已收起时也会显示退出提示。提示显示期间仍可使用当前截图快捷键，截图结束后可继续选择。
 
 「启用 MCP」默认勾选，和「服务端设置」同步。关闭后本机和局域网的 MCP 请求都被拒绝，既有密钥与局域网偏好保留，其他桌面功能继续运行。已交给外部系统执行的操作不会被撤回。
 
-App 的 Web 服务默认关闭。root 可在「服务端设置」中开启，默认地址为 `http://127.0.0.1:47865`。端口被占用时，App 会自动分配可用端口，请使用页面实际显示的地址。局域网访问需要另外开启。关闭 Web 会注销浏览器会话，保留局域网开关偏好，不影响桌面会话及 MCP。浏览器与 App 使用同一份账号和工作区，浏览器必须使用密码登录，包括本机的 root。免密 root 请先在 App 内设置密码。Web 服务随 App 退出而停止。
+App 的 Web 服务默认关闭。root 可在「服务端设置」中开启，正式版默认地址为 `http://127.0.0.1:47865`。端口被占用时，App 会自动分配可用端口，请使用页面实际显示的地址。局域网访问需要另外开启。关闭 Web 会注销浏览器会话，保留局域网开关偏好，不影响桌面会话及 MCP。浏览器与 App 使用同一份账号和工作区，浏览器必须使用密码登录，包括本机的 root。免密 root 请先在 App 内设置密码。Web 服务随 App 退出而停止。
 
 「开机启动」默认关闭，勾选后在当前用户登录时以 `--background` 启动。macOS 使用用户 LaunchAgent，Windows 使用当前用户的 Run 注册表项。请先将应用安装到固定位置，移动应用后需在新位置重新勾选。系统的登录项权限也需要允许应用启动。
 
@@ -306,7 +322,7 @@ docker run --rm -it -p 127.0.0.1:47864:47864 -v node-tools-data:/opt/node-tools/
 
 ## 桌面运行
 
-并行启动隔离测试实例时，设置 SUPER_TOOLBOX_DATA 并将 SUPER_TOOLBOX_CEF_CACHE 指向独立的绝对路径，避免与已运行实例争用浏览器缓存。内置服务优先监听 `127.0.0.1:47863`。启动时若端口已被占用，系统自动分配空闲端口，本次运行期间保持不变。下次启动重新尝试 47863。MCP 默认地址为 `http://127.0.0.1:47863/mcp`，请以界面显示的 MCP 地址为准。局域网 MCP 默认关闭。root 可在可信网络中通过「服务端设置」打开「允许局域网访问」后，下拉列表会显示已监听的私网 IPv4 地址。局域网使用明文 HTTP，需要提供 MCP 密钥。文件共享开关独立控制。发生切换时，外部 MCP 客户端需要同步更新地址，局域网分享链接需重新复制。应用使用独立数据目录和每次启动生成的会话令牌。
+并行启动隔离测试实例时，设置 SUPER_TOOLBOX_DATA 并将 SUPER_TOOLBOX_CEF_CACHE 指向独立的绝对路径，避免与已运行实例争用浏览器缓存。正式版内置服务优先监听 `127.0.0.1:47863`。启动时若端口已被占用，系统自动分配空闲端口，本次运行期间保持不变。下次启动重新尝试所属渠道的首选端口。正式版 MCP 默认地址为 `http://127.0.0.1:47863/mcp`，请以界面显示的 MCP 地址为准。局域网 MCP 默认关闭。root 可在可信网络中通过「服务端设置」打开「允许局域网访问」后，下拉列表会显示已监听的私网 IPv4 地址。局域网使用明文 HTTP，需要提供 MCP 密钥。文件共享开关独立控制。发生切换时，外部 MCP 客户端需要同步更新地址，局域网分享链接需重新复制。应用使用独立数据目录和每次启动生成的会话令牌。
 
 ### 桌面截图与钉图
 
