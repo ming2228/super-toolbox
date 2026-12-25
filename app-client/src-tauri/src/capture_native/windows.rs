@@ -16,11 +16,114 @@ use windows_sys::{
         Graphics::{Dwm::*, Gdi::*},
         System::{DataExchange::*, Memory::*, Threading::GetCurrentThreadId},
         UI::{
-            Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::ShellExecuteW,
+            Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
+            Controls::Dialogs::*,
+            HiDpi::*,
+            Input::KeyboardAndMouse::*,
+            Shell::ShellExecuteW,
             WindowsAndMessaging::*,
         },
     },
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FocusTarget {
+    hwnd: isize,
+    pid: u32,
+    thread: u32,
+}
+
+fn external_window(hwnd: HWND) -> Option<FocusTarget> {
+    unsafe {
+        let mut pid = 0;
+        let thread = GetWindowThreadProcessId(hwnd, &mut pid);
+        if thread == 0
+            || pid == std::process::id()
+            || IsWindowVisible(hwnd) == 0
+            || IsIconic(hwnd) != 0
+            || IsWindowEnabled(hwnd) == 0
+        {
+            return None;
+        }
+        Some(FocusTarget {
+            hwnd: hwnd as isize,
+            pid,
+            thread,
+        })
+    }
+}
+
+pub(super) fn foreground() -> Option<FocusTarget> {
+    external_window(unsafe { GetForegroundWindow() })
+}
+
+pub(super) struct FocusObserver(HWINEVENTHOOK);
+
+impl FocusObserver {
+    pub(super) fn start() -> Option<Self> {
+        unsafe extern "system" fn changed(
+            _: HWINEVENTHOOK,
+            _: u32,
+            hwnd: HWND,
+            _: i32,
+            _: i32,
+            _: u32,
+            _: u32,
+        ) {
+            if let Some(target) = external_window(hwnd) {
+                super::focus::activated(target);
+            }
+        }
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                null_mut(),
+                Some(changed),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if hook.is_null() {
+            eprintln!(
+                "Cannot observe pinned window focus: {}",
+                std::io::Error::last_os_error()
+            );
+            return None;
+        }
+        Some(Self(hook))
+    }
+}
+
+impl Drop for FocusObserver {
+    fn drop(&mut self) {
+        unsafe {
+            UnhookWinEvent(self.0);
+        }
+    }
+}
+
+pub(super) fn focus_window(
+    window: &tauri::WebviewWindow<tauri::DynRuntime>,
+) -> Result<isize, String> {
+    window
+        .hwnd()
+        .map(|hwnd| hwnd.0 as isize)
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn restore_focus(id: isize, previous: FocusTarget) {
+    let target = previous.hwnd as HWND;
+    // Recheck the handle's owner and respect switches to any other window,
+    // including another pin or an active screenshot overlay.
+    if external_window(target) == Some(previous) && unsafe { GetForegroundWindow() } as isize == id
+    {
+        unsafe {
+            SetForegroundWindow(target);
+        }
+    }
+}
 
 // Worker threads may be reused by the runtime. Restore their previous DPI mode.
 struct Physical(DPI_AWARENESS_CONTEXT);

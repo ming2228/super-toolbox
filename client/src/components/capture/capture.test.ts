@@ -1,10 +1,30 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {bounds, box, contains, drawCapture, hasEdits, initialStyle, mosaicRegion, moveCrop, resizeCrop, translate} from "./annotations.ts";
+import {bounds, box, contains, drawCapture, fitText, hasEdits, initialStyle, mosaicRegion, moveCrop, resizeCrop, resizeText, translate} from "./annotations.ts";
 import {afterFirstPaint, readFrame} from "./api.ts";
 import {normalizeWatermark} from "../watermark/watermark.ts";
 import {matchScroll} from "./stitch.ts";
 import {backgroundStrips,coveredRange,readScrollStep,wheelPixels} from "./useScrollCapture.ts";
+
+test("文字从四个角等比缩放，固定对角并限制字号和图片边界", () => {
+	const ctx = {
+		canvas:{width:400,height:300}, font:"",
+		measureText(line:string) {return {width:line.length*parseFloat(this.font)};}
+	} as unknown as CanvasRenderingContext2D;
+	const mark = {...initialStyle({size:20}),kind:"text" as const,points:[{x:160,y:120}],text:"标注\n1234"};
+	for (const corner of ["nw","ne","sw","se"] as const) {
+		const dx = corner.endsWith("w") ? -80 : 80, dy = corner.startsWith("n") ? -50 : 50;
+		const larger = resizeText(mark,corner,dx,dy,ctx);
+		assert.deepEqual(bounds(larger,ctx),{x:dx<0 ? 80 : 160,y:dy<0 ? 70 : 120,width:160,height:100});
+		assert.deepEqual(resizeText(larger,corner,-dx,-dy,ctx),mark);
+		assert.equal(resizeText(mark,corner,-dx*4,-dy*4,ctx).size,10);
+		const r = bounds(resizeText(mark,corner,dx*10,dy*10,ctx),ctx);
+		assert.ok(r.x >= 0 && r.y >= 0 && r.x+r.width <= 400 && r.y+r.height <= 300);
+	}
+	assert.deepEqual(fitText(translate(mark,400,300),ctx).points,[{x:320,y:250}]);
+	assert.deepEqual(fitText(translate(mark,-400,-300),ctx).points,[{x:0,y:0}]);
+	assert.deepEqual(mark.points,[{x:160,y:120}]);
+});
 
 test("原尺寸桌面刷新只覆盖选区外的像素，包括贴边和全屏选区",()=>{
 	for(const [x,y,width,height] of [[2,1,5,3],[0,0,8,6],[7,5,1,1],[0,0,7,5],[2,0,4,6]]){

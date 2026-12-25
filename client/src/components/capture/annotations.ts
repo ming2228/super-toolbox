@@ -59,10 +59,38 @@ export function translate(mark: Mark, dx: number, dy: number) {
 	return {...mark, points: mark.points.map(p => ({x:p.x+dx, y:p.y+dy}))};
 }
 
+export type TextCorner = "nw" | "ne" | "sw" | "se";
+
+export function textFont(m: Mark) {
+	return `${m.bold ? "bold " : ""}${m.size}px sans-serif`;
+}
+
+// Text is positioned in source pixels, independently of the preview zoom.
+export function fitText(m: Mark, ctx: CanvasRenderingContext2D) {
+	const r = bounds(m,ctx);
+	const {x,y} = moveCrop(r,0,0,ctx.canvas);
+	return x === r.x && y === r.y ? m : {...m,points:[{x,y}]};
+}
+
+export function resizeText(m: Mark, corner: TextCorner, dx:number, dy:number, ctx:CanvasRenderingContext2D) {
+	const r = bounds(m,ctx);
+	const west = corner.endsWith("w"), north = corner.startsWith("n");
+	const x = west ? r.x+r.width : r.x, y = north ? r.y+r.height : r.y;
+	// Project onto the diagonal to preserve proportions and fix the opposite corner.
+	const w = west ? -r.width : r.width, h = north ? -r.height : r.height;
+	const ratio = 1 + (dx*w+dy*h)/(w*w+h*h);
+	const limit = Math.min((west ? x : ctx.canvas.width-x)/Math.max(1,r.width),
+		(north ? y : ctx.canvas.height-y)/r.height);
+	const size = clamp(Math.round(m.size*ratio),10,Math.min(128,Math.floor(m.size*limit+1e-6)));
+	if (size === m.size) return m;
+	const next = bounds({...m,size},ctx);
+	return fitText({...m,size,points:[{x:west ? x-next.width : x,y:north ? y-next.height : y}]},ctx);
+}
+
 export function bounds(m: Mark, ctx: CanvasRenderingContext2D): Rect {
 	let {x,y} = m.points[0];
 	if (m.kind === "text") {
-		ctx.font = `${m.bold ? "bold " : ""}${m.size}px sans-serif`;
+		ctx.font = textFont(m);
 		const lines = (m.text ?? "").split("\n");
 		const width = lines.reduce((n, line) => Math.max(n, ctx.measureText(line).width),0);
 		return {x,y,width,height: lines.length * m.size * 1.25};
@@ -172,7 +200,7 @@ export function drawMark(ctx: CanvasRenderingContext2D, m: Mark) {
 			ctx.stroke();
 			break;
 		case "text":
-			ctx.font = `${m.bold ? "bold " : ""}${m.size}px sans-serif`;
+			ctx.font = textFont(m);
 			ctx.textBaseline = "top";
 			m.text?.split("\n").forEach((line,i) => ctx.fillText(line,a.x,a.y+i*m.size*1.25));
 			break;

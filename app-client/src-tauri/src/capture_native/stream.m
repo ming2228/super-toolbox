@@ -28,6 +28,15 @@ double STMenuBarHeight(int x, int y, double width) {
     }
 }
 
+// Core Graphics also lists click-through surfaces (e.g. a chat watermark).
+// Ask AppKit which window actually receives the point below our overlay.
+int STWheelWindow(unsigned int overlay, int x, int y) {
+    double height = CGDisplayBounds(CGMainDisplayID()).size.height;
+    NSInteger number = [NSWindow windowNumberAtPoint:NSMakePoint(x, height - y)
+                      belowWindowWithWindowNumber:overlay];
+    return number > 0 && number <= INT_MAX ? (int)number : 0;
+}
+
 // Build only the window address with AppKit. No mouse movement is posted.
 // For a foreign window there is no NSWindow in this process, so AppKit
 // converts the local point using the main display's flipped coordinate base.

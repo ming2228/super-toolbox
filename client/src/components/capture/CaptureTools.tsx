@@ -47,7 +47,7 @@ export function CaptureTools(props: Props) {
 			<span className="shot-sep" />
 			<button disabled={!props.undo} title="撤销" onClick={props.undo}><UndoOutlined /></button>
 			<button disabled={!props.redo} title="重做" onClick={props.redo}><RedoOutlined /></button>
-			<button disabled={!props.remove} title="删除标注" onClick={props.remove}><DeleteOutlined /></button>
+			<button disabled={!props.remove} aria-label="删除标注" title={props.remove ? "删除标注" : "先用「选择或移动」选中标注"} onClick={props.remove}><DeleteOutlined /></button>
 			<span className="shot-sep" />
 			{props.fit && <button disabled={props.busy} title="全部预览" aria-label="全部预览" onClick={props.fit}><FullscreenOutlined /></button>}
 			{!props.editingPin && <button disabled={props.busy} title="钉图" onClick={() => props.finish("pin")}><PushpinOutlined /></button>}

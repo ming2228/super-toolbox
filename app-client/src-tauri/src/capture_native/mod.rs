@@ -1,6 +1,8 @@
 //! Only the desktop client touches the screen, global keyboard and clipboard.
 use std::sync::Arc;
 
+mod focus;
+pub use focus::{pin_closed, CaptureFocus};
 mod live;
 mod stitch;
 pub use live::Live;

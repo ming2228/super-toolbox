@@ -63,6 +63,7 @@ extern "C" {
     fn CGPreflightPostEventAccess() -> bool;
     fn STSetCaptureWindow(handle: Ref, capturing: i32);
     fn STMenuBarHeight(x: i32, y: i32, width: f64) -> f64;
+    fn STWheelWindow(overlay: u32, x: i32, y: i32) -> i32;
     fn STPostWheel(pid: i32, number: i32, x: f64, y: f64, height: f64, pixels: i32) -> i32;
     static kCGWindowNumber: Ref;
     fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> Ref;
@@ -97,42 +98,85 @@ impl Drop for Owned {
     }
 }
 
-// Keep the exact application instance, so a relaunched app or a reused PID
-// cannot receive focus. Never hold the session lock while calling AppKit.
-pub struct CaptureFocus(Mutex<Option<objc2::rc::Retained<NSRunningApplication>>>);
+// Retain the application instance so a reused PID cannot receive focus.
+pub(super) type FocusTarget = objc2::rc::Retained<NSRunningApplication>;
 
-impl CaptureFocus {
-    pub fn remember() -> Self {
-        let previous = on_main(|| {
-            NSWorkspace::sharedWorkspace()
-                .frontmostApplication()
-                .filter(|app| *app != NSRunningApplication::currentApplication())
-        });
-        Self(Mutex::new(previous))
-    }
+pub(super) fn foreground() -> Option<FocusTarget> {
+    on_main(|| {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .filter(|app| *app != NSRunningApplication::currentApplication())
+    })
+}
 
-    pub fn forget(&self) {
-        // A pin may stay open long after the capture has finished.
-        self.0.lock().unwrap().take();
-    }
+pub(super) struct FocusObserver(
+    objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>,
+);
 
-    pub fn restore(&self) {
-        let Some(previous) = self.0.lock().unwrap().take() else {
-            return;
+impl FocusObserver {
+    pub(super) fn start() -> Option<Self> {
+        use objc2_app_kit::{
+            NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
         };
-        // Yield before destroying the overlay, while it is still the key
-        // window. If the user has switched away, respect their new focus.
-        on_main(move || {
-            let app = NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
-            if !app.isActive() || previous.isTerminated() || previous.isHidden() {
-                return;
+        use objc2_foundation::{NSNotification, NSOperationQueue};
+        let observe = block2::RcBlock::new(|note: std::ptr::NonNull<NSNotification>| {
+            // Read the event itself, even if activation has since moved to a pin.
+            let app = unsafe {
+                note.as_ref()
+                    .userInfo()
+                    .and_then(|info| info.objectForKey(NSWorkspaceApplicationKey))
+            };
+            if let Some(app) = app
+                .and_then(|obj| obj.downcast::<NSRunningApplication>().ok())
+                .filter(|app| *app != NSRunningApplication::currentApplication())
+            {
+                super::focus::activated(app);
             }
-            if objc2::available!(macos = 14.0) {
-                app.yieldActivationToApplication(&previous);
-            }
-            previous.activateWithOptions(NSApplicationActivationOptions::empty());
         });
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        Some(Self(unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceDidActivateApplicationNotification),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &observe,
+            )
+        }))
     }
+}
+
+impl Drop for FocusObserver {
+    fn drop(&mut self) {
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        unsafe { center.removeObserver((*self.0).as_ref()) };
+    }
+}
+
+// Called inside Tauri's UI dispatch, while the host window is still alive.
+pub(super) fn focus_window(
+    window: &tauri::WebviewWindow<tauri::DynRuntime>,
+) -> Result<isize, String> {
+    window
+        .ns_window()
+        .map(|ptr| ptr as isize)
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn restore_focus(id: isize, previous: FocusTarget) {
+    let app = NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
+    let key: *mut AnyObject = unsafe { msg_send![&*app, keyWindow] };
+    if !app.isActive()
+        || key.is_null()
+        || key as isize != id
+        || previous.isTerminated()
+        || previous.isHidden()
+    {
+        return;
+    }
+    if objc2::available!(macos = 14.0) {
+        app.yieldActivationToApplication(&previous);
+    }
+    previous.activateWithOptions(NSApplicationActivationOptions::empty());
 }
 
 pub fn capture(previous: Option<(i32, i32)>) -> Result<Frame, CaptureError> {
@@ -394,9 +438,15 @@ struct WheelTarget {
 
 impl WheelTarget {
     fn find(overlay: u32, x: i32, y: i32) -> Result<Self, CaptureError> {
+        let hit = on_main(move || unsafe { STWheelWindow(overlay, x, y) });
+        if hit <= 0 || hit as u32 == overlay {
+            return Err("选区下方没有可滚动的应用窗口".into());
+        }
         unsafe {
+            // kCGWindowListOptionIncludingWindow. Never fall through to a
+            // different application if this window disappears during lookup.
             let list =
-                Owned::new(CGWindowListCopyWindowInfo(1 | 16, 0)).ok_or("无法获取窗口列表")?;
+                Owned::new(CGWindowListCopyWindowInfo(8, hit as u32)).ok_or("无法获取滚动窗口")?;
             for index in 0..CFArrayGetCount(list.0) {
                 let dict = CFArrayGetValueAtIndex(list.0, index);
                 let (Some(pid), Some(id)) = (
@@ -405,11 +455,7 @@ impl WheelTarget {
                 ) else {
                     continue;
                 };
-                if pid <= 0
-                    || id <= 0
-                    || id as u32 == overlay
-                    || number(dict, kCGWindowLayer) != Some(0)
-                {
+                if pid <= 0 || id != hit || number(dict, kCGWindowLayer) != Some(0) {
                     continue;
                 }
                 let value = CFDictionaryGetValue(dict, kCGWindowBounds);

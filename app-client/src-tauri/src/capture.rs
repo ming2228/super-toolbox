@@ -65,7 +65,6 @@ impl Shot {
 struct Session {
     shot: Mutex<Shot>,
     // Closing must not wait for a scroll capture holding the shot lock.
-    #[cfg(target_os = "macos")]
     focus: native::CaptureFocus,
 }
 
@@ -228,7 +227,6 @@ fn open_overlay(app: &AppHandle, state: &Desktop, frame: native::Frame) -> Resul
     };
     let session = Arc::new(Session {
         shot: Mutex::new(shot),
-        #[cfg(target_os = "macos")]
         focus: native::CaptureFocus::remember(),
     });
     state
@@ -237,7 +235,7 @@ fn open_overlay(app: &AppHandle, state: &Desktop, frame: native::Frame) -> Resul
         .unwrap()
         .shots
         .insert(ticket.clone(), session);
-    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url));
+    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url));
     #[cfg(windows)]
     let builder = {
         use tauri_runtime_cef::{RuntimeStyle, WebviewWindowBuilderCefExt};
@@ -271,6 +269,7 @@ fn open_overlay(app: &AppHandle, state: &Desktop, frame: native::Frame) -> Resul
     let handle = app.clone();
     window.on_window_event(move |ev| {
         if matches!(ev, tauri::WindowEvent::Destroyed) {
+            native::pin_closed(&label);
             handle
                 .state::<Desktop>()
                 .windows
@@ -373,10 +372,12 @@ fn edit_pin(
                 let _ = apply(original);
                 return Err(e);
             }
+            let _ = window.set_shadow(false);
             shot.pin_bounds = Some(original);
         }
         (false, Some(original)) => {
             apply(original)?;
+            let _ = window.set_shadow(true);
             shot.pin_bounds = None;
         }
         _ => {}
@@ -506,8 +507,7 @@ fn dispatch(app: &AppHandle, ticket: &str, op: &str, body: Bytes) -> Result<Resp
                 live.stop();
             }
         }
-        #[cfg(target_os = "macos")]
-        session.focus.restore();
+        session.focus.restore(&window);
         window.destroy().map_err(err)?;
         return done();
     }
@@ -683,8 +683,7 @@ fn dispatch(app: &AppHandle, ticket: &str, op: &str, body: Bytes) -> Result<Resp
         }
         "hideCopy" if !shot.pinned => {
             drop(shot);
-            #[cfg(target_os = "macos")]
-            session.focus.restore();
+            session.focus.restore(&window);
             window.hide().map_err(err)?;
             done()
         }
@@ -750,8 +749,8 @@ fn dispatch(app: &AppHandle, ticket: &str, op: &str, body: Bytes) -> Result<Resp
                 shot.lowered = false;
                 let _ = window.set_title(&format!("{} · 钉图", crate::APP_NAME));
                 let _ = window.center();
-                #[cfg(target_os = "macos")]
-                session.focus.forget();
+                session.focus.pin(&window)?;
+                let _ = window.set_shadow(true);
                 shot.pinned = true;
             }
             done()

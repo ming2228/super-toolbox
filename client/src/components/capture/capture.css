@@ -45,6 +45,33 @@
 	outline-offset: 3px;
 	pointer-events: none;
 }
+.shot-text-handle {
+	position: absolute;
+	pointer-events: auto;
+	width: 8px;
+	height: 8px;
+	background: white;
+	border: 1px solid var(--shot-blue);
+	box-shadow: 0 1px 3px #0003;
+	border-radius: 2px;
+	transform: translate(-50%, -50%);
+}
+.shot-inline-text {
+	position: absolute;
+	box-sizing: border-box;
+	margin: 0;
+	padding: 0;
+	resize: none;
+	overflow: hidden;
+	border: 0;
+	border-radius: 0;
+	outline: 1px solid var(--shot-blue);
+	outline-offset: 3px;
+	background: transparent;
+	user-select: text;
+	cursor: text;
+	caret-color: var(--shot-blue);
+}
 .shot-dimensions, .shot-lens, .shot-hint, .shot-error {
 	background: #131f31ed;
 	color: white;
@@ -167,7 +194,6 @@
 	padding: 20px;
 	box-shadow: 0 12px 40px #0003;
 }
-.shot-modal textarea { width: 100%; height: 100px; box-sizing: border-box; margin-top: 12px; }
 .shot-modal .shot-bar { padding: 12px 0 0; box-shadow: none; justify-content: flex-end; }
 
 .shot-pin {
@@ -178,6 +204,13 @@
 	user-select: none;
 }
 .shot-pin > canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+.shot-pin::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	box-shadow: inset 0 0 0 1px #0f172a38, inset 0 0 0 2px #ffffff26;
+}
 .shot-pin-menu {
 	position: absolute;
 	box-sizing: border-box;
