@@ -63,7 +63,7 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     const serverPublicKey=await readFile(join(dir,"db","public_key.pem"),"utf8");
     const login={host,port:+mysql,user:"root",password};
     const baseline=await api(db+"/test",{...login,transport:{serverPublicKey}});
-    await t.test("MySQL accepts VARBINARY version and database names",async()=>{
+    await t.test("MySQL binary metadata and DDL hover before the first query",async t=>{
         // Only this connection requests a binary result from the isolated MySQL fixture.
         const statements=new Map([
             ["SELECT VERSION()", "SELECT CAST(VERSION() AS BINARY)"],
@@ -102,6 +102,22 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
             assert.deepEqual(rewritten,new Set(statements.keys()));
             assert.equal(result.version,baseline.version);
             assert.ok(result.databases.includes("fixture"));
+            await t.test("cold hover needs no index listing even when MySQL rejects DISTINCT with 3065",async()=>{
+                // Reproduce the strict server's rejection on versions that accept the original alias.
+                const listing="SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY INDEX_NAME";
+                statements.set(listing,listing.replace("INDEX_NAME AS name","COLUMN_NAME AS name"));
+                const {id}=await api(db,{...login,name:"cold-hover",port:proxy.address().port,settings:{readOnly:true}});
+                const sql="SELECT title FROM items";
+                const input={database:"fixture",session:randomUUID().replaceAll("-",""),sql};
+                const hover=word=>api(db+"/"+id+"/query/hover",{...input,position:sql.indexOf(word)+1});
+                const table=await hover("items");
+                assert.equal(table?.kind,"table",table?.message);
+                assert.match(table.definition.sql,/CREATE TABLE/);
+                const column=await hover("title");
+                assert.equal(column?.kind,"column",column?.message);
+                assert.equal(column.column.name,"title");
+                assert.ok(!rewritten.has(listing));
+            });
         }finally{proxy.close();}
     });
     const pair=ssh2.utils.generateKeyPairSync("ed25519");
@@ -127,7 +143,9 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     assert.equal((await api(conn+"tables?database=fixture"))[0].name,"items");
     const target="?database=fixture&table=items";
     assert.deepEqual((await api(conn+"schema"+target)).primaryKey,["id"]);
-    assert.match((await api(conn+"ddl"+target)).sql,/CREATE TABLE/);
+    const itemDdl=await api(conn+"ddl"+target);
+    assert.match(itemDdl.sql,/CREATE TABLE/);
+    assert.deepEqual(itemDdl.indexes,["PRIMARY"]);
     assert.deepEqual((await api(conn+"rows"+target)).rows.map(r=>r.cells),[["1","sample"],["2",null]]);
     assert.match((await api(conn+"ddl",{database:"fixture",table:"items",change:{kind:"comment",comment:"hello"},apply:false})).sql,/hello/);
     await api("/databaseManager/query/diagnostics",{sql:"SELECT 1"});

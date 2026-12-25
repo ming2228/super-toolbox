@@ -62,9 +62,9 @@ export async function editor(id,action,b){
                     const target={connectionId:id,database,table};
                     const [cols]=await conn.query("SELECT COLUMN_NAME AS name,COLUMN_TYPE AS colType,IS_NULLABLE AS nullable,COLUMN_DEFAULT AS defaultValue,COLUMN_COMMENT AS colComment,EXTRA AS extra FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION",[database,table]);
                     const columns=cols.map(c=>({name:c.name,type:c.colType,nullable:c.nullable==="YES",defaultValue:c.defaultValue,extra:c.extra,comment:c.colComment}));
-                    const [meta]=await conn.query("SELECT TABLE_COMMENT AS description FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",[database,table]);
-                    const [indexes]=await conn.query("SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY INDEX_NAME",[database,table]);
-                    return {definition:{target,kind,sql},columns,comment:meta[0]?.description??"",indexes:indexes.map(i=>i.name)};
+                    // Hover and navigation only consume the definition and columns.
+                    // The table editor loads indexes separately through GET /ddl.
+                    return {definition:{target,kind,sql},columns};
                 });
                 if(!name)return result.definition;
                 const {target,kind,sql}=result.definition;
