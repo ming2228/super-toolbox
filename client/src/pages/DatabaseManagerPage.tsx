@@ -14,6 +14,9 @@ import {
 } from "../../../shared/databaseManager.ts";
 import DatabaseConnectionModal from "../components/DatabaseConnectionModal.tsx";
 import DatabaseTableWorkspace from "../components/DatabaseTableWorkspace.tsx";
+import {DatabaseExportContext, DatabaseExportQueue} from "../components/databaseExportQueue.ts";
+import DatabaseExportButton from "../components/DatabaseExportButton.tsx";
+import {saveDownload} from "../utils/saveDownload.ts";
 import DatabaseQueryConsole from "../components/DatabaseQueryConsole.tsx";
 import DatabaseConsoleHistory from "../components/DatabaseConsoleHistory.tsx";
 import {useDatabaseConsoleDrafts} from "../components/useDatabaseConsoleDrafts.ts";
@@ -74,6 +77,8 @@ export default function DatabaseManagerPage() {
 	const tabsRef = useRef(tabs);
 	const [activeKey, setActiveKey] = useState<string | null>(null);
 	const [historyOpen, setHistoryOpen] = useState(false);
+	const [exportQueue] = useState(() => new DatabaseExportQueue(saveDownload));
+	useEffect(() => () => exportQueue.dispose(), [exportQueue]);
 	const [nameEntry, setNameEntry] = useState<{console: DatabaseConsole; name: string}>();
 	const [renaming, setRenaming] = useState(false);
 	const nameInput = useRef<InputRef>(null);
@@ -626,6 +631,7 @@ export default function DatabaseManagerPage() {
 				<div className="database-workspace-tabs">
 					<RequestTabBar tabs={descriptors} activeKey={activeKey} onSelect={setActiveKey} onClose={closeTabs}
 						workspaceId={workspaceId} label="数据库工作区标签" />
+					<DatabaseExportButton queue={exportQueue} />
 					<Button type="text" size="small" icon={<MoreOutlined />} title="已关闭的查询控制台"
 						aria-label="已关闭的查询控制台" aria-haspopup="dialog" disabled={Boolean(closingTabs)}
 						onClick={() => setHistoryOpen(true)} />
@@ -638,23 +644,25 @@ export default function DatabaseManagerPage() {
 				<div className="database-workspace-body" id={workspaceId} tabIndex={-1} role={activeKey ? "tabpanel" : undefined}
 					aria-labelledby={activeKey ? requestTabId(activeKey) : undefined}>
 					{!activeTab && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="在左侧选择表或新建查询" />}
-					{tabs.map((tab) => {
-						const profile = (!tab.definition && tab.previousProfile) || profiles.find(({id}) => id === tab.connectionId);
-						if (!profile) return null;
-						const onPending = (value: boolean) => value ? dirtyTabs.current.add(tab.id) : dirtyTabs.current.delete(tab.id);
-						const console = tab.console;
-						return <div className="database-workspace-pane" hidden={tab.id !== activeKey} inert={closingTabs?.has(tab.id) || (!tab.definition && !!tab.previousProfile)} key={tab.session ?? tab.id}>
-							{tab.definition ? <DatabaseDdlWorkspace connectionName={profile.name} definition={tab.definition} sourceSession={tab.sourceSession}
-								sourceClosed={Boolean(tab.sourceSession && !tabs.some(({id, session}) => id === tab.sourceId && session === tab.sourceSession))} />
-								: tab.table && tab.database ? <DatabaseTableWorkspace profile={profile}
-								target={{connectionId: tab.connectionId, database: tab.database, table: tab.table}}
-								session={tab.session} revisionKey={tab.revision} onPending={onPending} onDdl={(target) => void openTableDdl(tab, target)} />
-								: console && <DatabaseQueryConsole profile={profile} session={tab.session} initialSql={console.sql}
-									initialDatabase={tab.database} onPending={onPending} draftError={drafts.errorFor(console)}
-									onDraftChange={(draft) => {latestDraft.current.set(tab.id, draft); drafts.update(console, draft);}} onRetryDraft={() => void drafts.flush(console)}
-									onDdl={(definition) => showDdl(tab, definition)} />}
-						</div>;
-					})}
+					<DatabaseExportContext.Provider value={exportQueue}>
+						{tabs.map((tab) => {
+							const profile = (!tab.definition && tab.previousProfile) || profiles.find(({id}) => id === tab.connectionId);
+							if (!profile) return null;
+							const onPending = (value: boolean) => value ? dirtyTabs.current.add(tab.id) : dirtyTabs.current.delete(tab.id);
+							const console = tab.console;
+							return <div className="database-workspace-pane" hidden={tab.id !== activeKey} inert={closingTabs?.has(tab.id) || (!tab.definition && !!tab.previousProfile)} key={tab.session ?? tab.id}>
+								{tab.definition ? <DatabaseDdlWorkspace connectionName={profile.name} definition={tab.definition} sourceSession={tab.sourceSession}
+									sourceClosed={Boolean(tab.sourceSession && !tabs.some(({id, session}) => id === tab.sourceId && session === tab.sourceSession))} />
+									: tab.table && tab.database ? <DatabaseTableWorkspace profile={profile}
+									target={{connectionId: tab.connectionId, database: tab.database, table: tab.table}}
+									session={tab.session} revisionKey={tab.revision} onPending={onPending} onDdl={(target) => void openTableDdl(tab, target)} />
+									: console && <DatabaseQueryConsole profile={profile} session={tab.session} initialSql={console.sql}
+										initialDatabase={tab.database} onPending={onPending} draftError={drafts.errorFor(console)}
+										onDraftChange={(draft) => {latestDraft.current.set(tab.id, draft); drafts.update(console, draft);}} onRetryDraft={() => void drafts.flush(console)}
+										onDdl={(definition) => showDdl(tab, definition)} />}
+							</div>;
+						})}
+					</DatabaseExportContext.Provider>
 				</div>
 			</section>
 			{editor && <DatabaseConnectionModal profile={editor.profile} onClose={() => setEditor(undefined)} onSaved={saved} />}

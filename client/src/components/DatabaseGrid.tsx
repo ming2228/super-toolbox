@@ -3,6 +3,7 @@ import {ConfigProvider, Dropdown, Table, Typography, theme, type TableColumnType
 import {useDatabaseRowActions, type DatabaseRowActions} from "./DatabaseRowActions.tsx";
 import type {DatabaseRow, DatabaseRowSource} from "../../../shared/databaseManager.ts";
 import DatabaseGridToolbar, {type DatabaseGridEditing, type DatabaseGridRefresh} from "./DatabaseGridToolbar.tsx";
+import type {DatabaseExportTarget} from "../http/databaseExport.ts";
 import DatabaseCellPreview, {type LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 import {useDatabaseGridEdits, type GridDraftHistoryControl} from "./useDatabaseGridEdits.ts";
 import {databaseCellFilterKey, databaseCellSingleLine, databaseCellText, databaseColumnFilter} from "./databaseColumnFilter.tsx";
@@ -13,7 +14,7 @@ const databaseTableTheme = {components: {Table: {headerBorderRadius: 0}}};
 
 export type DatabaseGridColumn<Row> = TableColumnType<Row> & {filterName?: string};
 
-export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSource, rowActions, dataSource, page, loadCellText, editing, draftHistory, updateDeniedColumns, exportName, refresh, ...props}: Omit<TableProps<Row>, "columns"> & {
+export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSource, rowActions, dataSource, page, loadCellText, editing, draftHistory, updateDeniedColumns, exportTarget, refresh, ...props}: Omit<TableProps<Row>, "columns"> & {
 	columns: DatabaseGridColumn<Row>[];
 	rowSource?: DatabaseRowSource;
 	rowActions?: DatabaseRowActions;
@@ -22,7 +23,7 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 	editing?: DatabaseGridEditing;
 	draftHistory?: GridDraftHistoryControl;
 	updateDeniedColumns?: readonly number[];
-	exportName: string;
+	exportTarget?: DatabaseExportTarget;
 	refresh: DatabaseGridRefresh;
 }) {
 	const gridRef = useRef<HTMLDivElement>(null);
@@ -206,9 +207,7 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 		}, onBusyChange: (busy) => {
 			setEditBusy(busy);
 			editing.onBusyChange?.(busy);
-		}}} draft={editGrid.draft} gridBusy={isBusy} onDiscard={clearEdits} exportName={`${exportName}-第${page}页.json`} loadCellText={loadCellText} refresh={refresh}
-			columns={columns.flatMap(({filterName}) => filterName === undefined ? [] : [filterName])}
-			rows={filteredRows?.map(({cells}) => cells) ?? []} />
+		}}} draft={editGrid.draft} gridBusy={isBusy} onDiscard={clearEdits} exportTarget={exportTarget} refresh={refresh} />
 		<div ref={gridRef} role="region" aria-busy={isBusy} aria-label="数据表格" tabIndex={0}
 			onCopy={editGrid.onCopy} onPaste={editGrid.onPaste} onKeyDown={editGrid.onKeyDown}
 			className={hasHorizontalScroll ? "database-grid database-grid-wide" : "database-grid"}

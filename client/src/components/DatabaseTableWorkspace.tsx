@@ -11,7 +11,7 @@ import DatabasePagination from "./DatabasePagination.tsx";
 import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
 
 type TableQuery = DatabaseQuery & {fallbackPage?: number};
-type LoadedPage = {page: number; confirmedPages: number; result: DatabasePage};
+type LoadedPage = {page: number; confirmedPages: number; result: DatabasePage; filter: Pick<DatabaseQuery, "filterColumn" | "filter">};
 
 function display(value: DatabaseCell) {
 	if (value === null) return <Typography.Text type="secondary">NULL</Typography.Text>;
@@ -82,6 +82,7 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 				const result = response.result;
 				setLoaded((previous) => ({
 					page: query.page, result,
+					filter: query.filterColumn && query.filter ? {filterColumn: query.filterColumn, filter: query.filter} : {},
 					confirmedPages: result.hasNext ? Math.max(previous?.confirmedPages ?? 1, query.page) : query.page,
 				}));
 			}
@@ -187,7 +188,9 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 						page={currentPage} loadCellText={loadCellText}
 						refresh={{enabled: true, loading, onRefresh: refresh}}
 						rowKey={(row) => row.key ? JSON.stringify(row.key) : `page-${currentPage}-${row.index}`}
-						columns={tableColumns} loading={busy} dataSource={rows} exportName={target.table} updateDeniedColumns={deniedIndexes}
+						columns={tableColumns} loading={busy} dataSource={rows} updateDeniedColumns={deniedIndexes}
+						exportTarget={loaded && {connectionId, name: table,
+							input: {source: "table", session, database, table, ...loaded.filter}}}
 						editing={readOnly || !canUpdate || schema.type !== "table" ? undefined : {
 							connectionId, session, column: (index) => schema.columns[index]?.writable ? schema.columns[index] : undefined,
 							onBusyChange: setEditingCell,

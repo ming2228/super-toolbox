@@ -1,0 +1,119 @@
+.database-workspace-tabs > .database-export-button {
+	position: relative;
+	margin-inline-end: 2px;
+}
+
+.database-export-dot {
+	position: absolute;
+	top: 1px;
+	right: 1px;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background-color: currentColor;
+	pointer-events: none;
+}
+
+.database-export-dot:not([data-state="running"]) {
+	animation: database-export-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes database-export-pulse {
+	0%, 100% { opacity: .45; box-shadow: 0 0 0 transparent; }
+	50% { opacity: 1; box-shadow: 0 0 6px currentColor; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.database-export-dot:not([data-state="running"]) { animation: none; }
+}
+
+.database-export-list {
+	width: min(600px, calc(100vw - 64px));
+}
+
+.database-export-scroll {
+	max-height: min(430px, 60vh);
+	overflow: auto;
+	margin-top: 6px;
+}
+
+.database-export-list table {
+	width: 100%;
+	table-layout: fixed;
+	border-spacing: 0;
+	text-align: start;
+}
+
+.database-export-list thead {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+}
+
+.database-export-list :is(tbody, tr) {
+	border-color: inherit;
+}
+
+.database-export-list :is(th, td) {
+	padding: 8px 6px;
+	vertical-align: top;
+	text-align: start;
+}
+
+.database-export-list th {
+	font-size: 12px;
+	font-weight: 500;
+}
+
+.database-export-list td {
+	border-top: 1px solid;
+	border-color: inherit;
+}
+
+.database-export-list th:nth-child(2) {
+	width: 29%;
+}
+
+.database-export-list :is(th, td):last-child {
+	width: 56px;
+	text-align: center;
+}
+
+.database-export-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.database-export-sql {
+	display: block;
+	width: 100%;
+	margin: 3px 0 0;
+	padding: 0;
+	background: none;
+	border: 0;
+	cursor: pointer;
+	text-align: start;
+	font: 12px/1.5 ui-monospace, monospace;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.database-export-sql[aria-expanded="false"] {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+}
+
+.database-export-sql:hover { text-decoration: underline; }
+
+.database-export-detail, .database-export-count {
+	overflow-wrap: anywhere;
+	font-size: 12px;
+}
+
+.database-export-count {
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+}

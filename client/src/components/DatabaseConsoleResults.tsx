@@ -8,6 +8,7 @@ import DatabaseGrid from "./DatabaseGrid.tsx";
 import DatabaseDdlCode from "./DatabaseDdlCode.tsx";
 import DatabaseFieldDdl from "./DatabaseFieldDdl.tsx";
 import type {DatabaseGridEditing, DatabaseGridRefresh} from "./DatabaseGridToolbar.tsx";
+import type {DatabaseExportTarget} from "../http/databaseExport.ts";
 import type {LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 import DatabasePagination from "./DatabasePagination.tsx";
 import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
@@ -21,12 +22,12 @@ type AppliedEdits = ReadonlyMap<string, ReadonlyMap<number, DatabaseCell> | null
 type ChangePage = (page: number, fetchNext?: boolean) => void;
 const emptyDraftHistory = createGridDraftHistory();
 
-function QueryRows({item, connectionId, connectionName, session, current, confirmedPages, canFetchNext, busy, onPage, loadCellText, editing, applied, draftHistory, refresh, rowActions}: {
+function QueryRows({item, connectionId, connectionName, session, current, confirmedPages, canFetchNext, busy, onPage, loadCellText, editing, applied, draftHistory, refresh, rowActions, exportTarget}: {
 	item: DatabaseResultSet; current?: Page; confirmedPages: number; canFetchNext: boolean;
 	connectionId: string; connectionName: string; session: string;
 	busy: boolean; onPage: ChangePage;
 	loadCellText: LoadDatabaseCellText; editing?: DatabaseGridEditing; applied: AppliedEdits; draftHistory: GridDraftHistoryControl;
-	refresh: DatabaseGridRefresh; rowActions?: DatabaseRowActions;
+	refresh: DatabaseGridRefresh; rowActions?: DatabaseRowActions; exportTarget?: DatabaseExportTarget;
 }) {
 	const columns = useMemo(() => (item.columns ?? []).map((name, column) => {
 		const source = item.columnSources?.[column];
@@ -65,7 +66,7 @@ function QueryRows({item, connectionId, connectionName, session, current, confir
 		{(current?.truncated ?? item.truncated) && <Alert type="info" title="结果读取中断或超出缓存上限，当前显示已保存的部分" />}
 		<DatabaseGrid<QueryRow> rowSource={rowSource} rowActions={rowActions} page={page} rowKey="index" loading={busy && !refresh.loading} dataSource={rows} columns={columns} loadCellText={loadCellText}
 			editing={editing} draftHistory={draftHistory} updateDeniedColumns={current ? current.updateDeniedColumns : item.updateDeniedColumns}
-			exportName={`查询结果-${item.statement}`} refresh={refresh} />
+			exportTarget={exportTarget} refresh={refresh} />
 		<Flex className="database-table-footer database-query-pagination" align="center" justify="space-between" gap={8} wrap>
 			<Typography.Text type="secondary">{automatic ? `本页 ${rows.length.toLocaleString()} 行`
 				: `${item.autoLimit === undefined ? "共" : "已返回"} ${total.toLocaleString()} 行`}</Typography.Text>
@@ -273,6 +274,8 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 			{item.error ? <Alert type="error" showIcon title={`第 ${item.statement} 条语句执行失败`} description={item.error} />
 				: item.columns ? <QueryRows key={activeIndex} item={item} connectionId={connectionId} connectionName={connectionName}
 					session={session} current={current} busy={busy} loadCellText={loadCellText}
+					exportTarget={replay && {connectionId, name: `查询结果-${item.statement}`,
+						manualLimit: item.autoLimit === undefined, input: {source: "query", batchId: result.batchId, ...replay}}}
 					confirmedPages={confirmedPages} canFetchNext={canFetchNext} editing={editing} rowActions={rowActions} applied={applied} draftHistory={draftHistory}
 					refresh={{enabled: Boolean(replay), loading: refreshingIndex === activeIndex, onRefresh: requestRefresh}}
 					onPage={(page, fetchNext) => void loadPage(page, fetchNext)} />
