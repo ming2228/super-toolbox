@@ -21,4 +21,3 @@ client/logs/
 docs/superpowers/
 .superpowers/
 rust/target/
-/server-run-test/
