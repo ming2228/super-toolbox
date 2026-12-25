@@ -61,6 +61,16 @@ async function run(args: string[], optional = false, remote?: {url: string; auth
 		const e = error as {code?: number; stderr?: string; message?: string};
 		if (optional && e.code === 1) return "";
 		const text = e.stderr || e.message || "";
+		if (args[2] === "merge" && args[3] === "--ff-only") {
+			// Extract only the indented file lists from Git's local overwrite diagnostics.
+			const lists = text.matchAll(/would be (?:overwritten|removed) by merge:\r?\n((?:\t[^\r\n]+\r?\n?)+)/g);
+			const paths = Array.from(lists, match => match[1].trimEnd().split(/\r?\n/)).flat();
+			if (paths.length) {
+				const names = paths.slice(0, 20).map(path => path.slice(1, 513));
+				if (paths.length > names.length) names.push("…");
+				throw new RemoteError("工作区内容与远端更新冲突，请先处理以下文件再拉取：\n" + names.join("\n"), 409);
+			}
+		}
 		if (/couldn't find remote ref refs\/heads\//i.test(text))
 			throw new RemoteError("远端分支不存在。首次发布可推送创建同名分支，或抓取后重新选择上游", 409);
 		if (/could not resolve (host|proxy)/i.test(text)) throw new RemoteError("无法解析远端或代理地址，请检查服务端 DNS 和代理设置");
@@ -286,16 +296,12 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 		return;
 	}
 	if (!upstream) throw new RemoteError("请先设置上游分支");
-	const clean = async () => {
-		if (await git(dir, "status", "--porcelain", "--untracked-files=normal")) throw new RemoteError("请先提交或暂存到储藏区，再拉取", 409);
-	};
-	await clean();
 	await network("fetch", "--no-prune", "--no-recurse-submodules", "--refmap=", "--", name, `+${target}:${remoteRef}`);
 	await checkHead();
-	await clean();
 	const fetched = await git(dir, "rev-parse", "--verify", remoteRef);
 	const [ahead, behind] = (await git(dir, "rev-list", "--left-right", "--count", head + "..." + fetched)).split(/\s+/).map(Number);
 	if (ahead && behind) throw new RemoteError("本地与上游已分叉，无法快进。已保留本地提交，请手动合并", 409);
+	if (!behind) return;
 	await git(dir, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetched);
 }
 

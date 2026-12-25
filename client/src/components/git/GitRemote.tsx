@@ -101,6 +101,7 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 	const [tab, setTab] = useState("");
 	const [pending, setPending] = useState<Pending>();
 	const [snapshot, setSnapshot] = useState<Snapshot>();
+	const [failure, setFailure] = useState<{title: string; message: string}>();
 	const [unverified, setUnverified] = useState(false);
 	const [selectedRemote, setRemote] = useState("");
 	const [branch, setBranch] = useState("");
@@ -190,7 +191,10 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 				cloning ? {...body, credentials} : {action, remote, url: address, ...body, credentials}, {timeout});
 			if (!res.success) {
 				const label = new Map([["push", "推送"], ["pull", "拉取"], ["test", "测试连接"], ["checkPush", "预检推送"], ["fetch", "抓取"]]).get(action);
-				if (address && label && /认证失败|SSH|主机指纹/.test(res.message)) {
+				if (action === "pull" && res.message?.startsWith("工作区内容与远端更新冲突")) {
+					setPending(undefined);
+					setFailure({title: (label || "远端操作") + "失败", message: res.message});
+				} else if (address && label && /认证失败|SSH|主机指纹/.test(res.message)) {
 					// Only retain the original target and guards. Never retain credentials for a retry.
 					setRemote(remote);
 					setPending({action, body, success, url: address, remote,
@@ -361,6 +365,10 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 				<Button className="git-remote-add" disabled={locked} icon={<PlusOutlined/>} onClick={() => changeTab("add")}>添加远端</Button>
 			</>)}
 		</div>}
+		<Modal title={failure?.title} open={!!failure} onCancel={() => setFailure(undefined)}
+			footer={<Button type="primary" onClick={() => setFailure(undefined)}>知道了</Button>}>
+			<div style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "55vh", overflowY: "auto"}}>{failure?.message}</div>
+		</Modal>
 		<Modal destroyOnHidden title={cloning ? "克隆仓库" : "远端管理"} open={Boolean(tab)} width={610} footer={null}
 			closable={!busy} mask={{closable: !busy}} keyboard={!busy} onCancel={() => changeTab("")}>
 			{panelError && <Alert showIcon type="error" title={panelError} action={!error && !cloning && <Button onClick={() => {setError(""); reload();}}>重试读取</Button>}/>}

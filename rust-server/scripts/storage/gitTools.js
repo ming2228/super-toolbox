@@ -85,7 +85,7 @@ export function registerGitTools(tool, tools) {
     remote("fetch","抓取远端并清理已失效的远程跟踪引用。","fetch",target);
     remote("track","设置本地分支跟踪指定的远程分支。hash 为远程跟踪提交，create 表示新建本地分支。",
         "track",{...branchTarget,local:text,hash,create:z.boolean()},"write");
-    remote("pull","将干净的当前分支快进到上游。current、head、目标分支取自 git_remotes。","pull",transfer);
+    remote("pull","将当前分支快进到上游，保留不冲突的本地改动。current、head、目标分支取自 git_remotes。","pull",transfer);
     remote("push","推送已核对的当前提交到目标分支，不强制覆盖。先用 git_remotes 检查目标。","push",{...transfer,confirm});
     remote("remote_delete_branch","删除指定远程分支，仅当远端仍指向已确认的 hash 时生效。","delete",{...branchTarget,hash,confirm});
 }
