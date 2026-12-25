@@ -121,6 +121,10 @@ impl Exchange {
         self.pending.lock().unwrap().is_none()
     }
     pub(super) fn persist(&self) -> Option<String> {
+        // Public reads can succeed without asking Git's helper for credentials.
+        if !self.used() {
+            return None;
+        }
         self.remember
             .as_ref()
             .and_then(|(url, data)| vault::save(url, data).err())

@@ -13,8 +13,9 @@ type Inventory = {keys: KeyInfo[]; agent: boolean};
 type Host = {host: string; fingerprint: string; algorithm: string; trusted: boolean};
 export type Manage = <T = object>(action: string, input: object, notice: string) => Promise<T | undefined>;
 
-export function CredentialsForm({url, onRun, label, manage, busy, canSave}: {
+export function CredentialsForm({url, onRun, label, manage, busy, canSave, onCheckPush}: {
 	canSave: boolean;
+	onCheckPush?: (credentials?: Credentials) => void;
 	url: string; onRun: (credentials?: Credentials, insecureConfirmed?: boolean) => void; label: string; manage?: Manage; busy: string;
 }) {
 	const [username, setUsername] = useState("");
@@ -25,6 +26,7 @@ export function CredentialsForm({url, onRun, label, manage, busy, canSave}: {
 	const filled = Boolean(username || password);
 	const valid = Boolean(username.trim() && password && (!insecure || confirmed));
 	const take = () => {
+		if (manage) setUsername("");
 		setPassword("");
 		setConfirmed(false);
 		return {username: username.trim(), password, remember: canSave && !insecure && remember, insecureConfirmed: insecure && confirmed};
@@ -43,8 +45,10 @@ export function CredentialsForm({url, onRun, label, manage, busy, canSave}: {
 				<Text type="secondary">跨仓库复用请在「服务端设置 → Git 凭据管理 → HTTPS 账号」设置服务默认账号。</Text>
 			</> : <Text type="secondary">凭据仅本次使用，不会保存到服务端。</Text>}
 		<Flex wrap gap={8}>
-			<Button type="primary" loading={!!busy && !busy.startsWith("credential")} disabled={(filled && !valid) || (!manage && insecure && !confirmed)}
+			<Button type="primary" loading={!!busy && !busy.startsWith("credential") && !(onCheckPush && busy === "checkPush")} disabled={(filled && !valid) || (!manage && insecure && !confirmed)}
 				onClick={() => {setConfirmed(false); onRun(filled ? take() : undefined, insecure && confirmed);}}>{label}</Button>
+			{onCheckPush && <Button loading={busy === "checkPush"} disabled={filled && !valid}
+				onClick={() => onCheckPush(filled ? take() : undefined)}>预检推送</Button>}
 			{canSave && manage && !insecure && <>
 				<Button loading={busy === "credentialSave"} disabled={!valid}
 					onClick={() => void manage("credentialSave", take(), "已保存此地址的凭据")}>保存仓库凭据</Button>
@@ -55,7 +59,7 @@ export function CredentialsForm({url, onRun, label, manage, busy, canSave}: {
 				</Popconfirm>
 			</>}
 		</Flex>
-		<Text type="secondary">{canSave && "留空使用现有认证方式。"}公开仓库的读取测试无法验证推送权限。</Text>
+		<Text type="secondary">{canSave && "留空使用现有认证方式。"}公开仓库的读取测试无法验证推送权限。{onCheckPush && "预检只模拟推送。"}</Text>
 	</Flex>;
 }
 

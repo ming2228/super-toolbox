@@ -50,6 +50,15 @@ async fn git(
     let remote = args
         .first()
         .and_then(|arg| arg.strip_prefix("--toolbox-remote="));
+    // Keep merge diagnostics parseable and display non-ASCII paths as UTF-8.
+    let fast_forward = args.get(2).is_some_and(|arg| arg == "merge")
+        && args.get(3).is_some_and(|arg| arg == "--ff-only");
+    if fast_forward {
+        command.args(["-c", "core.quotePath=false"]);
+    }
+    if remote.is_some() || fast_forward {
+        command.env("LC_ALL", "C").env("LANGUAGE", "C");
+    }
     let mut remember = None;
     // A shared service must not supply its OS account's Git or netrc identity
     // to user-initiated transfers. Hold the empty home until Git exits.

@@ -23,12 +23,13 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 		}
 		await rm(dir, {recursive: true, force: true});
 	});
-	async function api(path, body, expected = 200) {
+	async function api(path, body, expected = 200, message) {
 		const res = await request(base + "/git" + path, {method: body ? "POST" : "GET",
 			headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
 		const packet = await res.json();
 		assert.doesNotMatch(JSON.stringify(packet), /fixture-secret/);
 		assert.equal(packet.code, expected, path + " " + (body?.action || "") + " " + packet.message);
+		if (message) assert.match(packet.message, message);
 		return packet.result;
 	}
 	const git = (cwd, ...args) => execFileSync("git", args, {cwd, env, stdio: "pipe", encoding: "utf8"}).trim();
@@ -107,7 +108,7 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	await remote("/git/repos/"+repo.id+"/reveal", attempt, undefined, 403);
 	await api("/clone", {url, path}, 400);
 	const endpoint = "/repos/" + repo.id + "/remote";
-	const send = (action, body = {}, expected) => api(endpoint, {remote: "origin", url, action, ...body}, expected);
+	const send = (action, body = {}, expected, message) => api(endpoint, {remote: "origin", url, action, ...body}, expected, message);
 	const initial = await api(endpoint);
 	assert.equal(initial.upstream, "origin/main");
 	assert.deepEqual(initial.counts, {ahead: 0, behind: 0});
@@ -130,12 +131,38 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	await api("/ssh", {action:"sshGenerate",key:"../invalid"},400);
 	const creds={username:"local",password:"fixture-secret $ ' &",remember:false};
 	let authenticated=0;
+	let deniedPush=false;
 	const server=createServer((req,res)=>{
+		if(req.url.startsWith("/public.git/")){
+			if(req.url.includes("service=git-receive-pack")){
+				deniedPush=true;
+				return res.writeHead(403).end();
+			}
+			return res.writeHead(200,{"content-type":"text/plain"}).end("");
+		}
 		if(req.headers.authorization !== "Basic "+Buffer.from(creds.username+":"+creds.password).toString("base64")){
 			res.writeHead(401,{"WWW-Authenticate":'Basic realm="test"'}).end();
 			return;
 		}
 		authenticated++;
+		if (req.url.startsWith("/bare.git/")) {
+			const address = new URL(req.url, "http://localhost");
+			const chunks = [];
+			req.on("data", chunk => chunks.push(chunk));
+			req.on("end", () => {
+				const input = Buffer.concat(chunks);
+				const reply = execFileSync("git", ["http-backend"], {
+					cwd: dir, input, stdio: "pipe",
+					env: {...env, GIT_PROJECT_ROOT: dir, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "local",
+						PATH_INFO: address.pathname, QUERY_STRING: address.search.slice(1), REQUEST_METHOD: req.method,
+						CONTENT_LENGTH: String(input.length), CONTENT_TYPE: req.headers["content-type"] || ""}
+				});
+				const split = reply.indexOf("\r\n\r\n");
+				const type = reply.toString("ascii", 0, split).match(/^Content-Type: (.+)$/mi);
+				res.writeHead(200, {"content-type": type[1]}).end(reply.subarray(split + 4));
+			});
+			return;
+		}
 		res.writeHead(200,{"content-type":"text/plain"}).end("");
 	}).listen(0,"127.0.0.1");
 	await once(server,"listening");
@@ -150,9 +177,27 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 		await send("test",{...http,credentials:creds},400);
 		await send("test",http,400);
 		assert.equal(authenticated,0);
-		await send("test",{...http,credentials:{...creds,insecureConfirmed:true}});
+		const credentials={...creds,insecureConfirmed:true};
+		assert.equal((await send("test",{...http,credentials})).authenticated,true);
 		assert.ok(authenticated>0);
 		await send("test",http,400);
+		const readOnly={remote:"public",url:http.url.replace("/repo.git","/public.git")};
+		await send("add",readOnly);
+		assert.equal((await send("test",{...readOnly,credentials})).authenticated,false);
+		git(path,"switch","-c","preview");
+		const preview = {credentials, current:"preview", branch:"preview", head:initial.head};
+		await send("checkPush",{...readOnly,...preview},400,/认证失败/);
+		assert.ok(deniedPush,"push check must contact git-receive-pack even when reads succeed");
+		const writable = {remote:"writable",url:http.url.replace("/repo.git","/bare.git")};
+		await send("add", writable);
+		assert.equal((await send("checkPush", {...writable, ...preview})).authenticated, true);
+		assert.equal(git(url, "branch", "--list", "preview"), "");
+		await send("push", {...writable, ...preview, confirm:"writable/preview"});
+		assert.equal(git(url, "rev-parse", "preview"), initial.head);
+		await send("pull", {...writable, ...preview});
+		git(path,"switch","main");
+		git(path,"remote","remove","writable");
+		git(path,"remote","remove","public");
 		assert.doesNotMatch(git(path,"config","--local","--list"),/fixture-secret/);
 		git(path,"remote","remove","local-http");
 	} finally {server.close();}
@@ -167,7 +212,7 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	await send("auth", {auth});
 	assert.deepEqual((await api(endpoint)).auth, auth);
 	await send("auth", {auth: {...auth, helper: "store"}}, 400);
-	await send("test");
+	assert.equal((await send("test")).authenticated,null);
 	await send("add", {remote: "--invalid"}, 400);
 	await send("add", {remote: "second"});
 	assert.equal((await api(endpoint)).remotes.length, 2);
@@ -175,6 +220,8 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	assert.equal((await api(endpoint)).remotes.find(r => r.name === "unsafe").url, null);
 	await send("fetch", {remote: "unsafe"}, 409);
 	const guard = {current: "main", branch: "main", head: initial.head};
+	await send("checkPush", {...guard, current: "feature"}, 409);
+	await send("checkPush", {...guard, branch: "topic/test"}, 400);
 	await send("push", guard, 400);
 	await send("delete", topic, 400);
 	git(source, "commit", "--allow-empty", "-m", "second");
@@ -186,6 +233,10 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	const updated = (await api(endpoint)).branches.find(b => b.branch === "topic/test");
 	await send("delete", {...updated, confirm: "origin/topic/test"});
 	assert.equal(git(url, "branch", "--list", "topic/test"), "");
+	git(path, "switch", "feature");
+	await send("pull", {...guard, current: "feature", branch: "topic/test"}, 409, /远端分支不存在/);
+	assert.equal(git(path, "rev-parse", "HEAD"), initial.head);
+	git(path, "switch", "main");
 	await writeFile(join(path, "local"), "unsaved");
 	await send("pull", guard, 409);
 	await rm(join(path, "local"));
@@ -194,11 +245,16 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	git(path, "commit", "--allow-empty", "-m", "third");
 	assert.deepEqual((await api(endpoint)).counts, {ahead: 1, behind: 0});
 	await send("push", {...guard, confirm: "origin/main"}, 409);
+	await send("checkPush", guard, 409);
 	const head = git(path, "rev-parse", "HEAD");
 	await send("push", {...guard, head, confirm: "origin/main"});
 	assert.equal(git(url, "rev-parse", "main"), head);
 	git(path, "switch", "-c", "publish");
-	await send("push", {current: "publish", branch: "publish", head, confirm: "origin/publish"});
+	const publish = {current: "publish", branch: "publish", head};
+	assert.equal((await send("checkPush", publish)).authenticated, null);
+	assert.equal(git(url, "branch", "--list", "publish"), "");
+	assert.equal(git(path, "for-each-ref", "--format=%(upstream)", "refs/heads/publish"), "");
+	await send("push", {...publish, confirm: "origin/publish"});
 	assert.equal((await api(endpoint)).upstream, "origin/publish");
 	git(path, "switch", "main");
 	git(path, "commit", "--allow-empty", "-m", "local");

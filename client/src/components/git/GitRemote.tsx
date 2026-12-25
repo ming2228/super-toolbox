@@ -101,6 +101,7 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 	const [tab, setTab] = useState("");
 	const [pending, setPending] = useState<Pending>();
 	const [snapshot, setSnapshot] = useState<Snapshot>();
+	const [unverified, setUnverified] = useState(false);
 	const [selectedRemote, setRemote] = useState("");
 	const [branch, setBranch] = useState("");
 	const [local, setLocal] = useState("");
@@ -165,6 +166,8 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 	const locked = disabled || Boolean(busy);
 	const guard = {current, head, branch: target};
 	const confirm = remote + "/" + target;
+	const uncachedTarget = !blocked && !branches.some(item => item.branch === target);
+	const firstPushHint = `本地未记录 ${confirm}。可先抓取确认，首次推送会尝试创建远端分支 ${target}。`;
 	const changeTab = (key: string) => {
 		setTab(key); setNotice(""); setError("");
 		if (key !== "auth") setPending(undefined);
@@ -180,13 +183,13 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 			setError("请移除地址中的用户名密码、令牌或查询参数，改用 SSH 或系统凭据管理器");
 			return;
 		}
-		setBusy(action); setError(""); setNotice(""); onBusyChange(true);
+		setBusy(action); setError(""); setNotice(""); setUnverified(false); onBusyChange(true);
 		try {
 			const cloning = action === "clone";
-			const res = await http.post<{id: string; authWarning?: string}>(cloning ? apiUrl("/git/clone") : endpoint,
+			const res = await http.post<{id: string; authWarning?: string; authenticated?: boolean | null}>(cloning ? apiUrl("/git/clone") : endpoint,
 				cloning ? {...body, credentials} : {action, remote, url: address, ...body, credentials}, {timeout});
 			if (!res.success) {
-				const label = new Map([["push", "推送"], ["pull", "拉取"], ["test", "测试连接"], ["fetch", "抓取"]]).get(action);
+				const label = new Map([["push", "推送"], ["pull", "拉取"], ["test", "测试连接"], ["checkPush", "预检推送"], ["fetch", "抓取"]]).get(action);
 				if (address && label && /认证失败|SSH|主机指纹/.test(res.message)) {
 					// Only retain the original target and guards. Never retain credentials for a retry.
 					setRemote(remote);
@@ -208,10 +211,21 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 			}
 			if (pending && action === pending.action) setPending(undefined);
 			if (action === "delete") setBranch("");
-			if (tab) setNotice(success);
-			else message.success(success);
-			if (action !== "test" || credentials?.remember) reload();
-			if (!["test", "selectAccount", "auth", "credentialSave", "credentialClear"].includes(action)) onRefresh();
+			const checking = action === "test" || action === "checkPush";
+			let feedback = success;
+			if (checking && res.result?.authenticated === true) feedback += "，已使用工具箱凭据";
+			if (checking && res.result?.authenticated === false) {
+				setUnverified(true);
+				feedback += "，可能使用了匿名访问或系统认证，未验证工具箱凭据";
+				if (credentials?.remember) feedback += "，本次输入未保存";
+			}
+			if (checking && credentials && !credentials.remember)
+				feedback += "。本次输入仅用于此次检查，正式推送会重新匹配凭据";
+			if (action === "checkPush") feedback += "。未发送提交，实际推送仍受远端规则限制。";
+			if (tab) setNotice(feedback);
+			else message.success(feedback);
+			if (!checking || credentials?.remember) reload();
+			if (!checking && !["selectAccount", "auth", "credentialSave", "credentialClear"].includes(action)) onRefresh();
 		} finally { setBusy(""); onBusyChange(false); }
 	};
 
@@ -221,7 +235,8 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 	};
 	const dirtyAuth = !!snapshot && (auth.ssh !== snapshot.auth.ssh || auth.key !== snapshot.auth.key || auth.helper !== snapshot.auth.helper);
 	const authenticate = (credentials?: Credentials) => retry ? submit(retry.action, retry.body, retry.success, credentials)
-		: submit("test", {}, "已验证远端读取权限", credentials);
+		: submit("test", {}, "远端可读", credentials);
+	const checkPush = (credentials?: Credentials) => submit("checkPush", guard, `${confirm} 推送预检通过`, credentials);
 	const settingsLink = <Link to="/server-settings#git-credentials" onClick={() => changeTab("")}>前往服务端设置管理 Git 凭据与 SSH 密钥</Link>;
 	const cloning = tab === "clone";
 	const sshClone = sshAddress(source.trim());
@@ -262,10 +277,12 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 			</Flex>
 			{accountPicker}
 			<Flex wrap gap={8}>
-				<Button disabled={!address || sshBlocked} loading={busy === "test"} onClick={() => submit("test", {}, "已验证远端读取权限")}>测试连接</Button>
+				<Button disabled={!address || sshBlocked} loading={busy === "test"} onClick={() => submit("test", {}, "远端可读")}>测试连接</Button>
+				<Button disabled={!!blocked} title={blocked || `模拟推送到 ${confirm}`} loading={busy === "checkPush"} onClick={() => checkPush()}>预检推送</Button>
 				<Button disabled={!address || sshBlocked} loading={busy === "fetch"} onClick={() => submit("fetch", {}, "抓取完成")}>抓取</Button>
 			</Flex>
 			{sshBlocked && <Alert type="info" title={sshDenied}/>}
+			{uncachedTarget && <Alert type="info" showIcon title={firstPushHint}/>}
 			<Text type="secondary">计数和分支来自服务端缓存。抓取会更新缓存并清理已失效的远程分支引用。</Text>
 			<Divider style={{margin: 0}}/>
 			<Flex gap={8} align="center">
@@ -308,6 +325,7 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 			styles={{root: {maxWidth: "min(420px, 95vw)", overflowWrap: "anywhere"}}}
 			title={`推送 ${current} 到 ${confirm}？`} description={<div style={{overflowWrap: "anywhere"}}>
 				{address}<br/>本地提交 {head.slice(0, 10)}{!upstream && "，推送后设置上游"}。
+				{uncachedTarget && <div>{firstPushHint}</div>}
 			</div>} okText="确认推送" cancelText="取消" onConfirm={() => submit("push", {...guard, confirm}, "推送完成")}>
 			<Button className="git-remote-push" icon={<ArrowUpOutlined/>} title={pushHint} aria-label="推送" aria-description={pushHint}
 				disabled={locked || !!blocked} loading={busy === "push"}>
@@ -346,7 +364,7 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 		<Modal destroyOnHidden title={cloning ? "克隆仓库" : "远端管理"} open={Boolean(tab)} width={610} footer={null}
 			closable={!busy} mask={{closable: !busy}} keyboard={!busy} onCancel={() => changeTab("")}>
 			{panelError && <Alert showIcon type="error" title={panelError} action={!error && !cloning && <Button onClick={() => {setError(""); reload();}}>重试读取</Button>}/>}
-			{notice && <Alert showIcon type="success" title={notice}/>}
+			{notice && <Alert showIcon type={unverified ? "info" : "success"} title={notice}/>}
 			<Form layout="vertical" disabled={locked} component="div">
 				<Tabs destroyOnHidden activeKey={tab} onChange={changeTab} items={cloning ? [
 					{key: "clone", label: "克隆仓库", disabled: !!busy, children: tab === "clone" && cloneTab}
@@ -366,7 +384,8 @@ function RemotePanel({access, repoId, worktree, disabled, revision, onRefresh, o
 						{accountPicker && <div style={{marginBottom: 12}}>{accountPicker}</div>}
 						{address && /^https?:\/\//.test(address) &&
 							<CredentialsForm canSave={access.credentials} manage={access.credentials ? manage : undefined} key={JSON.stringify([remote, address])} url={address} busy={busy}
-								label={retry?.label ?? "测试连接"} onRun={authenticate}/>}
+								label={retry?.label ?? "测试连接"} onRun={authenticate}
+								onCheckPush={!blocked && !retry ? checkPush : undefined}/>}
 						{sshBlocked && <Alert type="info" title={sshDenied}/>}
 						{access.credentials && address && sshAddress(address) &&
 							<Button type="primary" disabled={dirtyAuth} onClick={() => authenticate()}>{retry?.label ?? "测试连接"}</Button>}

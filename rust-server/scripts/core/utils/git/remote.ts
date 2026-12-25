@@ -61,12 +61,32 @@ async function run(args: string[], optional = false, remote?: {url: string; auth
 		const e = error as {code?: number; stderr?: string; message?: string};
 		if (optional && e.code === 1) return "";
 		const text = e.stderr || e.message || "";
+		if (/couldn't find remote ref refs\/heads\//i.test(text))
+			throw new RemoteError("远端分支不存在。首次发布可推送创建同名分支，或抓取后重新选择上游", 409);
+		if (/could not resolve (host|proxy)/i.test(text)) throw new RemoteError("无法解析远端或代理地址，请检查服务端 DNS 和代理设置");
+		if (/certificate (problem|verify failed)|SSL certificate|server certificate/i.test(text))
+			throw new RemoteError("远端 TLS 证书校验失败，请检查服务端信任的证书和系统时间");
+		if (/GH013|GH006|protected branch|push protection|repository rule violations/i.test(text))
+			throw new RemoteError("远端仓库规则或分支保护拒绝推送，请检查目标分支的推送限制", 409);
+		const status = text.match(/(?:HTTP(?:\/\d(?:\.\d)?)? |returned error: )([45]\d\d)\b/i)?.[1];
+		if (status === "403" || /write access to repository not granted|permission to .* denied to /i.test(text))
+			throw new RemoteError("认证失败，远端拒绝访问。请检查账号、令牌的仓库范围和读写权限");
+		if (status === "404" || /repository .*not found|repository not found/i.test(text))
+			throw new RemoteError("认证失败或仓库不存在，请核对地址和令牌的仓库访问范围");
+		if (status === "401" || /invalid username or token|password authentication is not supported/i.test(text))
+			throw new RemoteError("认证失败，请检查用户名和访问令牌是否有效。GitHub 需要使用访问令牌");
+		if (status) throw new RemoteError(`Git 传输失败（HTTP ${status}），请检查远端服务和代理设置`);
+		if (/GH001|exceeds .*file size limit|large files detected/i.test(text))
+			throw new RemoteError("远端拒绝了超出大小限制的文件，请检查待推送的提交", 409);
+		if (/RPC failed|unexpected disconnect|remote end hung up|connection reset|HTTP\/2 stream/i.test(text))
+			throw new RemoteError("Git 传输中断，请检查服务端网络和代理，抓取核对远端状态后再重试");
+		if (/failed to connect|connection refused/i.test(text)) throw new RemoteError("无法连接远端，请检查服务端网络、代理和端口");
 		if (/REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(text)) throw new RemoteError("SSH 主机指纹已变化，已阻止连接，请核实后手动处理");
 		if (/host key verification|known_hosts/i.test(text)) throw new RemoteError("请先核对 SSH 主机指纹并建立信任");
 		if (!e.stderr && /^(SSH |认证失败|HTTP 认证)/.test(text)) throw new RemoteError(text);
 		if (remote && protocol(remote.url) === "ssh" && /permission denied|publickey|passphrase|agent refused/i.test(text))
 			throw new RemoteError("SSH 认证失败，请检查密钥是否已加载、公钥是否已添加到远端以及仓库权限");
-		if (/permission denied|authentication|username|credential|publickey|403|401/i.test(text)) {
+		if (/permission denied|authentication|username|credential|publickey/i.test(text)) {
 			throw new RemoteError("认证失败，请检查仓库权限、SSH Agent 或系统凭据管理器");
 		}
 		if (/non-fast-forward|fetch first|rejected|stale info|not possible to fast-forward/i.test(text)) {
@@ -116,9 +136,12 @@ async function transfer(dir: string, url: string, auth: Auth, body: Body, admin:
 		const helper = auth.helper === "system" || selected?.selection === "system" ? await systemHelper(dir) : auth.helper;
 		if (helper && helper !== "none") options.push("-c", "credential.helper=" + helper);
 	}
-	const remote = {url, auth, admin, ...selected, credentials: body.credentials, warning: ""};
+	const remote = {url, auth, admin, ...selected, credentials: body.credentials, warning: "", credentialUsed: false};
 	await run([...options, ...args], false, remote);
 	if (remote.warning) body.authWarning = remote.warning;
+	if (body.action === "test" || body.action === "checkPush") {
+		return {authenticated: transport === "https" || transport === "http" ? remote.credentialUsed : null};
+	}
 }
 
 async function clone(body: Body, admin: boolean) {
@@ -238,7 +261,7 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 		if ((await headState(dir)).current !== local) throw new RemoteError("当前分支已变化，请刷新", 409);
 		return git(dir, "branch", "--set-upstream-to=" + remoteRef, "--", local);
 	}
-	if (action !== "push" && action !== "pull") throw new RemoteError("不支持此远端操作");
+	if (action !== "push" && action !== "checkPush" && action !== "pull") throw new RemoteError("不支持此远端操作");
 	const checkHead = async () => {
 		try { await assertNoOperation(dir); }
 		catch { throw new RemoteError("请先完成或中止正在进行的 Git 操作", 409); }
@@ -249,10 +272,13 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 	const {head, current} = await checkHead();
 	const upstream = await git(dir, "for-each-ref", "--format=%(upstream)", "refs/heads/" + current);
 	if (upstream !== remoteRef && (upstream || current !== branch)) throw new RemoteError("请先设置对应的上游分支");
-	if (action === "push") {
-		if (body.confirm !== name + "/" + branch) throw new RemoteError("请确认推送目标");
+	if (action === "push" || action === "checkPush") {
+		const preview = action === "checkPush";
+		if (!preview && body.confirm !== name + "/" + branch) throw new RemoteError("请确认推送目标");
 		// Push the exact object the user confirmed, even if an external process moves HEAD.
-		await network("push", "--no-follow-tags", "--recurse-submodules=no", "--", name, `${head}:${target}`);
+		const result = await network("push", ...(preview ? ["--dry-run", "--no-verify"] : []),
+			"--no-follow-tags", "--recurse-submodules=no", "--", name, `${head}:${target}`);
+		if (preview) return result;
 		if (!upstream) {
 			try { await git(dir, "branch", "--set-upstream-to=" + remoteRef, "--", current); }
 			catch { throw new RemoteError("推送已成功，请抓取后手动设置上游分支"); }
@@ -362,7 +388,8 @@ async function request(req: RouteRequest, sshOnly = false) {
 		const dir = await resolveWorktree(getGitRepo(req.params.id).path, req.query.worktree);
 		if (req.method === "GET") return Result.ok(await state(dir, admin, req.params.id));
 		const result = await change(dir, body, admin, req.params.id);
-		return Result.ok(body.authWarning ? {authWarning: body.authWarning} : result);
+		if (body.authWarning) return Result.ok({...(typeof result === "object" ? result : {}), authWarning: body.authWarning});
+		return Result.ok(result);
 	} catch (error) {
 		if (error instanceof RemoteError) return Result.error(error.code, error.message);
 		return Result.error(400, "无法访问仓库或工作树，请检查目录和权限");
