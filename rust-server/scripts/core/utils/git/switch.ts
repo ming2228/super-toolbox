@@ -1,5 +1,5 @@
 import {detectDriver} from "./driver.js";
-import {assertBranchName, assertNoOperation, gitOut, previousBranch, protectLocalFiles, resolveWorktree, systemBranches} from "./read.js";
+import {assertBranchName, assertNoOperation, gitOut, protectLocalFiles, resolveWorktree, systemBranches} from "./read.js";
 import {remoteInfo, remoteName} from "./remote.js";
 import {commitSelection, readSelection} from "./selection.js";
 import {stashPush} from "./operations.js";
@@ -48,10 +48,12 @@ export async function switchBranch(repo: string, input: SwitchInput, worktree?: 
 async function checkClean(root: string, trackedOnly: boolean) {
 	const dirty = await gitOut(["--no-optional-locks", "-C", root, "status", "--porcelain=v1", "-z",
 		trackedOnly ? "--untracked-files=no" : "--untracked-files=normal", "--ignore-submodules=none"]);
-	if (dirty) fail("工作区存在未提交的修改，请先保存到 Stash 或提交后再切换");
+	if (dirty) fail(trackedOnly
+		? "大工作区存在已跟踪文件的修改，请先处理暂存区和工作区的修改再切换分支"
+		: "工作区存在未提交的修改，请先保存到 Stash 或提交后再切换");
 }
 
-async function checkRecovery(root: string, head: string, target: string) {
+async function checkUntrackedSwitch(root: string, head: string, target: string) {
 	await checkClean(root, true);
 	try {
 		await readSelection(root);
@@ -67,10 +69,9 @@ async function checkRecovery(root: string, head: string, target: string) {
 async function performSwitch(root: string, input: SwitchInput) {
 	const {branch, track, save} = input;
 	const before = await systemBranches(root);
-	const recovery = input.untrackedOnly === true;
-	if (recovery && (save || track !== undefined || input.ignoreConfirmed !== true || !before.current || !before.head ||
-		input.current !== before.current || input.head !== before.head || branch !== await previousBranch(root) || branch === before.current))
-		fail("仅可在确认后返回上一个本地分支，请刷新后重试");
+	const untrackedOnly = input.untrackedOnly === true;
+	if (untrackedOnly && (save || !before.head || input.current !== before.current || input.head !== before.head))
+		fail("请刷新工作区后重新选择分支，大工作区切换不能自动保存修改");
 	if (input.current !== undefined && (input.current !== before.current || input.head !== before.head))
 		fail("当前分支或提交已变化，请刷新后重试");
 	if (track) {
@@ -91,15 +92,13 @@ async function performSwitch(root: string, input: SwitchInput) {
 	const ref = start ?? "refs/heads/" + branch;
 	const resolveTarget = async () => (await gitOut(["-C", root, "rev-parse", "--verify", ref])).trim();
 	const target = await resolveTarget();
-	if (before.head && (recovery || input.ignoreConfirmed !== true)) {
+	if (untrackedOnly) await checkUntrackedSwitch(root, before.head!, target);
+	if (before.head && input.ignoreConfirmed !== true) {
 		// NUL-separated raw records alternate metadata and path. Disable renames to see moved rules as deletions.
 		const diff = await gitOut(["-C", root, "diff", "--raw", "-z", "--no-renames", before.head, target,
 			"--", ":(glob)**/.gitignore"]);
 		const changes = diff.split("\0").filter((line, i) => line && i % 2 === 0);
-		if (recovery) {
-			if (!changes.some(line => /^:\d+ 100(644|755) .* [AMT]$/.test(line))) fail("上一个分支没有可恢复的 .gitignore");
-			await checkRecovery(root, before.head, target);
-		} else if (changes.some(line => !line.endsWith(" A"))) {
+		if (changes.some(line => !line.endsWith(" A"))) {
 			fail("忽略规则将变化。目标分支会删除或修改 .gitignore，依赖和构建产物可能变成大量未跟踪文件，导致工作区加载缓慢或超出限制。");
 		}
 	}
@@ -122,16 +121,16 @@ async function performSwitch(root: string, input: SwitchInput) {
 		}
 	}
 	try {
-		if (track && save) await checkTracking(root, track);
-		if (save || recovery) {
+		if (track && (save || untrackedOnly)) await checkTracking(root, track);
+		if (save || untrackedOnly) {
 			await assertNoOperation(root);
 			const now = await systemBranches(root);
 			if (now.current !== before.current || now.head !== expected) fail("当前分支或提交已变化，已停止切换");
 		}
-		await checkClean(root, recovery);
+		await checkClean(root, untrackedOnly);
 		if (await resolveTarget() !== target) fail("目标分支已变化，请刷新后重试");
 		// Create a tracking branch only as part of the checkout, never on a cancelled prompt.
-		await gitOut(["-C", root, "switch", "--no-overwrite-ignore", ...(recovery ? ["--no-guess", "--no-recurse-submodules"] : []),
+		await gitOut(["-C", root, "switch", "--no-overwrite-ignore", ...(untrackedOnly ? ["--no-guess", "--no-recurse-submodules"] : []),
 			...(start ? ["--track", "-c", branch, "--", start] : ["--", branch])]);
 		return await systemBranches(root);
 	} catch (error) {

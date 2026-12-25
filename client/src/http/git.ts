@@ -52,7 +52,6 @@ export type GitFileChange = {
 };
 
 export type GitBranchList = {
-	previous?: string;
 	current: string | null;
 	head?: string;
 	detached: boolean;
@@ -166,7 +165,7 @@ function commitChanges(id: string, body: {title: string; description: string; ve
 
 export type SwitchTarget = {branch: string; track?: {remote: string; branch: string; url: string; hash: string}};
 function switchBranch(id: string, target: SwitchTarget, state: Pick<Selection, "branch" | "head" | "version">, worktree?: string, save?: "stash" | "temp",
-	flags?: {ignoreConfirmed: true; untrackedOnly?: boolean}) {
+	flags?: {ignoreConfirmed?: boolean; untrackedOnly?: boolean}) {
 	return defaultInstance.post<GitBranchList>(withWorktree(repoUrl(id, "/switch"), worktree), {
 		...target, current:state.branch, head:state.head, version:state.version, save, ...flags
 	});

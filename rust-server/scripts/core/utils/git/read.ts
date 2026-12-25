@@ -17,7 +17,6 @@ export type GitOverview = {
 export type GitLogPage = {commits: (GraphCommit & {unpushedTo?: string})[]; hasMore: boolean; pushNotice?: string};
 
 export type GitBranchList = {
-	previous?: string;
 	current: string | null;
 	head?: string;
 	detached: boolean;
@@ -261,15 +260,10 @@ export async function unmergedPaths(worktree: string): Promise<string[]> {
 		.split("\0").filter(Boolean);
 }
 
-export async function previousBranch(root: string): Promise<string | undefined> {
-	const ref = (await gitOut(["-C", root, "rev-parse", "--symbolic-full-name", "--verify", "-q", "@{-1}"], {okExit1:true})).trim();
-	if (ref.startsWith("refs/heads/")) return ref.slice("refs/heads/".length);
-}
-
 export async function readBranches(repoPath: string, worktreePath?: string): Promise<GitBranchList> {
 	if ((await detectDriver()) === "unavailable") needsSystemGit();
 	const worktree = await resolveWorktree(repoPath, worktreePath);
-	return {...await systemBranches(worktree), previous: await previousBranch(worktree)};
+	return systemBranches(worktree);
 }
 
 export async function readWorkingFiles(repoPath: string, worktreePath?: string): Promise<GitFileChange[]> {

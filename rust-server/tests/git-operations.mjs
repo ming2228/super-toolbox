@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {once} from "node:events";
-import {mkdir, mkdtemp, readFile, rm, truncate, writeFile} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
@@ -235,44 +235,87 @@ test("switch warns before saving when nested ignore rules change", async t => {
 	assert.equal(git("show", "stash^3:local.txt"), "keep");
 });
 
-test("only an explicitly confirmed oversized untracked workspace can return to the previous branch", async t => {
+test("oversized untracked workspaces can switch to any local branch without saving", async t => {
 	const {git, repo, write, read, run} = await isolatedRepository(t);
 	git("switch", "-c", "legacy");
 	git("rm", ".gitignore");
 	git("commit", "-m", "missing rules");
 	const head = git("rev-parse", "HEAD");
+	git("branch", "another");
 	git("switch", "main");
 	await write(".gitignore", "cache/");
 	git("commit", "-am", "ignore cache");
-	git("branch", "another");
 	await run("switch", {branch: "legacy"}, 409, /^忽略规则将变化/);
 	await run("switch", {branch: "legacy", ignoreConfirmed: true});
-	const back = {branch: "main", current: "legacy", head, untrackedOnly: true, ignoreConfirmed: true};
+	const request = {branch: "another", current: "legacy", head, untrackedOnly: true};
 	await mkdir(join(repo, "cache"));
 	await write("cache/0", "keep");
-	await run("switch", back, 409, /未超出限制/);
+	await run("switch", request, 409, /未超出限制/);
 	for (let i = 1; i <= 2000; i += 50) {
 		await Promise.all(Array.from({length: 50}, (_, offset) => write("cache/" + (i + offset), "keep")));
 	}
 	await run("selection", undefined, 413);
-	for (const override of [{branch: "another"}, {head: ""}, {current: undefined}, {save: "temp"},
-		{track: {}}, {ignoreConfirmed: false}, {untrackedOnly: false}]) {
-		await run("switch", {...back, ...override}, 409);
+	for (const override of [{head: ""}, {current: undefined}, {current: "main"}, {save: "temp"},
+		{save: "stash"}, {untrackedOnly: false}]) {
+		await run("switch", {...request, ...override}, 409);
 	}
 	await write("中文.txt", "changed");
-	await run("switch", back, 409);
+	await run("switch", request, 409);
+	assert.equal(await read("中文.txt"), "changed\n");
 	git("add", "中文.txt");
-	await run("switch", back, 409);
+	await run("switch", request, 409);
+	assert.equal(git("show", ":中文.txt"), "changed");
 	git("restore", "--staged", "--worktree", "中文.txt");
+	await run("switch", request);
+	assert.equal(git("branch", "--show-current"), "another");
+	assert.equal(git("ls-files", "--others", "--exclude-standard").split("\n").length, 2001);
+	const back = {...request, current: "another", branch: "main"};
 	await write(".gitignore", "local-only");
 	await run("switch", back, 400, /可能覆盖本地文件/);
 	assert.equal(await read(".gitignore"), "local-only\n");
-	assert.equal(git("branch", "--show-current"), "legacy");
+	assert.equal(git("branch", "--show-current"), "another");
 	await rm(join(repo, ".gitignore"));
 	await run("switch", back);
 	assert.equal(git("branch", "--show-current"), "main");
 	assert.equal(await read("cache/2000"), "keep\n");
 	assert.equal(git("status", "--porcelain"), "");
+	assert.equal(git("stash", "list"), "");
+});
+
+test("oversized tracking switches confirm changed ignore rules and protect ignored files", async t => {
+	const {git, repo, write, read, run, head} = await isolatedRepository(t);
+	const url = "https://example.invalid/repo.git";
+	git("remote", "add", "origin", url);
+	git("switch", "-c", "source");
+	await write(".gitignore", "tmp/");
+	await write("ignored.txt", "remote");
+	git("add", ".");
+	git("commit", "-m", "change rules and track ignored.txt");
+	const hash = git("rev-parse", "HEAD");
+	git("update-ref", "refs/remotes/origin/topic", hash);
+	git("switch", "main");
+	const request = {branch: "local-topic", current: "main", head, untrackedOnly: true,
+		track: {remote: "origin", branch: "topic", url, hash}};
+	const large = join(repo, "large.dat");
+	const size = 256 * 1024 * 1024 + 1;
+	await write("large.dat", "");
+	await truncate(large, size);
+	await run("switch", request, 409, /^忽略规则将变化/);
+	assert.equal(git("branch", "--list", "local-topic"), "");
+	await write("ignored.txt", "keep");
+	const confirmed = {...request, ignoreConfirmed: true};
+	await run("switch", confirmed, 400, /可能覆盖本地文件 ignored\.txt/);
+	assert.equal(git("branch", "--show-current"), "main");
+	assert.equal(git("branch", "--list", "local-topic"), "");
+	assert.equal(await read("ignored.txt"), "keep\n");
+	await rm(join(repo, "ignored.txt"));
+	await run("switch", confirmed);
+	assert.equal(git("branch", "--show-current"), "local-topic");
+	assert.equal(git("rev-parse", "--abbrev-ref", "@{upstream}"), "origin/topic");
+	assert.equal(git("rev-parse", "HEAD"), hash);
+	assert.equal(await read("ignored.txt"), "remote\n");
+	assert.equal((await stat(large)).size, size);
+	assert.equal(git("stash", "list"), "");
 });
 
 test("switch requires a confirmed save even for non-conflicting changes", async t => {

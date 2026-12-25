@@ -390,7 +390,7 @@ export default function GitPage() {
 	const [action, setAction] = useState<GitAction | "stash/manage">();
 	const [cloneRequested, setCloneRequested] = useState(false);
 	const [syncing, setSyncing] = useState(false);
-	const [returnBranch, setReturnBranch] = useState<string>();
+	const [listingTooLarge, setListingTooLarge] = useState(false);
 	const [workspaceError, setWorkspaceError] = useState("");
 	const [latest, setLatest] = useState<GitCommit>();
 	const [contextMenu, setContextMenu] = useState<GitContextMenu | null>(null);
@@ -622,7 +622,7 @@ export default function GitPage() {
 
 	useEffect(() => {
 		const seq = ++workspaceSeq.current;
-		setReturnBranch(undefined);
+		setListingTooLarge(false);
 		const preserve = Boolean(version);
 		if (!preserve) setSnapshot(undefined);
 		if (!repoId || overviewRepoId !== repoId) {setChangesLoading(false); return;}
@@ -665,9 +665,6 @@ export default function GitPage() {
 					setWorkspaceError("");
 					setSnapshot({repoId, worktree: worktreeParam, version, revision:changeRes.result.revision});
 					const light = version.startsWith("list:");
-					const previous = branchRes.result.previous;
-					if (light && previous && branchRes.result.branches.includes(previous) && files.length === changeRes.result.untrackedCount && !files.some(f => f.staged))
-						setReturnBranch(previous);
 					const staged = files.filter(file => file.staged);
 					const onlyIndex = Boolean(branchRes.result.merge) || (staged.length > 0 && !branchRes.result.revert &&
 						!branchRes.result.cherryPick && (preserve ? stagedOnly : true));
@@ -684,8 +681,7 @@ export default function GitPage() {
 					setChangeFiles([]);
 					setSelectedChangePath(null);
 					setSnapshot(undefined);
-					if (changeRes.code === 413 && branchRes.success && branchRes.result?.current && branchRes.result.previous &&
-						branchRes.result.branches.includes(branchRes.result.previous)) setReturnBranch(branchRes.result.previous);
+					setListingTooLarge(changeRes.code === 413 && branchRes.success && !!branchRes.result?.head);
 					setWorkspaceError((!branchRes.success ? branchRes.message : changeRes.message) || "读取未提交修改失败");
 				}
 			} finally {
@@ -1068,35 +1064,42 @@ export default function GitPage() {
 	const noChanges = !changeFiles.length && !operationActive;
 	const scopeBusy = busy || reposLoading;
 	const workspaceReady = Boolean(repoId && overviewRepoId === repoId && version && !workspaceError);
-	const branchDisabled = !workspaceReady || scopeBusy || unavailable || operationActive;
+	const oversized = large || listingTooLarge;
+	const branchDisabled = (!workspaceReady && !listingTooLarge) || scopeBusy || unavailable || operationActive;
 	const remoteData = remoteSnapshot && remoteSnapshot.repoId === repoId && remoteSnapshot.worktree === worktreeParam
 		? remoteSnapshot : undefined;
 	const upstreams = useMemo(() => new Map(remoteData?.tracking?.map(item => [item.local, item.upstream])), [remoteData]);
 	const duplicateName = !!trackRequest && (branches.includes(trackName.trim()) || trackName.trim() === currentBranch);
 	const switchTo = async (target: SwitchTarget, confirmed?: {state: Selection; save: "stash" | "temp"}) => {
-		if (branchDisabled || large || !caps.switch || !repoId || (!confirmed && target.branch === currentBranch)) return;
+		if (branchDisabled || !caps.switch || !repoId || (!confirmed && target.branch === currentBranch)) return;
 		setSwitching(true);
 		try {
-			let state = confirmed?.state;
+			// A large listing is not a full content snapshot. The server must
+			// recheck its size, tracked changes and target paths before switching.
+			let state: Pick<Selection, "branch" | "head" | "version"> | undefined = oversized
+				? {branch: currentBranch, head: currentHead, version} : confirmed?.state;
 			if (!state) {
 				const latest = await gitApi.selection(repoId, worktreeParam);
 				if (!latest.success || !latest.result) {
 					message.error(latest.message || "无法检查工作区");
 					return;
 				}
-				state = latest.result;
-				if (state.branch !== currentBranch || state.head !== currentHead || state.conflicts) {
-					message.error(state.conflicts ? "请先处理未解决的冲突" : "当前分支或提交已变化，请重新选择");
+				const selection = latest.result;
+				state = selection;
+				if (state.branch !== currentBranch || state.head !== currentHead || selection.conflicts) {
+					message.error(selection.conflicts ? "请先处理未解决的冲突" : "当前分支或提交已变化，请重新选择");
 					refresh();
 					return;
 				}
-				if (state.files.length) {
+				if (selection.files.length) {
 					setTrackRequest(undefined);
-					setSwitchPrompt({target, state});
+					setSwitchPrompt({target, state:selection});
 					return;
 				}
 			}
-			let res = await gitApi.switchBranch(repoId, target, state, worktreeParam, confirmed?.save);
+			const attempt = (ignoreConfirmed = false) => gitApi.switchBranch(repoId, target, state, worktreeParam,
+				confirmed?.save, {ignoreConfirmed, untrackedOnly: oversized});
+			let res = await attempt();
 			if (res.code === 409 && res.message.startsWith("忽略规则将变化")) {
 				const proceed = await modal.confirm({
 					title:"切换到 " + target.branch + " 前请确认",
@@ -1107,7 +1110,7 @@ export default function GitPage() {
 					setTrackRequest(undefined);
 					return;
 				}
-				res = await gitApi.switchBranch(repoId, target, state, worktreeParam, confirmed?.save, {ignoreConfirmed:true});
+				res = await attempt(true);
 			}
 			setSwitchPrompt(undefined);
 			setTrackRequest(undefined);
@@ -1122,23 +1125,8 @@ export default function GitPage() {
 			setSwitching(false);
 		}
 	};
-	const recoverBranch = async () => {
-		if (!repoId || !currentBranch || !returnBranch || busy || !caps.switch || operationActive) return;
-		if (!await modal.confirm({
-			title:"尝试返回 " + returnBranch + "？", okText:"返回上一分支", cancelText:"取消",
-			content:"仅在没有已跟踪的修改、没有文件覆盖风险且上一分支恢复忽略规则时切换。未跟踪文件留在磁盘上，不会保存到 Stash 或提交。"
-		})) return;
-		setSwitching(true);
-		try {
-			const result = await gitApi.switchBranch(repoId, {branch:returnBranch},
-				{branch:currentBranch, head:currentHead, version:""}, worktreeParam, undefined,
-				{ignoreConfirmed:true, untrackedOnly:true});
-			if (result.success && result.result) applyOperationState(result.result);
-			else modal.error({title:"未能返回上一分支", content:result.message});
-		} finally {setSwitching(false);}
-	};
 	const selectRemote = (target: RemoteBranch) => {
-		if (!remoteData || large || branchDisabled || !caps.switch) return;
+		if (!remoteData || branchDisabled || !caps.switch) return;
 		const local = trackedLocal(target, remoteData.tracking ?? [], currentBranch);
 		if (local) {
 			void switchTo({branch:local});
@@ -1442,13 +1430,13 @@ export default function GitPage() {
 				<GitScopePicker label="当前分支" value={repoId ? branch : "未选择分支"} icon={<BranchesOutlined/>}
 					options={branches.map(name => ({key:name, name, upstream:upstreams.get(name)}))}
 					remoteBranches={remoteData?.branches ?? []} onRemoteSelect={selectRemote}
-					selectionDisabled={!caps.switch || large} disabled={branchDisabled} selected={currentBranch}
+					selectionDisabled={!caps.switch} disabled={branchDisabled} selected={currentBranch}
 					onSelect={name => void switchTo({branch:name})}
 					contextItems={({name}, closePicker) => [
 						{key:"copy", label:"复制名称", onClick:() => void copyMenuText(name)},
 						name !== currentBranch ? {
 							key:"merge", label:`合并到当前分支${currentBranch ? `（${currentBranch}）` : ""}`,
-							disabled:!caps.merge || !repoId || !currentBranch || degraded || busy || operationActive,
+							disabled:listingTooLarge || !caps.merge || !repoId || !currentBranch || degraded || busy || operationActive,
 							onClick:() => {
 								if (!repoId || !currentBranch) return;
 								closePicker();
@@ -1458,7 +1446,7 @@ export default function GitPage() {
 					]}
 					actions={[
 						{label:"创建分支", icon:<PlusOutlined/>, run:() => setAction("branches/create")},
-						{label:"合并到当前分支", icon:<MergeOutlined/>, disabled:!caps.merge || !currentBranch || branches.length < 2, run:() => {
+						{label:"合并到当前分支", icon:<MergeOutlined/>, disabled:listingTooLarge || !caps.merge || !currentBranch || branches.length < 2, run:() => {
 							if (repoId && currentBranch) setMergeRequest({source:"", target:currentBranch, repoId, worktree:worktreeParam});
 						}},
 						{label:"重命名分支", icon:<EditOutlined/>, run:() => setAction("branches/rename")},
@@ -1478,8 +1466,7 @@ export default function GitPage() {
 			</header>
 			<GitEnvironmentManager environment={environment} onChange={refresh}/>
 			{large && !workspaceError && <Alert type="warning" showIcon
-				title={"大工作区 · " + changeFiles.length + " 项变更，按需加载差异。请检查忽略规则，每批最多提交 2000 项。"}
-				action={returnBranch && caps.switch && !operationActive ? <Button size="small" disabled={busy} onClick={() => void recoverBranch()}>尝试返回 {returnBranch}</Button> : undefined}/>}
+				title={`大工作区 · ${changeFiles.length} 项变更，每批最多提交 2000 项。切换分支会检查覆盖风险并保留未跟踪文件。`}/>}
 			{!unavailable && unsupported && <Alert type="warning" showIcon
 				title={"当前 Git 不支持" + unsupported + "。可在「Git 环境」中切换版本。"}/>}
 			<div className="git-task-actions">
@@ -1542,8 +1529,6 @@ export default function GitPage() {
 				<Text type="danger">{workspaceError}</Text>
 				{workspaceError.startsWith("工作区过大") && <Text type="secondary">已暂停自动刷新。请检查依赖、构建产物和运行数据的忽略规则，避免将它们提交或存入 Stash。</Text>}
 				<Flex gap={10} wrap>
-					{returnBranch && caps.switch && !operationActive && <Button type="primary" loading={switching} disabled={busy}
-						onClick={() => void recoverBranch()}>尝试返回 {returnBranch}</Button>}
 					<Button disabled={busy} onClick={refresh}>重试</Button>
 				</Flex>
 			</div> : tab === "changes" ? changesPane : logPane}
