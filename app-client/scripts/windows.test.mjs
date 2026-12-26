@@ -31,6 +31,13 @@ test("Windows installers stage the selected channel and publish independently", 
         const displayVersion = debug ? "0.1.27-debug.1" : "0.1.27";
         const channel = {debug, productName, identifier, outputDir, iconDir, filePrefix,
             displayVersion, version:"0.1.27", build:debug ? 1 : 0};
+        const folder = path.join(outputDir, "Windows", "x64");
+        const previous = filePrefix.replace("0.1.27","0.1.26") + "-Windows-x64-setup.exe";
+        mkdirSync(folder,{recursive:true});
+        writeFileSync(path.join(folder,previous),"old");
+        assert.throws(() => buildWindowsInstaller(desktop, target, path.join(desktop, "missing"), channel,
+            () => {throw Error("compile failed");}), /compile failed/);
+        assert.deepEqual(readdirSync(folder),[previous]);
         buildWindowsInstaller(desktop, target, path.join(desktop, "missing"), channel, (_, args) => {
             const value = key => args.find(arg => arg.startsWith("/D" + key + "=")).slice(key.length + 3);
             assert.equal(value("PRODUCT_NAME"), productName);
@@ -44,7 +51,6 @@ test("Windows installers stage the selected channel and publish independently", 
             assert.ok(remove.includes('Delete "$INSTDIR\\' + productName + '.exe"'));
             writeFileSync(value("OUTPUT"), identifier);
         });
-        const folder = path.join(outputDir, "Windows", "x64");
         const name = filePrefix + "-Windows-x64-setup.exe";
         assert.deepEqual(readdirSync(folder), [name]);
         installers.push(path.join(folder, name));

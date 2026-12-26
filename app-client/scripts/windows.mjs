@@ -1,6 +1,7 @@
 import {execFileSync} from "node:child_process";
 import {copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync} from "node:fs";
 import path from "node:path";
+import {pruneOlderInstallers} from "./artifacts.mjs";
 
 // The Tauri 3 alpha bundler expects obsolete CEF DLLs. Use the runtime
 // shipped by cef-dll-sys alongside the executable instead.
@@ -58,6 +59,7 @@ export function buildWindowsInstaller(desktop, target, media, channel, compile =
         if (channel.debug && existsSync(installer)) throw Error("Debug installer already exists: " + installer);
         renameSync(output, installer);
         console.log("Installer:", installer);
+        pruneOlderInstallers(installer);
     } finally {
         rmSync(temp, {recursive:true, force:true});
     }

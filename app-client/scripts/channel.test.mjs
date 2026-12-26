@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {test} from "node:test";
@@ -48,7 +48,7 @@ test("default builds count only successful Debug installers for this version", t
     assert.equal(buildChannel(root,[]).build,1);
 });
 
-test("macOS publication keeps previous builds and the other channel intact", t=>{
+test("macOS prunes older builds only after verification and keeps the other channel intact", t=>{
     const {root}=fixture(t);
     const dmg=path.join(root,"release/bundle/dmg");
     mkdirSync(dmg,{recursive:true});
@@ -59,10 +59,16 @@ test("macOS publication keeps previous builds and the other channel intact", t=>
         const suffix=channel.debug?"aarch64":"x64";
         const name=channel.productName+"_0.1.27_"+suffix+".dmg";
         writeFileSync(path.join(dmg,name),channel.displayVersion);
+        if (channel.build === 2) {
+            assert.throws(()=>publishMac(root,channel.outputDir,true,{channel,before,verify(){throw Error("invalid");}}),/invalid/);
+            assert.equal(readFileSync(files[0],"utf8"),"0.1.27-debug.1");
+        }
         assert.equal(publishMac(root,channel.outputDir,true,{channel,before,verify:()=>{},trash:()=>assert.fail()}),true);
         const arch=channel.debug?"ARM64":"Intel";
         files.push(path.join(channel.outputDir,"macOS",arch,channel.filePrefix+"-macOS-"+arch+".dmg"));
         recordBuild(channel);
     }
-    assert.deepEqual(files.map(file=>readFileSync(file,"utf8")),["0.1.27-debug.1","0.1.27","0.1.27-debug.2"]);
+    assert.ok(!existsSync(files[0]));
+    assert.deepEqual(files.slice(1).map(file=>readFileSync(file,"utf8")),["0.1.27","0.1.27-debug.2"]);
+    assert.equal(buildChannel(root,[]).build,3);
 });

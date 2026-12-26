@@ -3,7 +3,7 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {test} from "node:test";
-import {cleanBuild, defaultBundles, publishMac, snapshotMac} from "./artifacts.mjs";
+import {cleanBuild, defaultBundles, pruneOlderInstallers, publishMac, snapshotMac} from "./artifacts.mjs";
 import {removalList} from "./windows.mjs";
 
 test("default desktop installer formats", () => {
@@ -99,4 +99,45 @@ test("Windows uninstall only removes packaged paths, children before directories
         'Delete "$INSTDIR\\web\\中文 $$asset.js"',
         'RMDir "$INSTDIR\\web"'
     ]);
+});
+
+test("only lower numeric versions of standard packages in the same directory are removed", t => {
+    const {file} = fixture(t);
+    const dir = "../debug/Windows/x64/";
+    const current = file(dir+"Super-Toolbox-Debug-0.1.10-1000-Windows-x64-setup.exe","new");
+    const older = [
+        file(dir+"Super-Toolbox-Debug-0.1.9-1100-Windows-x64-setup.exe","old"),
+        file(dir+"Super-Toolbox-Debug-0.1.10-999-Windows-x64-setup.exe","old")
+    ];
+    const keep = [
+        current,
+        file(dir+"Super-Toolbox-Debug-0.1.10-1001-Windows-x64-setup.exe","newer"),
+        file(dir+"Super-Toolbox-Debug-0.2.0-001-Windows-x64-setup.exe","newer"),
+        file(dir+"Super-Toolbox-0.1.9-Windows-x64-setup.exe","release"),
+        file(dir+"Super-Toolbox-Debug-0.1.9-001-Windows-arm64-setup.exe","other architecture"),
+        file(dir+"Super-Toolbox-Debug-0.1.9-001-Windows-x64-setup.exe.bak","backup"),
+        file(dir+"Other-0.1.9-Windows-x64-setup.exe","other app"),
+        file(dir+"archive/Super-Toolbox-Debug-0.1.9-001-Windows-x64-setup.exe","archive"),
+        file("../debug/0.1.10.build","1000")
+    ];
+    pruneOlderInstallers(current);
+    assert.ok(older.every(f=>!existsSync(f)));
+    assert.ok(keep.every(existsSync));
+});
+
+test("empty packages and linked output directories cannot trigger cleanup", t => {
+    const {file, dest} = fixture(t);
+    const name = "Super-Toolbox-1.0.0-macOS-Universal.dmg";
+    const old = file("../release/macOS/Universal/Super-Toolbox-0.1.0-macOS-Universal.dmg","old");
+    const current = file("../release/macOS/Universal/"+name,"");
+    pruneOlderInstallers(current);
+    assert.ok(existsSync(old));
+    writeFileSync(current,"valid");
+    const alias = path.join(dest,"linked","release");
+    mkdirSync(alias,{recursive:true});
+    symlinkSync(path.join(dest,"macOS"),path.join(alias,"macOS"),"junction");
+    pruneOlderInstallers(path.join(alias,"macOS","Universal",name));
+    assert.ok(existsSync(old));
+    pruneOlderInstallers(current);
+    assert.ok(!existsSync(old) && existsSync(current));
 });

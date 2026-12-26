@@ -32,7 +32,9 @@ Windows 默认先用 Tauri 编译桌面程序，再由 `app-client/scripts/windo
 
 仅在明确要求时交付其他格式。Windows 的独立主程序和免安装 ZIP、macOS 的独立 `.app` 均不能替代默认安装包。
 
-完整打包先生成宿主平台服务端和 React 静态资源，再由 Tauri 将同一 Rust 库链接进桌面程序。macOS 打包先用 hdiutil 校验，再按渠道和架构归档。保留其他编号和渠道的安装包，重打相同文件名时将旧包移入废纸篓。桌面应用不启动独立服务端子进程，不携带 Node 运行时。打包时优先使用 SUPER_TOOLBOX_FFMPEG 指定的目标平台可执行文件，其次使用项目 ffmpeg-static 二进制。若两者均缺失，运行时需另行提供 FFmpeg。
+完整打包先生成宿主平台服务端和 React 静态资源，再由 Tauri 将同一 Rust 库链接进桌面程序。macOS 打包先用 hdiutil 校验，再按渠道和架构归档。Windows 和 macOS 新安装包成功写入后，自动删除同一渠道、系统和架构目录下版本号或 Debug 编号较低的标准安装包。正式版同名重打时直接替换。打包失败或回退版本时保留已有的较新安装包。需要归档的安装包请提前另存到输出目录之外。
+
+桌面应用不启动独立服务端子进程，不携带 Node 运行时。打包时优先使用 SUPER_TOOLBOX_FFMPEG 指定的目标平台可执行文件，其次使用项目 ffmpeg-static 二进制。若两者均缺失，运行时需另行提供 FFmpeg。
 
 ## 桌面后台运行
 
@@ -60,7 +62,7 @@ App 的 Web 服务默认关闭。root 可在「服务端设置」中开启，正
 - CEF 默认按版本和平台复用 `app-client/.cef/` 下的文件。已有 CEF 缓存可以通过 `CEF_PATH` 指定。
 - 默认 macOS 打包成功后保留 DMG，移除临时 .app 和 Release 编译中间文件。完整打包耗时会增加。连续打包可用 `SUPER_TOOLBOX_KEEP_BUILD=1 pnpm --filter app-client run package` 保留编译缓存。需要独立 .app 时用 `pnpm --filter app-client run package --bundles app`，使用 --bundles app dmg 时 DMG 同样进入发布目录，独立 .app 保留在 `rust-server/target/release/bundle/`。
 - 单独运行 `pnpm --filter app-client run server` 保留服务端编译缓存。默认清理不会删除 `rust-server/target/package`。独立服务的默认数据目录位于该包内，勿直接删除整个 target 或执行无范围限制的 cargo clean。建议用 SUPER_TOOLBOX_DATA 把长期使用的数据放到构建目录之外。
-- 执行 `node --test app-client/scripts/artifacts.test.mjs` 可验证安装包归档、失败保留和清理范围。
+- 执行 `node --test "app-client/scripts/*.test.mjs"` 可验证安装包归档、失败保留和清理范围。
 
 ## 独立部署
 
