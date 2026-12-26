@@ -56,11 +56,19 @@ async fn build_slot<'a>(
 // runtime before a future is dropped, so the App also invokes shutdown().
 static CHILDREN: Mutex<std::collections::BTreeSet<u32>> =
     Mutex::new(std::collections::BTreeSet::new());
-struct OwnedChild(u32);
+pub(super) struct OwnedChild {
+    pid: u32,
+    #[cfg(unix)]
+    _registration: crate::guardian::Registration,
+}
 impl OwnedChild {
-    fn register(pid: u32) -> Self {
+    fn register(pid: u32, #[cfg(unix)] registration: crate::guardian::Registration) -> Self {
         CHILDREN.lock().unwrap().insert(pid);
-        Self(pid)
+        Self {
+            pid,
+            #[cfg(unix)]
+            _registration: registration,
+        }
     }
 }
 #[cfg(unix)]
@@ -80,33 +88,65 @@ fn terminate_tree(pid: u32) {
             .output();
     }
 }
-// Start the guard BEFORE spawning the workload. Its PID pins the process group,
-// so even a crash during spawn cannot leave an unregistered child running.
-// The parent alone holds the pipe writer (close-on-exec). On EOF the guard
-// kills its own isolated group, including itself. No PID or project input
-// is ever interpolated into the shell program.
+// Command::spawn waits for exec. A short-lived thread registers the new group
+// while the child waits inside pre_exec, so even a crash during spawn cannot
+// release an unregistered Java/Maven process. Both sockets are close-on-exec.
 #[cfg(unix)]
-fn start_guard(cmd: &mut Command) -> std::io::Result<tokio::process::Child> {
-    let guard = Command::new("/bin/sh")
-        .env_clear()
-        .args(["-c", r#"trap '' TERM INT HUP; read -r line; kill -KILL 0"#])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()?;
-    let group = guard
-        .id()
-        .ok_or_else(|| std::io::Error::other("guard exited"))?;
-    cmd.process_group(group as i32);
-    Ok(guard)
+pub(super) fn spawn_guarded(
+    mut cmd: Command,
+) -> std::io::Result<(tokio::process::Child, OwnedChild)> {
+    use std::{
+        io::{self, Read, Write},
+        os::{fd::AsRawFd, unix::net::UnixStream},
+        thread,
+    };
+
+    let (mut parent, child) = UnixStream::pair()?;
+    child.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let parent_fd = parent.as_raw_fd();
+    cmd.process_group(0);
+    // SAFETY: only async-signal-safe syscalls and stack values after fork.
+    // Close our inherited parent endpoint so parent death immediately wakes
+    // read; the timeout also covers concurrent forks retaining another copy.
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::close(parent_fd);
+            let fd = child.as_raw_fd();
+            let pid = libc::getpid().to_ne_bytes();
+            let mut ready = 0u8;
+            if libc::write(fd, pid.as_ptr().cast(), pid.len()) != pid.len() as isize
+                || libc::read(fd, (&mut ready as *mut u8).cast(), 1) != 1
+                || ready != 1
+            {
+                return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+            }
+            Ok(())
+        });
+    }
+    thread::scope(|scope| {
+        let worker = thread::Builder::new().spawn_scoped(scope, move || {
+            let mut bytes = [0; 4];
+            parent.read_exact(&mut bytes)?;
+            let pid = u32::from_ne_bytes(bytes);
+            let registration = crate::guardian::Registration::group(pid)?;
+            parent.write_all(&[1])?;
+            Ok::<_, io::Error>(registration)
+        })?;
+        let result = cmd.spawn();
+        // Release the captured socket even when spawn fails before pre_exec.
+        drop(cmd);
+        let registration = worker.join().map_err(|_| io::Error::other("guard failed"))?;
+        let child = result?;
+        let pid = child.id().ok_or_else(|| io::Error::other("child exited"))?;
+        Ok((child, OwnedChild::register(pid, registration?)))
+    })
 }
 
 impl Drop for OwnedChild {
     fn drop(&mut self) {
-        if CHILDREN.lock().unwrap().remove(&self.0) {
+        if CHILDREN.lock().unwrap().remove(&self.pid) {
             #[cfg(unix)]
-            terminate_tree(self.0);
+            terminate_tree(self.pid);
         }
     }
 }
@@ -908,9 +948,7 @@ impl Run {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(unix)]
-        let mut guard = start_guard(&mut cmd).map_err(|_| "无法启动项目进程守护")?;
-        #[cfg(unix)]
-        let group_id = guard.id().ok_or("项目进程守护不可用")?;
+        let group;
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         #[cfg(windows)]
@@ -921,6 +959,19 @@ impl Run {
             if s.status == Some("stopping") {
                 return Ok(());
             }
+            #[cfg(unix)]
+            let child = {
+                let (child, owned) = spawn_guarded(cmd).map_err(|e| {
+                    if e.raw_os_error() == Some(libc::ECANCELED) {
+                        "无法建立项目进程守护"
+                    } else {
+                        "无法创建子进程，请检查 JDK、Maven 和工作目录"
+                    }
+                })?;
+                group = owned;
+                child
+            };
+            #[cfg(windows)]
             let child = cmd
                 .spawn()
                 .map_err(|_| "无法创建子进程，请检查 JDK、Maven 和工作目录")?;
@@ -954,8 +1005,8 @@ impl Run {
             s.code = None;
             child
         };
-        #[cfg(windows)]
         let group_id = child.id().ok_or("子进程不可用")?;
+        #[cfg(windows)]
         let group = OwnedChild::register(group_id);
         let accepting = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let deliver = |stream| {
@@ -1027,8 +1078,6 @@ impl Run {
             }
         };
         drop(group);
-        #[cfg(unix)]
-        let _ = guard.wait().await;
         #[cfg(windows)]
         drop(job);
         // The child has already exited. A detached descendant can keep an
@@ -1529,19 +1578,17 @@ mod tests {
     }
     #[cfg(unix)]
     #[tokio::test]
-    async fn guard_pipe_eof_is_scoped_to_one_workload() {
+    async fn guarded_groups_are_isolated() {
         use std::os::unix::process::ExitStatusExt;
         let launch = || {
             let mut cmd = Command::new("/bin/sleep");
             cmd.arg("20").kill_on_drop(true);
-            let guard = start_guard(&mut cmd).unwrap();
-            let child = cmd.spawn().unwrap();
-            (guard, child)
+            spawn_guarded(cmd).unwrap()
         };
-        let (mut first, child) = launch();
-        let (mut second, mut survivor) = launch();
-        // Simulate losing the only writer without running shutdown or OwnedChild::drop.
-        drop(first.stdin.take());
+        let (child, first) = launch();
+        let (mut survivor, second) = launch();
+        assert_eq!(unsafe { libc::getpgid(first.pid as i32) }, first.pid as i32);
+        drop(first);
         let wait = |mut p: tokio::process::Child| async move {
             let status = tokio::time::timeout(Duration::from_secs(4), p.wait())
                 .await
@@ -1550,11 +1597,80 @@ mod tests {
             assert_eq!(status.signal(), Some(libc::SIGKILL));
         };
         wait(child).await;
-        wait(first).await;
         assert!(survivor.try_wait().unwrap().is_none());
-        drop(second.stdin.take());
+        drop(second);
         wait(survivor).await;
-        wait(second).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guardian_cleans_workloads_after_owner_death() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        const OWNER: &str = "NODE_TOOLS_TEST_GUARDED_OWNER";
+        if env::var_os(OWNER).is_some() {
+            let launch = || {
+                let mut cmd = Command::new("/bin/sh");
+                cmd.args(["-c", "echo workload-ready; exec /bin/sleep 20"]);
+                spawn_guarded(cmd).unwrap()
+            };
+            let _first = launch();
+            let _second = launch();
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            return;
+        }
+
+        let mut owner = Command::new(env::current_exe().unwrap())
+            .args(["guardian_cleans_workloads_after_owner_death", "--nocapture"])
+            .env(OWNER, "1")
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        // The owner and both workloads hold stdout. EOF requires all three
+        // writers to close, even on hosts that reap orphaned zombies slowly.
+        let mut lines = BufReader::new(owner.stdout.take().unwrap()).lines();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut ready = 0;
+            while ready < 2 {
+                let line = lines.next_line().await.unwrap().unwrap();
+                ready += line.matches("workload-ready").count();
+            }
+        })
+        .await
+        .unwrap();
+        owner.kill().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while lines.next_line().await.unwrap().is_some() {}
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guarded_spawn_preserves_command_and_exec_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let mut bad_directory = Command::new("/bin/sh");
+        bad_directory.current_dir(&missing);
+        for cmd in [bad_directory, Command::new(&missing)] {
+            let err = spawn_guarded(cmd).err().unwrap();
+            assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        }
+        let mut cmd = Command::new("sh");
+        cmd.current_dir(dir.path())
+            .env_clear()
+            .env("PATH", "/bin")
+            .env("EXPECTED", dir.path())
+            .args([
+                "-c",
+                r#"[ . -ef "$EXPECTED" ] && [ "$1" = 'a b; $HOME' ]"#,
+                "test",
+                "a b; $HOME",
+            ]);
+        let (mut child, _group) = spawn_guarded(cmd).unwrap();
+        assert!(child.wait().await.unwrap().success());
     }
 
     #[cfg(unix)]

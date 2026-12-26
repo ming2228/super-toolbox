@@ -17,6 +17,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod queries;
+pub(crate) use queries::close_orphan;
+
 pub(crate) const OFFLINE: &str = "无法连接服务，请检查地址和网络";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -282,7 +285,7 @@ impl Connections {
     }
 
     async fn proxy(&self, req: Request, base: &str) -> Result<Response, &'static str> {
-        let (parts, body) = req.into_parts();
+        let (parts, mut body) = req.into_parts();
         let target = destination(base, &parts.uri).ok_or("不支持该远程服务路径")?;
         if !matches!(
             parts.method,
@@ -308,6 +311,7 @@ impl Connections {
                 request = request.header(key, value);
             }
         }
+        let query = queries::inspect(&parts, base, &mut body).await?;
         if !matches!(parts.method, Method::GET | Method::HEAD) {
             // The server distinguishes an empty POST from a missing JSON document.
             if let Some(size) = body.size_hint().exact() {
@@ -315,10 +319,18 @@ impl Connections {
             }
             request = request.body(reqwest::Body::wrap_stream(body.into_data_stream()));
         }
-        let remote = request
-            .send()
-            .await
-            .map_err(|_| "远程服务请求失败，请检查服务地址和网络")?;
+        let (remote, receipt) = match query {
+            Some(query) => tokio::spawn(query.forward(request))
+                .await
+                .map_err(|_| OFFLINE)??,
+            None => (
+                request
+                    .send()
+                    .await
+                    .map_err(|_| "远程服务请求失败，请检查服务地址和网络")?,
+                None,
+            ),
+        };
         if remote.status().is_redirection() {
             return Err("远程服务返回重定向，请直接配置目标地址");
         }
@@ -364,7 +376,10 @@ impl Connections {
             response = response.header(header::CONTENT_DISPOSITION, "attachment");
         }
         response
-            .body(Body::from_stream(remote.bytes_stream()))
+            .body(match receipt {
+                Some(bytes) => Body::from(bytes),
+                None => Body::from_stream(remote.bytes_stream()),
+            })
             .map_err(|_| "远程服务响应无效")
     }
 }

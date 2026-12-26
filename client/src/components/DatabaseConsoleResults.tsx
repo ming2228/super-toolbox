@@ -1,6 +1,6 @@
 import {useCallback, useMemo, useState} from "react";
 import {Alert, App, Flex, Tabs, Tag, Tooltip, Typography} from "antd";
-import {databaseQueryPageSize, type DatabaseCell, type DatabaseCellEditsResult, type DatabaseQueryRefresh, type DatabaseQueryResult, type DatabaseResultSet} from "../../../shared/databaseManager.ts";
+import {databaseQueryPageSize, type DatabaseAutomaticQueryPage, type DatabaseCell, type DatabaseCellEditsResult, type DatabaseQueryRefresh, type DatabaseQueryReplay, type DatabaseQueryResult, type DatabaseResultSet} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
 import {createGridDraftHistory, type GridDraftHistory} from "../utils/databaseGridDraftHistory.ts";
 import type {DatabaseRowActions} from "./DatabaseRowActions.tsx";
@@ -76,9 +76,11 @@ function QueryRows({item, connectionId, connectionName, session, current, confir
 	</>;
 }
 
-export default function DatabaseConsoleResults({result, connectionId, connectionName, session, busy, onBusyChange, onPendingChange, onRefreshed}: {
+export default function DatabaseConsoleResults({result, connectionId, connectionName, session, busy, onBusyChange, onPendingChange, onRefreshed, onReplay}: {
 	result: DatabaseQueryResult; connectionId: string; connectionName: string; session: string; busy: boolean;
 	onRefreshed: () => void;
+	onReplay: <K extends "page" | "refresh">(kind: K, input: DatabaseQueryReplay, statement: number) =>
+		Promise<(K extends "page" ? DatabaseAutomaticQueryPage : DatabaseQueryRefresh) | undefined>;
 	onBusyChange: (busy: boolean) => void; onPendingChange: (pending: boolean) => void;
 }) {
 	const {modal, notification, message} = App.useApp();
@@ -142,21 +144,18 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 		onBusyChange(true);
 		setRefreshingIndex(activeIndex);
 		try {
-			const response = await manager.refreshQueryResult(connectionId, result.batchId, {...replay, page: targetPage});
-			if (!response.success) {
-				showError(targetPage === currentPage ? "刷新结果失败" : "翻页失败", response.message);
-				return;
-			}
+			const response = await onReplay("refresh", {...replay, page: targetPage}, item.statement);
+			if (!response) return;
 			notification.destroy(noticeKey);
-			const {result: data, page} = response.result;
-			setRefreshed((previous) => ({...previous, [activeIndex]: response.result}));
+			const {result: data, page} = response;
+			setRefreshed((previous) => ({...previous, [activeIndex]: response}));
 			setResultPage({page, rowSource: data.rowSource, rows: data.rows ?? [], editIds: data.editIds, readOnly: data.readOnly,
 				truncated: data.truncated, editColumnTypes: data.editColumnTypes, updateDeniedColumns: data.updateDeniedColumns});
 			if (data.hasNext !== undefined) {
 				const hasNext = data.hasNext;
 				setDiscoveries((previous) => ({...previous, [activeIndex]: {count: page, hasNext}}));
 			}
-			onPendingChange(response.result.pendingTransaction);
+			onPendingChange(response.pendingTransaction);
 			onRefreshed();
 		} finally {
 			setRefreshingIndex(undefined);
@@ -215,14 +214,15 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 		}
 		onBusyChange(true);
 		try {
-			const response = automatic && replay
-				? await manager.automaticQueryPage(connectionId, result.batchId, {...replay, page})
-				: await manager.queryPage(connectionId, session, result.batchId, activeIndex, page, databaseQueryPageSize);
-			if (!response.success) {
-				showError("翻页失败", response.message);
-				return;
+			let data;
+			if (automatic && replay) {
+				data = await onReplay("page", {...replay, page}, item.statement);
+				if (!data) return;
+			} else {
+				const response = await manager.queryPage(connectionId, session, result.batchId, activeIndex, page, databaseQueryPageSize);
+				if (!response.success) return showError("翻页失败", response.message);
+				data = response.result;
 			}
-			const data = response.result;
 			const next: Page = {page, rows: data.rows, editIds: data.editIds, readOnly: data.readOnly, updateDeniedColumns: data.updateDeniedColumns};
 			if ("hasNext" in data) {
 				next.rowSource = data.rowSource;

@@ -4,13 +4,19 @@ mod background;
 use app_downloads::AppDownloads;
 pub mod cache;
 pub mod config_env;
+mod guardian;
+pub use guardian::run_if_guardian;
 mod http;
 mod mcp_switch;
 pub use mcp_switch::{mcp_enabled, set_mcp_enabled, subscribe_mcp_changes, McpTray};
 mod cors;
 mod desktop_logs;
 mod project_runner;
-pub use project_runner::{has_desktop_project_runs, shutdown as stop_project_runners};
+pub use project_runner::has_desktop_project_runs;
+pub fn stop_project_runners() {
+    project_runner::shutdown();
+    guardian::shutdown();
+}
 mod desktop_services;
 mod service_connections;
 mod storage;
@@ -299,8 +305,10 @@ fn transport(
                 .get("accept")
                 .is_some_and(|v| v.to_str().unwrap_or("").contains("text/html"));
         let mcp = req.uri().path() == "/mcp";
+        let watch = http::query_watch::is_upgrade(&req);
         let cross_origin = desktop.is_none()
             && req.extensions().get::<cors::Allowed>().is_none()
+            && !(watch && http::query_watch::desktop_origin(req.headers()))
             && !mcp
             && !html
             && (req
@@ -327,6 +335,7 @@ fn transport(
                     || (!html
                         && !media
                         && !mcp
+                        && !watch
                         && !req.uri().path().starts_with("/bundled/")
                         && req.uri().path() != "/favicon.svg"
                         && !req

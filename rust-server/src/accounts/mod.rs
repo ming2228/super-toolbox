@@ -795,7 +795,8 @@ impl ShareAccess {
 
 pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    if path == "/mcp" || path == "/healthz" {
+    // Query watches authenticate with a single-use ticket in the first WS frame.
+    if path == "/mcp" || path == "/healthz" || crate::http::query_watch::is_upgrade(&req) {
         return next.run(req).await;
     }
     // Read bounded settings writes before taking the authorization lock.

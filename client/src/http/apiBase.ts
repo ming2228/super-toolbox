@@ -26,6 +26,13 @@ export function setDesktopOrigin(origin: string) {
 	if (isDesktopApp()) desktopOrigin = new URL(origin);
 }
 
+/** A browser socket cannot send the desktop proxy's custom routing headers. */
+export function serviceSocketUrl(path: string): string {
+	const url = new URL(browserAddress(apiUrl(path)), desktopOrigin ?? window.location.href);
+	url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+	return url.href;
+}
+
 /** A TLS reverse proxy can forward the same host over HTTP. Leave other listeners unchanged. */
 export function browserAddress(value: string, page: Pick<Location,"protocol"|"host"> = desktopOrigin ?? window.location): string {
 	if (page.protocol !== "https:") return value;

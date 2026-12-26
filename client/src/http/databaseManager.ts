@@ -1,9 +1,10 @@
 import request from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
+import {managedQueryOptions} from "../utils/databaseQueryRun.ts";
 import type {
-	DatabaseAutomaticQueryPage, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseCollation, DatabaseColumnDdl, DatabaseColumnSource, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
+	DatabaseQueryAction, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseCollation, DatabaseColumnDdl, DatabaseColumnSource, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
 	DatabaseDdl, DatabaseDdlChange, DatabaseDdlDefinition, DatabaseDdlReference, DatabaseDdlReferenceResult, DatabaseFieldValue, DatabasePage, DatabaseQuery,
-	DatabaseQueryPage, DatabaseQueryRefresh, DatabaseQueryReplay, DatabaseQueryResult, DatabaseSqlDiagnostic, DatabaseSqlHover, DatabaseStatementProgress,
+	DatabaseQueryPage, DatabaseQueryRegistration, DatabaseQueryReplay, DatabaseQueryStatus, DatabaseSqlDiagnostic, DatabaseSqlHover,
 	DatabaseCatalog, DatabaseSearchResult, DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
 	DatabaseWorkspaceEntry, MysqlProfile, MysqlSettings, MysqlTransport
 } from "../../../shared/databaseManager.ts";
@@ -19,7 +20,8 @@ const consoles = apiUrl("/databaseManager/query-consoles");
 const workspace = apiUrl("/databaseManager/workspace-tabs");
 const clipboard = apiUrl("/databaseManager/clipboard");
 const changes = {headers: {"X-Node-Tools-Database": "1"}};
-const queryChanges = {...changes, timeout: 0};
+// Only the registration and control round trips are bounded. SQL runs independently.
+const queryControl = {...changes, timeout: 8000};
 const connection = (id: string) => `${root}/${encodeURIComponent(id)}`;
 const tableParams = ({database, table}: DatabaseTarget) => ({database, table});
 const rowUrl = (target: DatabaseTarget, suffix = "", session?: string) => {
@@ -79,20 +81,19 @@ export default {
 		request.post<{sql: string}>(`${connection(id)}/ddl`, {database, table, change, apply}, changes),
 	completion: (id: string, database?: string) =>
 		request.get<[string, string, string][]>(`${connection(id)}/completion`, database ? {database} : undefined),
-	query: (id: string, session: string, sql: string, database?: string, runId?: string) =>
-		request.post<DatabaseQueryResult>(`${connection(id)}/query`, {session, sql, database, runId}, queryChanges),
-	queryProgress: (id: string, session: string, runId: string, signal: AbortSignal) =>
-		request.get<DatabaseStatementProgress | null>(`${connection(id)}/query/progress/${encodeURIComponent(runId)}`, {session}, {signal}),
+	query: (id: string, session: string, sql: string, database: string | undefined, runId: string) =>
+		request.post<DatabaseQueryRegistration>(`${connection(id)}/query`, {session, sql, database, runId, ...managedQueryOptions()}, queryControl),
+	queryControl: <T>(id: string, session: string, runId: string, action: DatabaseQueryAction, attach = false, signal?: AbortSignal, timeout = queryControl.timeout) =>
+		request.post<DatabaseQueryStatus<T>>(`${connection(id)}/query/control`, {session, runId, action, attach}, {...queryControl, signal, timeout}),
 	queryDiagnostics: (sql: string, signal: AbortSignal) =>
 		request.post<DatabaseSqlDiagnostic[]>(apiUrl("/databaseManager/query/diagnostics"), {sql}, {...changes, signal}),
 	sqlHover: (id: string, input: DatabaseDdlReference, signal: AbortSignal) =>
 		request.post<DatabaseSqlHover | null>(`${connection(id)}/query/hover`, input, {...changes, signal}),
 	queryPage: (id: string, session: string, batchId: string, index: number, page: number, size: number) =>
 		request.get<DatabaseQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, {session, index, page, size}),
-	automaticQueryPage: (id: string, batchId: string, input: DatabaseQueryReplay) =>
-		request.post<DatabaseAutomaticQueryPage>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}`, input, queryChanges),
-	refreshQueryResult: (id: string, batchId: string, input: DatabaseQueryReplay) =>
-		request.post<DatabaseQueryRefresh>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}/refresh`, input, queryChanges),
+	replayQuery: (id: string, batchId: string, input: DatabaseQueryReplay, runId: string, kind: "page" | "refresh") =>
+		request.post<DatabaseQueryRegistration>(`${connection(id)}/query/results/${encodeURIComponent(batchId)}${kind === "refresh" ? "/refresh" : ""}`,
+			{...input, runId, ...managedQueryOptions()}, queryControl),
 	session: (id: string, session: string, action: "commit" | "rollback" | "close") =>
 		request.post<null>(`${connection(id)}/session`, {session, action}, changes),
 	rows: (target: DatabaseTarget, query: DatabaseQuery, session?: string, previewSession?: string) => request.get<DatabasePage>(`${connection(target.connectionId)}/rows`, {

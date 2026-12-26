@@ -18,7 +18,9 @@ import DatabaseTableWorkspace from "../components/DatabaseTableWorkspace.tsx";
 import {DatabaseExportContext, DatabaseExportQueue} from "../components/databaseExportQueue.ts";
 import DatabaseExportButton from "../components/DatabaseExportButton.tsx";
 import {saveDownload} from "../utils/saveDownload.ts";
-import DatabaseQueryConsole from "../components/DatabaseQueryConsole.tsx";
+import DatabaseQueryConsole, {closeConsoleSession} from "../components/DatabaseQueryConsole.tsx";
+import {queryId as sessionId, resumeDesktopRun, saveDesktopRun, takeQueryRun, type QueryRun} from "../utils/databaseQueryRun.ts";
+import {isDesktopApp} from "../http/apiBase.ts";
 import DatabaseConsoleHistory from "../components/DatabaseConsoleHistory.tsx";
 import {useDatabaseConsoleDrafts} from "../components/useDatabaseConsoleDrafts.ts";
 import DatabaseDdlModal, {type DatabaseDdlTarget} from "../components/DatabaseDdlModal.tsx";
@@ -32,16 +34,15 @@ import "./DatabaseManagerPage.css";
 
 type Path = [connectionId: string, database?: string, table?: string];
 type SourceTab = {previousProfile?: MysqlProfile; id: string; session: string; connectionId: string; database?: string; table?: string;
-	tableTabId?: number; console?: DatabaseConsole; revision: number; definition?: never};
+	tableTabId?: number; console?: DatabaseConsole; resume?: QueryRun; revision: number; definition?: never};
 type DdlTab = DatabaseTarget & {id: string; definition: DatabaseDdlDefinition; sourceId: string; sourceSession?: string;
 	session?: never; tableTabId?: never; console?: never};
 type WorkspaceTab = SourceTab | DdlTab;
 const pathKey = (path: Path) => JSON.stringify(path.filter((part) => part !== undefined));
 const workspaceId = "database-tab-workspace";
 const activeTabStorageKey = "database-manager-active-tab";
-const sessionId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, "0")).join("");
 const quote = (identifier: string) => "`" + identifier.replace(/`/g, "``") + "`";
-const consoleTab = (console: DatabaseConsole): SourceTab => ({id: `query:${console.id}`, session: sessionId(),
+const consoleTab = (console: DatabaseConsole, resume?: QueryRun): SourceTab => ({id: `query:${console.id}`, session: resume?.session ?? sessionId(), resume,
 	connectionId: console.connectionId, database: console.database ?? undefined, console, revision: 0});
 const tableTab = ({id, ...target}: DatabaseTableTab): SourceTab => ({
 	...target, id: `table:${id}`, tableTabId: id, session: sessionId(), revision: 0,
@@ -130,24 +131,34 @@ export default function DatabaseManagerPage() {
 	}, [refreshConnections, revision]);
 	useRefreshOnReturn(refreshConnections);
 
+	const workspaceReady = active && (!isDesktopApp() || profilesLoaded);
 	useEffect(() => {
-		if (!active || workspaceLoaded.current) return;
+		if (!workspaceReady || workspaceLoaded.current) return;
 		let valid = true;
 		setWorkspaceLoadError("");
-		void manager.listWorkspaceTabs().then((response) => {
+		void manager.listWorkspaceTabs().then(async (response) => {
 			if (!valid) return;
 			if (!response.success) {
 				setWorkspaceLoadError(response.message);
 				return;
 			}
+			const restored = isDesktopApp()
+				? await Promise.all(response.result.map(async entry => entry.kind === "table" ? tableTab(entry.tab)
+					: consoleTab(entry.console, await resumeDesktopRun(entry.console))))
+				: response.result.map(entry => entry.kind === "table" ? tableTab(entry.tab) : consoleTab(entry.console, takeQueryRun(entry.console)));
+			if (!valid) {
+				for (const tab of restored) {
+					if (tab.console && tab.resume) saveDesktopRun(tab.console, tab.resume);
+				}
+				return;
+			}
 			workspaceLoaded.current = true;
-			const restored = response.result.map((entry) => entry.kind === "table" ? tableTab(entry.tab) : consoleTab(entry.console));
 			const saved = readActiveTabKey();
 			setTabs((current) => [...restored.filter((tab) => !current.some(({id}) => id === tab.id)), ...current]);
 			setActiveKey((key) => key ?? restored.find(({id}) => id === saved)?.id ?? restored.at(-1)?.id ?? null);
 		});
 		return () => {valid = false;};
-	}, [active, revision]);
+	}, [workspaceReady, revision]);
 
 	useEffect(() => {
 		if (!workspaceLoaded.current) return;
@@ -218,7 +229,7 @@ export default function DatabaseManagerPage() {
 				if (tab.definition) removed.add(tab.id);
 				else {
 					const draft = latestDraft.current.get(tab.id);
-					replacements.set(tab.id, {...tab, session: sessionId(), previousProfile: undefined,
+					replacements.set(tab.id, {...tab, session: sessionId(), resume: undefined, previousProfile: undefined,
 						console: tab.console && draft ? {...tab.console, ...draft} : tab.console,
 						database: draft ? draft.database ?? undefined : tab.database});
 				}
@@ -261,11 +272,12 @@ export default function DatabaseManagerPage() {
 	});
 
 	const reconnect = (tab: SourceTab) => {
+		if (tab.console) closeConsoleSession(tab.connectionId, tab.session);
 		const draft = latestDraft.current.get(tab.id);
 		const nextSession = sessionId();
 		dirtyTabs.current.delete(tab.id);
 		setTabs(items => items.map(item => item === tab ? {
-			...tab, session: nextSession, previousProfile: undefined,
+			...tab, session: nextSession, resume: undefined, previousProfile: undefined,
 			console: tab.console && draft ? {...tab.console, ...draft} : tab.console,
 			database: draft ? draft.database ?? undefined : tab.database
 		} : item));
@@ -453,7 +465,7 @@ export default function DatabaseManagerPage() {
 			for (const tab of removedTabs) {
 				dirtyTabs.current.delete(tab.id);
 				latestDraft.current.delete(tab.id);
-				if (tab.session) void manager.session(tab.connectionId, tab.session, "close");
+				if (tab.session) closeConsoleSession(tab.connectionId, tab.session);
 			}
 			return true;
 		} finally {
@@ -669,7 +681,7 @@ export default function DatabaseManagerPage() {
 									: tab.table && tab.database ? <DatabaseTableWorkspace profile={profile}
 									target={{connectionId: tab.connectionId, database: tab.database, table: tab.table}}
 									session={tab.session} revisionKey={tab.revision} onPending={onPending} onDdl={(target) => void openTableDdl(tab, target)} />
-									: console && <DatabaseQueryConsole profile={profile} session={tab.session} initialSql={console.sql}
+									: console && <DatabaseQueryConsole profile={profile} session={tab.session} console={console} resume={tab.resume} initialSql={console.sql}
 										initialDatabase={tab.database} onPending={onPending} draftError={drafts.errorFor(console)}
 										onDraftChange={(draft) => {latestDraft.current.set(tab.id, draft); drafts.update(console, draft);}} onRetryDraft={() => void drafts.flush(console)}
 										onDdl={(definition) => showDdl(tab, definition)} />}

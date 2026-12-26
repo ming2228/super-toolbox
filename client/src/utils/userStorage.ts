@@ -13,6 +13,8 @@ export function initializeUserStorage(id: string, preserveLegacyRoot = true, ser
 	prefix = service === "local" && preserveLegacyRoot && id === "root" ? "" : userPrefix(id, service);
 }
 
+export const userStorageKey = (key: string) => prefix + key;
+
 export const userStorage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = {
 	getItem: key => localStorage.getItem(prefix + key),
 	setItem: (key, value) => localStorage.setItem(prefix + key, value),

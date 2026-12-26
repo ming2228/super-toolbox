@@ -29,7 +29,7 @@ libc="0.2"
 percent-encoding="2"
 zip = {version="6",default-features=false,features=["aes-crypto","deflate-flate2-zlib-rs"]}
 futures-util = {version="0.3",default-features=false,features=["std"]}
-axum = {version="0.8",features=["multipart"]}
+axum = {version="0.8",features=["multipart","ws"]}
 tokio = { version = "1", features = ["macros","rt-multi-thread","net","process","io-util","signal","fs","sync","time"] }
 tower-http = {version="0.6", features=["fs"]}
 serde_json = {version="1", features=["preserve_order"]}

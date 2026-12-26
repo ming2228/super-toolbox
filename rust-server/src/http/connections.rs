@@ -17,7 +17,7 @@ pub fn action<'a>(method: &str, path: &'a str) -> Option<(&'a str, &'a str, &'a 
         ("databaseManager", "POST", "rows/delete") => Some((area, id, "delete")),
         ("databaseManager", "GET", "ddl/column")
         | ("databaseManager", "POST", "ddl/reference" | "query/hover") => Some((area, id, op)),
-        ("databaseManager", "POST", "query" | "session") => Some((area, id, op)),
+        ("databaseManager", "POST", "query" | "query/control" | "session") => Some((area, id, op)),
         ("databaseManager", "GET" | "POST", v) if v.starts_with("query/results/") => {
             Some((area, id, op))
         }
@@ -84,24 +84,21 @@ pub(super) async fn run(
                 .await;
         }
     }
-    let value = tokio::time::timeout(
-        Duration::from_secs(
-            if op == "query" || (op.starts_with("query/results/") && body.is_object()) {
-                120
-            } else {
-                12
-            },
-        ),
-        async {
-            if area == "redis" {
-                redis_client::run(cfg, op, &query, &body).await
-            } else {
-                state.sessions.run(cfg, op, &query, &body).await
-            }
-        },
-    )
-    .await
-    .map_err(|_| "连接或查询超时")?
+    let execution = op == "query" || (op.starts_with("query/results/") && body.is_object());
+    let request = async {
+        if area == "redis" {
+            redis_client::run(cfg, op, &query, &body).await
+        } else {
+            state.sessions.run(cfg, op, &query, &body).await
+        }
+    };
+    let value = if execution {
+        request.await
+    } else {
+        tokio::time::timeout(Duration::from_secs(12), request)
+            .await
+            .map_err(|_| "连接或查询超时")?
+    }
     .map_err(|e| e.to_string())?;
     if op == "overview" {
         return store.call(json!({"op":"overview","body":value})).await;

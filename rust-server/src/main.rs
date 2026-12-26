@@ -3,6 +3,9 @@ mod config;
 use std::{env, ffi::OsString};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if node_tools_server::run_if_guardian() {
+        return Ok(());
+    }
     if matches!(
         env::args_os().nth(1).as_deref().and_then(|v| v.to_str()),
         Some("--version" | "-V")

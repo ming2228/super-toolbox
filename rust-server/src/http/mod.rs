@@ -12,6 +12,7 @@ mod images;
 mod mask_tests;
 pub(crate) mod mysql;
 mod network;
+pub(crate) mod query_watch;
 mod redis_client;
 mod shared;
 mod shares;
@@ -19,7 +20,7 @@ pub(crate) use shares::validate_resources;
 pub(crate) fn private_addresses() -> Vec<std::net::Ipv4Addr> {
     shared::lan::addresses()
 }
-mod workbench;
+pub(crate) mod workbench;
 use super::error;
 use crate::accounts::{Service, Settings, Workspace};
 use crate::storage::Storage;
@@ -78,6 +79,7 @@ pub fn routes(
             .build()?,
     };
     let mut routes = Router::new()
+        .route(query_watch::PATH, axum::routing::get(query_watch::upgrade))
         .route("/appDownloads", any(handle))
         .route("/mcp", any(handle))
         .route("/mcpSettings", any(handle))
@@ -537,6 +539,13 @@ async fn dispatch(
         }
     }
     let method = req.method().clone();
+    // The desktop proxy adds its marker after stripping browser headers.
+    // A browser, even on loopback, must always use the WebSocket grace period.
+    let retain_queries = req.extensions().get::<crate::accounts::Browser>().is_none()
+        && (state.desktop
+            || (req.headers().get("x-node-tools-app-query").is_some_and(|v| v == "1")
+                && !req.headers().contains_key("origin")
+                && !req.headers().contains_key("sec-fetch-site")));
     let headers: HashMap<_, _> = req
         .headers()
         .iter()
@@ -651,6 +660,11 @@ async fn dispatch(
                     .is_none_or(|v| v != "1")
             {
                 return Err("请求来源未授权".into());
+            }
+            if !retain_queries {
+                if let Some(input) = body.as_object_mut() {
+                    input.remove("retainOnDisconnect");
+                }
             }
             return connections::run(&state, action, headers, query, body, shares).await;
         }

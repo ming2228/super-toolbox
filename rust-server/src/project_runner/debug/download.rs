@@ -147,23 +147,26 @@ async fn run(s: &Snapshot, jdk: &Path, mvn: &Path, coordinate: &str) -> Outcome 
         .arg("-Dtransitive=false");
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
-    #[cfg(unix)]
-    cmd.process_group(0);
+    #[cfg(windows)]
     let mut child = cmd.spawn().map_err(|_| "无法启动当前 Maven，请检查 JDK 和 Maven 配置")?;
+    #[cfg(unix)]
+    let (mut child, group) = crate::project_runner::process::spawn_guarded(cmd)
+        .map_err(|_| "无法启动或守护当前 Maven，请检查 JDK 和 Maven 配置")?;
     #[cfg(windows)]
     let _job = crate::project_runner::windows_job::attach(&child)
         .map_err(|_| "无法建立下载进程守护")?;
     let stdout = tail(child.stdout.take().unwrap());
     let stderr = tail(child.stderr.take().unwrap());
     let finished = tokio::time::timeout(Duration::from_secs(110), async {
-        tokio::join!(child.wait(), stdout, stderr)
+        let wait = async {
+            let status = child.wait().await;
+            #[cfg(unix)]
+            drop(group);
+            status
+        };
+        tokio::join!(wait, stdout, stderr)
     }).await;
     let Ok((status, mut out, err)) = finished else {
-        #[cfg(unix)]
-        if let Some(pid) = child.id() {
-            // This child was placed in its own process group before spawning.
-            unsafe { libc::kill(-(pid as i32), libc::SIGKILL); }
-        }
         let _ = child.start_kill();
         return Err("源码下载超时，请检查网络或仓库后重试".into());
     };

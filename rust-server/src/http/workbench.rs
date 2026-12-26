@@ -12,6 +12,8 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 mod edits;
 pub(super) mod export;
 mod export_writer;
+mod jobs;
+pub(crate) use jobs::kill_orphan;
 mod replay;
 use sqlx::Connection;
 mod metadata;
@@ -69,6 +71,7 @@ pub struct Workbench(
     export::Jobs,
     MetadataSlots,
     Arc<Semaphore>,
+    jobs::Registry,
 );
 
 impl Workbench {
@@ -79,6 +82,7 @@ impl Workbench {
             Default::default(),
             Default::default(),
             Arc::new(Semaphore::new(SEARCH_CONCURRENCY)),
+            Default::default(),
         );
         let weak = Arc::downgrade(&state.0);
         let jobs = Arc::downgrade(&state.2);
@@ -110,6 +114,7 @@ impl Workbench {
         state
     }
     pub fn clear(&self, id: Option<&str>) {
+        self.cancel_jobs(id, None);
         self.3
             .lock()
             .unwrap()
@@ -178,12 +183,13 @@ impl Workbench {
         });
         Ok(result)
     }
-    pub async fn run(
+    async fn execute(
         &self,
         mut cfg: Value,
         op: &str,
         q: &HashMap<String, String>,
         body: &Value,
+        job: Option<&jobs::Job>,
     ) -> Result<Value, Error> {
         let mut statements = cfg.as_object_mut().and_then(|o| o.remove("statements"));
         // Only keyword lookups and catalogs count, regardless of whether the
@@ -233,6 +239,7 @@ impl Workbench {
         // A background export may still hold this session for a transaction or temporary table.
         // Detach it now so the connection closes when the export releases its last reference.
         if op == "session" && body["action"] == "close" {
+            self.cancel_jobs(Some(&key.0), Some(&key.1));
             self.0.lock().unwrap().remove(&key);
             return Ok(Value::Null);
         }
@@ -244,6 +251,9 @@ impl Workbench {
             map.entry(key.clone()).or_default().clone()
         };
         let mut guard = slot.try_lock().map_err(|_| "该会话正在执行操作")?;
+        if let Some(job) = job {
+            job.bind(&slot)?;
+        }
         let progress = body["runId"]
             .as_str()
             .filter(|_| op == "query")
@@ -294,6 +304,12 @@ impl Workbench {
             }
             Session::open(&cfg, fingerprint, manual).await?
         };
+        if let Some(job) = job {
+            if let Err(error) = job.begin(&mut s.conn, &cfg).await {
+                *guard = Some(s);
+                return Err(error);
+            }
+        }
         let result = match op {
             "session" => match body["action"].as_str() {
                 Some("commit" | "rollback") => {
@@ -319,6 +335,7 @@ impl Workbench {
                     statements.ok_or("缺少语句")?,
                     manual,
                     progress.as_ref(),
+                    job,
                 )
                 .await
             }
@@ -333,13 +350,19 @@ impl Workbench {
             _ if op.starts_with("query/results/") && body.is_object() => {
                 let (batch, context, mut stmt) = replay.ok_or("缺少查询")?;
                 match context.restore(&mut s, batch, &mut stmt).await {
-                    Ok(()) => s.replay(&cfg, op.ends_with("/refresh"), body, &stmt).await,
+                    Ok(()) => {
+                        s.replay(&cfg, op.ends_with("/refresh"), body, &stmt, job)
+                            .await
+                    }
                     Err(err) => Err(err),
                 }
             }
             _ if op.starts_with("query/results/") => s.page(&cfg, &op[14..], q).await,
             _ => mysql::run(&mut s.conn, &cfg, op, q, body).await,
         };
+        if let Some(job) = job {
+            job.end().await;
+        }
         s.last = Instant::now();
         *guard = Some(s);
         result
@@ -347,7 +370,9 @@ impl Workbench {
 }
 impl Session {
     async fn open(cfg: &Value, fingerprint: Vec<u8>, manual: bool) -> Result<Self, Error> {
-        let mut conn = mysql::connect(cfg).await?;
+        let mut conn = tokio::time::timeout(Duration::from_secs(12), mysql::connect(cfg))
+            .await
+            .map_err(|_| "建立数据库连接超时")??;
         if cfg["settings"]["readOnly"] == true {
             conn.execute("SET SESSION TRANSACTION READ ONLY").await?;
         }
@@ -369,12 +394,20 @@ impl Session {
         })
     }
 
-    async fn read_page(&mut self, sql: String) -> Result<(Vec<Value>, Vec<String>, bool), Error> {
+    async fn read_page(
+        &mut self,
+        sql: String,
+        job: Option<&jobs::Job>,
+    ) -> Result<(Vec<Value>, Vec<String>, bool), Error> {
+        if job.is_some_and(jobs::Job::stopped) {
+            return Err("已停止执行".into());
+        }
         let mut rows = vec![];
         let mut names = vec![];
         let mut size = 0;
         let mut truncated = false;
-        let mut stream = (&mut self.conn).fetch_many(sql.as_str());
+        let sql = jobs::statement(job, &sql);
+        let mut stream = (&mut self.conn).fetch_many(&*sql);
         while let Some(item) = stream.try_next().await? {
             if let Either::Right(row) = item {
                 if rows.is_empty() {
@@ -411,6 +444,7 @@ impl Session {
         refresh: bool,
         body: &Value,
         stmt: &Value,
+        job: Option<&jobs::Job>,
     ) -> Result<Value, Error> {
         let i = body["index"].as_u64().ok_or("结果不存在")? as usize;
         let mut page = body["page"].as_u64().unwrap_or(1).clamp(1, 1000000) as usize;
@@ -425,12 +459,12 @@ impl Session {
                         paging[1].as_str().unwrap()
                     )
                 };
-                let (mut rows, mut names, mut truncated) = self.read_page(sql(page)).await?;
+                let (mut rows, mut names, mut truncated) = self.read_page(sql(page), job).await?;
                 if refresh && page > 1 && rows.is_empty() {
                     let (mut low, mut high) = (1, page);
                     while low + 1 < high {
                         let mid = (low + high) / 2;
-                        let (data, columns, cut) = self.read_page(sql(mid)).await?;
+                        let (data, columns, cut) = self.read_page(sql(mid), job).await?;
                         if data.is_empty() {
                             high = mid;
                         } else {
@@ -442,7 +476,7 @@ impl Session {
                     }
                     page = low;
                     if low == 1 {
-                        (rows, names, truncated) = self.read_page(sql(1)).await?;
+                        (rows, names, truncated) = self.read_page(sql(1), job).await?;
                     }
                 }
                 let count = rows.len();
@@ -452,7 +486,7 @@ impl Session {
                     return Err("该查询不支持自动翻页".into());
                 }
                 let (rows, names, truncated) = self
-                    .read_page(stmt["sql"].as_str().ok_or("缺少语句")?.to_owned())
+                    .read_page(stmt["sql"].as_str().ok_or("缺少语句")?.to_owned(), job)
                     .await?;
                 let count = rows.len();
                 page = page.min(count.div_ceil(500).max(1));
@@ -521,6 +555,7 @@ impl Session {
         statements: Value,
         manual: bool,
         progress: Option<&Progress>,
+        job: Option<&jobs::Job>,
     ) -> Result<Value, Error> {
         if let Some(db) = body["database"].as_str() {
             if cfg["settings"]["databases"]
@@ -542,6 +577,9 @@ impl Session {
         let mut results: Vec<Value> = vec![];
         let mut bytes = 0;
         for (i, stmt) in statements.as_array().ok_or("缺少语句")?.iter().enumerate() {
+            if job.is_some_and(jobs::Job::stopped) {
+                break;
+            }
             if let Some(run) = progress {
                 run.report(stmt, i)
             }
@@ -562,9 +600,13 @@ impl Session {
                 None
             };
             let sql = stmt["sql"].as_str().ok_or("无效 SQL")?;
+            if job.is_some_and(jobs::Job::stopped) {
+                break;
+            }
             let mut result = json!({"statement":i+1,"part":1,"summary":stmt["summary"],"sql":stmt["originalSql"],"readOnly":true});
             let mut rows = Vec::new();
-            let mut stream = (&mut self.conn).fetch_many(sql);
+            let sql = jobs::statement(job, sql);
+            let mut stream = (&mut self.conn).fetch_many(&*sql);
             loop {
                 match stream.try_next().await {
                     Ok(Some(Either::Right(row))) => {

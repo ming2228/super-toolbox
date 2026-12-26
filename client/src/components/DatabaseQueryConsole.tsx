@@ -1,17 +1,29 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
-import {CaretRightOutlined, ReloadOutlined} from "@ant-design/icons";
+import {CaretRightOutlined, ReloadOutlined, StopOutlined} from "@ant-design/icons";
 import {Alert, App, Button, Empty, Flex, Select, Splitter, Tag} from "antd";
 import {mysqlCompletionSource} from "./quickSql/mysqlCompletion.ts";
-import type {DatabaseConsoleDraft, DatabaseDdlDefinition, DatabaseQueryResult, DatabaseSqlDiagnostic,
+import type {DatabaseAutomaticQueryPage, DatabaseConsole, DatabaseConsoleDraft, DatabaseDdlDefinition, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseSqlDiagnostic,
 	DatabaseStatementProgress, MysqlProfile} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
+import {isDesktopApp, serviceSocketUrl} from "../http/apiBase.ts";
+import {queryId, QueryMonitor, saveQueryRun, takeQueryRun, trackDesktopRun, type QueryRun, type QueryStart, type QueryView} from "../utils/databaseQueryRun.ts";
 import {formatSql} from "../utils/sqlFormat.ts";
 import SqlEditor, {type SqlEditorHandle} from "./quickSql/SqlEditor.tsx";
 import type {SqlEditorAnnotations} from "./quickSql/SqlEditorAnnotations.ts";
 import DatabaseConsoleResults from "./DatabaseConsoleResults.tsx";
 import {ddlMessage, renderDatabaseSqlHover} from "./databaseSqlHover.ts";
 
-export default function DatabaseQueryConsole({profile, session, initialDatabase, initialSql, onPending, onDraftChange, draftError, onRetryDraft, onDdl}: {
+type ActiveQuery = {run: QueryRun; detach: (reason?: "close" | "finished") => void; stop: () => Promise<void>};
+const queries = new Map<string, ActiveQuery>();
+
+export function closeConsoleSession(id: string, session: string) {
+	const active = queries.get(session);
+	if (active) active.detach("close");
+	else void manager.session(id, session, "close");
+}
+
+export default function DatabaseQueryConsole({profile, session, console, resume, initialDatabase, initialSql, onPending, onDraftChange, draftError, onRetryDraft, onDdl}: {
+	console: DatabaseConsole; resume?: QueryRun;
 	profile: MysqlProfile; session: string; initialDatabase?: string; initialSql?: string; onPending: (pending: boolean) => void;
 	onDraftChange: (draft: DatabaseConsoleDraft) => void; draftError?: string; onRetryDraft: () => void;
 	onDdl: (definition: DatabaseDdlDefinition) => void;
@@ -28,7 +40,8 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 	const [diagnostics, setDiagnostics] = useState<{source: string; issues: DatabaseSqlDiagnostic[]}>();
 	const [execution, setExecution] = useState<{source: string; from: number; progress: DatabaseStatementProgress}>();
 	const editorRef = useRef<SqlEditorHandle>(null);
-	const progressRequest = useRef<AbortController | null>(null);
+	const [watch, setWatch] = useState<QueryView>();
+	const [stopped, setStopped] = useState(false);
 	const activeRequest = useRef(false);
 	const queryStarted = useRef(false);
 	const reportedDisconnection = useRef(false);
@@ -68,8 +81,6 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 		return () => {clearTimeout(timer); controller.abort();};
 	}, [sql]);
 
-	useEffect(() => () => progressRequest.current?.abort(), []);
-
 	useEffect(() => {
 		let valid = true;
 		void manager.databases(profile.id).then((response) => {
@@ -99,45 +110,105 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 		onPending(value);
 	};
 
-	const run = async (text: string, from: number, source: string) => {
-		if (!text.trim() || activeRequest.current) return;
+	const follow = async <T,>(task: QueryRun, source: string, start?: QueryStart) => {
+		if (queries.has(session)) return;
 		ddlRequest.current++;
 		updateBusy(true);
 		setError("");
-		setResult(undefined);
+		setStopped(false);
 		setExecution(undefined);
-		const runId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-		const controller = new AbortController();
-		progressRequest.current = controller;
-		const poll = async () => {
-			if (controller.signal.aborted) return;
-			const response = await manager.queryProgress(profile.id, session, runId, controller.signal);
-			if (controller.signal.aborted) return;
-			if (response.success && response.result) setExecution({source, from, progress: response.result});
-			timer = setTimeout(poll, 200);
-		};
-		let timer = setTimeout(poll, 100);
-		try {
-			const response = await manager.query(profile.id, session, text, mode === "disabled" ? undefined : database, runId);
-			const progress = response.result?.statementProgress;
-			setExecution(progress ? {source, from, progress} : undefined);
-			if (response.success) {
-				queryStarted.current = true;
-				reportedDisconnection.current = false;
-				setResult(response.result);
-				updatePending(response.result.pendingTransaction);
-			} else {
-				setError(response.message);
-				if (profile.settings?.transaction === "manual" && response.code !== 403 && response.code !== 408) {
-					updatePending(true);
-				}
+		setWatch({stopping: !!task.stopping, reconnecting: !start});
+		const release = isDesktopApp() ? trackDesktopRun(console, task) : undefined;
+		const monitor = new QueryMonitor<T>(
+			(action, attach, signal, timeout) => manager.queryControl<T>(profile.id, session, task.runId, action, attach, signal, timeout),
+			() => new WebSocket(serviceSocketUrl("/databaseManager/query-watch")),
+			view => {
+				task.stopping = view.stopping;
+				setWatch(view);
+				if (view.progress && task.kind === "query") setExecution({source, from: task.from, progress: view.progress});
+			},
+			error => void message.error("停止查询失败：" + error)
+		);
+		const active: ActiveQuery = {
+			run: task, stop: () => monitor.stop(),
+			detach: reason => {
+				queries.delete(session);
+				release?.(reason === undefined);
+				monitor.detach(reason === "close");
 			}
+		};
+		queries.set(session, active);
+		if (task.stopping) void monitor.stop();
+		try {
+			const status = await monitor.follow(start, task.runId);
+			if (!status) return;
+			setStopped(!!status.stopped);
+			if (task.kind === "query") {
+				setExecution(status.progress ? {source, from: task.from, progress: status.progress} : undefined);
+			}
+			if (status.error && !status.stopped) setError(status.error);
+			if (status.state === "missing") updatePending(false);
+			else if (!status.result && profile.settings?.transaction === "manual" && !status.stopped) updatePending(true);
+			return status.result;
 		} finally {
-			controller.abort();
-			clearTimeout(timer);
-			progressRequest.current = null;
-			updateBusy(false);
+			if (queries.get(session) === active) {
+				active.detach("finished");
+				setWatch(undefined);
+				updateBusy(false);
+			}
 		}
+	};
+
+	const execute = async (task: QueryRun, source: string, start?: QueryStart) => {
+		let data: DatabaseQueryResult | undefined;
+		if (task.kind === "query") {
+			data = await follow<DatabaseQueryResult>(task, source, start);
+			if (data?.statementProgress) setExecution({source, from: task.from, progress: data.statementProgress});
+		} else {
+			// A reload loses the original batch. Show only the returned page without inventing replay or edit tokens.
+			const page = await follow<DatabaseAutomaticQueryPage | DatabaseQueryRefresh>(task, source);
+			if (!page) return;
+			const item = "result" in page ? page.result : page;
+			data = {batchId: task.runId, elapsedMs: "elapsedMs" in page ? page.elapsedMs : 0,
+				pendingTransaction: page.pendingTransaction, readOnly: true,
+				results: [{statement: task.statement, part: 1, summary: `已恢复第 ${task.page} 页`,
+					columns: item.columns, rows: item.rows, truncated: item.truncated}]};
+		}
+		if (!data) return;
+		queryStarted.current = true;
+		reportedDisconnection.current = false;
+		setResult(data);
+		updatePending(data.pendingTransaction);
+	};
+
+	useEffect(() => {
+		if (resume) void execute(resume, initialSql ?? "");
+		const hide = () => {
+			const active = queries.get(session);
+			if (active) {
+				if (!isDesktopApp()) saveQueryRun(console, active.run);
+				active.detach();
+			}
+		};
+		const show = (event: PageTransitionEvent) => {
+			if (isDesktopApp() || !event.persisted || queries.has(session)) return;
+			const task = takeQueryRun(console);
+			if (task?.session === session) void execute(task, initialSql ?? "");
+		};
+		window.addEventListener("pageshow", show);
+		window.addEventListener("pagehide", hide);
+		return () => {
+			window.removeEventListener("pageshow", show);
+			window.removeEventListener("pagehide", hide);
+			queries.get(session)?.detach();
+		};
+	}, [session]);
+
+	const run = async (text: string, from: number, source: string) => {
+		if (!text.trim() || activeRequest.current) return;
+		setResult(undefined);
+		await execute({session, runId: queryId(), kind: "query", from}, source,
+			runId => manager.query(profile.id, session, text, mode === "disabled" ? undefined : database, runId));
 	};
 
 	const openTableReference = async (text: string, position: number) => {
@@ -180,6 +251,11 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 			<Flex gap={6} align="center" wrap>
 				<Button type="primary" size="small" icon={<CaretRightOutlined />} disabled={!sql.trim()} loading={busy}
 					onClick={() => editorRef.current?.execute()}>执行</Button>
+				{watch && <Button danger size="small" icon={<StopOutlined />} loading={watch.stopping}
+					onClick={() => void queries.get(session)?.stop()}>{watch.stopping ? "正在停止" : "停止"}</Button>}
+				{watch?.reconnecting && <Tag color="warning" title={watch.retained ? "服务端保留查询，正在重新获取状态" :
+					"连接中断超过 30 秒，服务端将自动停止查询"}>正在恢复查询连接</Tag>}
+				{stopped && <Tag>查询已停止</Tag>}
 				{execution?.progress.elapsedMs !== undefined && <span className="database-statement-time" aria-label="语句执行耗时"
 					title={`第 ${execution.progress.statement} 条语句`}>{(execution.progress.elapsedMs / 1000).toFixed(1)} 秒</span>}
 				{(profile.settings?.transaction === "manual" || pending) && <>
@@ -224,6 +300,9 @@ export default function DatabaseQueryConsole({profile, session, initialDatabase,
 					{error && <Alert type="error" showIcon title={error} />}
 					{result ? <DatabaseConsoleResults key={result.batchId} result={result} connectionId={profile.id} connectionName={profile.name} session={session}
 						busy={busy} onBusyChange={updateBusy} onPendingChange={updatePending}
+						onReplay={(kind, input, statement) => follow<typeof kind extends "page" ? DatabaseAutomaticQueryPage : DatabaseQueryRefresh>(
+							{kind, session, statement, page: input.page, runId: queryId()}, sql,
+							runId => manager.replayQuery(profile.id, result.batchId, input, runId, kind))}
 						onRefreshed={() => {reportedDisconnection.current = false;}} />
 						: !error && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={busy ? "正在执行查询…" : "查询结果"} />}
 				</div>

@@ -28,6 +28,9 @@ const DISPLAY_VERSION: &str = match option_env!("SUPER_TOOLBOX_DISPLAY_VERSION")
 
 #[tauri_runtime_cef::cef_entry_point]
 fn main() {
+    if node_tools_server::run_if_guardian() {
+        return;
+    }
     let background = cfg!(any(target_os = "macos", windows))
         && std::env::args_os().any(|arg| arg == "--background");
     #[cfg(windows)]
