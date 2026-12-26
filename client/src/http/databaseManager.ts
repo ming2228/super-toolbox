@@ -4,7 +4,7 @@ import type {
 	DatabaseAutomaticQueryPage, DatabaseCellEdits, DatabaseCellEditsResult, DatabaseCollation, DatabaseColumnDdl, DatabaseColumnSource, DatabaseConsole, DatabaseConsoleDraft, DatabaseConsoleHistoryItem, DatabaseConsoleVersion,
 	DatabaseDdl, DatabaseDdlChange, DatabaseDdlDefinition, DatabaseDdlReference, DatabaseDdlReferenceResult, DatabaseFieldValue, DatabasePage, DatabaseQuery,
 	DatabaseQueryPage, DatabaseQueryRefresh, DatabaseQueryReplay, DatabaseQueryResult, DatabaseSqlDiagnostic, DatabaseSqlHover, DatabaseStatementProgress,
-	DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
+	DatabaseCatalog, DatabaseSearchResult, DatabaseTable, DatabaseTableSchema, DatabaseTableTab, DatabaseTarget,
 	DatabaseWorkspaceEntry, MysqlProfile, MysqlSettings, MysqlTransport
 } from "../../../shared/databaseManager.ts";
 
@@ -49,9 +49,10 @@ export default {
 	create: (form: ConnectionInput) => request.post<MysqlProfile>(root, form, changes),
 	update: (id: string, form: ConnectionInput) => request.patch<MysqlProfile>(connection(id), form, changes),
 	remove: (id: string) => request.delete<null>(connection(id), changes),
-	databases: (id: string) => request.get<{version: string; databases: string[]}>(`${connection(id)}/databases`),
-	tables: (id: string, database: string) => request.get<DatabaseTable[]>(`${connection(id)}/tables`, {database}),
-	search: (id: string, q: string) => request.get<{databases: string[]; matches: (DatabaseTable & {database: string})[]}>(`${connection(id)}/search`, {q}),
+	databases: (id: string, signal?: AbortSignal) => request.get<{version: string; databases: string[]}>(`${connection(id)}/databases`, undefined, {signal}),
+	tables: (id: string, database: string, signal?: AbortSignal) => request.get<DatabaseTable[]>(`${connection(id)}/tables`, {database}, {signal}),
+	search: (id: string, q: string, signal: AbortSignal) => request.get<DatabaseSearchResult>(`${connection(id)}/search`, {q}, {signal}),
+	catalog: (id: string, signal: AbortSignal) => request.get<DatabaseCatalog>(`${connection(id)}/catalog`, undefined, {signal}),
 	schema: (target: DatabaseTarget) => request.get<DatabaseTableSchema>(`${connection(target.connectionId)}/schema`, tableParams(target)),
 	cellText: (id: string, textId: string, session: string | undefined, signal: AbortSignal) =>
 		request.get<{text: string}>(`${connection(id)}/cell-text/${encodeURIComponent(textId)}`, session ? {session} : undefined, {signal}),

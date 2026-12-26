@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
 mod edits;
 pub(super) mod export;
@@ -50,24 +50,53 @@ struct Session {
     last: Instant,
 }
 type Slot = Arc<AsyncMutex<Option<Session>>>;
-#[derive(Clone, Default)]
+const METADATA_IDLE: Duration = Duration::from_secs(300);
+const METADATA_REUSE_WAIT: Duration = Duration::from_millis(50);
+const SEARCH_CONCURRENCY: usize = 3;
+const METADATA_LIMIT: usize = 16;
+struct MetadataConnection {
+    conn: MySqlConnection,
+    fingerprint: ring::digest::Digest,
+    last: Instant,
+}
+type MetadataSlot = Arc<AsyncMutex<Option<MetadataConnection>>>;
+type MetadataSlots = Arc<Mutex<HashMap<String, MetadataSlot>>>;
+
+#[derive(Clone)]
 pub struct Workbench(
     Arc<Mutex<HashMap<(String, String), Slot>>>,
     Runs,
     export::Jobs,
+    MetadataSlots,
+    Arc<Semaphore>,
 );
 
 impl Workbench {
     pub fn new() -> Self {
-        let state = Self::default();
+        let state = Self(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Arc::new(Semaphore::new(SEARCH_CONCURRENCY)),
+        );
         let weak = Arc::downgrade(&state.0);
         let jobs = Arc::downgrade(&state.2);
+        let metadata = Arc::downgrade(&state.3);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 let Some(map) = weak.upgrade() else { break };
                 if let Some(jobs) = jobs.upgrade() {
                     jobs.lock().unwrap().retain(|_, job| job.is_recent());
+                }
+                if let Some(slots) = metadata.upgrade() {
+                    slots.lock().unwrap().retain(|_, slot| {
+                        Arc::strong_count(slot) > 1
+                            || slot.try_lock().is_ok_and(|v| {
+                                v.as_ref().is_some_and(|c| c.last.elapsed() < METADATA_IDLE)
+                            })
+                    });
                 }
                 map.lock().unwrap().retain(|_, slot| {
                     Arc::strong_count(slot) > 1
@@ -81,6 +110,10 @@ impl Workbench {
         state
     }
     pub fn clear(&self, id: Option<&str>) {
+        self.3
+            .lock()
+            .unwrap()
+            .retain(|key, _| id.is_some_and(|v| v != key));
         self.2
             .lock()
             .unwrap()
@@ -90,6 +123,61 @@ impl Workbench {
             .unwrap()
             .retain(|(k, _), _| id.is_some_and(|v| v != k));
     }
+    fn metadata_slot(&self, id: &str) -> MetadataSlot {
+        let mut slots = self.3.lock().unwrap();
+        if let Some(slot) = slots.get(id) {
+            return slot.clone();
+        }
+        if slots.len() >= METADATA_LIMIT {
+            let oldest = slots
+                .iter()
+                .filter(|(_, slot)| Arc::strong_count(slot) == 1)
+                .min_by_key(|(_, slot)| slot.try_lock().ok()?.as_ref().map(|c| c.last))
+                .map(|(key, _)| key.clone());
+            let Some(key) = oldest else {
+                // All slots are busy. Serve this request without retaining its connection.
+                return MetadataSlot::default();
+            };
+            slots.remove(&key);
+        }
+        slots.entry(id.to_owned()).or_default().clone()
+    }
+    async fn browse_metadata(
+        &self,
+        cfg: &Value,
+        op: &str,
+        q: &HashMap<String, String>,
+        body: &Value,
+    ) -> Result<Value, Error> {
+        let slot = self.metadata_slot(cfg["id"].as_str().ok_or("缺少连接")?);
+        // Reuse the socket for short bursts. Neither a catalog nor an
+        // interactive read should hold the other up for a slow query.
+        let Ok(mut guard) = tokio::time::timeout(METADATA_REUSE_WAIT, slot.lock()).await else {
+            let mut conn = mysql::connect(cfg).await?;
+            return mysql::run(&mut conn, cfg, op, q, body).await;
+        };
+        let fingerprint = ring::digest::digest(&ring::digest::SHA256, &serde_json::to_vec(cfg)?);
+        // Take ownership before I/O. Cancellation or errors discard the entire stream.
+        let cached = guard.take().filter(|c| {
+            c.fingerprint.as_ref() == fingerprint.as_ref() && c.last.elapsed() < METADATA_IDLE
+        });
+        let mut conn = if let Some(mut cached) = cached {
+            if cached.conn.ping().await.is_ok() {
+                cached.conn
+            } else {
+                mysql::connect(cfg).await?
+            }
+        } else {
+            mysql::connect(cfg).await?
+        };
+        let result = mysql::run(&mut conn, cfg, op, q, body).await?;
+        *guard = Some(MetadataConnection {
+            conn,
+            fingerprint,
+            last: Instant::now(),
+        });
+        Ok(result)
+    }
     pub async fn run(
         &self,
         mut cfg: Value,
@@ -98,12 +186,21 @@ impl Workbench {
         body: &Value,
     ) -> Result<Value, Error> {
         let mut statements = cfg.as_object_mut().and_then(|o| o.remove("statements"));
+        // Only keyword lookups and catalogs count, regardless of whether the
+        // caller supplied a session. Manual database and table reads bypass it.
+        let _search_permit = match op {
+            "search" | "catalog" => Some(self.4.acquire().await?),
+            _ => None,
+        };
         let sid = body["session"].as_str().or_else(|| {
             q.get("session")
                 .or_else(|| q.get("previewSession"))
                 .map(String::as_str)
         });
         let Some(sid) = sid else {
+            if matches!(op, "catalog" | "databases" | "tables" | "search") {
+                return self.browse_metadata(&cfg, op, q, body).await;
+            }
             if matches!(op, "query" | "session" | "delete" | "update")
                 || op.starts_with("query/")
                 || op.starts_with("cell-")

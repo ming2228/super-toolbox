@@ -38,6 +38,10 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     await writeFile(init,[
         "ALTER USER 'root'@'localhost' IDENTIFIED BY '"+password+"';",
         "CREATE DATABASE fixture;",
+        "CREATE DATABASE catalog_empty;",
+        "CREATE DATABASE search_space;",
+        "CREATE TABLE search_space.bzg_mini_shop (id INT PRIMARY KEY);",
+        "CREATE VIEW search_space.shop_view AS SELECT id FROM search_space.bzg_mini_shop;",
         "CREATE TABLE fixture.items (id INT PRIMARY KEY, title VARCHAR(50));",
         "INSERT INTO fixture.items VALUES (1,'sample'),(2,NULL);"
     ].join("\n"),{mode:0o600});
@@ -70,8 +74,26 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
             ["SHOW DATABASES", "SELECT CAST(SCHEMA_NAME AS BINARY) FROM information_schema.SCHEMATA"]
         ]);
         const rewritten=new Set();
-        let pauseExport;
+        let pauseQuery;
+        function holdQueries(prefix,count=1){
+            const held=[];
+            const paused=new Promise(resolve=>{
+                pauseQuery=(sql,resume)=>{
+                    if(held.length===count||!sql.startsWith(prefix))return false;
+                    held.push(resume);
+                    if(held.length===count)resolve(sql);
+                    return true;
+                };
+            });
+            return {paused,release(){
+                pauseQuery=undefined;
+                for(const resume of held)resume();
+            }};
+        }
+        let connections=0,lastClient;
         const proxy=createServer(client=>{
+            connections++;
+            lastClient=client;
             const upstream=connect(+mysql,host);
             upstream.pipe(client);
             upstream.on("error",()=>client.destroy());
@@ -92,15 +114,9 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
                         packet.writeUIntLE(packet.length-4,0,3);
                         rewritten.add(sql);
                     }
-                    // Hold only the data query, after COUNT has returned. This makes the
-                    // in-progress assertion independent of how quickly MySQL serves two rows.
-                    if(pauseExport && (packet[4]===0x03 || packet[4]===0x16)){
-                        const text=packet.toString("utf8",5);
-                        if(text.startsWith(pauseExport.prefix)){
-                            pauseExport.sql=text;
-                            pauseExport.resume=()=>upstream.write(packet);
-                            continue;
-                        }
+                    // Hold only the requested number of queries. Other sockets must stay usable.
+                    if(pauseQuery && (packet[4]===0x03 || packet[4]===0x16)){
+                        if(pauseQuery(packet.toString("utf8",5),()=>upstream.write(packet)))continue;
                     }
                     upstream.write(packet);
                 }
@@ -113,6 +129,117 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
             assert.deepEqual(rewritten,new Set(statements.keys()));
             assert.equal(result.version,baseline.version);
             assert.ok(result.databases.includes("fixture"));
+            await t.test("metadata reuses one socket, reconnects and respects settings",async()=>{
+                const config={...login,name:"catalog",port:proxy.address().port,settings:{transaction:"manual"}};
+                const {id}=await api(db,config);
+                const path=db+"/"+id;
+                const before=connections;
+                // Only an idle connection guarantees reuse. The paused scan
+                // below exercises concurrent reads without a timing assumption.
+                const catalog=await api(path+"/catalog");
+                const databases=await api(path+"/databases");
+                const tables=await api(path+"/tables?database=search_space");
+                assert.equal(catalog.version,baseline.version);
+                assert.deepEqual(catalog.databases,databases.databases);
+                assert.ok(catalog.databases.includes("catalog_empty"));
+                assert.deepEqual(catalog.tables.catalog_empty??[],[]);
+                assert.deepEqual(catalog.tables.search_space,[
+                    {name:"bzg_mini_shop",type:"table"},{name:"shop_view",type:"view"}
+                ]);
+                assert.deepEqual(catalog.tables.search_space,tables);
+                await api(path+"/search?q=minishop");
+                assert.equal(connections,before+1);
+                const closed=once(lastClient,"close");
+                lastClient.destroy();
+                await closed;
+                assert.deepEqual((await api(path+"/catalog")).tables.search_space,tables);
+                assert.equal(connections,before+2);
+                const session=randomUUID().replaceAll("-","");
+                await api(path+"/query",{session,database:"fixture",sql:"SELECT 1"});
+                await api(path+"/catalog");
+                assert.equal(connections,before+3);
+                await api(path+"/session",{session,action:"rollback"});
+                await api(path+"/session",{session,action:"close"});
+                await api(path,{...config,settings:{databases:["fixture"]}},"PATCH");
+                assert.deepEqual(await api(path+"/catalog"),{
+                    version:baseline.version,databases:["fixture"],tables:{fixture:[{name:"items",type:"table"}]}
+                });
+                assert.equal(connections,before+4);
+                await api(path,{...config,settings:{databases:[]}},"PATCH");
+                assert.deepEqual(await api(path+"/catalog"),{version:baseline.version,databases:[],tables:{}});
+                await api(path,undefined,"DELETE");
+            });
+            async function checkManualExpansion(t,connectionCount,catalogCount){
+                const settings={transaction:"manual",databases:["search_space"]};
+                const paths=[];
+                for(let i=0;i<connectionCount;i++){
+                    const {id}=await api(db,{...login,name:"slow-catalog-"+i,port:proxy.address().port,settings});
+                    const path=db+"/"+id;
+                    paths.push(path);
+                    t.after(()=>api(path,undefined,"DELETE"));
+                }
+                async function browse(path){
+                    const [databases,tables]=await Promise.all([
+                        api(path+"/databases"),api(path+"/tables?database=search_space")
+                    ]);
+                    assert.deepEqual(databases.databases,["search_space"]);
+                    assert.deepEqual(tables.map(row=>row.name),["bzg_mini_shop","shop_view"]);
+                    return tables;
+                }
+                const {paused,release}=holdQueries("SELECT TABLE_SCHEMA,TABLE_NAME,",catalogCount);
+                const catalogs=paths.slice(0,catalogCount).map(path=>api(path+"/catalog"));
+                const firstCatalog=Promise.race(catalogs).then(()=>null);
+                async function beforeCatalog(request){
+                    const result=await Promise.race([request,firstCatalog]);
+                    assert.notEqual(result,null,"catalog finished before release");
+                    return result;
+                }
+                const reads=[];
+                try{
+                    // Wait for the actual SQL packets, then keep every catalog blocked until all reads finish.
+                    await beforeCatalog(paused);
+                    reads.push(...paths.map(browse));
+                    await beforeCatalog(Promise.all(reads));
+                    if(catalogCount===1){
+                        const pendingSearch=api(paths[0]+"/search?q=minishop");
+                        reads.push(pendingSearch);
+                        const search=await beforeCatalog(pendingSearch);
+                        assert.deepEqual(search.matches,[{database:"search_space",name:"bzg_mini_shop",type:"table"}]);
+                    }
+                }finally{
+                    release();
+                    await Promise.allSettled([...catalogs,...reads]);
+                }
+                for(const [i,catalog] of catalogs.entries()){
+                    assert.deepEqual((await catalog).tables.search_space,await reads[i]);
+                }
+                const after=connections;
+                assert.deepEqual((await api(paths[0]+"/databases")).databases,["search_space"]);
+                assert.equal(connections,after,"reuse the original connection after the catalog finishes");
+            }
+            await t.test("manual expansion and search finish while the same connection's catalog is paused",
+                t=>checkManualExpansion(t,1,1));
+            await t.test("five connections can list databases and tables while three catalogs occupy all search slots",
+                t=>checkManualExpansion(t,5,3));
+            await t.test("a slow manual read does not keep a catalog waiting on the same socket",async t=>{
+                const settings={databases:["search_space"]};
+                const {id}=await api(db,{...login,name:"slow-manual",port:proxy.address().port,settings});
+                const path=db+"/"+id;
+                t.after(()=>api(path,undefined,"DELETE"));
+                const {paused,release}=holdQueries("SELECT TABLE_NAME,CAST(TABLE_TYPE");
+                const manual=api(path+"/tables?database=search_space");
+                const finished=manual.then(()=>null);
+                let catalog;
+                try{
+                    assert.ok(await Promise.race([paused,finished]),"manual query not observed");
+                    catalog=await Promise.race([api(path+"/catalog"),finished]);
+                    assert.ok(catalog,"catalog waited for manual read");
+                }finally{
+                    release();
+                    await Promise.allSettled([manual]);
+                }
+                assert.deepEqual(catalog.tables.search_space,await manual);
+            });
             await t.test("cold hover needs no index listing even when MySQL rejects DISTINCT with 3065",async()=>{
                 // Reproduce the strict server's rejection on versions that accept the original alias.
                 const listing="SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY INDEX_NAME";
@@ -133,26 +260,25 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
                 const {id}=await api(db,{...login,name:"progress",port:proxy.address().port,settings:{readOnly:true,transaction:"manual"}});
                 const conn=db+"/"+id+"/",session=randomUUID().replaceAll("-","");
                 async function check(input,prefix,total){
-                    pauseExport={prefix};
+                    const {paused,release}=holdQueries(prefix);
                     let job;
                     try{
                         const {jobId}=await api(conn+"export",{session,format:"json",...input});
                         job=conn+"export/"+jobId;
-                        for(let i=0;i<250&&!pauseExport.resume;i++)await delay(10);
+                        const captured=await Promise.race([paused,delay(2500,null,{ref:false})]);
                         const p=await api(job+"/progress",{});
-                        assert.ok(pauseExport.resume,p.message??"data query not observed");
+                        assert.ok(captured,p.message??"data query not observed");
                         assert.equal(p.status,"running");
                         assert.equal(p.rows,0);
                         assert.equal(p.totalRows,total);
-                        assert.equal(p.sql,pauseExport.sql);
+                        assert.equal(p.sql,captured);
                         assert.ok(!JSON.stringify(p).includes(password));
                         assert.equal((await api(job+"/progress",{omitSql:true})).sql,undefined);
                         // Closing a tab must detach a pinned session even while it is exporting.
                         if(input.source==="table")await api(conn+"session",{session,action:"close"});
                         return p.sql;
                     }finally{
-                        pauseExport.resume?.();
-                        pauseExport=undefined;
+                        release();
                         if(job)await api(job+"/cancel",{});
                     }
                 }
@@ -187,6 +313,14 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     await api(db+"/test",{...tunnel,transport:{ssh:{...ssh,fingerprint:"SHA256:"+"x".repeat(43)}}},"POST",400);
     const mysqlId=(await api(db,{name:"mysql",host,port:+mysql,user:"root",password})).id;
     const conn=db+"/"+mysqlId+"/";
+    // No prior tree expansion or query session. Table hits must include their parent database.
+    for(const q of ["bzg_mini","mini_s","mini_sh","minish","minishop","BZGMINISHOP"]){
+        const found=await api(conn+"search?q="+q);
+        assert.ok(found.databases.includes("search_space"),q);
+        assert.deepEqual(found.matches.filter(row=>row.database==="search_space"),
+            [{database:"search_space",name:"bzg_mini_shop",type:"table"}],q);
+    }
+    assert.ok((await api(conn+"search?q=searchspace")).databases.includes("search_space"));
     assert.ok((await api(conn+"databases")).databases.includes("fixture"));
     assert.equal((await api(conn+"tables?database=fixture"))[0].name,"items");
     const target="?database=fixture&table=items";
@@ -477,7 +611,8 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     assert.deepEqual((await query("SELECT a,b FROM pair_keys")).results[0].rows,[["1","3"]]);
     await query("DROP TABLE pair_keys");
     await api(conn+"session",{session,action:"close"});
-    const locked=await api(db,{name:"restricted",host,port:+mysql,user:"root",password,settings:{readOnly:true}});
+    const locked=await api(db,{name:"restricted",host,port:+mysql,user:"root",password,settings:{readOnly:true,databases:["fixture"]}});
+    assert.deepEqual(await api(db+"/"+locked.id+"/search?q=minishop"),{databases:[],matches:[]});
     const restricted=await api(db+"/"+locked.id+"/query",{session,database:"fixture",sql:"SELECT * FROM items"});
     assert.equal(restricted.results[0].readOnly,true);
     assert.equal(restricted.results[0].editIds,undefined);

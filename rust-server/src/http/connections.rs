@@ -32,8 +32,8 @@ pub fn action<'a>(method: &str, path: &'a str) -> Option<(&'a str, &'a str, &'a 
         (
             "databaseManager",
             "GET",
-            "databases" | "tables" | "search" | "schema" | "rows" | "completion" | "ddl"
-            | "ddl/definition",
+            "databases" | "tables" | "search" | "catalog" | "schema" | "rows" | "completion"
+            | "ddl" | "ddl/definition",
         )
         | ("redis", "GET", "overview" | "keys/detail" | "keys/ttl")
         | ("redis", "POST", "test" | "keys/scan" | "keys/scan-tree" | "keys/memory") => {

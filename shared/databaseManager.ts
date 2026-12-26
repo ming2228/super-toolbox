@@ -1,4 +1,6 @@
 export type DatabaseTable = {name: string; type: "table" | "view"};
+export type DatabaseCatalog = {version: string; databases: string[]; tables: Record<string, DatabaseTable[]>};
+export type DatabaseSearchResult = {databases: string[]; matches: (DatabaseTable & {database: string})[]};
 
 export type DatabaseColumn = {
 	name: string;

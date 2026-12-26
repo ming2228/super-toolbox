@@ -2,12 +2,13 @@
 #[cfg(unix)]
 mod transport;
 
+use futures_util::TryStreamExt;
 use serde_json::{json, Value};
 use sqlx::{
     mysql::{MySqlConnectOptions, MySqlRow, MySqlSslMode},
     Connection, MySqlConnection, Row,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 pub(crate) type Error = Box<dyn std::error::Error + Send + Sync>;
 // MySQL may label textual metadata as binary. Skip the column type check only
 // for known metadata fields. SQLx still validates UTF-8 during decoding.
@@ -59,6 +60,47 @@ pub(crate) async fn connect(cfg: &Value) -> Result<MySqlConnection, Error> {
     }
     Ok(MySqlConnection::connect_with(&options).await?)
 }
+const TABLE_METADATA: &str = "SELECT TABLE_SCHEMA,TABLE_NAME,CAST(TABLE_TYPE AS CHAR CHARACTER SET utf8mb4) FROM information_schema.TABLES";
+
+async fn catalog_tables(
+    conn: &mut MySqlConnection,
+    databases: &[String],
+    restricted: bool,
+) -> Result<Value, Error> {
+    let mut tables = serde_json::Map::new();
+    if databases.is_empty() {
+        return Ok(Value::Object(tables));
+    }
+    let mut sql = sqlx::QueryBuilder::<sqlx::MySql>::new(TABLE_METADATA);
+    if restricted {
+        sql.push(" WHERE TABLE_SCHEMA IN (");
+        let mut list = sql.separated(",");
+        for database in databases {
+            list.push_bind(database);
+        }
+        sql.push(")");
+    }
+    sql.push(" ORDER BY TABLE_SCHEMA,TABLE_NAME");
+    // Recheck exact names, even if the server compares schema names case-insensitively.
+    let visible: HashSet<_> = databases.iter().map(String::as_str).collect();
+    let mut rows = sql.build().fetch(conn);
+    while let Some(row) = rows.try_next().await? {
+        let database = metadata_text(&row, 0)?;
+        if !visible.contains(database.as_str()) {
+            continue;
+        }
+        let name = metadata_text(&row, 1)?;
+        let kind = metadata_text(&row, 2)?;
+        let group = tables
+            .entry(database)
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Value::Array(items) = group {
+            items.push(json!({"name":name,"type":if kind=="VIEW"{"view"}else{"table"}}));
+        }
+    }
+    Ok(Value::Object(tables))
+}
+
 pub(crate) async fn run(
     conn: &mut MySqlConnection,
     cfg: &Value,
@@ -76,28 +118,74 @@ pub(crate) async fn run(
     if !db.is_empty() && !permitted(db) {
         return Err("未选择该数据库".into());
     }
-    if matches!(action, "test" | "databases" | "search") {
-        let version: String = sqlx::query("SELECT VERSION()")
-            .try_map(first_text)
-            .fetch_one(&mut *conn)
-            .await?;
+    if matches!(action, "test" | "databases" | "search" | "catalog") {
         let mut databases: Vec<String> = sqlx::query("SHOW DATABASES")
             .try_map(first_text)
             .fetch_all(&mut *conn)
             .await?;
         databases.retain(|v| permitted(v));
         if action != "search" {
-            return Ok(json!({"version":version,"databases":databases}));
+            let version: String = sqlx::query("SELECT VERSION()")
+                .try_map(first_text)
+                .fetch_one(&mut *conn)
+                .await?;
+            let mut result = json!({"version":version,"databases":databases});
+            if action == "catalog" {
+                result["tables"] =
+                    catalog_tables(conn, &databases, cfg["settings"]["databases"].is_array())
+                        .await?;
+            }
+            return Ok(result);
         }
-        let term = q.get("q").ok_or("缺少搜索词")?.to_lowercase();
-        let matches:Vec<_> = sqlx::query("SELECT TABLE_SCHEMA,TABLE_NAME,CAST(TABLE_TYPE AS CHAR CHARACTER SET utf8mb4) FROM information_schema.TABLES WHERE LOCATE(?,LOWER(TABLE_NAME))>0 LIMIT 1000")
-            .bind(&term)
-            .try_map(|r| Ok((metadata_text(&r, 0)?, metadata_text(&r, 1)?, metadata_text(&r, 2)?)))
-            .fetch_all(&mut *conn).await?.into_iter()
-            .filter(|(schema,_,_)| permitted(schema))
-            .map(|(schema,name,kind)| json!({"database":schema,"name":name,"type":if kind=="VIEW"{"view"}else{"table"}}))
-            .collect();
-        databases.retain(|d| d.to_lowercase().contains(&term));
+        let term = q.get("q").ok_or("缺少搜索词")?.trim().to_lowercase();
+        if term.is_empty() || databases.is_empty() {
+            return Ok(json!({"databases":[],"matches":[]}));
+        }
+        // Match the tree's databaseNameMatcher. A query of only underscores stays literal.
+        let compact = term.replace('_', "");
+        let mut sql = sqlx::QueryBuilder::<sqlx::MySql>::new(TABLE_METADATA);
+        sql.push(" WHERE LOCATE(");
+        if compact.is_empty() {
+            sql.push_bind(&term).push(",LOWER(TABLE_NAME))>0");
+        } else {
+            sql.push_bind(&compact)
+                .push(",REPLACE(LOWER(TABLE_NAME),'_',''))>0");
+        }
+        // Apply the configured visibility before the result limit.
+        if cfg["settings"]["databases"].is_array() {
+            sql.push(" AND TABLE_SCHEMA IN (");
+            let mut list = sql.separated(",");
+            for database in &databases {
+                list.push_bind(database);
+            }
+            sql.push(")");
+        }
+        sql.push(" LIMIT 1000");
+        let rows = sql.build().fetch_all(&mut *conn).await?;
+        let mut parents = HashSet::new();
+        let mut matches = Vec::new();
+        for row in rows {
+            let database = metadata_text(&row, 0)?;
+            if !permitted(&database) {
+                continue;
+            }
+            let name = metadata_text(&row, 1)?;
+            let kind = metadata_text(&row, 2)?;
+            matches.push(json!({
+                "database": database,
+                "name": name,
+                "type": if kind == "VIEW" { "view" } else { "table" }
+            }));
+            parents.insert(database);
+        }
+        let matches_name = |db: &str| {
+            if compact.is_empty() {
+                db.contains(&term)
+            } else {
+                db.to_lowercase().replace('_', "").contains(&compact)
+            }
+        };
+        databases.retain(|db| parents.contains(db) || matches_name(db));
         return Ok(json!({"databases":databases,"matches":matches}));
     }
     if action == "completion" {

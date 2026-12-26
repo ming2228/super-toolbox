@@ -2,7 +2,8 @@ import {useConnectionSharing, sharedName, useRefreshOnReturn} from "./connection
 import {ActionButton, ConnectionPanel, PanelSearch} from "../components/PanelControls.tsx";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {userStorage} from "../utils/userStorage.ts";
-import {useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState} from "react";
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
+import {databaseNameMatcher, DatabaseTreeCache} from "../utils/databaseTreeSearch.ts";
 import {
 	DatabaseOutlined, DeleteOutlined, EditOutlined, EyeOutlined, LoadingOutlined, MoreOutlined,
 	ReloadOutlined, TableOutlined
@@ -30,9 +31,6 @@ import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
 import "./DatabaseManagerPage.css";
 
 type Path = [connectionId: string, database?: string, table?: string];
-type Loaded = {databases: string[]; version: string} | DatabaseTable[];
-type ExplorerState = {loading?: boolean; error?: string; value?: Loaded};
-type SearchResult = {databases: string[]; matches: (DatabaseTable & {database: string})[]};
 type SourceTab = {previousProfile?: MysqlProfile; id: string; session: string; connectionId: string; database?: string; table?: string;
 	tableTabId?: number; console?: DatabaseConsole; revision: number; definition?: never};
 type DdlTab = DatabaseTarget & {id: string; definition: DatabaseDdlDefinition; sourceId: string; sourceSession?: string;
@@ -63,16 +61,16 @@ export default function DatabaseManagerPage() {
 	const {message, modal, notification} = App.useApp();
 	const [profiles, setProfiles] = useState<MysqlProfile[]>([]);
 	const [profilesLoaded, setProfilesLoaded] = useState(false);
-	const [shareRevision, setShareRevision] = useState(0);
 	const sharedVersions = useRef(new Map<string, number>());
 	const [listError, setListError] = useState("");
 	const [revision, setRevision] = useState(0);
 	const [opened, setOpened] = useState<React.Key[]>([]);
-	const [nodes, setNodes] = useState(new Map<string, ExplorerState>());
+	const [cache] = useState(() => new DatabaseTreeCache(manager));
+	const branches = useSyncExternalStore(cache.subscribe, cache.snapshot);
+	useEffect(() => () => cache.dispose(), [cache]);
 	const [filter, setFilter] = useState("");
-	const [searchOpened, setSearchOpened] = useState<React.Key[]>();
-	const [search, setSearch] = useState<{query: string; values: Map<string, SearchResult>}>();
-	const [searching, setSearching] = useState(false);
+	const searchInput = useRef<InputRef>(null);
+	const [searchOpened, setSearchOpened] = useState<{collapseAll?: boolean; overrides: Map<string, boolean>}>();
 	const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
 	const tabsRef = useRef(tabs);
 	const [activeKey, setActiveKey] = useState<string | null>(null);
@@ -90,10 +88,9 @@ export default function DatabaseManagerPage() {
 	const [editor, setEditor] = useState<{profile: MysqlProfile | null}>();
 	const [ddl, setDdl] = useState<DatabaseDdlTarget>();
 	const [removingId, setRemovingId] = useState<string>();
-	const pending = useRef(new Map<string, symbol>());
 	const dirtyTabs = useRef(new Set<string>());
 	const treeScrollRef = useRef<HTMLDivElement>(null);
-	const pendingLocate = useRef<{tabId: string; parents: string[]}>(undefined);
+	const pendingLocate = useRef<{tabId: string; connectionId: string; database: string}>(undefined);
 	const activeTab = tabs.find(({id}) => id === activeKey);
 	const temporarySelected = activeTab?.definition?.kind === "temporary";
 	const selected = activeTab?.table && activeTab.database && !temporarySelected ? activeTab : undefined;
@@ -104,7 +101,8 @@ export default function DatabaseManagerPage() {
 	const listRequest = useRef(0);
 	const [refreshing, setRefreshing] = useState(false);
 	const latestDraft = useRef(new Map<string, DatabaseConsoleDraft>());
-	const refreshConnections = useCallback(async () => {
+	const reloadTree = useRef(false);
+	const refreshConnections = useCallback(async (manual = false) => {
 		const request = ++listRequest.current;
 		setRefreshing(true);
 		const response = await manager.list();
@@ -114,6 +112,7 @@ export default function DatabaseManagerPage() {
 			setListError(response.message);
 			return;
 		}
+		reloadTree.current = manual;
 		// Table workspaces depend on profile identity. A list refresh must not rerun their queries.
 		setProfiles(current => {
 			const existing = new Map(current.map(item => [item.id, item]));
@@ -169,60 +168,31 @@ export default function DatabaseManagerPage() {
 			pendingLocate.current = undefined;
 			return;
 		}
-		if (locate.parents.some((key) => nodes.get(key)?.loading)) return;
+		const branch = branches.get(locate.connectionId);
+		if (branch?.root.pending || branch?.tables.get(locate.database)?.pending) return;
 		pendingLocate.current = undefined;
 		const row = treeScrollRef.current?.querySelector(".ant-tree-node-selected");
 		if (row) row.scrollIntoView({block: "nearest", inline: "nearest"});
 		else void message.warning("当前表未在连接树中找到");
-	}, [opened, nodes, activeKey, message]);
-
-	const cancelSearch = useRef<() => void>(() => {});
-	const searchProfiles = useEffectEvent(() => [...profiles]);
-	useEffect(() => {
-		if (!active || !query) {
-			setSearching(false);
-			return;
-		}
-		let valid = true;
-		setSearching(true);
-		const timer = setTimeout(() => {
-			const values = new Map<string, SearchResult>();
-			const queue = searchProfiles();
-			const next = async () => {
-				while (valid && queue.length) {
-					const profile = queue.shift()!;
-					const response = await manager.search(profile.id, query);
-					if (valid && response.success) values.set(profile.id, response.result);
-				}
-			};
-			void Promise.all(Array.from({length: Math.min(4, queue.length)}, next)).then(() => {
-				if (!valid) return;
-				setSearch({query, values});
-				setSearching(false);
-			});
-		}, 300);
-		cancelSearch.current = () => {valid = false; clearTimeout(timer);};
-		return cancelSearch.current;
-	}, [active, query, revision, shareRevision]);
+	}, [opened, branches, activeKey, message]);
 
 	const locateSelected = () => {
 		if (!selected?.database) return;
 		const {connectionId, database} = selected;
 		const connectionKey = pathKey([connectionId]);
 		const databaseKey = pathKey([connectionId, database]);
-		pendingLocate.current = {tabId: selected.id, parents: [connectionKey, databaseKey]};
-		if (!nodes.get(connectionKey)?.value) void loadNode([connectionId]);
-		if (!nodes.get(databaseKey)?.value) void loadNode([connectionId, database]);
+		pendingLocate.current = {tabId: selected.id, connectionId, database};
+		cache.search("");
+		void cache.load(connectionId);
+		void cache.load(connectionId, database);
 		setFilter("");
 		setOpened((keys) => [...new Set([...keys, connectionKey, databaseKey])]);
 	};
 
 	const forget = useCallback((id: string) => {
-		const isProfileNode = (key: string) => (JSON.parse(key) as Path)[0] === id;
-		for (const key of pending.current.keys()) if (isProfileNode(key)) pending.current.delete(key);
-		setNodes((current) => new Map([...current].filter(([key]) => !isProfileNode(key))));
-		setOpened((current) => current.filter((key) => !isProfileNode(String(key))));
-	}, []);
+		cache.forget(id);
+		setOpened(current => current.filter(key => (JSON.parse(String(key)) as Path)[0] !== id));
+	}, [cache]);
 
 	useLayoutEffect(() => {
 		if (!profilesLoaded) return;
@@ -231,10 +201,7 @@ export default function DatabaseManagerPage() {
 		const affected = new Set([...previous.keys()].filter(id => previous.get(id) !== versions.get(id)));
 		sharedVersions.current = versions;
 		if (affected.size || versions.size !== previous.size) {
-			cancelSearch.current();
-			setSearch(undefined);
 			setSearchOpened(undefined);
-			setShareRevision(value => value + 1);
 			for (const id of affected) forget(id);
 			setDdl(current => current && affected.has(current.connectionId) ? undefined : current);
 			setNameEntry(current => current && affected.has(current.console.connectionId) ? undefined : current);
@@ -263,15 +230,28 @@ export default function DatabaseManagerPage() {
 		if (removed.size) setActiveKey(key => nextRequestTabAfterClose(tabs.map(tab => tab.id), removed, key));
 	}, [profilesLoaded, profiles, tabs, forget]);
 
+	const hasQuery = !!query;
+	useLayoutEffect(() => {
+		cache.sync(profiles);
+		if (reloadTree.current) {
+			reloadTree.current = false;
+			cache.refreshAll(hasQuery);
+		}
+	}, [cache, profiles, hasQuery]);
+
+	useEffect(() => {
+		if (!active || !query || !profiles.length) {
+			cache.search("");
+			return;
+		}
+		const timer = setTimeout(() => cache.search(query), 200);
+		return () => clearTimeout(timer);
+	}, [active, cache, query, profiles]);
+
 	useDataImportSuccess("mysql", ({overwritten}) => {
 		const affected = new Map(profiles.filter(item => !share.received(item) && overwritten.mysql?.includes(item.name)).map(item => [item.id, item]));
 		if (affected.size) {
-			cancelSearch.current();
-			setSearching(false);
 			for (const id of affected.keys()) forget(id);
-			setSearch(current => current && ({
-				...current, values: new Map([...current.values].filter(([id]) => !affected.has(id)))
-			}));
 			setTabs(items => items.map(tab => {
 				const previousProfile = affected.get(tab.connectionId);
 				return !tab.definition && !tab.previousProfile && previousProfile ? {...tab, previousProfile} : tab;
@@ -291,20 +271,6 @@ export default function DatabaseManagerPage() {
 		} : item));
 	};
 
-	const loadNode = async (path: Path) => {
-		const key = pathKey(path);
-		if (pending.current.has(key)) return;
-		const request = Symbol();
-		pending.current.set(key, request);
-		setNodes((current) => new Map(current).set(key, {...current.get(key), loading: true, error: undefined}));
-		const [id, database] = path;
-		const response = await (database ? manager.tables(id, database) : manager.databases(id));
-		if (pending.current.get(key) !== request) return;
-		pending.current.delete(key);
-		setNodes((current) => new Map(current).set(key,
-			response.success ? {value: response.result} : {...current.get(key), loading: false, error: response.message}));
-	};
-
 	const refresh = (path: Path) => {
 		const parent: Path = [path[0], path[1]];
 		const key = pathKey(parent);
@@ -313,7 +279,7 @@ export default function DatabaseManagerPage() {
 			setTabs((items) => items.map((item) => !item.definition && item.connectionId === path[0] && item.database === path[1] && item.table === path[2]
 				? {...item, revision: item.revision + 1} : item));
 		}
-		void loadNode(parent);
+		void cache.load(path[0], path[1], true);
 	};
 
 	const saved = (profile: MysqlProfile) => {
@@ -511,30 +477,53 @@ export default function DatabaseManagerPage() {
 		]
 	});
 
-	const autoExpanded: string[] = [];
-	const matches = (name: string) => name.toLowerCase().includes(query);
+	const searchExpanded: string[] = [];
+	const matches = databaseNameMatcher(query);
+	const searching = hasQuery && profiles.some(({id}) => {
+		const branch = branches.get(id);
+		return branch?.catalog !== "ready" && branch?.catalog !== "failed" && branch?.preview?.query !== query;
+	});
+	const failures = hasQuery ? profiles.filter(({id}) => branches.get(id)?.catalog === "failed").map(p => p.name) : [];
+	const searchWarning = failures.length > 0 && (
+		<Tooltip title={failures.join("、")}>
+			<Alert type="warning" showIcon title={`${failures.length} 个连接未能加载完整清单，请刷新重试`} />
+		</Tooltip>
+	);
 	const tree = profiles.flatMap((profile): TreeDataNode[] => {
 		const profileKey = pathKey([profile.id]);
-		const entry = nodes.get(profileKey);
-		const discovery = entry?.value && !Array.isArray(entry.value) ? entry.value : undefined;
-		const results = search?.query === query ? search?.values.get(profile.id) : undefined;
-		const allDatabases = [...new Set([...(discovery?.databases ?? []), ...(results?.databases ?? [])])];
+		const branch = branches.get(profile.id);
+		const entry = branch?.root;
+		const discovery = entry?.value;
+		const status = entry?.pending ? "连接中"
+			: branch?.catalog === "loading" ? "后台加载" : branch?.catalog === "queued" ? "等待加载"
+			: branch?.catalog === "searching" ? "搜索中" : undefined;
+		// A narrower filter can already use the matching subset while the catalog is loading.
+		const preview = query && branch?.preview && databaseNameMatcher(branch.preview.query)(query)
+			? branch.preview.tables : undefined;
+		const profileMatches = !query || matches(profile.name);
+		const profileExpanded = searchOpened?.overrides.get(profileKey) ?? !searchOpened?.collapseAll;
+		const known = query || opened.includes(profileKey) ? discovery?.databases ?? [] : [];
+		const allDatabases = preview ? [...new Set([...known, ...preview.keys()])] : known;
 		const databaseNodes = allDatabases.flatMap((database): TreeDataNode[] => {
 			const visible = profile.settings?.databases;
 			if (visible && !visible.includes(database)) return [];
 			const key = pathKey([profile.id, database]);
-			const state = nodes.get(key);
-			const tables = new Map<string, DatabaseTable>();
-			for (const item of Array.isArray(state?.value) ? state.value : []) tables.set(item.name, item);
-			for (const item of results?.matches ?? []) if (item.database === database) tables.set(item.name, item);
-			const items = [...tables.values()].filter((item) => !query || matches(profile.name) || matches(database) || matches(item.name));
-			if (query && !matches(profile.name) && !matches(database) && !items.length) return [];
-			if (query && items.length) autoExpanded.push(key);
+			const state = branch?.tables.get(database);
+			const hits = preview?.get(database);
+			let tables = state?.value ?? hits ?? [];
+			if (state?.value && hits?.length) {
+				tables = [...new Map([...state.value, ...hits].map(item => [item.name, item])).values()];
+			}
+			// A matching parent does not make every descendant a search hit.
+			const items = query ? tables.filter(item => matches(item.name)) : opened.includes(key) ? tables : [];
+			if (query && !matches(database) && !items.length) return [];
+			if (query && profileExpanded && items.length && searchOpened?.overrides.get(key) !== false) searchExpanded.push(key);
 			return [{
-				key, isLeaf: false, icon: state?.loading ? <LoadingOutlined /> : <DatabaseOutlined />,
+				key, isLeaf: hasQuery && !items.length, icon: state?.pending ? <LoadingOutlined /> : <DatabaseOutlined />,
 				title: <Dropdown trigger={["contextMenu"]} menu={contextMenu(profile, database)}>
 					<div className="database-tree-title">
 						<span className="database-tree-label" title={database}>{database}</span>
+						{state?.pending && <Tag>读取表中</Tag>}
 						<Button className="database-tree-action" type="text" size="small" icon={<ReloadOutlined />} aria-label={`刷新表 ${database}`}
 							onClick={(event) => {event.stopPropagation(); refresh([profile.id, database]);}} />
 					</div>
@@ -550,10 +539,10 @@ export default function DatabaseManagerPage() {
 					}))
 			}];
 		});
-		if (query && !matches(profile.name) && !databaseNodes.length) return [];
-		if (query && databaseNodes.length) autoExpanded.push(profileKey);
+		if (!profileMatches && !databaseNodes.length) return [];
+		if (query && profileExpanded && databaseNodes.length) searchExpanded.push(profileKey);
 		return [{
-			key: profileKey, isLeaf: false,
+			key: profileKey, isLeaf: hasQuery && !databaseNodes.length,
 			icon: () => null,
 			title: <Dropdown trigger={["contextMenu"]} menu={{onClick: ({domEvent}) => domEvent.stopPropagation(), items: [
 				{key: "query", label: "新建查询", onClick: () => onNewQuery(profile)},
@@ -564,7 +553,7 @@ export default function DatabaseManagerPage() {
 			]}}>
 				<span className="database-tree-title database-tree-connection">
 					<span className="database-tree-connection-icon" aria-hidden="true">
-						{entry?.loading ? <LoadingOutlined /> : <DatabaseOutlined />}
+						{entry?.pending ? <LoadingOutlined /> : <DatabaseOutlined />}
 					</span>
 					<Popconfirm title={`移除连接「${profile.name}」？`} description="只移除本地保存的连接配置。" trigger={[]}
 						open={removingId === profile.id} placement="bottomRight" okText="移除" cancelText="取消"
@@ -575,7 +564,7 @@ export default function DatabaseManagerPage() {
 						}}>
 						<span className="database-tree-label" title={`${profile.host}:${profile.port}`}>{sharedName(profile)}</span>
 					</Popconfirm>
-					{discovery?.version && <Tag>{discovery.version.split(/[ -]/)[0]}</Tag>}
+					{status ? <Tag>{status}</Tag> : discovery?.version && <Tag>{discovery.version.split(/[ -]/)[0]}</Tag>}
 				</span>
 			</Dropdown>,
 			children: entry?.error && !databaseNodes.length ? [{key: profileKey + "-error", selectable: false, isLeaf: true,
@@ -584,7 +573,7 @@ export default function DatabaseManagerPage() {
 		}];
 	});
 
-	const visibleOpened = query ? searchOpened ?? autoExpanded : opened;
+	const visibleOpened = query ? searchExpanded : opened;
 	const descriptors = useMemo(() => tabs.map((tab) => {
 		const console = tab.console;
 		const name = tab.table ?? console?.name ?? "查询";
@@ -599,26 +588,50 @@ export default function DatabaseManagerPage() {
 	return (
 		<div className="database-manager-page">
 			<ConnectionPanel title="数据库连接" aria-label="MySQL 连接列表" actions={<>
-				<ActionButton action="refresh" label="刷新连接" loading={refreshing} onClick={() => void refreshConnections()} />
-				<ActionButton action="collapse" disabled={visibleOpened.length === 0} onClick={() => {setOpened([]); setSearchOpened([]);}} />
+				<ActionButton action="refresh" label="刷新连接" loading={refreshing} onClick={() => void refreshConnections(true)} />
+				<ActionButton action="collapse" disabled={visibleOpened.length === 0}
+					onClick={() => {
+						if (!query) return setOpened([]);
+						setSearchOpened({collapseAll: true, overrides: new Map()});
+						searchInput.current?.focus();
+					}} />
 				<Tooltip title={temporarySelected ? "临时表仅在来源查询会话中可见" : undefined}>
 					<span><ActionButton action="locate" label="定位当前表" disabled={!selected} onClick={locateSelected} /></span>
 				</Tooltip>
 				<ActionButton action="add" label="新建连接" onClick={() => setEditor({profile: null})} />
-			</>} search={<PanelSearch {...(searching ? {prefix: <LoadingOutlined />} : {})}
+			</>} search={<PanelSearch ref={searchInput} {...(searching ? {prefix: <LoadingOutlined />} : {})}
 				aria-label="搜索数据库连接树" placeholder="搜索连接、数据库或表" value={filter}
+				onPressEnter={event => {
+					if (!query || event.nativeEvent.isComposing || event.repeat) return;
+					event.preventDefault();
+					setSearchOpened(undefined);
+					cache.search(query, {retryFailed: true});
+				}}
 				onChange={(event) => {setFilter(event.target.value); setSearchOpened(undefined);}} />}>
 				{listError && <Alert showIcon type="error" title={listError} />}
-				{!tree.length && !listError ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-					description={query ? searching ? "搜索中…" : "没有匹配的连接、库或表" : "暂无 MySQL 连接"} /> : (
+				{!tree.length && !listError ? searchWarning || <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+					description={query ? searching || !profilesLoaded ? "搜索中…" : "没有匹配的连接、库或表" : "暂无 MySQL 连接"} /> : (
 					<div ref={treeScrollRef} className="database-tree-scroll">
+						{searchWarning}
 						<Tree className="database-tree" blockNode showIcon motion={false} expandAction="click" treeData={tree} expandedKeys={visibleOpened}
 							selectedKeys={selected ? [pathKey([selected.connectionId, selected.database, selected.table])] : []}
 							onExpand={(keys, event) => {
-								if (query) setSearchOpened(keys);
-								else setOpened(keys);
 								const key = String(event.node.key);
-								if (event.expanded && !nodes.get(key)?.value) void loadNode(JSON.parse(key) as Path);
+								if (query) {
+									setSearchOpened(current => {
+										const overrides = new Map(current?.overrides).set(key, event.expanded);
+										if (event.expanded) {
+											for (const child of event.node.children ?? []) overrides.delete(String(child.key));
+										}
+										return {...current, overrides};
+									});
+									return;
+								}
+								setOpened(keys);
+								if (event.expanded) {
+									const [id, database] = JSON.parse(key) as Path;
+									void cache.load(id, database);
+								}
 							}}
 							onSelect={(_, {node}) => {
 								const [connectionId, database, table] = JSON.parse(String(node.key)) as Path;

@@ -1,5 +1,5 @@
-import type {ReactNode} from "react";
-import {Button, Input, type ButtonProps, type InputProps} from "antd";
+import type {ComponentProps, ReactNode} from "react";
+import {Button, Input, type ButtonProps} from "antd";
 import {
 	AimOutlined, ArrowsAltOutlined, CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined,
 	ImportOutlined, InfoCircleOutlined, MoreOutlined, PlusOutlined, ProfileOutlined, ReloadOutlined,
@@ -42,7 +42,7 @@ export function PanelHeader({title, children}: {title: ReactNode; children: Reac
 	</div>;
 }
 
-export function PanelSearch(props: InputProps) {
+export function PanelSearch(props: ComponentProps<typeof Input>) {
 	return <div className="panel-search">
 		<Input size="small" allowClear prefix={<SearchOutlined />} maxLength={128} {...props} />
 	</div>;
