@@ -90,7 +90,11 @@ fn number(input: &Value, key: &str) -> Result<i32> {
         .map(|v| v.round() as i32)
         .ok_or_else(|| "坐标无效".into())
 }
-pub const DEFAULT_SHORTCUT: &str = if crate::DEBUG_CHANNEL { "Alt+Shift+A" } else { "Alt+A" };
+pub const DEFAULT_SHORTCUT: &str = if crate::DEBUG_CHANNEL {
+    "Alt+Shift+A"
+} else {
+    "Alt+A"
+};
 
 fn register(prefs: &Value, cb: &Arc<dyn Fn() + Send + Sync>) -> Result<()> {
     let key = prefs["shortcut"].as_str().unwrap_or(DEFAULT_SHORTCUT);
@@ -235,11 +239,15 @@ fn open_overlay(app: &AppHandle, state: &Desktop, frame: native::Frame) -> Resul
         .unwrap()
         .shots
         .insert(ticket.clone(), session);
+    #[cfg(windows)]
+    let menu_watch = native::watch_capture_menu();
     let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url));
     #[cfg(windows)]
     let builder = {
         use tauri_runtime_cef::{RuntimeStyle, WebviewWindowBuilderCefExt};
-        builder.browser_runtime_style(RuntimeStyle::Alloy)
+        builder
+            .focused(false)
+            .browser_runtime_style(RuntimeStyle::Alloy)
     };
     // Give the webview keyboard focus only after the frozen menu is on top.
     #[cfg(target_os = "macos")]
@@ -290,6 +298,14 @@ fn open_overlay(app: &AppHandle, state: &Desktop, frame: native::Frame) -> Resul
         let _ = window.destroy();
         return Err(err(e));
     }
+    #[cfg(windows)]
+    let staged = match native::stage_overlay(&window, &menu_watch) {
+        Ok(staged) => staged,
+        Err(e) => {
+            let _ = window.destroy();
+            return Err(e);
+        }
+    };
     // Only expose the overlay once its canvas (or error view) is ready. A
     // destroyed window drops its sender and a broken page must not trap input.
     match painted.recv_timeout(Duration::from_secs(5)) {
@@ -305,10 +321,13 @@ fn open_overlay(app: &AppHandle, state: &Desktop, frame: native::Frame) -> Resul
         let _ = window.destroy();
         return Err(error);
     }
+    #[cfg(windows)]
+    let shown = native::reveal_overlay(&window, staged);
+    #[cfg(target_os = "macos")]
+    let shown = window.show();
     // Window activation and CEF's keyboard focus are separate. Without
     // focusing the webview, Esc may go to the previous view until a click.
-    if let Err(e) = window
-        .show()
+    if let Err(e) = shown
         .and_then(|_| window.set_focus())
         .and_then(|_| window.as_ref().set_focus())
     {

@@ -9,6 +9,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use tauri::Manager;
 use windows_sys::{
     core::w,
     Win32::{
@@ -20,7 +21,7 @@ use windows_sys::{
             Controls::Dialogs::*,
             HiDpi::*,
             Input::KeyboardAndMouse::*,
-            Shell::ShellExecuteW,
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW},
             WindowsAndMessaging::*,
         },
     },
@@ -301,6 +302,7 @@ pub struct LiveCapture {
     previous_affinity: u32,
     display: ([i32; 4], f64),
     area: RECT,
+    wheel_target: Mutex<Option<(WheelTarget, Instant)>>,
     frame: Mutex<(CaptureBitmap, Instant)>,
     desktop: Mutex<Option<CaptureBitmap>>,
 }
@@ -354,6 +356,7 @@ impl LiveCapture {
             previous_affinity,
             display,
             area,
+            wheel_target: Mutex::new(None),
             frame: Mutex::new((bitmap, Instant::now())),
             desktop: Mutex::new(None),
         })
@@ -394,7 +397,13 @@ impl LiveCapture {
     }
 
     pub fn wheel(&self, x: i32, y: i32, pixels: i32) -> Result<(), CaptureError> {
-        directed_wheel(self.overlay, Some(&self.area), POINT { x, y }, pixels)
+        directed_wheel(
+            self.overlay,
+            Some(&self.area),
+            POINT { x, y },
+            pixels,
+            &mut self.wheel_target.lock().unwrap(),
+        )
     }
 }
 
@@ -564,46 +573,147 @@ pub fn elements(overlay: isize, x: i32, y: i32) -> Vec<[i32; 4]> {
     sorted(find(overlay, x, y).targets)
 }
 
-struct WheelHole(HWND);
+// The real pointer must stay over the overlay so physical wheel input still
+// reaches the capture UI. Keep both the probe and its opening in the selection.
+fn wheel_probe(area: &RECT, point: POINT, cursor: POINT, radius: i32) -> Option<(POINT, RECT)> {
+    let d = radius + 1;
+    // If the pointer sits on the last column of the intended window, a
+    // second probe farther to the right would still hit its neighbour.
+    let offset = if radius == 0 { d } else { -d };
+    let (x, y) = [
+        (point.x, point.y),
+        (cursor.x + offset, point.y),
+        (cursor.x - offset, point.y),
+        (point.x, cursor.y + offset),
+        (point.x, cursor.y - offset),
+    ]
+    .into_iter()
+    .filter(|&(x, y)| {
+        (area.left..area.right).contains(&x)
+            && (area.top..area.bottom).contains(&y)
+            && x.abs_diff(cursor.x).max(y.abs_diff(cursor.y)) > radius as u32
+    })
+    .min_by_key(|&(x, y)| x.abs_diff(point.x).max(y.abs_diff(point.y)))?;
+    let hole = RECT {
+        left: (x - radius).max(area.left),
+        top: (y - radius).max(area.top),
+        right: (x + d).min(area.right),
+        bottom: (y + d).min(area.bottom),
+    };
+    Some((POINT { x, y }, hole))
+}
+
+struct WheelHole(HWND, HRGN);
 
 impl WheelHole {
-    unsafe fn open(hwnd: HWND, rect: &RECT, pt: POINT) -> Result<Self, CaptureError> {
-        if PtInRect(rect, pt) == 0 {
-            return Err("无法定位滚动区域".into());
+    unsafe fn open(hwnd: HWND, rect: &RECT, hole: RECT) -> Result<Self, CaptureError> {
+        let mut previous = CreateRectRgn(0, 0, 0, 0);
+        if previous.is_null() {
+            return Err("无法创建截图窗口区域".into());
         }
-        let (u, v) = (pt.x - rect.left, pt.y - rect.top);
+        if GetWindowRgn(hwnd, previous) == RGN_ERROR {
+            DeleteObject(previous);
+            previous = null_mut();
+        }
         let area = CreateRectRgn(0, 0, rect.right - rect.left, rect.bottom - rect.top);
-        let hole = CreateRectRgn(u, v, u + 1, v + 1);
+        let base = if previous.is_null() { area } else { previous };
+        let hole = CreateRectRgn(
+            hole.left - rect.left,
+            hole.top - rect.top,
+            hole.right - rect.left,
+            hole.bottom - rect.top,
+        );
         let ready = !area.is_null()
             && !hole.is_null()
-            && CombineRgn(area, area, hole, RGN_DIFF) != 0
+            && CombineRgn(area, base, hole, RGN_DIFF) > NULLREGION
             && SetWindowRgn(hwnd, area, 0) != 0;
         DeleteObject(hole);
         if !ready {
             DeleteObject(area);
-            return Err("无法定位滚动窗口".into());
+            if !previous.is_null() {
+                DeleteObject(previous);
+            }
+            return Err("无法为滚动操作设置截图窗口区域".into());
         }
-        Ok(Self(hwnd))
+        Ok(Self(hwnd, previous))
     }
 }
 
 impl Drop for WheelHole {
     fn drop(&mut self) {
         unsafe {
-            SetWindowRgn(self.0, null_mut(), 0);
+            // On success Windows takes ownership of the restored region.
+            if SetWindowRgn(self.0, self.1, 0) == 0 && !self.1.is_null() {
+                DeleteObject(self.1);
+            }
         }
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WheelTarget {
+    root: isize,
+    pid: u32,
+}
+
+impl WheelTarget {
+    unsafe fn at(overlay: HWND, point: POINT, requested: POINT) -> Option<(Self, HWND)> {
+        let target = WindowFromPoint(point);
+        if target.is_null() {
+            return None;
+        }
+        let root = GetAncestor(target, GA_ROOT);
+        // A CEF child can be returned instead of the overlay itself. Never
+        // route that wheel back into the webview that requested it.
+        let mut pid = 0;
+        let mut bounds = RECT::default();
+        if root.is_null()
+            || root == overlay
+            || root == GetDesktopWindow()
+            || root == GetShellWindow()
+            || GetWindowThreadProcessId(root, &mut pid) == 0
+            || GetWindowRect(root, &mut bounds) == 0
+            || PtInRect(&bounds, requested) == 0
+        {
+            return None;
+        }
+        Some((
+            Self {
+                root: root as isize,
+                pid,
+            },
+            target,
+        ))
+    }
+}
+
+// Only acquisition is retryable. A timed-out SendMessageTimeoutW may still
+// have reached the recipient, so a single step can dispatch at most once.
+fn route_wheel<T>(
+    previous: &mut Option<(WheelTarget, Instant)>,
+    mut locate: impl FnMut(i32) -> Result<(WheelTarget, T), CaptureError>,
+    send: impl FnOnce(T) -> Result<(), CaptureError>,
+) -> Result<(), CaptureError> {
+    let active = previous.filter(|(_, at)| at.elapsed() < Duration::from_millis(150));
+    let (target, delivery) = locate(0).or_else(|_| locate(1))?;
+    if active.is_some_and(|(old, _)| old != target) {
+        return Err("滚动窗口已切换，已停止采集".into());
+    }
+    send(delivery)?;
+    *previous = Some((target, Instant::now()));
+    Ok(())
+}
+
 pub fn scroll(overlay: isize, x: i32, y: i32, pixels: i32) -> Result<(), CaptureError> {
-    directed_wheel(overlay, None, POINT { x, y }, pixels)
+    directed_wheel(overlay, None, POINT { x, y }, pixels, &mut None)
 }
 
 fn directed_wheel(
     overlay: isize,
     selection: Option<&RECT>,
-    mut pt: POINT,
+    requested: POINT,
     pixels: i32,
+    previous: &mut Option<(WheelTarget, Instant)>,
 ) -> Result<(), CaptureError> {
     if pixels == 0 {
         return Ok(());
@@ -611,54 +721,145 @@ fn directed_wheel(
     let _dpi = Physical::enter();
     let hwnd = overlay as HWND;
     unsafe {
-        let mut cursor = POINT::default();
         let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect) == 0 || GetCursorPos(&mut cursor) == 0 {
+        if GetWindowRect(hwnd, &mut rect) == 0 {
             return Err("无法定位滚动区域".into());
         }
         let area = selection.unwrap_or(&rect);
-        if PtInRect(area, pt) == 0 {
+        if PtInRect(area, requested) == 0 || PtInRect(&rect, requested) == 0 {
             return Err("无法定位滚动区域".into());
         }
-        // Chromium verifies WindowFromPoint even for directed wheel messages.
-        // Expose one pixel away from the user's pointer until delivery finishes.
-        if (cursor.x, cursor.y) == (pt.x, pt.y) && area.right - area.left > 1 {
-            pt.x += if pt.x + 1 < area.right { 1 } else { -1 };
-        }
-        let (wparam, lparam) = wheel_params(pt, pixels)?;
-        let _hole = WheelHole::open(hwnd, &rect, pt)?;
-        let target = WindowFromPoint(pt);
-        if target.is_null() || target == hwnd || IsChild(hwnd, target) != 0 {
-            return Err("无法定位滚动窗口".into());
-        }
-        if SendMessageTimeoutW(
-            target,
-            WM_MOUSEWHEEL,
-            wparam,
-            lparam,
-            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
-            200,
-            null_mut(),
-        ) == 0
-        {
-            return Err(
-                "无法发送滚轮操作。请确认目标窗口响应正常，且与 Super Toolbox 的权限级别一致"
-                    .into(),
-            );
-        }
+        route_wheel(
+            previous,
+            |radius| {
+                let mut cursor = POINT::default();
+                if GetCursorPos(&mut cursor) == 0 {
+                    return Err("无法获取鼠标位置".into());
+                }
+                let (pt, opening) =
+                    wheel_probe(area, requested, cursor, radius).ok_or("无法定位滚动区域")?;
+                let hole = WheelHole::open(hwnd, &rect, opening)?;
+                // Retry with a small margin if the one-pixel opening missed.
+                // Wait for composition only on this slow path.
+                if radius > 0 {
+                    DwmFlush();
+                }
+                let (identity, target) =
+                    WheelTarget::at(hwnd, pt, requested).ok_or("选区下方没有可接收滚轮的窗口")?;
+                Ok((identity, (hole, target, pt)))
+            },
+            |(_hole, target, pt)| {
+                // Chromium checks WindowFromPoint again during delivery.
+                let (wparam, lparam) = wheel_params(pt, pixels)?;
+                if SendMessageTimeoutW(
+                    target,
+                    WM_MOUSEWHEEL,
+                    wparam,
+                    lparam,
+                    SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                    200,
+                    null_mut(),
+                ) == 0
+                {
+                    return Err(
+                        "无法发送滚轮操作。请确认目标窗口响应正常，且与 Super Toolbox 的权限级别一致"
+                            .into(),
+                    );
+                }
+                Ok(())
+            },
+        )
+    }
+}
+
+// CEF can activate the frameless overlay before the shortcut's Alt key is
+// released. There is no menu bar to activate. Keep Alt+Space and other
+// system commands (and the main application window) untouched.
+fn opens_menu_bar(message: u32, w: WPARAM, l: LPARAM) -> bool {
+    message == WM_SYSCOMMAND && w & 0xfff0 == SC_KEYMENU as usize && l == 0
+}
+
+unsafe extern "system" fn overlay_messages(
+    hwnd: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if opens_menu_bar(message, w, l) {
+        return 0;
+    }
+    if message == WM_NCDESTROY {
+        RemoveWindowSubclass(hwnd, Some(overlay_messages), id);
+    }
+    DefSubclassProc(hwnd, message, w, l)
+}
+
+fn set_dwm_flag(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, enabled: bool) -> bool {
+    let value = i32::from(enabled);
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            attribute as u32,
+            (&value as *const i32).cast(),
+            size_of::<i32>() as u32,
+        ) >= 0
+    }
+}
+
+// Make CEF render into a real surface while DWM keeps it off screen. A
+// completely hidden webview can suspend requestAnimationFrame until show().
+pub fn stage_overlay(
+    window: &tauri::WebviewWindow<tauri::DynRuntime>,
+    menu_watch: &mpsc::Sender<()>,
+) -> Result<bool, String> {
+    let id = focus_window(window)?;
+    let (installed, staged) = window
+        .run_on_main_thread_blocking(move || unsafe {
+            let installed = SetWindowSubclass(id as HWND, Some(overlay_messages), 1, 0) != 0;
+            set_dwm_flag(id as HWND, DWMWA_TRANSITIONS_FORCEDISABLED, true);
+            (installed, set_dwm_flag(id as HWND, DWMWA_CLOAK, true))
+        })
+        .map_err(|e| e.to_string())?;
+    if installed {
+        let _ = menu_watch.send(());
+    } else {
+        // Let the watchdog cover the rest of startup until the sender drops.
+        eprintln!("Cannot install screenshot menu handler");
+    }
+    if staged {
+        window.show().map_err(|e| e.to_string())?;
+    }
+    Ok(staged)
+}
+
+pub fn reveal_overlay(
+    window: &tauri::WebviewWindow<tauri::DynRuntime>,
+    staged: bool,
+) -> tauri::Result<()> {
+    if !staged {
+        // Keep the original hidden-until-ready path on unsupported desktops.
+        return window.show();
+    }
+    let hwnd = window.hwnd()?.0 as HWND;
+    unsafe { DwmFlush() };
+    if !set_dwm_flag(hwnd, DWMWA_CLOAK, false) {
+        return Err(std::io::Error::other("无法显示截图窗口").into());
     }
     Ok(())
 }
 
-// WM_HOTKEY is received on a worker even if the tray thread is tracking
-// a popup. Only cancel a menu belonging to this process.
-pub fn dismiss_after_frame() {
+fn dismiss_menu(system_only: bool) {
     unsafe {
         let mut info = GUITHREADINFO {
             cbSize: size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
         };
-        if GetGUIThreadInfo(0, &mut info) != 0 && !info.hwndMenuOwner.is_null() {
+        if GetGUIThreadInfo(0, &mut info) != 0
+            && !info.hwndMenuOwner.is_null()
+            && (!system_only || info.flags & GUI_SYSTEMMENUMODE != 0)
+        {
             let mut pid = 0;
             GetWindowThreadProcessId(info.hwndMenuOwner, &mut pid);
             if pid == std::process::id() {
@@ -666,6 +867,30 @@ pub fn dismiss_after_frame() {
             }
         }
     }
+}
+
+// Snapshot an open tray menu before cancelling it.
+pub fn dismiss_after_frame() {
+    dismiss_menu(false);
+}
+
+// Alt can be released *after* the snapshot, starting a system menu on the
+// hidden CEF window. Its nested loop blocks the UI thread, including build()
+// itself, so guard the gap until the window subclass is in place.
+pub fn watch_capture_menu() -> mpsc::Sender<()> {
+    let (done, wait) = mpsc::channel();
+    let _ = thread::Builder::new()
+        .name("capture-menu".into())
+        .spawn(move || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(5)
+                && wait.recv_timeout(Duration::from_millis(16))
+                    == Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                dismiss_menu(true);
+            }
+        });
+    done
 }
 
 // RegisterHotKey belongs to the thread that owns its message queue. Register a
@@ -868,7 +1093,19 @@ pub fn save_dialog(format: &str) -> Result<Option<PathBuf>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{selection, wheel_params, POINT};
+    use super::{route_wheel, selection, wheel_params, wheel_probe, WheelTarget, POINT, RECT};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn overlay_ignores_bare_alt_menu_activation_only() {
+        use super::{opens_menu_bar, SC_CLOSE, SC_KEYMENU, WM_KEYUP, WM_SYSCOMMAND};
+        let menu = SC_KEYMENU as usize;
+        assert!(opens_menu_bar(WM_SYSCOMMAND, menu, 0));
+        assert!(opens_menu_bar(WM_SYSCOMMAND, menu | 2, 0));
+        assert!(!opens_menu_bar(WM_SYSCOMMAND, menu, 32));
+        assert!(!opens_menu_bar(WM_SYSCOMMAND, SC_CLOSE as usize, 0));
+        assert!(!opens_menu_bar(WM_KEYUP, menu, 0));
+    }
 
     #[test]
     fn selection_accepts_secondary_display_edges_and_rejects_overflow() {
@@ -891,6 +1128,104 @@ mod tests {
             assert_eq!((l >> 16) as i16 as i32, point.y);
         }
         assert!(wheel_params(POINT { x: 32768, y: 0 }, 4).is_err());
+    }
+
+    #[test]
+    fn wheel_opening_stays_inside_selection_and_avoids_the_pointer() {
+        let area = RECT {
+            left: -1600,
+            top: -16,
+            right: -1592,
+            bottom: 0,
+        };
+        for radius in [0, 1] {
+            for x in area.left..area.right {
+                for y in area.top..area.bottom {
+                    let point = POINT { x, y };
+                    for cursor in [point, POINT { x: x + 1, y }, POINT { x: 50, y: 40 }] {
+                        let (pt, hole) = wheel_probe(&area, point, cursor, radius).unwrap();
+                        assert!(hole.left >= area.left && hole.right <= area.right);
+                        assert!(hole.top >= area.top && hole.bottom <= area.bottom);
+                        let inside = |p: POINT| {
+                            (hole.left..hole.right).contains(&p.x)
+                                && (hole.top..hole.bottom).contains(&p.y)
+                        };
+                        assert!(inside(pt) && !inside(cursor));
+                        assert!(pt.x.abs_diff(x).max(pt.y.abs_diff(y)) <= 2);
+                        if cursor.x == 50 {
+                            assert_eq!((pt.x, pt.y), (x, y));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_retry_tries_the_other_side_of_a_window_boundary() {
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: 80,
+            bottom: 40,
+        };
+        let point = POINT { x: 39, y: 20 };
+        let (first, _) = wheel_probe(&area, point, point, 0).unwrap();
+        let (second, hole) = wheel_probe(&area, point, point, 1).unwrap();
+        assert_eq!(first.x, 40);
+        assert!(second.x < point.x && hole.right <= point.x);
+    }
+
+    #[test]
+    fn transient_overlay_hit_retries_before_sending_but_never_replays_a_timeout() {
+        let target = WheelTarget { root: 1, pid: 2 };
+        let mut probes = vec![];
+        let mut sent = vec![];
+        let result = route_wheel(
+            &mut None,
+            |radius| {
+                probes.push(radius);
+                if radius == 0 {
+                    Err("overlay".into())
+                } else {
+                    Ok((target, 42))
+                }
+            },
+            |child| {
+                sent.push(child);
+                Err("timeout".into())
+            },
+        );
+        assert_eq!(result.unwrap_err().message(), "timeout");
+        assert_eq!(probes, [0, 1]);
+        assert_eq!(sent, [42]);
+    }
+
+    #[test]
+    fn wheel_never_sends_on_a_persistent_miss_or_changed_root_or_process() {
+        let target = WheelTarget { root: 1, pid: 2 };
+        let mut probes = 0;
+        let missed = route_wheel(
+            &mut None,
+            |_| {
+                probes += 1;
+                Err("miss".into())
+            },
+            |_: ()| panic!("no target"),
+        );
+        assert!(missed.is_err());
+        assert_eq!(probes, 2);
+        for next in [
+            WheelTarget { root: 9, ..target },
+            WheelTarget { pid: 3, ..target },
+        ] {
+            let mut last = Some((target, Instant::now()));
+            let result = route_wheel(&mut last, |_| Ok((next, ())), |_| panic!("window changed"));
+            assert!(result.is_err());
+            last = Some((target, Instant::now() - Duration::from_secs(1)));
+            route_wheel(&mut last, |_| Ok((next, ())), |_| Ok(())).unwrap();
+            assert!(last.is_some_and(|(actual, _)| actual == next));
+        }
     }
 
     #[test]
