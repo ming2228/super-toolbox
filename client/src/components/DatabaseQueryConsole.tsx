@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {CaretRightOutlined, ReloadOutlined, StopOutlined} from "@ant-design/icons";
-import {Alert, App, Button, Empty, Flex, Select, Splitter, Tag} from "antd";
+import {Alert, App, Button, Empty, Flex, Popconfirm, Select, Splitter, Tag} from "antd";
 import {mysqlCompletionSource} from "./quickSql/mysqlCompletion.ts";
 import type {DatabaseAutomaticQueryPage, DatabaseConsole, DatabaseConsoleDraft, DatabaseDdlDefinition, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseSqlDiagnostic,
 	DatabaseStatementProgress, MysqlProfile} from "../../../shared/databaseManager.ts";
@@ -246,13 +246,20 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 		}
 	};
 
+	const activeQuery = watch && queries.get(session);
 	return <div className="database-query-console">
 		<Flex className="database-console-toolbar" justify="space-between" gap={8} align="center" wrap>
 			<Flex gap={6} align="center" wrap>
 				<Button type="primary" size="small" icon={<CaretRightOutlined />} disabled={!sql.trim()} loading={busy}
 					onClick={() => editorRef.current?.execute()}>执行</Button>
-				{watch && <Button danger size="small" icon={<StopOutlined />} loading={watch.stopping}
-					onClick={() => void queries.get(session)?.stop()}>{watch.stopping ? "正在停止" : "停止"}</Button>}
+				{watch && activeQuery && <Popconfirm key={activeQuery.run.runId} placement="bottomLeft"
+					title="确定停止当前查询吗？" description="已完成的查询结果将保留，剩余语句不再执行。"
+					okText="确认停止" cancelText="取消" okButtonProps={{danger: true}} disabled={watch.stopping}
+					onConfirm={() => { if (queries.get(session) === activeQuery) void activeQuery.stop(); }}>
+					<Button danger size="small" icon={<StopOutlined />} loading={watch.stopping}>
+						{watch.stopping ? "正在停止" : "停止"}
+					</Button>
+				</Popconfirm>}
 				{watch?.reconnecting && <Tag color="warning" title={watch.retained ? "服务端保留查询，正在重新获取状态" :
 					"连接中断超过 30 秒，服务端将自动停止查询"}>正在恢复查询连接</Tag>}
 				{stopped && <Tag>查询已停止</Tag>}
