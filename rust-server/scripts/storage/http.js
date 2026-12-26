@@ -31,10 +31,10 @@ export async function http(method,parts,b,q,files,req){
             const jsonKeys=[...config.variables.filter(v=>v.valueType==="json").map(v=>v.name),...config.indexRules.map(v=>v.name)];
             return runs.startLoop(config,files,{jsonKeys});
         }
-        if(method==="GET"&&id==="current")return runs.currentLoop(q.requestId,q.caseId,false);
+        if(method==="GET"&&id==="current")return runs.currentLoop(q.requestId,q.caseId);
         if(id==="runs"){
-            if(method==="POST"&&key==="stop")return runs.stopLoop(section,false);
-            if(method==="GET"&&!key)return runs.getLoopRun(section,false);
+            if(method==="POST"&&key==="stop")return runs.stopLoop(section);
+            if(method==="GET"&&!key)return runs.getLoopRun(section);
             if(method==="GET"&&key==="results")return parts[4]?runs.getLoopResult(section,Number(parts[4])):runs.getLoopResults(section,Number(q.page??1),Number(q.pageSize??20));
         }
     }

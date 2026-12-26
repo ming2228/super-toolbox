@@ -451,6 +451,10 @@ Git 仅限 root 使用，Web、App 和 MCP 均适用。下级账号不能获得 
 
 集合、文件夹、请求、用例、环境变量、Cookie 和已保存请求的最近响应写入 app-store.db。关联请求限同一集合，自动 Cookie 在请求链结束后写回。新日志不保留明文请求快照。本地 Mock、Swagger 导入同步、ZIP 导入导出、循环执行、压测和统计已接入。压测复用原版调度计算、变量池、内存 Cookie 和报告存储。虚拟用户数可以超过 16，最多同时调度 24 个隔离执行任务，超出部分排队。高并发吞吐与原服务可能不同。
 
+HTTP 客户端每完成一轮，就把该轮的结果和计数一起写到当前工作区的 `temp_data.db`，与 `app-store.db` 同级。任务快照、摘要和详情使用工作区密钥加密。每个工作区保留最近完成的 5 个任务，较早的结果会自动清理。重启后打开原请求或用例的「循环执行」可查看最近一次任务。中断的任务只展示已保存的轮次，不会自动重发请求。
+
+列表分页读取摘要，较大的变量在详情中查看。「导出结果」按轮次读取详情，支持 Excel 和 JSON。单轮响应正文、实际请求正文及日志等共用原有的 256 KiB 文本限额，截断内容不会因落盘而恢复。执行时仍需内存存放当前请求和变量，磁盘用量随保留的结果量增加。
+
 构建时 `build.rs` 使用 Node.js 和 esbuild 将已有 TypeScript 步骤、变量、继承、Mock、HeaderList 及断言逻辑打入二进制。运行时由 Rust 的 reqwest 发送请求，rquickjs 在每次主请求独立的 QuickJS 运行时内执行前后置脚本和脚本断言。支持 pm.environment、pm.request、pm.response、pm.test、pm.sendRequest、console.log、定时器及 Promise。require 仅提供 crypto-js 的 SHA1 十六进制签名兼容接口。Docker 构建使用打包脚本生成的 target/package/http.js。
 
 单个脚本限时 3 秒，嵌套脚本共用外层时限。主请求链最多 150 秒、64 次请求、5 层关联，最多同时执行 4 条链。QuickJS 堆上限 96 MiB，发送接口载荷上限 32 MiB，响应正文保留前 4 MiB 并通过 truncated 标识截断。请求预览隐藏认证与 Cookie 头，响应或脚本日志仍可能包含敏感数据。

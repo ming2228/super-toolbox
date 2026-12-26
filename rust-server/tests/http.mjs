@@ -25,9 +25,13 @@ before(async()=>{
     base+="/httpClient/";
 });
 after(async()=>{
-    service?.kill();
     echo.close();
-    if(dir) await rm(dir,{recursive:true,force:true});
+    if(service && service.exitCode===null && service.signalCode===null){
+        const exited=once(service,"exit");
+        service.kill();
+        await exited;
+    }
+    if(dir) await rm(dir,{recursive:true,force:true,maxRetries:5});
 });
 async function call(path,body,method=body?"POST":"GET"){
     const form=body instanceof FormData;

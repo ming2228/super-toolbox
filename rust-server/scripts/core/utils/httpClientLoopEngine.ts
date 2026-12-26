@@ -1,6 +1,7 @@
 import type {HttpNetworkAccess, HttpSendInput, HttpSendResult} from "./httpClientTypes.js";
+import {createRun, persistRun, readRun, readPage, readDetail} from "./httpClientLoopResults.js";
 import {randomUUID} from "../../storage/native.js";
-import type {LoopConfig, LoopConditionExpr, LoopResult, LoopResultSummary, LoopResultsPage, LoopRunSnapshot, LoopValue, LoopResponse} from "../../../../shared/httpClientLoop.js";
+import type {LoopConfig, LoopConditionExpr, LoopResult, LoopResultsPage, LoopRunSnapshot, LoopValue, LoopResponse} from "../../../../shared/httpClientLoop.js";
 import {markJsonVariables, readVariable} from "../../../../shared/httpClientLoopValues.js";
 import {saveLoopConfig, validateLoopConfig} from "./httpClientLoopStore.js";
 import {compareValue} from "./httpClientOps.js";
@@ -10,7 +11,6 @@ import {resolveRequestInherit} from "./httpClientInherit.js";
 import {getVaultStatus, requireVaultUnlocked} from "./vaultService.js";
 
 const TEXT_CAP = 256 * 1024;
-const FINISHED_RUN_CAP = 5;
 
 type Run = {
 	snapshot: LoopRunSnapshot;
@@ -19,7 +19,6 @@ type Run = {
 	vars: Record<string, string>;
 	tempKeys: Set<string>;
 	controller: AbortController;
-	results: LoopResult[];
 	done: Promise<void>;
 };
 const runs = new Map<string, Run>();
@@ -74,20 +73,12 @@ function boundedResult(row: LoopResult): void {
 	}
 }
 
-function resultSummary({response: _response, postVariables: _post, partialResponse: _partial, ...row}: LoopResult): LoopResultSummary {
-	return row;
-}
-
-function runSnapshot(run: Run, includeRows = true): LoopRunSnapshot {
-	const rows = includeRows ? run.results.map(resultSummary) : [];
-	return structuredClone({...run.snapshot, rows, resultCount: run.results.length});
-}
-
 function finish(run: Run, state: LoopRunSnapshot["state"], reason: LoopRunSnapshot["stopReason"], error: string | null = null) {
 	run.snapshot.state = state;
 	run.snapshot.stopReason = reason;
 	run.snapshot.error = error;
 	run.snapshot.finishedAt = Date.now();
+	persistRun(run.snapshot);
 }
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
@@ -123,7 +114,6 @@ async function execute(run: Run): Promise<void> {
 				variables: variablesSnapshot(run), postVariables: {}, status: null, assertionStatus: "running",
 				error: null, response: null, truncated: false
 			};
-			run.results.push(row);
 			let partial: Partial<HttpSendResult> = {};
 			let prepared = false;
 			let configurationError = false;
@@ -137,7 +127,7 @@ async function execute(run: Run): Promise<void> {
 					onPrepared: (_actual, _vars) => { row.variables = variablesSnapshot(run); prepared = true; },
 					onPartialResult: (data) => { partial = {...partial, ...data}; }
 				});
-				row.response = structuredClone(result);
+				row.response = result;
 				row.status = result.status;
 				row.assertionStatus = result.tests.some((test) => !test.passed) ? "failed"
 					: result.tests.length ? "passed" : (run.input.assertions?.length ? "not-run" : "none");
@@ -169,9 +159,11 @@ async function execute(run: Run): Promise<void> {
 				try { row.postVariables = variablesSnapshot(run); }
 				catch (err) { row.state = "error"; row.error = message(err); }
 				boundedResult(row);
-				run.snapshot.completed++;
-				if (row.state === "finished") run.snapshot.succeeded++;
-				else if (row.state === "error") run.snapshot.failed++;
+				const next = {...run.snapshot, resultCount: candidate, completed: candidate,
+					succeeded: run.snapshot.succeeded + Number(row.state === "finished"),
+					failed: run.snapshot.failed + Number(row.state === "error")};
+				persistRun(next, row);
+				run.snapshot = next;
 			}
 			if (run.controller.signal.aborted) { finish(run, "stopped", "manual"); return; }
 			if (row.state === "error" && (run.config.execution.onError === "stop" || configurationError)) {
@@ -214,53 +206,53 @@ export function startLoop(input: LoopConfig, files?: HttpSendInput["files"], net
 		files: files?.map((file) => ({...file, bytes: Buffer.from(file.bytes)}))};
 	saveLoopConfig(config);
 	const run: Run = {
-		config: structuredClone(config), input: source, vars, tempKeys, controller: new AbortController(), results: [], done: Promise.resolve(),
+		config, input: source, vars, tempKeys, controller: new AbortController(), done: Promise.resolve(),
 		snapshot: {id: randomUUID(), requestId: config.requestId, caseId: config.caseId,
 			state: "running", stopReason: null, startedAt: Date.now(), finishedAt: null,
 			completed: 0, succeeded: 0, failed: 0, total: config.execution.mode === "count" ? config.execution.count : null,
 			error: null, rows: [], resultCount: 0}
 	};
+	createRun(run.snapshot);
 	runs.set(run.snapshot.id, run);
-	const oldRuns = [...runs.values()].filter((item) => !running(item));
-	for (const old of oldRuns.slice(0, Math.max(0, oldRuns.length - FINISHED_RUN_CAP))) runs.delete(old.snapshot.id);
-	run.done = Promise.resolve().then(() => execute(run)).finally(() => { delete run.input.files; });
-	return runSnapshot(run);
+	run.done = Promise.resolve().then(() => execute(run)).finally(() => runs.delete(run.snapshot.id));
+	return {...run.snapshot};
 }
 
-export function currentLoop(requestId?: string, caseId?: string | null, includeRows = true): LoopRunSnapshot | null {
+export function currentLoop(requestId?: string, caseId?: string | null): LoopRunSnapshot | null {
 	requireVaultUnlocked();
-	const run = [...runs.values()].reverse().find((item) => (!requestId || item.config.requestId === requestId) && (caseId === undefined || item.config.caseId === (caseId || null)));
-	return run ? runSnapshot(run, includeRows) : null;
+	const snapshot = readRun(undefined, requestId, caseId);
+	return snapshot ? {...(runs.get(snapshot.id)?.snapshot ?? snapshot)} : null;
 }
-export function getLoopRun(id: string, includeRows = true): LoopRunSnapshot {
+
+export function getLoopRun(id: string): LoopRunSnapshot {
 	requireVaultUnlocked();
-	const run = runs.get(id);
-	if (!run) fail(404, "循环任务不存在或已清理");
-	return runSnapshot(run, includeRows);
+	const snapshot = runs.get(id)?.snapshot ?? readRun(id);
+	if (!snapshot) fail(404, "循环任务不存在或已清理");
+	return {...snapshot};
 }
-export function stopLoop(id: string, includeRows = true): LoopRunSnapshot {
+
+export function stopLoop(id: string): LoopRunSnapshot {
 	const run = runs.get(id);
-	if (!run) fail(404, "循环任务不存在或已清理");
+	if (!run) return getLoopRun(id);
 	if (running(run)) { run.snapshot.state = "stopping"; run.controller.abort(); }
-	if (!getVaultStatus().unlocked) return structuredClone({...run.snapshot, error: null, rows: [], resultCount: run.results.length});
-	return runSnapshot(run, includeRows);
+	if (!getVaultStatus().unlocked) return {...run.snapshot, error: null};
+	return {...run.snapshot};
 }
+
 export function getLoopResults(id: string, page = 1, pageSize = 20): LoopResultsPage {
-	requireVaultUnlocked();
-	if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1) fail(400, "页码和每页条数必须是正整数");
-	const run = runs.get(id);
-	if (!run) fail(404, "循环任务不存在或已清理");
+	if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100)
+		fail(400, "页码必须是正整数，每页可读取 1 至 100 条");
+	const {resultCount: total} = getLoopRun(id);
 	const offset = (page - 1) * pageSize;
-	const rows = run.results.slice(offset, offset + pageSize).map(resultSummary);
-	return structuredClone({runId: id, page, pageSize, total: run.results.length, rows});
+	return {runId: id, page, pageSize, total, rows: offset >= total ? [] : readPage(id, offset, pageSize)};
 }
+
 export function getLoopResult(id: string, iteration: number): LoopResult {
 	requireVaultUnlocked();
-	const run = runs.get(id);
-	if (!run) fail(404, "循环任务不存在或已清理");
-	const result = run.results[iteration - 1];
-	if (!Number.isSafeInteger(iteration) || iteration < 1 || !result) fail(404, "该轮结果不存在");
-	return structuredClone(result);
+	if (!Number.isSafeInteger(iteration) || iteration < 1) fail(404, "该轮结果不存在");
+	const result = readDetail(id, iteration);
+	if (!result) fail(404, "该轮结果不存在或已清理");
+	return result;
 }
 export async function stopAllLoops(): Promise<void> {
 	for (const run of runs.values()) if (running(run)) { run.controller.abort(); run.snapshot.state = "stopping"; }

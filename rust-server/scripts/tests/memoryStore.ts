@@ -1,3 +1,4 @@
+import {readFileSync} from "node:fs";
 import {beforeEach, afterEach} from "node:test";
 import {DatabaseSync} from "node:sqlite";
 import {randomBytes, randomUUID} from "node:crypto";
@@ -39,11 +40,14 @@ function storageHost(db: DatabaseSync) {
 	};
 }
 
+const loopSchema = readFileSync(new URL("../../src/storage/loop_data.sql", import.meta.url), "utf8");
+
 export function useMemoryStore() {
 	let db: DatabaseSync;
 	beforeEach(() => {
 		db = new DatabaseSync(":memory:");
-		db.exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;");
+		db.exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; ATTACH DATABASE ':memory:' AS loop_data;");
+		db.exec(loopSchema);
 		Object.assign(globalThis, {host: storageHost(db)});
 	});
 	afterEach(() => {

@@ -5,6 +5,7 @@ import {deleteAllMysqlConns, reencryptAllMysqlConns} from "./mysqlConnStore.js";
 import {deleteAllRedisAccounts, reencryptAllRedisAccounts} from "./redisAccountStore.js";
 import {clearSqlProjectSecrets, reencryptAllSqlProjectSecrets} from "./sqlProjectStore.js";
 import {clearHttpClientSecrets, reencryptHttpClientSecrets} from "./httpClientStore.js";
+import {clearLoopResults, reencryptLoopResults} from "./httpClientLoopResults.js";
 import {clearLoopConfig, reencryptLoopConfig} from "./httpClientLoopStore.js";
 import {clearMcpSettings, reencryptMcpKeyTokens} from "./mcpSettingsStore.js";
 import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "../../storage/native.js";
@@ -157,6 +158,7 @@ function reencryptVaultData(fromKey: string, toKey: string): void {
 	reencryptDatabaseClipboards(fromKey, toKey);
 	reencryptHttpClientSecrets(fromKey, toKey);
 	reencryptLoopConfig(fromKey, toKey);
+	reencryptLoopResults(fromKey, toKey);
 	reencryptMcpKeyTokens(fromKey, toKey);
 	writeCanary(toKey);
 }
@@ -256,6 +258,7 @@ export function resetToDefaultKey(input: {oldKey: string}): void {
 	clearSqlProjectSecrets();
 	clearHttpClientSecrets();
 	clearLoopConfig();
+	clearLoopResults();
 	clearMcpSettings();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();
@@ -275,6 +278,7 @@ export function wipeResetAfterFailures(): void {
 	clearSqlProjectSecrets();
 	clearHttpClientSecrets();
 	clearLoopConfig();
+	clearLoopResults();
 	clearMcpSettings();
 	setUserKeyEnabled(false);
 	clearUserKeyHint();

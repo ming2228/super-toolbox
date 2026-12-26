@@ -187,6 +187,13 @@ impl Worker {
         let db = Rc::new(sql::open(dir, allow_import && user_key.is_none())?);
         if !git_worker {
             db.execute(
+                "ATTACH DATABASE ? AS loop_data",
+                [dir.join("temp_data.db").to_string_lossy().as_ref()],
+            )
+            .map_err(|e| e.to_string())?;
+            db.execute_batch(include_str!("loop_data.sql"))
+                .map_err(|e| e.to_string())?;
+            db.execute(
                 "ATTACH DATABASE ? AS reading",
                 [dir.join("reading-progress.db").to_string_lossy().as_ref()],
             )
@@ -238,6 +245,12 @@ impl Host {
             },
         )
         .map_err(|e| e.to_string())?;
+        if !self.git_worker {
+            // A fresh scheduler must never replay interrupted HTTP requests.
+            self.db
+                .execute("UPDATE loop_data.loop_run SET finished_order=0 WHERE finished_order IS NULL", [])
+                .map_err(|e| e.to_string())?;
+        }
         let initialized = context.with(|ctx| {
             attach(
                 &ctx,
