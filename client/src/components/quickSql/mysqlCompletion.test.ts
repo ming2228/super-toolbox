@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {CompletionContext, type CompletionSource} from "@codemirror/autocomplete";
+import {CompletionContext, insertCompletionText, pickedCompletion, type CompletionSource} from "@codemirror/autocomplete";
 import {MySQL} from "@codemirror/lang-sql";
 import {EditorState, type TransactionSpec} from "@codemirror/state";
 import type {EditorView} from "@codemirror/view";
@@ -41,6 +41,113 @@ test("common statements and clause tails outrank aliases and unrelated tables", 
 	for (const [text, expected] of cases) assert.equal((await complete(text)).labels[0], expected, text);
 });
 
+test("prioritizes UNION and UNION ALL at the end of a SELECT", async () => {
+	for (const text of [
+		"select * from bzg_mini_shop\nu|", "select * from users UN|", "select 1 uni|",
+		"select id from users\nun|\nselect id from member", "select id from users un|;",
+		"select id from users where id = 1 u|", "select id from users group by id u|",
+		"select id from users group by id having count(*) > 1 u|",
+		"select * from users w join member m on w.id=m.id u|",
+		"select * from (select id from users un|) v",
+		"select id from users union all select id from member un|"
+	]) {
+		assert.deepEqual((await complete(text)).labels.slice(0, 2), ["union", "union all"], text);
+	}
+	for (const text of ["u|", "select * from u|", "select id u| from users", "select * from users u| where id=1", "update users set name = 1 u|",
+		"delete from users where id = 1 u|", "select * from users; u|"]) {
+		assert.ok(!(await complete(text)).labels.some(label => label.startsWith("union")), text);
+	}
+});
+
+async function checkUnionCompletion(text: string, expected: string) {
+	const {state, result, options, labels} = await complete(text);
+	assert.deepEqual(labels.slice(0, 2), ["union", "union all"], text);
+	assert.ok(result);
+	const {from, to = state.selection.main.head} = result;
+	for (const option of options.slice(0, 2)) {
+		let edits = 0;
+		const view = {
+			state,
+			dispatch(...specs: TransactionSpec[]) {
+				const transaction = this.state.update(...specs);
+				if (transaction.docChanged) edits++;
+				this.state = transaction.state;
+			}
+		};
+		const apply = option.apply ?? option.label;
+		if (typeof apply === "string") {
+			view.dispatch({...insertCompletionText(state, apply, from, to), annotations: pickedCompletion.of(option)});
+		} else {
+			apply(view as unknown as EditorView, option, from, to);
+		}
+		assert.equal(edits, 1, text);
+		assert.equal(view.state.doc.toString(), expected.replace("|", option.label), text);
+		assert.ok(view.state.selection.main.empty, text);
+		assert.equal(view.state.selection.main.head, expected.indexOf("|") + option.label.length, text);
+	}
+}
+
+test("accepting UNION wraps a SELECT with its own ORDER BY or LIMIT in one edit", async () => {
+	for (const tail of ["limit 10", "limit 10 offset 2", "limit 2, 10", "order by id", "order by id desc", "order by id asc limit 1"]) {
+		const query = "select id from users " + tail;
+		await checkUnionCompletion(query + "\nun|;", "(" + query + ")\n|;");
+	}
+	assert.equal((await complete("select id from users limit 10 o|")).labels[0], "offset");
+});
+
+test("UNION only wraps the current branch and preserves the surrounding SQL", async () => {
+	const query = "SELECT id FROM users LIMIT 1";
+	for (const prefix of ["select 'a;b';\n  ", "select id from member union all\n", "/* keep */ "]) {
+		await checkUnionCompletion(prefix + query + " U|N\nselect 2", prefix + "(" + query + ") |\nselect 2");
+	}
+	await checkUnionCompletion("select * from (" + query + " u|) t", "select * from ((" + query + ") |) t");
+	await checkUnionCompletion(query + " -- keep\nu|", "(" + query + ") -- keep\n|");
+	await checkUnionCompletion(query + " u| /* keep */;", "(" + query + ") | /* keep */;");
+	await checkUnionCompletion(query + " u| -- keep\nSELECT 2", "(" + query + ") | -- keep\nSELECT 2");
+	const cte = "with c as (select id from users) ";
+	await checkUnionCompletion(cte + "select id from c limit 1 u|", cte + "(select id from c limit 1) |");
+	await checkUnionCompletion(cte + "(select id from c limit 1) u|", cte + "(select id from c limit 1) |");
+	await checkUnionCompletion("(select 1 limit 2) union all select 2 order by 1 u| (select 3)",
+		"(select 1 limit 2) union all (select 2 order by 1) | (select 3)");
+});
+
+test("UNION leaves plain and already parenthesized queries unchanged", async () => {
+	for (const query of [
+		"select id from users", "select id from users where name = 'limit 1'",
+		"select id from (select id from users order by id limit 1) t", "(select id from users limit 1)",
+		"((select 1) union all (select 2))", "((select 1 limit 1))"
+	]) {
+		await checkUnionCompletion(query + " u|", query + " |");
+	}
+	await checkUnionCompletion("select 1 where exists((select 2 limit 1) u|)", "select 1 where exists((select 2 limit 1) |)");
+});
+
+test("does not suggest UNION inside unfinished clauses or after non-SELECT statements", async () => {
+	for (const text of [
+		"select 1 limit u|", "select 1 limit 2, u|", "select 1 limit 2 offset u|",
+		"select id from users order by u|", "select id from users order by id, u|",
+		"select id from users order by id u| limit 2", "select 1 limit 2 u| offset 1",
+		"select 1 limit 1 u| union all select 2", "select 1 limit 1 u| /* keep */ union select 2",
+		"select 1\nselect 2 limit 1 u|", "select 1\nupdate users set id = 1 limit 2 u|",
+		"update users set id = 1 limit 2 u|", "delete from users order by id u|"
+	]) {
+		assert.ok(!(await complete(text)).labels.some(label => label.startsWith("union")), text);
+	}
+});
+
+test("suggests UNION modifiers and limits the next query to its own sources", async () => {
+	const left = "select id from users union ";
+	assert.deepEqual((await complete(left + "|")).labels, ["all", "distinct", "select"]);
+	assert.deepEqual((await complete(left + "a|")).labels, ["all"]);
+	assert.deepEqual((await complete(left + "/* next */ d|")).labels, ["distinct"]);
+	for (const modifier of ["all", "distinct"]) {
+		assert.deepEqual((await complete(left + modifier + " |")).labels, ["select"]);
+		assert.deepEqual((await complete(left + modifier + " se|")).labels, ["select"]);
+	}
+	const right = await complete(left + "all select | from member");
+	assert.deepEqual(right.options.filter(o => o.type === "property").map(o => o.label), ["id", "mini_open_id"]);
+});
+
 test("looks past the cursor and suppresses irrelevant schema objects", async () => {
 	for (const prefix of ["op", "open", "OPEN"]) {
 		const {labels, options} = await complete("select " + prefix + "| from users");
@@ -67,6 +174,42 @@ test("qualified columns, aliases and ambiguous names insert only the requested i
 	const {result} = await complete("select op|enid from users");
 	assert.deepEqual([result?.from, result?.to], [7, 13]);
 	assert.equal((await complete("select `op|` from users")).options[0].apply, "`openid`");
+});
+
+test("applying a column completion qualifies it exactly once in the current query", async () => {
+	const provider = mysqlCompletionSource({
+		database: "shop", databases: ["shop"],
+		load: async db => [[db, "bzg_mini_shop", "create_time"], [db, "bzg_mini_shop", "type"], [db, "type", "type"],
+			[db, "users", "id"], [db, "other", "id"], [db, "Order", "Key"]]
+	});
+	for (const [text, label, expected] of [
+		["select * from bzg_mini_shop u where crea|", "create_time", "u.create_time"],
+		["select u.crea| from bzg_mini_shop as u", "create_time", "u.create_time"],
+		["select crea| from bzg_mini_shop", "create_time", "create_time"],
+		["select * from users u join bzg_mini_shop b on crea|", "create_time", "b.create_time"],
+		["select * from users u where exists(select 1 from bzg_mini_shop b where crea|)", "create_time", "b.create_time"],
+		["select * from users u union all select crea| from bzg_mini_shop s", "create_time", "s.create_time"],
+		["select crea| from (select create_time from bzg_mini_shop) x", "create_time", "x.create_time"],
+		["select id| from users join other using(id)", "id", "users.id"],
+		["select * from users u join other o using (id|)", "id", "id"],
+		["insert into bzg_mini_shop (ty|) values (1)", "type", "`type`"],
+		["select * from ty|", "type", "`type`"],
+		["select * from Or|", "Order", "`Order`"],
+		["select ke| from `Order` `group`", "Key", "`group`.`Key`"],
+		["select ke| from Order as group", "Key", "`group`.`Key`"],
+		["select group.ke| from `Order` as group", "Key", "`group`.`Key`"],
+		["select ty| from bzg_mini_shop u", "type", "u.`type`"],
+		["select ty| from bzg_mini_shop as Type", "type", "`Type`.`type`"],
+		["select Type.ty| from bzg_mini_shop as Type", "type", "`Type`.`type`"],
+		["select `Type`.`ty|` from bzg_mini_shop as `Type`", "type", "`Type`.`type`"],
+		["select type.ty| from `type`", "type", "`type`.`type`"]
+	]) {
+		const {result, options, state} = await complete(text, provider);
+		const option = options.find(o => o.label === label);
+		assert.ok(result && typeof option?.apply === "string", text);
+		const updated = state.update({changes: {from: result.from, to: result.to, insert: option.apply}});
+		assert.equal(updated.state.doc.toString(), text.replace(/(?:`?\w+`?\.)?`?\w+\|`?/, expected), text);
+	}
 });
 
 test("supports CTEs, subqueries, DML, semicolons and comments", async () => {

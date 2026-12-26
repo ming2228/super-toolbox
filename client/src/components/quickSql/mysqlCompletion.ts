@@ -1,7 +1,7 @@
 import {pickedCompletion, type Completion, type CompletionContext, type CompletionSource} from "@codemirror/autocomplete";
 import {ensureSyntaxTree} from "@codemirror/language";
-import {MySQL} from "@codemirror/lang-sql";
 import {EditorSelection} from "@codemirror/state";
+import {isMysqlKeyword, mysqlIdentifier, quoteMysqlIdentifier} from "../../utils/mysqlIdentifier.ts";
 import {mysqlMatch} from "./mysqlMatch.ts";
 import {mysqlContext} from "./mysqlContext.ts";
 import {mysqlFunctions} from "./mysqlFunctions.ts";
@@ -13,9 +13,6 @@ type Metadata = {
 	load: (database: string) => Promise<[string, string, string][]>;
 };
 
-const keywords = new Set(MySQL.spec.keywords?.toLowerCase().split(/\s+/));
-const quote = (name: string) => "`" + name.replaceAll("`", "``") + "`";
-const identifier = (name: string) => /^[a-z_$][\w$]*$/i.test(name) && !keywords.has(name.toLowerCase()) ? name : quote(name);
 const same = (left: string, right?: string) => left.toLowerCase() === right?.toLowerCase();
 
 const applyFunction: Completion["apply"] = (view, completion, from, to) => {
@@ -39,7 +36,7 @@ const functions = mysqlFunctions.map(({name, signature, description, kind}) => (
 	option: {label: name, type: "function", detail: signature.slice(name.length), info: description, apply: applyFunction}
 }));
 
-function statement(context: CompletionContext) {
+function statement(context: Pick<CompletionContext, "state" | "pos" | "explicit">) {
 	const {state, pos} = context;
 	const root = ensureSyntaxTree(state, pos, 25)?.topNode;
 	if (!root) return null;
@@ -63,6 +60,30 @@ function statement(context: CompletionContext) {
 	const sql = state.sliceDoc(start, from) + " " + state.sliceDoc(to, end);
 	return {sql, cursor: from - start, from, to, prefix, quoted};
 }
+
+const applyUnion: Completion["apply"] = (view, completion, from, to) => {
+	const {state} = view;
+	const changes = state.changeByRange(range => {
+		// Resolve the current arm at acceptance, since other edits or cursors
+		// can change the query boundaries while the popup is open.
+		const input = statement({state, pos: range.head, explicit: true});
+		if (!input || input.quoted || state.sliceDoc(input.from, input.to) !== state.sliceDoc(from, to)) return {range};
+		const scope = mysqlScope(input.sql, input.cursor, new Map(), "");
+		if (!scope) return {range};
+		const {keywords, unionRange} = mysqlContext(scope.before, scope.after);
+		if (!keywords?.includes(completion.label)) return {range};
+		const offset = input.from - scope.before.length;
+		const edits = unionRange ? [
+			{from: offset + unionRange.from, insert: "("},
+			{from: offset + unionRange.to, insert: ")"}
+		] : [];
+		return {
+			changes: [...edits, {from: input.from, to: input.to, insert: completion.label}],
+			range: EditorSelection.cursor(input.from + edits.length + completion.label.length)
+		};
+	});
+	view.dispatch({...changes, annotations: pickedCompletion.of(completion), userEvent: "input.complete", scrollIntoView: true});
+};
 
 // This cache lives for one console and one metadata revision. Concurrent keystrokes
 // share the same request, including the first reference to a different database.
@@ -135,10 +156,18 @@ export function mysqlCompletionSource({database, databases, load}: Metadata): Co
 			(buckets[match.rank] ??= []).push(option);
 			highlights.set(option.label, match.ranges);
 		}
+		// If a typed qualifier also needs quoting, replace it in the same completion transaction.
+		let replaceFrom = from;
+		let qualifierText = "";
+		const {qualifier} = site;
+		if (qualifier && isMysqlKeyword(qualifier.key)) {
+			replaceFrom -= scope.before.length - qualifier.from;
+			qualifierText = quoteMysqlIdentifier(scope.before.slice(qualifier.from, qualifier.to)) + scope.before.slice(qualifier.to);
+		}
 		const addName = (label: string, type: string, detail?: string, owner?: string) => {
 			const match = mysqlMatch(label, prefix);
 			if (!match) return;
-			const apply = (owner ? identifier(owner) + "." : "") + (quoted ? quote(label) : identifier(label));
+			const apply = (owner ? mysqlIdentifier(owner) + "." : qualifierText) + (quoted ? quoteMysqlIdentifier(label) : mysqlIdentifier(label));
 			add({label, type, detail, apply}, match);
 		};
 		if (site.kind === "table" || site.kind === "database") {
@@ -161,14 +190,15 @@ export function mysqlCompletionSource({database, databases, load}: Metadata): Co
 				for (const alias of active.aliases) addName(alias, "property", "查询别名");
 			}
 			const qualified = site.kind === "qualified";
-			const sources = qualified ? active.sources.filter(s => same(s.alias || s.name, site.qualifier)
+			const sources = qualified ? active.sources.filter(s => same(s.alias || s.name, qualifier?.name ?? qualifier?.key)
 				&& (!site.catalog || same(s.database ?? database, site.catalog))) : active.sources;
 			const counts = new Map<string, number>();
 			for (const s of sources) for (const col of s.columns) counts.set(col, (counts.get(col) ?? 0) + 1);
 			for (const s of sources) {
 				const detail = s.alias && s.alias !== s.name ? s.alias + " · " + s.name : s.name;
 				for (const col of s.columns) {
-					addName(col, "property", detail, !qualified && counts.get(col)! > 1 ? s.alias || s.name : undefined);
+					const owner = qualified || site.unqualified ? undefined : s.alias || (counts.get(col)! > 1 ? s.name : undefined);
+					addName(col, "property", detail, owner);
 				}
 			}
 			if (site.kind === "expression") {
@@ -178,7 +208,8 @@ export function mysqlCompletionSource({database, databases, load}: Metadata): Co
 		flush();
 		if (!quoted) {
 			for (const label of site.keywords ?? []) {
-				add({label, type: "keyword"});
+				const apply = label === "union" || label === "union all" ? applyUnion : undefined;
+				add({label, type: "keyword", apply});
 			}
 			if (site.kind === "expression") {
 				for (const {kind, option} of functions) {
@@ -190,6 +221,6 @@ export function mysqlCompletionSource({database, databases, load}: Metadata): Co
 		}
 		flush();
 		if (!options.length) return null;
-		return {from, to, options, filter: false, getMatch: option => highlights.get(option.label) ?? []};
+		return {from: replaceFrom, to, options, filter: false, getMatch: option => highlights.get(option.label) ?? []};
 	};
 }

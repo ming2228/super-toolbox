@@ -394,6 +394,10 @@ SUPER_TOOLBOX_REMOTE=http://127.0.0.1:47864 "/Applications/Super Toolbox.app/Con
 
 ## MySQL 查询与导出
 
+查询中使用表别名时，选中字段会自动带上别名。例如在 `FROM bzg_mini_shop u WHERE` 后选中 `create_time` 会写入 `u.create_time`。已输入的 `u.` 不会重复。接受补全或主动格式化时，工具会给用作表名、别名和字段名的 MySQL 关键字加上反引号，例如 `` u.`type` ``。手动删掉反引号后，输入和执行时不会自动补回。
+
+在 `ORDER BY`、`LIMIT` 或 `LIMIT … OFFSET …` 写完整后输入 `u`，选中 `union` 或 `union all` 时，编辑器会给当前分支加上括号，让排序或行数限制只作用于该分支。例如 `SELECT id FROM orders LIMIT 20 u` 选中 `union all` 后得到 `(SELECT id FROM orders LIMIT 20) union all`。已有括号的分支不重复添加，普通查询保持原样。若要对合并结果整体排序或分页，请将相应子句放在所有分支之后。
+
 编辑器对 `type` 等字段的诊断、悬停和表跳转共用同一套标识符解析。执行时保留原始 SQL，继续使用独立的只读校验。
 
 查询结果右上角的「导出数据」重新执行当前结果标签对应的只读 SELECT，即使编辑器文本已经变化。表浏览按已应用的数据库筛选重新读取，存在主键时使用主键顺序。本页表头筛选、未执行的网格草稿不参与导出。重新读取时数据可能已变化，依赖临时表或事务的查询需要原会话。无法安全重放时请单独执行只读 SELECT。

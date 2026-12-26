@@ -40,8 +40,13 @@ export function mysqlTokens(sql: string, pos = sql.length) {
 				list.push({key: "", name: identifier, from, to});
 			} else {
 				const key = text.toLowerCase();
-				const identifier = /^[\w$\u0080-\uffff]+$/.test(text) && name !== "Number" && !reserved.has(key);
-				list.push({key, name: identifier ? text : undefined, from, to});
+				// Treat a manually unquoted table or alias as a name. A gap after a dot
+				// can be the missing completion text in "select u.| from users u".
+				const prev = list.at(-1);
+				const reservedName = reserved.has(key) && key !== "select" && prev &&
+					(["from", "join", "straight_join", "into", "as"].includes(prev.key) || (prev.key === "." && prev.to === from));
+				const identifier = /^[\w$\u0080-\uffff]+$/.test(text) && name !== "Number" && (!reserved.has(key) || reservedName);
+				list.push({key: reservedName ? "" : key, name: identifier ? text : undefined, from, to});
 			}
 		}
 	});
@@ -85,10 +90,18 @@ function contains(token: Token, pos: number) {
 	return token.from < pos && pos < token.to;
 }
 
+// A query can start with a parenthesized arm, e.g. ((SELECT 1) UNION SELECT 2).
+export function startsQuery(tokens?: Token[]): boolean {
+	while (tokens?.[0]?.children && (tokens.length === 1 || ["union", "except", "intersect", "order", "limit"].includes(tokens[1].key))) {
+		tokens = tokens[0].children;
+	}
+	return ["select", "with"].includes(tokens?.[0]?.key ?? "");
+}
+
 function nestedQuery(tokens: Token[], pos: number): Token | undefined {
 	let group = tokens.find(t => t.children && contains(t, pos));
 	while (group?.children) {
-		if (["select", "with"].includes(group.children[0]?.key)) return group;
+		if (startsQuery(group.children)) return group;
 		group = group.children.find(t => t.children && contains(t, pos));
 	}
 }
@@ -123,6 +136,10 @@ export function mysqlScope(sql: string, pos: number, catalogs: Catalogs, databas
 				if (tokens[start]?.key !== ",") break;
 				start++;
 			}
+			// Keep the WITH list outside edits to the main query. This also
+			// lets a parenthesized first arm stand on its own for completion.
+			const first = tokens[start];
+			if (first && first.from < pos && (first.key === "select" || first.children)) from = first.from;
 		}
 
 		// INSERT ... SELECT has separate target and input columns.
@@ -145,12 +162,17 @@ export function mysqlScope(sql: string, pos: number, catalogs: Catalogs, databas
 			if (!["union", "except", "intersect"].includes(token.key)) continue;
 			if (pos < from || pos > to || pos < token.to) {
 				end = i;
-				to = token.from;
+				// Keep the following operator visible to keyword completion so
+				// it won't suggest inserting a second UNION before it.
+				to = token.to;
 				break;
 			}
 			start = i + 1;
 			from = token.to;
 			if (["all", "distinct"].includes(tokens[start]?.key)) from = tokens[start++].to;
+			// Keep UNION in the completion context until the next query begins.
+			// Table and column lookup still uses only the new arm.
+			if (token.key === "union" && (tokens[start]?.from ?? to) >= pos) from = token.from;
 		}
 		const body = tokens.slice(start, end);
 		const command = body[0]?.key;
