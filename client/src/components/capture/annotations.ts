@@ -1,12 +1,13 @@
 import { canvasOf } from "./stitch.ts";
 import { drawWatermark, type WatermarkOptions } from "../watermark/watermark.ts";
+import type { OcrCache } from "./ocr";
 
 export type Point = {x: number; y: number};
 export type Rect = Point & {width: number; height: number};
 export type Tool = "move" | "box" | "ellipse" | "arrow" | "pen" | "text" | "mosaic" | "mask";
 export type Style = {bold: boolean; color: string; stroke: number; size: number; block: number; strength: number};
 export type Mark = Style & {kind: Exclude<Tool, "move">; points: Point[]; text?: string};
-export type CaptureDocument = {source: HTMLCanvasElement; marks: Mark[]; watermark: WatermarkOptions};
+export type CaptureDocument = {source: HTMLCanvasElement; marks: Mark[]; watermark: WatermarkOptions; ocrCache?: OcrCache};
 
 // Keep the original pixels separate so reopening a pin can edit existing marks
 // and redraw its watermark exactly once.

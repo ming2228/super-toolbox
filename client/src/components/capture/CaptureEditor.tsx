@@ -1,16 +1,18 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { ConfigProvider, theme } from "antd";
 import { WatermarkSettings, type WatermarkOptions } from "../watermark";
 import { bounds, clamp, drawCapture, fitText, hasEdits, hitTest, initialStyle, resizeText, textFont, translate, type CaptureDocument, type Mark, type Point, type Rect, type Style, type TextCorner, type Tool } from "./annotations";
 import type { CaptureApi } from "./api";
 import { CaptureTools } from "./CaptureTools";
+import { CaptureOcr } from "./CaptureOcr";
+import type { OcrCache } from "./ocr";
 import type { LongViewport } from "./useLongViewport";
 
 type Props = {
 	api: CaptureApi;
 	source: HTMLCanvasElement;
 	lockCrop?: (locked: boolean) => void;
-	pin?: {document: CaptureDocument; exit: (document?: CaptureDocument) => Promise<void>};
+	pin?: {document: CaptureDocument; exit: (document?: CaptureDocument) => Promise<void>; ocr:boolean};
 	area: Rect;
 	long: boolean;
 	longView?: LongViewport;
@@ -37,10 +39,20 @@ export function CaptureEditor({api,source,area,long,longView,moving,report,lockC
 	const [busy,setBusy] = useState(false);
 	const finishing = useRef(false);
 	const [showWatermark,show] = useState(false);
+	const [ocr,setOcr] = useState(!!pin?.ocr);
 	const {preferences:prefs} = api;
 	const [styles,setStyles] = useState(prefs.remember ? prefs.tools : {});
 	const [watermark,setWatermark] = useState<WatermarkOptions>(
 		pin?.document.watermark ?? (prefs.autoMark ? prefs.watermark : {...prefs.watermark,mode:"off"}));
+	// Cropping, editing marks and changing watermarks replace these inputs. Zoom and pan do not.
+	// Keep the pin's original cache intact until the user commits any edits.
+	const pinned = pin?.document;
+	const ocrCache = useMemo<OcrCache>(() => {
+		if (pinned?.source === source && pinned.marks === marks && pinned.watermark === watermark) {
+			return pinned.ocrCache ?? {};
+		}
+		return {};
+	},[pinned,source,marks,watermark]);
 	const edited = !!text || hasEdits(marks,undoStack.current,redoStack.current);
 	useLayoutEffect(() => lockCrop?.(edited),[edited,lockCrop]);
 	const active = marks[selected];
@@ -106,7 +118,7 @@ export function CaptureEditor({api,source,area,long,longView,moving,report,lockC
 				else api.cancel();
 			}
 			else if (action === "pin") {
-				const document = {source,marks,watermark};
+				const document = {source,marks,watermark,ocrCache};
 				if (pin) await pin.exit(document);
 				else await api.pin(document);
 			} else if (await api.exportImage(canvas.current,action) && !pin) api.cancel();
@@ -121,9 +133,26 @@ export function CaptureEditor({api,source,area,long,longView,moving,report,lockC
 		}
 	}
 
+	function closeOcr() {
+		setOcr(false);
+		if (pin?.ocr) void finish("cancel");
+	}
+	function discardCapture() {
+		setOcr(false);
+		setBusy(true);
+		// Close the entire capture session, including a pin opened for OCR.
+		api.cancel();
+	}
 	useEffect(() => {
 		function key(e:KeyboardEvent) {
 			if (e.defaultPrevented || e.isComposing) return;
+			if (ocr) {
+				if (e.key === "Escape") {
+					e.preventDefault();
+					if (!e.repeat) closeOcr();
+				}
+				return;
+			}
 			if (e.key === "Enter" && (busy || e.repeat) && !text && !showWatermark) {
 				e.preventDefault();
 				return;
@@ -338,7 +367,7 @@ export function CaptureEditor({api,source,area,long,longView,moving,report,lockC
 				}} onPointerMove={move} onPointerUp={end} onPointerCancel={cancelDrag}/>)}
 		</div>}
 		{!drag && !moving && <div className="shot-controls" style={{...position,
-			left:longView ? "50%" : clamp(area.x+area.width/2,Math.min(330,innerWidth/2),Math.max(innerWidth-330,innerWidth/2)),
+			left:longView ? "50%" : clamp(area.x+area.width/2,Math.min(350,innerWidth/2),Math.max(innerWidth-350,innerWidth/2)),
 			flexDirection:below ? "column" : "column-reverse"}} onPointerDown={e => {
 				e.stopPropagation();
 				if (text && (e.target as Element).closest(".shot-options button")) e.preventDefault();
@@ -348,8 +377,10 @@ export function CaptureEditor({api,source,area,long,longView,moving,report,lockC
 			<CaptureTools tool={tool} choose={t => { choose(t); select(-1); }} options={style} update={update}
 				setting={setting} remove={active ? remove : undefined} undo={undoStack.current.length ? () => history(false) : undefined}
 				redo={redoStack.current.length ? () => history(true) : undefined} watermark={() => show(true)}
+				ocr={() => { if (!pan && !text) { report(""); setOcr(true); } }}
 				active={watermark.mode !== "off"} finish={finish} cancel={() => void finish("cancel")} busy={busy} editingPin={!!pin} fit={longView?.fit} />
 		</div>}
+		{ocr && <CaptureOcr canvas={canvas} cache={ocrCache} close={closeOcr} discard={discardCapture}/>}
 		{showWatermark && <div className="shot-modal" onPointerDown={e => e.stopPropagation()}>
 			<section>
 				<ConfigProvider theme={{algorithm:theme.defaultAlgorithm}}><WatermarkSettings value={watermark} onChange={value => {

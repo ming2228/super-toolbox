@@ -13,6 +13,8 @@ tauri-build = { version = "=3.0.0-alpha.5", features = [] }
 axum = "0.8"
 serde_json = "1"
 image = { version="0.25", default-features=false, features= ["png", "jpeg"] }
+ocr-rs = "=2.4.1"
+arboard = { version = "3.6", default-features = false }
 tauri = { version = "=3.0.0-alpha.7", features = ["tray-icon"] }
 tauri-runtime-cef = "=3.0.0-alpha.8"
 super-toolbox-server = {path="../../rust-server"}

@@ -1,6 +1,6 @@
 import {
 	ArrowUpOutlined, BgColorsOutlined, BlockOutlined, BorderOutlined, CheckOutlined, CloseOutlined, CopyOutlined, DeleteOutlined,
-	DownloadOutlined, DragOutlined, EditOutlined, FontSizeOutlined, FullscreenOutlined, HighlightOutlined, PushpinOutlined, RedoOutlined, UndoOutlined
+	DownloadOutlined, DragOutlined, EditOutlined, FontSizeOutlined, FullscreenOutlined, HighlightOutlined, PushpinOutlined, RedoOutlined, ScanOutlined, UndoOutlined
 } from "@ant-design/icons";
 import type { Style, Tool } from "./annotations";
 
@@ -21,6 +21,7 @@ type Props = {
 	undo?: () => void;
 	redo?: () => void;
 	watermark: () => void;
+	ocr: () => void;
 	active: boolean;
 	finish: (action: "pin" | "save" | "copy") => void;
 	cancel: () => void;
@@ -49,6 +50,7 @@ export function CaptureTools(props: Props) {
 			<button disabled={!props.redo} title="重做" onClick={props.redo}><RedoOutlined /></button>
 			<button disabled={!props.remove} aria-label="删除标注" title={props.remove ? "删除标注" : "先用「选择或移动」选中标注"} onClick={props.remove}><DeleteOutlined /></button>
 			<span className="shot-sep" />
+			<button disabled={props.busy} title="提取文字" aria-label="提取文字" onClick={props.ocr}><ScanOutlined /></button>
 			{props.fit && <button disabled={props.busy} title="全部预览" aria-label="全部预览" onClick={props.fit}><FullscreenOutlined /></button>}
 			{!props.editingPin && <button disabled={props.busy} title="钉图" onClick={() => props.finish("pin")}><PushpinOutlined /></button>}
 			<button disabled={props.busy} title="另存为" onClick={() => props.finish("save")}><DownloadOutlined /></button>

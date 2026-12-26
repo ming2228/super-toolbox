@@ -1,6 +1,6 @@
 import {useEffect, useLayoutEffect, useRef, useState} from "react";
 import {App} from "antd";
-import {CloseOutlined, CopyOutlined, EditOutlined} from "@ant-design/icons";
+import {CloseOutlined, CopyOutlined, EditOutlined, ScanOutlined} from "@ant-design/icons";
 import {imageBlob, request, type CaptureApi} from "./api";
 import {drawCapture, type CaptureDocument, type Point} from "./annotations";
 import {CaptureEditor} from "./CaptureEditor";
@@ -13,7 +13,7 @@ type Props = {
 
 export function CapturePin({api,document,onChange}:Props) {
 	const {source} = document;
-	const [editing,setEditing] = useState(false);
+	const [editing,setEditing] = useState<"edit"|"ocr">();
 	const [menu,setMenu] = useState<Point>();
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const {message} = App.useApp();
@@ -30,13 +30,13 @@ export function CapturePin({api,document,onChange}:Props) {
 		void imageBlob(canvas.current,"png").then(blob => request("copy",blob))
 			.then(() => message.success("已复制")).catch(e => message.error(e.message));
 	}
-	async function edit() {
+	async function edit(mode:"edit"|"ocr") {
 		setMenu(undefined);
 		if (opening.current) return;
 		opening.current = true;
 		try {
 			await request("editPin",{editing:true});
-			setEditing(true);
+			setEditing(mode);
 		} catch (e) {
 			void message.error(String(e));
 		} finally {
@@ -46,7 +46,7 @@ export function CapturePin({api,document,onChange}:Props) {
 	async function exit(next?:CaptureDocument) {
 		await request("editPin",{editing:false});
 		if (next) onChange(next);
-		setEditing(false);
+		setEditing(undefined);
 	}
 	useEffect(() => {
 		if (editing) return;
@@ -68,7 +68,7 @@ export function CapturePin({api,document,onChange}:Props) {
 		};
 	},[editing,message]);
 
-	if (editing) return <PinEditor api={api} document={document} exit={exit}/>;
+	if (editing) return <PinEditor api={api} document={document} exit={exit} ocr={editing === "ocr"}/>;
 	return <div className="shot-pin" onContextMenu={e => {
 		e.preventDefault();
 		if (!opening.current) setMenu({x:e.clientX,y:e.clientY});
@@ -85,16 +85,17 @@ export function CapturePin({api,document,onChange}:Props) {
 			}
 		}}/>
 		{menu && <div className="shot-pin-menu" role="menu" style={{
-			left:Math.max(0,Math.min(menu.x,innerWidth-124)),top:Math.max(0,Math.min(menu.y,innerHeight-108))
+			left:Math.max(0,Math.min(menu.x,innerWidth-124)),top:Math.max(0,Math.min(menu.y,innerHeight-140))
 		}}>
 			<button role="menuitem" onClick={copy}><CopyOutlined />复制</button>
-			<button role="menuitem" onClick={edit}><EditOutlined />编辑</button>
+			<button role="menuitem" onClick={() => edit("ocr")}><ScanOutlined />提取文字</button>
+			<button role="menuitem" onClick={() => edit("edit")}><EditOutlined />编辑</button>
 			<button role="menuitem" onClick={api.cancel}><CloseOutlined />关闭</button>
 		</div>}
 	</div>;
 }
 
-function PinEditor({api,document,exit}: Omit<Props,"onChange"> & {exit:(next?:CaptureDocument) => Promise<void>}) {
+function PinEditor({api,document,exit,ocr}: Omit<Props,"onChange"> & {exit:(next?:CaptureDocument) => Promise<void>;ocr:boolean}) {
 	const [message,report] = useState("");
 	const [zoom,setZoom] = useState(false);
 	const [size,setSize] = useState({width:innerWidth,height:innerHeight});
@@ -112,7 +113,7 @@ function PinEditor({api,document,exit}: Omit<Props,"onChange"> & {exit:(next?:Ca
 	return <div className="shot-root" onContextMenu={e => e.preventDefault()}>
 		<div className="shot-viewport">
 			<div className="shot-crop" style={{left:area.x,top:area.y,width,height}}>
-				<CaptureEditor api={api} pin={{document,exit}} source={source} area={area} long moving={false} report={report}/>
+				<CaptureEditor api={api} pin={{document,exit,ocr}} source={source} area={area} long moving={false} report={report}/>
 			</div>
 		</div>
 		{fit !== 1 && <div className="shot-top">

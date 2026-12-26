@@ -124,7 +124,7 @@ export default function CaptureOverlay({api}: {api:CaptureApi}) {
 
 	useEffect(() => {
 		function key(e:KeyboardEvent) {
-			if (e.defaultPrevented) return;
+			if (e.defaultPrevented || (e.target as Element)?.closest?.(".shot-ocr")) return;
 			setManual(e.ctrlKey || e.metaKey);
 			if (e.type === "keyup") return;
 			if (e.key==="Enter" && scanning && selection && !action && !e.isComposing &&

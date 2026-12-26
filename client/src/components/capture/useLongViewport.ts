@@ -43,7 +43,7 @@ export function useLongViewport(source: HTMLCanvasElement | undefined, size: Siz
 		if (!source || !element) return;
 		const image = source;
 		function wheel(e: WheelEvent) {
-			if ((e.target as Element).closest(".shot-modal,.shot-controls")) return;
+			if ((e.target as Element).closest(".shot-modal,.shot-controls,.shot-ocr")) return;
 			e.preventDefault();
 			if (e.buttons || !e.deltaY) return;
 			const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? size.height : 1;

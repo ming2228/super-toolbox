@@ -1,6 +1,8 @@
 //! The capture bridge only exists on the desktop loopback listener. An overlay gets
 //! a random, short-lived ticket for its own frame, never the main session token.
 use crate::capture_native as native;
+#[path = "capture_ocr.rs"]
+mod ocr;
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path},
@@ -79,6 +81,7 @@ struct Desktop {
     path: PathBuf,
     preferences: Mutex<Value>,
     windows: Mutex<Windows>,
+    ocr: ocr::Worker,
     callback: Arc<dyn Fn() + Send + Sync>,
 }
 pub struct Trigger(pub Arc<dyn Fn() + Send + Sync>);
@@ -150,6 +153,7 @@ pub fn setup(app: &AppHandle, data: PathBuf, host: String, token: String) {
         path,
         preferences: Mutex::new(preferences),
         windows: Mutex::default(),
+        ocr: ocr::Worker::default(),
         callback: callback.clone(),
     });
 }
@@ -174,14 +178,31 @@ pub fn routes(router: Router, app: AppHandle) -> Router {
                     {
                         return StatusCode::FORBIDDEN.into_response();
                     }
-                    let ticket = ticket.to_owned();
-                    let result =
-                        tokio::task::spawn_blocking(move || dispatch(&app, &ticket, &op, body))
-                            .await;
+                    let result = if op == "ocr" {
+                        // Only a live overlay/pin ticket can submit pixels. Never hold
+                        // a shot lock or the UI thread while the model is running.
+                        if ticket == state.token {
+                            return StatusCode::FORBIDDEN.into_response();
+                        }
+                        state
+                            .ocr
+                            .recognize(&app, body)
+                            .await
+                            .map(|v| Json(v).into_response())
+                    } else {
+                        let ticket = ticket.to_owned();
+                        match tokio::task::spawn_blocking(move || {
+                            dispatch(&app, &ticket, &op, body)
+                        })
+                        .await
+                        {
+                            Ok(result) => result,
+                            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                        }
+                    };
                     let mut response = match result {
-                        Ok(Ok(r)) => r,
-                        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
-                        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                        Ok(r) => r,
+                        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
                     };
                     response
                         .headers_mut()
@@ -488,7 +509,12 @@ fn dispatch(app: &AppHandle, ticket: &str, op: &str, body: Bytes) -> Result<Resp
     let input = if matches!(op, "copy" | "save") {
         Value::Null
     } else {
-        if body.len() > 128 * 1024 {
+        let limit = if op == "copyText" {
+            4 * 1024 * 1024
+        } else {
+            128 * 1024
+        };
+        if body.len() > limit {
             return Err("参数过长".into());
         }
         serde_json::from_slice(&body).map_err(err)?
@@ -520,6 +546,16 @@ fn dispatch(app: &AppHandle, ticket: &str, op: &str, body: Bytes) -> Result<Resp
         .get(ticket)
         .cloned()
         .ok_or("截图已结束")?;
+    if op == "copyText" {
+        let text = input["text"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("没有可复制的文字")?;
+        arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.set_text(text))
+            .map_err(|_| "无法写入系统剪贴板，请稍后重试")?;
+        return done();
+    }
     if op == "close" {
         if let Ok(shot) = session.shot.try_lock() {
             if let Some(live) = &shot.live {

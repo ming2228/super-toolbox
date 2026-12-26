@@ -12,6 +12,7 @@ const {outputFiles} = await build({
         contents: `
             import {createRoot} from "react-dom/client";
             import {App} from "antd";
+            import "../../App.css";
             import CaptureRoot from "./CaptureRoot";
             createRoot(document.body).render(<App><CaptureRoot /></App>);
         `
@@ -19,9 +20,12 @@ const {outputFiles} = await build({
     jsx: "automatic", bundle: true, write: false, outdir: "memory", minify: true
 });
 
-function mockDesktop() {
-    window.toolboxCapture = {ticket: "test", mac: false};
+function mockDesktop(mac) {
+    window.toolboxCapture = {ticket: "test", mac};
     window.calls = [];
+    window.pinEdits = [];
+    window.textCopies = [];
+    window.ocrResponses = [];
     function frame(width, height) {
         // Narrow stripes make both mosaic tools visible in the pixel comparisons.
         const rgba = new Uint8Array(width * height * 4).fill(255);
@@ -40,6 +44,13 @@ function mockDesktop() {
             case "liveView":
             case "liveBackground":
                 return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+            case "editPin":
+                window.pinEdits.push(JSON.parse(body).editing);
+                return Response.json(true);
+            case "copyText":
+                window.textCopies.push(JSON.parse(body));
+                return Response.json(true);
+            case "ocr":
             case "copy":
             case "save": {
                 const image = await createImageBitmap(body);
@@ -48,7 +59,21 @@ function mockDesktop() {
                 ctx.drawImage(image, 0, 0);
                 const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
                 const expected = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
-                window.output = [action, body.type, image.width, image.height, pixels.every((v, i) => v === expected[i])];
+                const output = [action, body.type, image.width, image.height, pixels.every((v, i) => v === expected[i])];
+                if (action === "ocr") {
+                    window.ocrImage = output;
+                    switch (window.ocrResponses.shift()) {
+                        case "pending":
+                            window.ocrSignal = signal;
+                            return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+                        case "error": return new Response("识别服务暂不可用", {status: 500});
+                        case "empty": return Response.json({lines: []});
+                    }
+                    return Response.json({lines: ["截图", "文字", "Hello", "World"].map((text, i) => ({
+                        text, x: 20, y: 20 + i * 32, width: 90, height: 24, confidence: 0.98
+                    }))});
+                }
+                window.output = output;
                 return Response.json(true);
             }
             default: return Response.json(true);
@@ -56,11 +81,89 @@ function mockDesktop() {
     };
 }
 
-async function checkEditor(page, mode) {
+const ocrCalls = page => page.evaluate(() => window.calls.filter(action => action === "ocr").length);
+
+async function openPinOcr(page) {
+    await page.locator(".shot-pin canvas").click({button: "right"});
+    await page.getByRole("menuitem", {name: /提取文字/}).click();
+}
+
+async function checkOcr(page, mode, mac, fromMenu = false) {
+    const dialog = page.getByRole("dialog");
+    const result = dialog.getByRole("textbox", {name: "识别结果"});
+    const open = page.getByTitle("提取文字", {exact: true});
+    const before = await ocrCalls(page);
+    const copies = await page.evaluate(() => window.textCopies.length);
+    if (fromMenu) await openPinOcr(page);
+    else if (mode === "shot") {
+        await page.evaluate(() => window.ocrResponses.push("pending", "error", "empty"));
+        await open.click();
+        await page.waitForFunction(() => window.ocrSignal);
+        await dialog.getByRole("button", {name: "取消"}).click();
+        await page.waitForFunction(() => window.ocrSignal.aborted);
+        await dialog.waitFor({state: "detached"});
+
+        await open.click();
+        await dialog.getByText(/识别服务暂不可用/).waitFor();
+        const retry = dialog.getByRole("button", {name: "重试"});
+        await retry.click();
+        await dialog.getByText(/未识别到文字/).waitFor();
+        await retry.click();
+    } else await open.click();
+    await result.waitFor();
+    assert.deepEqual(await dialog.locator("footer button").allTextContents(),
+        ["返回截图", "关闭截图", "合并换行", "复制全部"]);
+    assert.ok(await dialog.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return Math.abs(box.x*2 + box.width - innerWidth) < 2 && Math.abs(box.y*2 + box.height - innerHeight) < 2;
+    }), "OCR dialog should open at the centre of the screen");
+    assert.deepEqual(await page.evaluate(() => window.ocrImage),
+        ["ocr", "image/png", 720, mode === "long" ? 1600 : 420, true]);
+    const text = "截图\n文字\nHello\nWorld";
+    assert.equal(await result.inputValue(), text);
+    const calls = before + (fromMenu ? 0 : mode === "shot" ? 4 : 1);
+    assert.equal(await ocrCalls(page), calls, "a saved pin should reuse the editor's recognition");
+    if (mode === "long") {
+        await result.hover({position: {x: 24, y: 24}});
+        await dialog.locator(".shot-ocr-preview i").waitFor();
+        await page.mouse.wheel(0, -120);
+    }
+    await result.focus();
+    await page.keyboard.press(mac ? "Meta+c" : "Control+c");
+    // Enter activates the focused control without copying the image or committing the pin.
+    await dialog.getByRole("button", {name: "合并换行"}).press("Enter");
+    assert.equal(await result.inputValue(), "截图文字Hello World");
+    await dialog.getByRole("button", {name: "恢复换行"}).click();
+    assert.equal(await result.inputValue(), text);
+    const copied = fromMenu ? "已校对的钉图文字" : text;
+    if (fromMenu) await result.fill(copied);
+    await dialog.getByRole("button", {name: "复制全部"}).click();
+    await page.waitForFunction(n => window.textCopies.length > n, copies);
+    assert.deepEqual(await page.evaluate(n => window.textCopies.slice(n), copies), [{text: copied}]);
+    await result.fill("手动校对\n第二行");
+    await dialog.getByRole("button", {name: "合并换行"}).click();
+    await dialog.getByRole("button", {name: "返回截图"}).click();
+    await dialog.waitFor({state: "detached"});
+    if (fromMenu) await openPinOcr(page);
+    else await open.click();
+    await result.waitFor();
+    assert.equal(await result.inputValue(), text, "reopen with the unedited, unmerged OCR lines");
+    assert.ok(await dialog.getByRole("button", {name: "合并换行"}).isEnabled());
+    assert.equal(await ocrCalls(page), calls, "returning to the same image must not repeat OCR");
+    if (mode === "long") await dialog.getByRole("button", {name: "关闭文字识别"}).click();
+    else await page.keyboard.press("Escape");
+    await dialog.waitFor({state: "detached"});
+    assert.equal(await page.evaluate(() => window.calls.some(c => ["hideCopy", "close", "copy", "save"].includes(c))), false);
+    if (mode === "pin") {
+        assert.deepEqual(await page.evaluate(() => window.pinEdits), fromMenu ? [true, false, true, false, true, false] : [true]);
+    }
+}
+
+async function checkEditor(page, mode, mac, discard = false) {
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     page.setDefaultTimeout(5000);
-    await page.evaluate(mockDesktop);
+    await page.evaluate(mockDesktop, mac);
     await page.addStyleTag({content: outputFiles.find(file => file.path.endsWith(".css")).text});
     await page.addScriptTag({content: outputFiles.find(file => file.path.endsWith(".js")).text});
     const tool = title => page.getByTitle(title, {exact: true});
@@ -90,11 +193,52 @@ async function checkEditor(page, mode) {
         await mouse.wheel(0, -160);
         await page.waitForFunction(w => document.querySelector(".shot-crop").offsetWidth > w + 5, width);
     } else if (mode === "pin") {
+        if (discard && !mac) {
+            // Pin a previously recognized crop, then reopen it in the pin editor.
+            await tool("提取文字").click();
+            await page.getByRole("textbox", {name: "识别结果"}).waitFor();
+            await page.getByRole("button", {name: "返回截图"}).click();
+        }
         await tool("钉图").click();
+        if (mac) {
+            await page.locator(".shot-pin canvas").click({modifiers: ["Control"]});
+            assert.equal(await page.evaluate(() => window.calls.includes("drag")), false);
+        }
         await page.locator(".shot-pin canvas").click({button: "right"});
-        await page.getByRole("menuitem", {name: /编辑/}).click();
+        await page.getByRole("menuitem", {name: discard && mac ? /提取文字/ : /编辑/}).click();
     }
     await canvas.waitFor();
+    if (discard) {
+        const dialog = page.getByRole("dialog");
+        const result = dialog.getByRole("textbox", {name: "识别结果"});
+        if (mode !== "pin" || !mac) await tool("提取文字").click();
+        await result.waitFor();
+        assert.equal(await ocrCalls(page), 1);
+        if (mode === "shot") {
+            await dialog.getByRole("button", {name: "返回截图"}).click();
+            const previous = await canvas.boundingBox();
+            await keyboard.press("ArrowRight");
+            assert.deepEqual(await canvas.boundingBox(), {...previous, x: previous.x + 1});
+            await page.evaluate(() => window.ocrResponses.push("pending"));
+            await tool("提取文字").click();
+            await page.waitForFunction(() => window.ocrSignal);
+            assert.equal(await ocrCalls(page), 2, "moving a crop must invalidate OCR even at the same size");
+        } else if (mode === "pin" && mac) {
+            await dialog.getByRole("button", {name: "返回截图"}).click();
+            await openPinOcr(page);
+            await result.waitFor();
+            assert.equal(await ocrCalls(page), 1, "OCR started from the pin menu must survive closing its editor");
+        }
+        const start = await page.evaluate(() => window.calls.length);
+        await dialog.getByRole("button", {name: "关闭截图", exact: true}).click();
+        await dialog.waitFor({state: "detached"});
+        await page.waitForFunction(() => window.calls.includes("close"));
+        assert.deepEqual(await page.evaluate(i => window.calls.slice(i), start), ["close"]);
+        if (mode === "shot") assert.ok(await page.evaluate(() => window.ocrSignal.aborted));
+        assert.deepEqual(errors, []);
+        console.log(mode, {mac}, "discard passed");
+        return;
+    }
     const area = await canvas.boundingBox();
     const x = Math.round(area.x + area.width * 0.25), y = Math.round(area.y + area.height * 0.4);
     const empty = await snapshot();
@@ -181,9 +325,14 @@ async function checkEditor(page, mode) {
     await tool("重做").click();
     assert.ok(await snapshot() === changed);
     assert.equal(await page.evaluate(() => window.calls.some(c => ["close", "copy", "save"].includes(c))), false);
+    await checkOcr(page, mode, mac);
+    assert.ok(await snapshot() === changed);
+    assert.deepEqual(await canvas.boundingBox(), area);
     if (mode === "pin") {
         await tool("完成 (Enter)").click();
         const pinned = page.locator(".shot-pin canvas");
+        assert.ok(await pinned.evaluate(c => c.toDataURL()) === changed);
+        await checkOcr(page, mode, mac, true);
         assert.ok(await pinned.evaluate(c => c.toDataURL()) === changed);
         await pinned.click({button: "right"});
         await page.getByRole("menuitem", {name: /复制/}).click();
@@ -195,20 +344,35 @@ async function checkEditor(page, mode) {
         await tool("另存为").click();
         assert.ok(await snapshot() === changed);
     }
-    else await keyboard.press("Enter");
+    else {
+        const before = await ocrCalls(page);
+        await tool("矩形马赛克").click();
+        await drag(x + 100, y, 80, 40);
+        assert.ok(await snapshot() !== changed);
+        await tool("提取文字").click();
+        await page.getByRole("textbox", {name: "识别结果"}).waitFor();
+        assert.equal(await ocrCalls(page), before + 1, "masking an image must invalidate the old text");
+        assert.deepEqual(await page.evaluate(() => window.ocrImage), ["ocr", "image/png", 720, 420, true]);
+        await page.getByRole("button", {name: "返回截图"}).click();
+        await keyboard.press("Enter");
+    }
     await page.waitForFunction(() => window.output);
     const output = await page.evaluate(() => window.output);
     assert.deepEqual(output, [mode === "long" ? "save" : "copy", "image/png", 720, mode === "long" ? 1600 : 420, true]);
     assert.deepEqual(errors, []);
-    console.log(mode, "passed", output);
+    console.log(mode, {mac}, "passed", output);
 }
 
 const browser = await chromium.launch({channel: "chrome", headless: true});
 try {
-    for (const mode of ["shot", "long", "pin"]) {
-        const page = await browser.newPage({viewport: {width: 1280, height: 900}});
-        await checkEditor(page, mode);
-        await page.close();
+    for (const mac of [false, true]) {
+        for (const mode of ["shot", "long", "pin"]) {
+            for (const discard of [false, true]) {
+                const page = await browser.newPage({viewport: {width: 1280, height: 900}});
+                await checkEditor(page, mode, mac, discard);
+                await page.close();
+            }
+        }
     }
 } finally {
     await browser.close();

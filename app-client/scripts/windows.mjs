@@ -2,6 +2,7 @@ import {execFileSync} from "node:child_process";
 import {copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync} from "node:fs";
 import path from "node:path";
 import {pruneOlderInstallers} from "./artifacts.mjs";
+import {models} from "./ocr-models.mjs";
 
 // The Tauri 3 alpha bundler expects obsolete CEF DLLs. Use the runtime
 // shipped by cef-dll-sys alongside the executable instead.
@@ -27,6 +28,9 @@ export function buildWindowsInstaller(desktop, target, media, channel, compile =
         }
         cpSync(path.join(release, "locales"), path.join(stage, "locales"), {recursive:true});
         cpSync(path.join(desktop, "dist"), path.join(stage, "web"), {recursive:true});
+        mkdirSync(path.join(stage, "ocr"));
+        for (const file of [...Object.keys(models), "NOTICE.txt"])
+            copyFileSync(path.join(desktop, "src-tauri/gen/ocr", file), path.join(stage, "ocr", file));
         if (existsSync(media)) {
             mkdirSync(path.join(stage, "media"));
             copyFileSync(media, path.join(stage, "media/ffmpeg.exe"));

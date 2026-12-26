@@ -4,6 +4,7 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {test} from "node:test";
 import {buildWindowsInstaller} from "./windows.mjs";
+import {models} from "./ocr-models.mjs";
 
 test("Windows installers stage the selected channel and publish independently", t => {
     const desktop = mkdtempSync(path.join(tmpdir(), "toolbox windows-"));
@@ -12,6 +13,9 @@ test("Windows installers stage the selected channel and publish independently", 
     const release = path.join(target, "release");
     mkdirSync(path.join(release, "locales"), {recursive:true});
     mkdirSync(path.join(desktop, "dist"));
+    const ocr = path.join(desktop, "src-tauri/gen/ocr");
+    mkdirSync(ocr, {recursive:true});
+    for (const file of [...Object.keys(models), "NOTICE.txt"]) writeFileSync(path.join(ocr,file), file);
     const binary = Buffer.alloc(128);
     binary.writeUInt32LE(64, 60);
     binary.writeUInt16LE(0x8664, 68);
@@ -48,6 +52,10 @@ test("Windows installers stage the selected channel and publish independently", 
             assert.equal(value("ICON_PATH"), path.join(iconDir, "icon.ico"));
             assert.deepEqual(readFileSync(path.join(value("STAGE"), productName + ".exe")), binary);
             const remove = readFileSync(value("REMOVE_LIST"), "utf8");
+            for (const file of [...Object.keys(models), "NOTICE.txt"]) {
+                assert.equal(readFileSync(path.join(value("STAGE"), "ocr", file), "utf8"), file);
+                assert.ok(remove.includes('Delete "$INSTDIR\\ocr\\' + file + '"'));
+            }
             assert.ok(remove.includes('Delete "$INSTDIR\\' + productName + '.exe"'));
             writeFileSync(value("OUTPUT"), identifier);
         });

@@ -5,6 +5,7 @@ import path from "node:path";
 import {cleanBuild, defaultBundles, publishMac, snapshotMac} from "./artifacts.mjs";
 import {buildChannel, bundleConfig, debugIcon, lockBuild, recordBuild} from "./channel.mjs";
 import {buildWindowsInstaller} from "./windows.mjs";
+import {prepareOcr} from "./ocr-models.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const desktop = path.join(root, "app-client");
@@ -64,8 +65,10 @@ if (!process.argv.includes("--server")) {
         const source = await debugIcon(desktop,channel);
         pnpm(desktop,"exec","tauri","icon",source,"--output",channel.iconDir);
     }
+    await prepareOcr(desktop);
+    config.bundle.resources = {"gen/ocr/":"ocr/"};
     if(existsSync(media)){
-        config.bundle.resources = {[path.resolve(media)]:"media/"+mediaName};
+        config.bundle.resources[path.resolve(media)] = "media/"+mediaName;
     }else console.warn("No FFmpeg resource. Media conversion will require a system installation.");
     options.push("--config",JSON.stringify(config));
     const before = process.platform === "darwin" ? snapshotMac(artifacts) : null;
