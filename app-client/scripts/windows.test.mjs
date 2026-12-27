@@ -3,7 +3,7 @@ import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {test} from "node:test";
-import {buildWindowsInstaller} from "./windows.mjs";
+import {buildWindowsInstaller, windowsSigning} from "./windows.mjs";
 import {models} from "./ocr-models.mjs";
 
 test("Windows installers stage the selected channel and publish independently", t => {
@@ -26,6 +26,14 @@ test("Windows installers stage the selected channel and publish independently", 
         writeFileSync(path.join(desktop, "dist", file), "app");
 
     const installers = [];
+    assert.equal(windowsSigning(desktop), null);
+    const pin = path.join(desktop, ".windows-signing-identity");
+    writeFileSync(pin, "invalid");
+    assert.throws(() => windowsSigning(desktop), /fingerprint/);
+    const fingerprint = "AB".repeat(20);
+    writeFileSync(pin, fingerprint.toLowerCase() + "\n");
+    assert.equal(windowsSigning(desktop, {SUPER_TOOLBOX_SIGNTOOL:"C:/SDK tools/signtool.exe"}).tool,
+        "C:/SDK tools/signtool.exe");
     for (const debug of [false, true]) {
         const productName = debug ? "Super Toolbox Debug" : "Super Toolbox";
         const identifier = debug ? "local.nodetools.rust.debug" : "local.nodetools.rust";
@@ -40,11 +48,18 @@ test("Windows installers stage the selected channel and publish independently", 
         mkdirSync(folder,{recursive:true});
         writeFileSync(path.join(folder,previous),"old");
         assert.throws(() => buildWindowsInstaller(desktop, target, path.join(desktop, "missing"), channel,
-            () => {throw Error("compile failed");}), /compile failed/);
+            () => {throw Error("compile failed");}, () => {}), /compile failed/);
+        const emit = (_, args) => writeFileSync(args.find(arg => arg.startsWith("/DOUTPUT=")).slice(9), "test");
+        assert.throws(() => buildWindowsInstaller(desktop, target, path.join(desktop, "missing"), channel,
+            emit, (_, args) => {if (args.at(-1).endsWith("-setup.exe")) throw Error("sign failed");}), /sign failed/);
         assert.deepEqual(readdirSync(folder),[previous]);
+        const signed = [];
         buildWindowsInstaller(desktop, target, path.join(desktop, "missing"), channel, (_, args) => {
             const value = key => args.find(arg => arg.startsWith("/D" + key + "=")).slice(key.length + 3);
             assert.equal(value("PRODUCT_NAME"), productName);
+            assert.deepEqual(signed, [productName + ".exe"]);
+            assert.equal(value("SIGN_ARGS"), windowsSigning(desktop).args.join(" "));
+            assert.equal(value("SIGN_TOOL"), windowsSigning(desktop).tool);
             assert.equal(value("APP_ID"), identifier);
             assert.equal(value("VERSION"), displayVersion);
             assert.equal(value("NUMERIC_VERSION"), debug ? "0.1.27.1" : "0.1.27.0");
@@ -58,8 +73,14 @@ test("Windows installers stage the selected channel and publish independently", 
             }
             assert.ok(remove.includes('Delete "$INSTDIR\\' + productName + '.exe"'));
             writeFileSync(value("OUTPUT"), identifier);
+        }, (_, args) => {
+            assert.equal(args[args.indexOf("/sha1")+1], fingerprint);
+            assert.equal(args[args.indexOf("/fd")+1], "SHA256");
+            assert.equal(args[args.indexOf("/td")+1], "SHA256");
+            signed.push(path.basename(args.at(-1)));
         });
         const name = filePrefix + "-Windows-x64-setup.exe";
+        assert.deepEqual(signed, [productName + ".exe", name]);
         assert.deepEqual(readdirSync(folder), [name]);
         installers.push(path.join(folder, name));
     }

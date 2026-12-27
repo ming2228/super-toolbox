@@ -1,7 +1,7 @@
 {
   "name": "app-client",
   "private": true,
-  "version": "0.1.28",
+  "version": "1.0.0",
   "scripts": {
     "package": "node scripts/package.mjs",
     "package:debug": "node scripts/package.mjs --debug",

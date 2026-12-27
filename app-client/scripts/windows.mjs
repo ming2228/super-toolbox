@@ -4,14 +4,39 @@ import path from "node:path";
 import {pruneOlderInstallers} from "./artifacts.mjs";
 import {models} from "./ocr-models.mjs";
 
+// Pin the user-store certificate for both channels. Never select a different
+// signer or publish an unsigned build if a configured signing step fails.
+export function windowsSigning(desktop, env = process.env) {
+    const file = path.join(desktop, ".windows-signing-identity");
+    if (!existsSync(file)) return null;
+    const thumbprint = readFileSync(file, "utf8").trim().toUpperCase();
+    if (!/^[0-9A-F]{40}$/.test(thumbprint)) throw Error("Invalid Windows signing identity fingerprint");
+    const local = env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Super Toolbox Signing/tools/signtool.exe");
+    const tool = env.SUPER_TOOLBOX_SIGNTOOL || (local && existsSync(local) ? local : "signtool.exe");
+    if (/["%\r\n]/.test(tool)) throw Error("Invalid SignTool path");
+    const args = ["sign", "/s", "My", "/sha1", thumbprint, "/fd", "SHA256",
+        "/tr", "http://timestamp.digicert.com", "/td", "SHA256"];
+    return {tool, args};
+}
+
 // The Tauri 3 alpha bundler expects obsolete CEF DLLs. Use the runtime
 // shipped by cef-dll-sys alongside the executable instead.
-export function buildWindowsInstaller(desktop, target, media, channel, compile = execFileSync) {
+export function buildWindowsInstaller(desktop, target, media, channel, compile = execFileSync, sign = execFileSync) {
+    const identity = windowsSigning(desktop);
+    const signFile = file => {
+        if (identity) sign(identity.tool, [...identity.args, file], {stdio:"inherit"});
+    };
     const release = path.join(target, "release");
     const {productName, identifier, version, build, displayVersion, iconDir, filePrefix, outputDir} = channel;
     const arch = {"34404":"x64", "43620":"arm64"};
     const binary = path.join(release, "super-toolbox.exe");
     const exe = readFileSync(binary);
+    // An interrupted ocr-rs extraction can leave the import library in place
+    // of the static archive. Check the PE dependencies before signing it.
+    if (exe.includes(Buffer.from("MNN.dll\0")) &&
+        /^\s*MNN\.dll\s*$/im.test(execFileSync("dumpbin.exe", ["/dependents", binary], {encoding:"utf8"}))) {
+        throw Error("Unexpected MNN.dll dependency. Rebuild ocr-rs with MNN_static.lib before packaging.");
+    }
     const cpu = arch[exe.readUInt16LE(exe.readUInt32LE(60) + 4)];
     if (!cpu) throw Error("Unsupported Windows executable architecture");
     const out = path.join(outputDir, "Windows", cpu);
@@ -21,7 +46,9 @@ export function buildWindowsInstaller(desktop, target, media, channel, compile =
     const installer = path.join(out, filePrefix + "-Windows-" + cpu + "-setup.exe");
     try {
         mkdirSync(stage);
-        copyFileSync(binary, path.join(stage, productName + ".exe"));
+        const stagedBinary = path.join(stage, productName + ".exe");
+        copyFileSync(binary, stagedBinary);
+        signFile(stagedBinary);
         for (const name of readdirSync(release)) {
             if (/^(CREDITS\.html|vk_swiftshader_icd\.json)$|\.(dll|pak|dat|bin)$/i.test(name))
                 copyFileSync(path.join(release, name), path.join(stage, name));
@@ -54,12 +81,14 @@ export function buildWindowsInstaller(desktop, target, media, channel, compile =
         const compiler = process.env.MAKENSIS || (cached && existsSync(cached) ? cached : "makensis.exe");
         const output = path.join(temp, path.basename(installer));
         compile(compiler, ["/V2", "/DPRODUCT_NAME=" + productName, "/DAPP_ID=" + identifier,
+            ...(identity ? ["/DSIGN_TOOL=" + identity.tool, "/DSIGN_ARGS=" + identity.args.join(" ")] : []),
             "/DVERSION=" + displayVersion, "/DNUMERIC_VERSION=" + version + "." + build,
             ...(channel.debug ? ["/DDEBUG_CHANNEL"] : []), "/DSIZE=" + Math.ceil(size / 1024),
             "/DICON_PATH=" + path.join(iconDir, "icon.ico"),
             "/DSTAGE=" + stage, "/DREMOVE_LIST=" + remove, "/DOUTPUT=" + output,
             path.join(desktop, "scripts/windows.nsi")], {stdio:"inherit"});
         if (!statSync(output).size) throw Error("Empty installer: " + output);
+        signFile(output);
         if (channel.debug && existsSync(installer)) throw Error("Debug installer already exists: " + installer);
         renameSync(output, installer);
         console.log("Installer:", installer);

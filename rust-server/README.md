@@ -40,6 +40,14 @@ Debug 是用于验收的优化构建，保留行号信息、CEF 开发工具和�
 
 Windows 默认先用 Tauri 编译桌面程序，再由 `app-client/scripts/windows.nsi` 生成当前用户安装包。需要 NSIS 3，可用 `MAKENSIS` 指定 makensis.exe，或使用 Tauri 本地 NSIS 缓存、系统 PATH。建议在 Visual Studio 开发者终端运行，脚本会从 `VCINSTALLDIR` 查找 VC143 运行库，也可用 `SUPER_TOOLBOX_VC_CRT` 指定对应架构的 CRT 目录。
 
+### Windows 本机代码签名
+
+将当前用户个人证书库 `Cert:\CurrentUser\My` 中代码签名证书的 40 位十六进制指纹写入 `app-client/.windows-signing-identity`，只写一行。此文件由 Git 忽略。证书需要对应的私钥。Debug 和 Release 共用指纹。重新克隆后需重新配置该文件。
+
+打包优先使用 `SUPER_TOOLBOX_SIGNTOOL` 指定的 SignTool，其次查找 `%LOCALAPPDATA%\Super Toolbox Signing\tools\signtool.exe`，最后查找 PATH。主程序的安装副本、NSIS 卸载程序和安装包使用 SHA-256 签名，并向 DigiCert 请求 RFC 3161 时间戳。该过程需要联网。配置了指纹时，签名或时间戳失败会中止打包。没有指纹文件时仍可构建未签名的开源版本。
+
+自签名证书不会自动获得系统信任。不要提交 PFX 或密码。换机前请在原用户下确认有可恢复的加密备份，导入原证书和私钥后核对指纹。
+
 仅在明确要求时交付其他格式。Windows 的独立主程序和免安装 ZIP、macOS 的独立 `.app` 均不能替代默认安装包。
 
 完整打包先生成宿主平台服务端和 React 静态资源，再由 Tauri 将同一 Rust 库链接进桌面程序。macOS 打包先用 hdiutil 校验，再按渠道和架构归档。Windows 和 macOS 新安装包成功写入后，自动删除同一渠道、系统和架构目录下版本号或 Debug 编号较低的标准安装包。正式版同名重打时直接替换。打包失败或回退版本时保留已有的较新安装包。需要归档的安装包请提前另存到输出目录之外。

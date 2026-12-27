@@ -3,6 +3,9 @@
 !include "x64.nsh"
 Name "${PRODUCT_NAME} ${VERSION}"
 OutFile "${OUTPUT}"
+!ifdef SIGN_TOOL
+  !uninstfinalize '"${SIGN_TOOL}" ${SIGN_ARGS} "%1"' = 0
+!endif
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
 SetCompressor /FINAL zlib
