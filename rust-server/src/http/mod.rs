@@ -8,6 +8,7 @@ mod downloads;
 pub(crate) mod engine;
 mod fonts;
 mod images;
+mod mcp_runtime;
 #[cfg(test)]
 mod mask_tests;
 pub(crate) mod mysql;
@@ -499,6 +500,12 @@ async fn mcp(
         return StatusCode::ACCEPTED.into_response();
     }
     let reply = &mut response["result"];
+    if let Some(input) = reply.as_object_mut().and_then(|r| r.remove("dataRequest")) {
+        reply["result"] = workbench::mcp_data::execute(&policy.owner, input).await;
+        if !allowed() || !accounts.read().await.still_authorized(&policy) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
     if let Some(input) = reply
         .as_object_mut()
         .and_then(|r| r.remove("projectRequest"))

@@ -12,6 +12,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 mod edits;
 pub(super) mod export;
 mod export_writer;
+pub(super) mod mcp_data;
 mod jobs;
 pub(crate) use jobs::kill_orphan;
 mod replay;

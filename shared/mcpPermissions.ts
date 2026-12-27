@@ -10,6 +10,7 @@ export type McpDatabasePermission = typeof MCP_DATABASE_PERMISSIONS[number]["val
 
 export const MCP_PERMISSIONS = [
 	{value: "strings", label: "字符串工具"},
+	{value: "json.script", label: "JSON 脚本执行（含数据库结果脚本）"},
 	{value: "redis.read", label: "Redis 读取"},
 	{value: "redis.write", label: "Redis 写入"},
 	{value: "redis.delete", label: "Redis 删除"},

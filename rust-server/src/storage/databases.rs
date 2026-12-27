@@ -1,10 +1,14 @@
 use super::sql;
+use futures_util::TryStreamExt;
 use crate::http::mysql;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use sqlx::{Column, Connection, Executor, MySqlConnection, PgConnection, Row, TypeInfo, ValueRef};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
+#[path = "mysql_async.rs"]
+mod mysql_async;
 enum Db {
+    Pending(mysql_async::Pending),
     Sqlite(rusqlite::Connection),
     Mysql(MySqlConnection),
     Postgres(PgConnection),
@@ -23,6 +27,9 @@ impl Databases {
     }
     async fn run(&self, op: &str, raw: &str) -> Result<Value, Error> {
         let v: Value = serde_json::from_str(raw)?;
+        if op.starts_with("mysql") {
+            return mysql_async::dispatch(&mut self.0.borrow_mut(), op, v);
+        }
         if op == "open" {
             if self.0.borrow().len() >= 32 {
                 return Err("数据库连接过多".into());
@@ -66,9 +73,10 @@ impl Databases {
         let statement = v["sql"].as_str().ok_or("无效语句")?;
         let args = v["params"].as_array().ok_or("无效参数")?;
         let result = match &mut db {
+            Db::Pending(_) => return Err("查询尚未结束".into()),
             Db::Sqlite(conn) => sql::execute(conn, "all", statement, &v["params"].to_string())
                 .map_err(|e| -> Error { e.into() }),
-            Db::Mysql(conn) => query_mysql(conn, statement, args).await,
+            Db::Mysql(conn) => query_mysql(conn, statement, args, v["cacheBytes"].as_u64()).await,
             Db::Postgres(conn) => query_pg(conn, statement, args).await,
         };
         self.0.borrow_mut().insert(id.to_owned(), db);
@@ -97,6 +105,7 @@ async fn query_mysql(
     conn: &mut MySqlConnection,
     sql: &str,
     args: &[Value],
+    cache_bytes: Option<u64>,
 ) -> Result<Value, Error> {
     let mut q = sqlx::query(sql);
     for param in args {
@@ -126,24 +135,49 @@ async fn query_mysql(
         };
         return Ok(json!([{"affectedRows":result.rows_affected()},[]]));
     }
-    let fields = conn
-        .describe(sql)
-        .await?
-        .columns()
-        .iter()
-        .map(|c| json!({"name":c.name()}))
+    // Internal metadata readers expect text. User result sets must preserve
+    // bytes regardless of SQL keywords in literals, aliases or comments.
+    let metadata_text = cache_bytes.is_none()
+        && (command == "SHOW" || sql.to_ascii_uppercase().contains("INFORMATION_SCHEMA"));
+    let description = conn.describe(sql).await?;
+    // Preserve positional values for duplicate labels while keeping named
+    // access for existing metadata and authorization queries.
+    let mut used = std::collections::HashSet::new();
+    let fields = description.columns().iter().enumerate()
+        .map(|(i, c)| {
+            let mut key = c.name().to_owned();
+            if !used.insert(key.clone()) {
+                key = format!("\0column{i}");
+                while description.columns().iter().any(|other| other.name() == key) {
+                    key.push('_');
+                }
+            }
+            json!({"name":c.name(),"key":key,"type":crate::http::workbench::query_data_type(c.type_info().name())})
+        })
         .collect::<Vec<_>>();
     let mut rows = vec![];
-    for row in q.fetch_all(conn).await? {
-        let mut obj = json!({});
+    // Drain the wire stream for session reuse, but bound what the MCP VM
+    // receives. Authorization and metadata queries must never see partial rows.
+    let mut stream = q.fetch(conn);
+    // Charge only positional row JSON, once, against the remaining batch budget.
+    let mut remaining = cache_bytes.unwrap_or(0).min(4 * 1024 * 1024) as usize;
+    let mut truncated = false;
+    while let Some(row) = stream.try_next().await? {
+        if truncated {
+            continue;
+        }
+        let mut cells = Vec::with_capacity(row.columns().len());
+        if row.columns().len() != fields.len() {
+            return Err("结果字段发生变化".into());
+        }
         for (i, col) in row.columns().iter().enumerate() {
             if row.try_get_raw(i)?.is_null() {
-                obj[col.name()] = Value::Null;
+                cells.push(Value::Null);
                 continue;
             }
             let kind = col.type_info().name();
             let bytes = || row.try_get_unchecked::<Vec<u8>, _>(i);
-            obj[col.name()] = match kind {
+            cells.push(match kind {
                 "BOOLEAN" | "SMALLINT" | "INT" | "TINYINT" | "MEDIUMINT" | "BIGINT" => {
                     json!(row.try_get_unchecked::<i64, _>(i)?.to_string())
                 }
@@ -161,16 +195,29 @@ async fn query_mysql(
                     .try_get_unchecked::<time::PrimitiveDateTime, _>(i)?
                     .to_string()),
                 "BINARY" | "VARBINARY" | "BIT" | "GEOMETRY" | "TINYBLOB" | "BLOB"
-                | "MEDIUMBLOB" | "LONGBLOB"
-                    if !sql.to_uppercase().contains("INFORMATION_SCHEMA")
-                        && !sql.trim_start().to_uppercase().starts_with("SHOW") =>
+                | "MEDIUMBLOB" | "LONGBLOB" if !metadata_text =>
                 {
                     json!({"$binary":STANDARD.encode(bytes()?)})
                 }
                 _ => json!(String::from_utf8(bytes()?)?),
-            };
+            });
         }
-        rows.push(obj);
+        if cache_bytes.is_some() {
+            let size = serde_json::to_vec(&cells)?.len();
+            if size > remaining {
+                truncated = true;
+                remaining = 0;
+                continue;
+            }
+            remaining -= size;
+            rows.push(Value::Array(cells));
+        } else {
+            let mut obj = json!({});
+            for (field, cell) in fields.iter().zip(cells) {
+                obj[field["key"].as_str().ok_or("结果字段发生变化")?] = cell;
+            }
+            rows.push(obj);
+        }
     }
-    Ok(json!([rows, fields]))
+    Ok(Value::Array(vec![Value::Array(rows), Value::Array(fields), Value::Bool(truncated), json!(remaining)]))
 }

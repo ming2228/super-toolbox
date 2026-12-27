@@ -7,6 +7,7 @@ import {registerDatabaseTools} from "../core/mcp/databaseTools.ts";
 import {workbench} from "./workbench.js";
 import {mcpKeyFromAuthorization} from "../core/utils/mcpSettingsStore.ts";
 import {registerStringTools} from "../core/mcp/stringTools.ts";
+import {registerDataTools} from "./dataTools.js";
 import {toolRegistrar} from "../core/mcp/tools.ts";
 import {registerRedisTools} from "../core/mcp/redisTools.ts";
 
@@ -18,8 +19,9 @@ function registry(scopes,keyId){
     registerStringTools(tool);
     registerLogTools(tool);
     registerHttpTools(tool,scopes,"allow-loopback");
-    registerRedisTools(tool,scopes);
+    registerRedisTools(tool,scopes,keyId);
     registerDatabaseTools(tool,scopes,keyId,workbench);
+    registerDataTools(tools,scopes,keyId,workbench);
     registerProjectTools(tool,tools,scopes);
     if(scopes.includes("git"))registerGitTools(tool,tools);
     return tools;
@@ -55,6 +57,10 @@ export async function mcp(body,authorization,allowedPermissions,git){
             if(!tool)return error(-32602,"Unknown tool");
             const parsed=tool.info.inputSchema.safeParse(params.arguments??{});
             if(!parsed.success)return error(-32602,"Invalid arguments");
+            if(tool.dataRequest){
+                try { return {...reply,dataRequest:tool.dataRequest(parsed.data)}; }
+                catch(e) { return {...reply,result:{isError:true,content:[{type:"text",text:e.message}]}}; }
+            }
             if(tool.projectRequest)return {...reply,projectRequest:tool.projectRequest(parsed.data)};
             if(tool.gitRequest){
                 let input;
@@ -63,7 +69,11 @@ export async function mcp(body,authorization,allowedPermissions,git){
                 if(!git)return {...reply,gitRequest:{method:input.method,path:input.path}};
                 return {...reply,result:await executeGitTool(git,input)};
             }
-            return {...reply,result:await tool.call(parsed.data,{mcpReq:{}})};
+            const result=await tool.call(parsed.data,{mcpReq:{}});
+            if(result.scanText && (params.name==="redis_scan_keys"||params.name==="redis_scan_dbs")){
+                return {...reply,dataRequest:{name:"redis_scan_store",owner:key.id,text:result.scanText}};
+            }
+            return {...reply,result};
         }
         default:return error(-32601,"Method not found");
     }

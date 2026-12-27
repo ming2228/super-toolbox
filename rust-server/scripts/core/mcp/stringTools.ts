@@ -1,5 +1,6 @@
 import {randomUUID} from "../../storage/native.js";
 import {z} from "zod";
+import {decimal} from "../../../../shared/precision.ts";
 import {nextSnowflakeId} from "../utils/snowflake.js";
 import {decodeBase64, encodeBase64, formatJsonText} from "../../storage/native.js";
 import {dateFromTimeText, dateFromTimestamp} from "../utils/stringToolsTime.js";
@@ -8,6 +9,14 @@ import type {RegisterMcpTool} from "./tools.js";
 export function registerStringTools(tool: RegisterMcpTool) {
 	const inputText = z.string().max(64_000);
 	const unit = z.enum(["ms", "s"]);
+	const operand = z.string().max(4096).regex(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/);
+	tool("strings", "string_decimal", "高精度十进制运算。左右操作数和结果均为字符串，运算保留 80 位有效数字，cmp 返回 -1、0 或 1。",
+		z.object({left:operand, right:operand, operation:z.enum(["plus","minus","times","div","mod","cmp"])}),
+		({left,right,operation}) => {
+			const value = decimal(left)[operation](decimal(right));
+			if (typeof value !== "number" && !value.isFinite()) throw Error("运算结果非有限数字");
+			return {value:String(value)};
+		});
 	tool("strings", "string_json_format", "格式化 JSON。space=0 时压缩。",
 		z.object({input: inputText, space: z.number().int().min(0).max(10).default(2)}),
 		({input, space}) => ({text: formatJsonText(input, space)}));

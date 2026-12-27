@@ -28,12 +28,12 @@ function ddlCache(id,{host,port,user,transport}){
         return value;
     };
 }
-async function connect(id){
+async function connect(id,task){
     const cfg=getDatabaseCredentials(id);
     if(!cfg.host)databaseError(400,"缺少主机");
     const conn=await mysql.createConnection({...cfg,serverPublicKey:cfg.transport?.serverPublicKey,
-        ssl:cfg.transport?.tls?{ca:cfg.transport.ca}:undefined});
-    if(cfg.settings?.readOnly)try{await conn.query("SET SESSION TRANSACTION READ ONLY");}catch(e){await conn.end();throw e;}
+        ssl:cfg.transport?.tls?{ca:cfg.transport.ca}:undefined},task);
+    if(cfg.settings?.readOnly)try{await conn.query("SET SESSION TRANSACTION READ ONLY");}catch(e){await conn.end().catch(()=>{});throw e;}
     return {conn,cfg};
 }
 export async function editor(id,action,b){
@@ -111,63 +111,150 @@ export async function editor(id,action,b){
 }
 
 const sessions=new Map();
+// Retain only terminal status for polling, without a connection, config or result cache.
+const closedTasks=new Map();
+const maxClosedTasks=64;
+const idleMs=600000;
 const ref=(id,key)=>JSON.stringify([id,key]);
+function expireIdle(){
+    const now=Date.now();
+    for(const s of sessions.values())if(!s.busy&&now-s.last>=idleMs)release(s.id,s.key);
+    for(const [name,s] of closedTasks)if(now-s.last>=idleMs)closedTasks.delete(name);
+}
+function resultSession(id,key,batch){
+    expireIdle();
+    const s=sessions.get(ref(id,key));
+    if(!s || s.batch!==batch || Date.now()-s.last>=idleMs)databaseError(404,"查询结果不存在或已过期");
+    return s;
+}
 function release(id,key){
     const name=ref(id,key);
+    closedTasks.delete(name);
     const s=sessions.get(name);
     sessions.delete(name);
-    if(s)s.conn.end().catch(()=>{});
+    if(s?.task?.status==="running"){
+        s.task.stop?.();
+        s.task.status="stopping";
+    }
+    s?.conn?.end().catch(()=>{});
 }
 export function expireSessions(id){
     for(const s of sessions.values())if(!id||s.id===id)release(s.id,s.key);
+    for(const [name,s] of closedTasks)if(!id||s.id===id)closedTasks.delete(name);
 }
 export const workbench={
     release,
+    exportResult(id,key,batch,index){
+        const s=resultSession(id,key,batch);
+        if(!s.metadata?.[index])databaseError(404,"查询结果不存在或已过期");
+        const meta=s.metadata[index];
+        if(meta.truncated)databaseError(400,meta.truncationReason+"，请分段查询后导出");
+        s.last=Date.now();
+        return {...meta,rows:s.rows[index]};
+    },
     page(id,key,batch,index,page,size){
-        const s=sessions.get(ref(id,key));
-        const rows=s?.batch===batch?s.rows[index]:null;
+        const s=resultSession(id,key,batch);
+        const rows=s.rows[index];
         if(!rows)databaseError(404,"查询结果不存在");
         s.last=Date.now();
         return {rows:rows.slice((page-1)*size,page*size),total:rows.length,readOnly:true};
     },
+    task(id,key,taskId,action){
+        expireIdle();
+        const name=ref(id,key);
+        const s=sessions.get(name)??closedTasks.get(name);
+        const task=s?.task;
+        if(!task || task.taskId!==taskId)databaseError(404,"查询任务不存在");
+        if(action==="stop" && task.status==="running"){
+            task.stop?.();
+            task.status="stopping";
+        }
+        if(action==="result" && !task.result)databaseError(409,task.error??"查询尚未成功完成");
+        s.last=Date.now();
+        return {taskId,status:task.status,elapsedMs:(task.end??s.last)-task.start,
+            ...(task.error?{error:task.error}:{}),...(action==="result"?task.result:{})};
+    },
     async query(id,key,sql,database,guard){
-        for(const s of sessions.values())if(Date.now()-s.last>=600000)release(s.id,s.key);
-        let s=sessions.get(ref(id,key));
+        expireIdle();
+        const name=ref(id,key);
+        let s=sessions.get(name);
         if(!s){
+            if(closedTasks.has(name))databaseError(409,"会话已关闭，请新建会话");
             if(guard.existingSession)databaseError(409,"会话已失效");
             if(sessions.size>=12)databaseError(429,"会话过多");
-            s={...await connect(id),id,key,pending:false};
-            sessions.set(ref(id,key),s);
-        }
+            s={id,key,pending:false};
+            sessions.set(name,s);
+        }else if(s.busy)databaseError(409,"当前会话正在查询");
+        else if(!s.conn)databaseError(409,"会话已关闭，请新建会话");
         const start=Date.now();
         s.last=start;
+        s.busy=true;
+        const task=s.task=guard.taskId?{taskId:guard.taskId,status:"running",start,verify(){
+            if(task.status!=="running")databaseError(409,"查询已停止");
+            guard.verify();
+        },checkIdle(){
+            if(task.status==="running" && Date.now()-s.last>=idleMs){
+                task.stop?.();
+                task.status="stopping";
+            }
+        }}:undefined;
+        const run=this.execute(s,database,guard,start).finally(()=>{
+            s.last=Date.now();
+            s.busy=false;
+            s.conn?.setTask(undefined);
+            if(task){
+                task.end=s.last;
+                delete task.verify;
+                delete task.checkIdle;
+            }
+        });
+        if(!task)return run;
+        run.then(result=>{
+            task.status="completed";
+            task.result=result;
+        },error=>{
+            task.error=String(error.message??error).slice(0,1000);
+            task.status=task.status==="stopping"&&["查询已停止","建连已停止"].includes(task.error)?"stopped":"failed";
+            s.conn?.end().catch(()=>{});
+            s.conn=undefined;
+            if(sessions.get(name)===s){
+                sessions.delete(name);
+                if(closedTasks.size>=maxClosedTasks)closedTasks.delete(closedTasks.keys().next().value);
+                closedTasks.set(name,{id,last:s.last,task});
+            }
+        });
+        return {taskId:task.taskId,status:"running"};
+    },
+    async execute(s,database,guard,start){
+        if(!s.conn)Object.assign(s,await connect(s.id,s.task));
+        else s.conn.setTask(s.task);
         if(database){
             if(s.cfg.settings?.databases&&!s.cfg.settings.databases.includes(database))databaseError(403,"未选择该数据库");
             await s.conn.query("USE "+mysql.escapeId(database,true));
         }
         const plan=await guard.prepare(s.conn);
         if(s.cfg.settings?.readOnly)for(const item of plan)assertReadOnlySql(item.sql);
-        s.rows=[];s.batch=host.uuid().replaceAll("-","");
+        s.rows=[];s.metadata=[];s.batch=host.uuid().replaceAll("-","");
         const results=[];
-        let bytes=0;
+        let cacheBytes=4*1024*1024;
         for(const [i,item] of plan.entries()){
-            if(Date.now()-start>30000)databaseError(408,"查询超时");
+            if(!guard.taskId&&Date.now()-start>30000)databaseError(408,"查询超时");
             guard.verify();
             await item.check?.();
-            const [rows,fields]=await s.conn.query(item.sql);
+            const [rows,fields,truncated,remaining]=await s.conn.query({sql:item.sql,cacheBytes});
             await item.completed?.();
             const result={statement:i+1,part:1,summary:item.summary,readOnly:true};
             if(Array.isArray(rows)){
-                const columns=fields.map(f=>f.name);
-                const output=[];
-                for(const row of rows){
-                    const cells=columns.map(name=>row[name]);
-                    bytes+=host.bytes(JSON.stringify(cells));
-                    if(bytes>4*1024*1024){result.truncated=true;break;}
-                    output.push(cells);
+                cacheBytes=remaining;
+                if(truncated){
+                    result.truncated=true;
+                    result.truncationReason="查询结果超过 MCP 单批次 4 MiB 缓存上限";
                 }
-                s.rows.push(output);
-                Object.assign(result,{columns,rows:output.slice(0,25),rowCount:output.length});
+                const columns=fields.map(f=>f.name);
+                s.rows.push(rows);
+                const columnTypes=fields.map(f=>f.type ?? "unknown");
+                s.metadata[i]={columns,columnTypes,truncated:!!result.truncated,truncationReason:result.truncationReason};
+                Object.assign(result,{columns,columnTypes,rows:rows.slice(0,25),rowCount:rows.length});
             }else{
                 result.affectedRows=rows.affectedRows;
                 s.rows.push([]);

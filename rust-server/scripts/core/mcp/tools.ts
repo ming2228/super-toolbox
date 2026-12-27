@@ -3,8 +3,12 @@ import type {McpPermission} from "../../../../shared/mcpPermissions.js";
 
 export const identifier = z.string().min(1).max(128);
 
-function toolResult(value: unknown) {
+function toolResult(name: string, value: unknown) {
 	const text = JSON.stringify(value);
+	// Preserve the complete SCAN reply (including every cursor) for the host chunk store.
+	if (text.length > 96_000 && (name === "redis_scan_dbs" || name === "redis_scan_keys")) {
+		return {scanText: text};
+	}
 	// Large tool results are often inserted verbatim into the AI conversation.
 	const structuredContent = text.length > 96_000 ? {
 		truncated: true,
@@ -44,7 +48,7 @@ export function toolRegistrar(server: McpServer, scopes: readonly string[]) {
 			}
 		}, async (input, ctx) => {
 			try {
-				return toolResult(await run(input as z.output<S>, ctx.mcpReq.signal));
+				return toolResult(name, await run(input as z.output<S>, ctx.mcpReq.signal));
 			} catch (error) {
 				const message = error instanceof Error ? error.message : "工具调用失败";
 				return {isError: true, content: [{type: "text" as const, text: message.slice(0, 1000)}]};

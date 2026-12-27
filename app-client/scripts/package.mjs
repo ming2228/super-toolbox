@@ -41,6 +41,7 @@ run(root, "cargo", "build", "--manifest-path", "rust-server/Cargo.toml", "--bin"
 pnpm(root, "run", "build");
 mkdirSync(output, {recursive:true});
 run(root, process.execPath, "rust-server/scripts/build.mjs", path.join(output, "http.js"));
+run(root, process.execPath, "rust-server/scripts/build-mcp.mjs", path.join(output, "mcp-runtime.cjs"));
 cpSync(path.join(root,"rust-server","target","release",exe), path.join(output,exe));
 rmSync(path.join(output,"web"), {recursive:true,force:true});
 cpSync(path.join(desktop,"dist"),path.join(output,"web"),{recursive:true});

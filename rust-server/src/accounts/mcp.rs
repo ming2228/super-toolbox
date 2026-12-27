@@ -12,6 +12,7 @@ impl Policy {
         let mut permissions = Vec::new();
         for (feature, scopes) in [
             ("json-tools", &["strings"][..]),
+            ("json-editor", &["json.script"][..]),
             ("redis", &["redis.read", "redis.write", "redis.delete"]),
             (
                 "database-manager",

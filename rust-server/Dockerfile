@@ -6,11 +6,14 @@ COPY target/package/http.js ./http.js
 COPY target/package/fonts.js ./fonts.js
 COPY target/package/images.js ./images.js
 COPY target/package/storage.js ./storage.js
+COPY target/package/mcp-runtime.cjs ./mcp-runtime.cjs
 ENV SUPER_TOOLBOX_HTTP_BUNDLE=/src/http.js
 COPY src ./src
 RUN cargo build --release --locked --bin super-toolbox-server
 
 FROM debian:bookworm-slim
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/node-tools
 COPY --from=build /src/target/release/super-toolbox-server ./
 COPY target/package/web ./web

@@ -1,5 +1,13 @@
 # Super Toolbox Rust 服务和桌面端
 
+## MCP 数据处理
+
+- MySQL 用 `mysql_execute_sql` 传 `async: true`，保留 connectionId、sessionId、taskId，调用 `mysql_query_status`、`mysql_stop_query` 或 `mysql_query_result`。执行期间请持续轮询，10 分钟无轮询会请求停止。同步调用保留原超时。
+- `mysql_export_results` 读取同一密钥、同一会话的 batchId，支持 JSON、CSV 和 XLSX。缓存截断时请分段查询，单批缓存最多 4 MiB。columns 按下标选择和排序，可指定 alias、filter、transform。大结果按 nextOffset 调用 `mysql_export_read`，依次拼接 base64 再解码。临时结果最多保留 10 分钟，内存容量不足时提前淘汰。
+- `redis_overview` 查看库，`redis_scan_dbs` 分库续扫。大结果按 nextOffset 调用 `redis_scan_read`，依次拼接所有 base64 后解码 JSON，再用每个 DB 的 cursor 续扫。`redis_delete_start` 仅创建任务，核对目标后用 `redis_delete_step` 分批推进，progress 和 stop 分别查看进度和停止。停止不会恢复已删除的 Key。
+- `json_script_run` 和 MySQL 导出脚本需单独授予 `json.script`。服务进程 PATH 需要 Node.js 18+。JavaScript、TypeScript、Lua 随包提供，Python、PHP、Ruby 首次使用下载并校验，缓存位置可用 `SUPER_TOOLBOX_WASI_DIR` 指定。source 传 JSON 原文，大结果用 `json_script_read` 分段读取。
+- 字符串工具权限包含 `string_json_format` 和 `string_decimal`。前者保留数字字面量，后者用字符串传入十进制数并返回字符串，运算精度为 80 位有效数字。
+
 使用 `./super-toolbox-server --version` 查看独立服务端版本，无需启动服务或解锁钥匙串。启动日志和 MCP 初始化响应也会显示服务端版本。
 
 正式版桌面应用名称为 Super Toolbox，独立服务程序为 `super-toolbox-server`。原仓库、桌面应用标识 `local.nodetools.rust`、数据路径、钥匙串标识、MCP 地址和认证方式保持不变。服务端优先读取 `SUPER_TOOLBOX_*`，未设置时回退到对应的 `NODE_TOOLS_*`。保留已配置的 MCP 客户端名称和令牌变量即可。迁移时沿用原数据目录，勿同时启动两份服务写入同一目录。macOS 可能要求重新授权钥匙串，应用路径更改后请重新勾选开机启动。

@@ -22,8 +22,10 @@ fn main() {
         let storage = path.with_file_name("storage.js");
         println!("cargo:rerun-if-changed={}", storage.display());
         std::fs::copy(storage, out.with_file_name("storage.js")).unwrap();
+        build_mcp(&out, Some(path.with_file_name("mcp-runtime.cjs")));
         return;
     }
+    build_mcp(&out, None);
     for path in ["scripts", "../shared", "../pnpm-lock.yaml"] {
         println!("cargo:rerun-if-changed={path}");
     }
@@ -35,5 +37,36 @@ fn main() {
             .unwrap()
             .success(),
         "HTTP script build failed. Run pnpm install --frozen-lockfile in the repository root."
+    );
+}
+
+fn build_mcp(out: &std::path::Path, prebuilt: Option<PathBuf>) {
+    let target = out.with_file_name("mcp-runtime.cjs");
+    if let Some(path) = prebuilt {
+        println!("cargo:rerun-if-changed={}", path.display());
+        if path.is_file() {
+            std::fs::copy(path, target).unwrap();
+            return;
+        }
+    }
+    for path in [
+        "scripts/build-mcp.mjs",
+        "scripts/mcp-runtime.js",
+        "../client/src/components/jsonEditor",
+        "../client/src/components/databaseScripts.ts",
+        "../client/src/http/databaseExportProcessing.ts",
+        "../shared",
+        "../pnpm-lock.yaml",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    assert!(
+        Command::new("node")
+            .arg("scripts/build-mcp.mjs")
+            .arg(target)
+            .status()
+            .unwrap()
+            .success(),
+        "MCP runtime build failed. Run pnpm install --frozen-lockfile in the repository root."
     );
 }

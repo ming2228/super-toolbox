@@ -15,3 +15,4 @@ target/package/*
 !target/package/storage.js
 !target/package/fonts.js
 !target/package/images.js
+!target/package/mcp-runtime.cjs

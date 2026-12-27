@@ -14,22 +14,29 @@ type MysqlStatementResult = {
 	summary: string;
 	readOnly: true;
 	columns?: string[];
+	columnTypes?: string[];
 	rows?: MysqlValue[][];
 	rowCount?: number;
 	truncated?: boolean;
+	truncationReason?: string;
 	affectedRows?: number;
 };
 
 /** MCP sessions use the workbench in storage/workbench.js, including raw binary cells. */
+export type MysqlQueryResult = {batchId: string; results: MysqlStatementResult[]; elapsedMs: number; pendingTransaction: boolean};
+type MysqlTask = {taskId: string; status: "running" | "stopping" | "completed" | "stopped" | "failed"; error?: string};
+
 export interface MysqlWorkbench {
+	task(id: string, key: string, taskId: string, action: "status" | "stop" | "result"): MysqlTask | (MysqlTask & MysqlQueryResult);
 	release(id: string, key: string): void;
 	page(id: string, key: string, batch: string, index: number, page: number, size: number):
 		{rows: MysqlValue[][]; total: number; readOnly: true};
 	query(id: string, key: string, sql: string, database: string | undefined, guard: {
+		taskId?: string;
 		existingSession: boolean;
 		verify(): void;
 		prepare(conn: Connection): Promise<GuardedMysqlStatement[]>;
-	}): Promise<{batchId: string; results: MysqlStatementResult[]; elapsedMs: number; pendingTransaction: boolean}>;
+	}): Promise<MysqlQueryResult | MysqlTask>;
 }
 
 export function databaseError(statusCode: number, message: string): never {
