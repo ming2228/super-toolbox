@@ -48,7 +48,9 @@ function compress(state: Int32Array, words: Int32Array, buffer: ArrayBuffer, len
 	}
 }
 
-export async function logMd5(blob: Blob, progress?: (bytes: number) => void): Promise<string> {
+export async function logMd5(
+	blob: Blob, progress?: (bytes: number) => void, onChunk?: (bytes: Uint8Array, start: number) => void,
+): Promise<string> {
 	const state = new Int32Array([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]);
 	const words = new Int32Array(16);
 	const bytesInBlocks = blob.size - blob.size % 64;
@@ -56,11 +58,16 @@ export async function logMd5(blob: Blob, progress?: (bytes: number) => void): Pr
 		const end = Math.min(start + CHUNK_BYTES, bytesInBlocks);
 		const chunk = await blob.slice(start, end).arrayBuffer();
 		compress(state, words, chunk, chunk.byteLength);
+		onChunk?.(new Uint8Array(chunk), start);
 		progress?.(end);
 	}
 	const remainder = blob.size - bytesInBlocks;
 	const tail = new Uint8Array(remainder < 56 ? 64 : 128);
-	if (remainder) tail.set(new Uint8Array(await blob.slice(bytesInBlocks).arrayBuffer()));
+	if (remainder) {
+		const last = new Uint8Array(await blob.slice(bytesInBlocks).arrayBuffer());
+		tail.set(last);
+		onChunk?.(last, bytesInBlocks);
+	}
 	tail[remainder] = 0x80;
 	new DataView(tail.buffer).setBigUint64(tail.length - 8, BigInt(blob.size) * 8n, true);
 	compress(state, words, tail.buffer, tail.length);

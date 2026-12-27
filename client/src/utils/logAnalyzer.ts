@@ -160,7 +160,9 @@ export class LogAnalyzer {
 	private digest(fileId: number, progress: (bytes: number) => void): Promise<string> {
 		let pending = this.digests.get(fileId);
 		if (!pending) {
-			pending = logMd5(this.files[fileId], progress).catch(error => {
+			// A cold search can build the index from the same bytes. Preview-only indexes skip hashing.
+			const index = this.getIndex(fileId, progress);
+			pending = (index.digest ?? logMd5(this.files[fileId], progress)).catch(error => {
 				this.digests.delete(fileId);
 				throw error;
 			});
@@ -169,12 +171,12 @@ export class LogAnalyzer {
 		return pending;
 	}
 
-	private getIndex(fileId: number): LogFileIndex {
+	private getIndex(fileId: number, digestProgress?: (bytes: number) => void): LogFileIndex {
 		const file = this.files[fileId];
 		if (!file) throw new Error("所选日志不存在");
 		let index = this.indexes.get(fileId);
 		if (!index) {
-			index = new LogFileIndex(file);
+			index = new LogFileIndex(file, digestProgress);
 			this.indexes.set(fileId, index);
 			void index.finished.catch(() => this.indexes.delete(fileId));
 		}

@@ -1,3 +1,5 @@
+import {logMd5} from "./logMd5";
+
 export const LOG_PAGE_SIZE = 500;
 const INDEX_CHUNK_BYTES = 1024 * 1024;
 const PREVIEW_SEGMENT_BYTES = 8 * 1024;
@@ -10,14 +12,17 @@ export class LogFileIndex {
 	readonly offsets: number[];
 	readonly longLines = new Map<number, LongLogLine[]>();
 	readonly finished: Promise<LogFileIndex>;
+	readonly digest?: Promise<string>;
 	totalLines = 0;
 	private complete = false;
 	private failure?: {cause: unknown};
 	private readonly waiters = new Set<() => void>();
 
-	constructor(file: Blob) {
+	constructor(file: Blob, digestProgress?: (bytes: number) => void) {
 		this.offsets = file.size ? [0] : [];
-		this.finished = this.scan(file).then(() => this, cause => {
+		const consume = this.lineScanner(file.size);
+		if (digestProgress) this.digest = logMd5(file, digestProgress, consume);
+		this.finished = (this.digest ?? this.scan(file, consume)).then(() => this, cause => {
 			this.failure = {cause};
 			throw cause;
 		}).finally(() => {
@@ -51,18 +56,23 @@ export class LogFileIndex {
 		if (number % LOG_PAGE_SIZE === 0 && next < size) this.offsets.push(next);
 	}
 
-	private async scan(file: Blob) {
+	private lineScanner(size: number) {
 		let lineStart = 0;
-		for (let start = 0; start < file.size; start += INDEX_CHUNK_BYTES) {
-			const bytes = new Uint8Array(await file.slice(start, start + INDEX_CHUNK_BYTES).arrayBuffer());
+		return (bytes: Uint8Array, start: number) => {
 			for (let newline = bytes.indexOf(10); newline !== -1; newline = bytes.indexOf(10, newline + 1)) {
 				const end = start + newline;
-				this.addLine(lineStart, end, end + 1, file.size);
+				this.addLine(lineStart, end, end + 1, size);
 				lineStart = end + 1;
 			}
+			if (start + bytes.length === size && lineStart < size) this.addLine(lineStart, size, size, size);
 			this.notify();
+		};
+	}
+
+	private async scan(file: Blob, consume: (bytes: Uint8Array, start: number) => void) {
+		for (let start = 0; start < file.size; start += INDEX_CHUNK_BYTES) {
+			consume(new Uint8Array(await file.slice(start, start + INDEX_CHUNK_BYTES).arrayBuffer()), start);
 		}
-		if (lineStart < file.size) this.addLine(lineStart, file.size, file.size, file.size);
 	}
 }
 

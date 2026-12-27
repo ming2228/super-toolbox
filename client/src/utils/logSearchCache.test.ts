@@ -63,6 +63,30 @@ test("streaming file MD5 agrees with Node across padding and chunk boundaries", 
 	}
 });
 
+test("a cold search reads each byte twice and shares the indexed tail with preview", async t => {
+	const path = await mkdtemp(join(tmpdir(), "log-search-reads-"));
+	t.after(() => rm(path, {recursive: true, force: true}));
+	class CountedBlob extends Blob {
+		bytesRead = 0;
+		override slice(start?: number, end?: number) {
+			const chunk = super.slice(start, end);
+			this.bytesRead += chunk.size;
+			return chunk;
+		}
+	}
+	const source = "discard\n".repeat(131072) + "match\r\nmatch";
+	const file = new CountedBlob([source]);
+	const analyzer = new LogAnalyzer([file], createLogSearchCache(createTestCacheDirectory(path)));
+	const query = {text: "match", regex: false, caseSensitive: false};
+	const result = await analyzer.search([0], query);
+	assert.equal(result.total, 2);
+	assert.equal(result.files[0].digest, createHash("md5").update(source).digest("hex"));
+	assert.equal(await analyzer.previewTotal(0), 131074);
+	assert.equal(file.bytesRead, file.size * 2);
+	assert.equal((await analyzer.search([0], query)).cachedFiles, 1);
+	assert.equal(file.bytesRead, file.size * 2);
+});
+
 test("clear removes only MD5 search JSON files and the next search rebuilds them", async (t) => {
 	const path = await mkdtemp(join(tmpdir(), "log-search-cache-clear-"));
 	t.after(() => rm(path, {recursive: true, force: true}));
