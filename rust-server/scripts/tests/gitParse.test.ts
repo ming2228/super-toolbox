@@ -22,6 +22,13 @@ describe("git parse", () => {
 		]);
 	});
 
+	it("keeps file type changes alongside regular changes", () => {
+		assert.deepEqual(parseNameStatus("T\0a link\0M\0src/a.ts\0"), [
+			{path: "a link", status: "T"},
+			{path: "src/a.ts", status: "M"}
+		]);
+	});
+
 	it("parses working tree status, including renames and untracked paths", () => {
 		const text = [" M src/a.ts", "?? new file.txt", "R  new.ts", "old.ts", "D  gone.txt", "A  added.txt"].join("\0") + "\0";
 		assert.deepEqual(parseStatusPorcelain(text), [

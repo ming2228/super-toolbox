@@ -48,7 +48,7 @@ export type GitLogPage = {
 
 export type GitFileChange = {
 	path: string;
-	status: "A" | "M" | "D" | "R";
+	status: "A" | "M" | "D" | "R" | "T";
 	oldPath?: string;
 };
 

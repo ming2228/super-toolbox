@@ -8,7 +8,7 @@ export type GitCommitRow = {
 	refs: string[];
 };
 
-export type GitFileChange = {path: string; status: "A" | "M" | "D" | "R"; oldPath?: string};
+export type GitFileChange = {path: string; status: "A" | "M" | "D" | "R" | "T"; oldPath?: string};
 
 export type GitWorktreeInfo = {path: string; head: string; branch: string | null; detached: boolean};
 
@@ -73,7 +73,7 @@ export function parseNameStatus(text: string): GitFileChange[] {
 		if (code === "R" || code === "C") {
 			const nextPath = parts[i++];
 			if (firstPath && nextPath) out.push({status: "R", oldPath: firstPath, path: nextPath});
-		} else if (firstPath && (code === "A" || code === "M" || code === "D")) {
+		} else if (firstPath && (code === "A" || code === "M" || code === "D" || code === "T")) {
 			out.push({status: code, path: firstPath});
 		}
 	}
