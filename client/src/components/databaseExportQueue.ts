@@ -1,5 +1,5 @@
 import {createContext} from "react";
-import {runDatabaseExport, type DatabaseExportTarget, type ExportOptions} from "../http/databaseExport.ts";
+import {ExportCancelError, runDatabaseExport, type DatabaseExportTarget, type ExportOptions} from "../http/databaseExport.ts";
 import type {saveDownload} from "../utils/saveDownload.ts";
 
 type Stage = "running" | "downloading" | "saving" | "cancelling" | "cancelled" | "success" | "failed";
@@ -9,14 +9,26 @@ export type ExportTask = {
 	sql: string;
 	filter?: string;
 	rows: number;
+	readRows?: number;
+	filteredRows?: number;
+	filterErrors?: number;
+	transformErrors?: number;
 	totalRows?: number | null;
 	stage: Stage;
 	error?: string;
+	exportFailure?: string;
+	retryStop?: () => Promise<void>;
+	stopExpired?: boolean;
+	stopWarning?: string;
 	unread?: boolean;
 };
 
 export function running(task: ExportTask) {
 	return !["success", "failed", "cancelled"].includes(task.stage);
+}
+
+export function canClearExport(task: ExportTask) {
+	return !running(task) && !task.retryStop;
 }
 
 export function exportIndicator(tasks: ExportTask[]) {
@@ -59,13 +71,27 @@ export class DatabaseExportQueue {
 	}
 
 	clearFinished() {
-		this.publish(this.tasks.filter(running));
+		this.publish(this.tasks.filter(task => !canClearExport(task)));
+	}
+
+	removeExpired(id: number) {
+		this.publish(this.tasks.filter(t => !(t.id === id && t.stage === "failed" && t.retryStop && t.stopExpired)));
 	}
 
 	cancel(id: number) {
 		const task = this.tasks.find(t => t.id === id);
+		if (task?.stage === "failed" && task.retryStop) {
+			const update = (patch: Partial<ExportTask>) => this.publish(this.tasks.map(t => t.id === id ? {...t, ...patch} : t));
+			update({stage:"cancelling", error:task.exportFailure, stopExpired:undefined});
+			void task.retryStop().then(
+				() => update({stage:task.exportFailure ? "failed" : "cancelled", retryStop:undefined, unread:false}),
+				error => update({stage:"failed", error:error instanceof Error ? error.message : "停止失败，请重试",
+					stopExpired:error instanceof ExportCancelError && error.expired, unread:!this.viewing})
+			);
+			return;
+		}
 		if (task && (task.stage === "running" || task.stage === "downloading")) {
-			this.publish(this.tasks.map(t => t.id === id ? {...t, stage: "cancelling"} : t));
+			this.publish(this.tasks.map(t => t.id === id ? {...t, stage: "cancelling", stopWarning:undefined} : t));
 			this.active.get(id)?.abort();
 		}
 	}
@@ -89,15 +115,19 @@ export class DatabaseExportQueue {
 		this.publish([task, ...this.tasks]);
 		const update = (patch: Partial<ExportTask>) => {
 			if (!this.active.has(id)) return;
+			if (patch.stage !== "running") patch.stopWarning = undefined;
 			const finished = patch.stage === "success" || patch.stage === "failed";
 			if (finished) patch.unread = !this.viewing;
 			let history = 0;
 			this.publish(this.tasks.map(t => t.id === id ? {...t, ...patch} : t)
-				.filter(t => running(t) || t.unread || ++history <= 50));
+				.filter(t => !canClearExport(t) || t.unread || ++history <= 50));
 		};
 		try {
 			const blob = await runDatabaseExport(target, options, signal, progress => {
 				if (!signal.aborted) update({
+					stopWarning:progress.stopWarning,
+					readRows:progress.readRows, filteredRows:progress.filteredRows,
+					filterErrors:progress.filterErrors, transformErrors:progress.transformErrors,
 					rows: progress.rows, totalRows: progress.totalRows ?? (progress.status === "done" ? progress.rows : null),
 					sql: progress.sql || sql, stage: progress.status === "done" ? "downloading" : "running"
 				});
@@ -109,7 +139,9 @@ export class DatabaseExportQueue {
 			update({stage: "success"});
 		} catch (error) {
 			if (signal.aborted && error === signal.reason) update({stage: "cancelled"});
-			else update({stage: "failed", error: error instanceof Error ? error.message : "导出失败"});
+			else if (error instanceof ExportCancelError) {
+				update({stage:"failed", retryStop:error.retry, stopExpired:error.expired, exportFailure:error.exportFailure, error:error.message});
+			} else update({stage:"failed", error:error instanceof Error ? error.message : "导出失败"});
 		} finally {
 			this.active.delete(id);
 		}

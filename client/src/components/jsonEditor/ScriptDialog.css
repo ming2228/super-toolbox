@@ -1,3 +1,17 @@
+.database-script-preview {
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+	overflow: hidden;
+}
+
+.database-script-value {
+	display: block;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
 .json-script-layout {
 	display: flex;
 	flex-direction: column;
@@ -115,4 +129,27 @@
 	.json-script-layout {
 		min-height: 480px;
 	}
+}
+
+.json-script-dependencies {
+	padding: 2px 12px 6px;
+	min-height: 32px;
+}
+
+.json-script-dependencies .ant-btn {
+	padding-inline: 4px;
+}
+
+.json-script-api {
+	border-top: 1px solid;
+	padding: 12px 0;
+}
+
+.json-script-api div.ant-typography {
+	margin-bottom: 0;
+	overflow-wrap: anywhere;
+}
+
+.json-script-api code {
+	white-space: pre-wrap;
 }

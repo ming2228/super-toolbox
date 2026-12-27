@@ -357,6 +357,12 @@
 	padding-block: 8px;
 }
 
+.database-row-number {
+	font-variant-numeric: tabular-nums;
+	user-select: none;
+	white-space: nowrap;
+}
+
 .database-grid {
 	flex: 1;
 	min-width: 0;

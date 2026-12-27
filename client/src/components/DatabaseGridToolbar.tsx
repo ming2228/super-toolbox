@@ -20,7 +20,7 @@ export default function DatabaseGridToolbar({editing, draft, gridBusy, onDiscard
 	draft?: DatabaseCellEdits;
 	gridBusy?: boolean;
 	onDiscard: () => void;
-	exportTarget?: DatabaseExportTarget;
+	exportTarget?: () => DatabaseExportTarget;
 	refresh: DatabaseGridRefresh;
 }) {
 	const {message} = App.useApp();
@@ -93,7 +93,7 @@ export default function DatabaseGridToolbar({editing, draft, gridBusy, onDiscard
 			</Flex>
 			<Tooltip title={exportTarget ? "导出数据" : "当前结果无法安全重放，请单独执行只读 SELECT 后导出"}>
 				<span><Button size="small" icon={<DownloadOutlined />} aria-label="导出数据"
-					disabled={gridBusy || Boolean(operation || exporting) || !exportTarget} onClick={() => setExporting(exportTarget)} /></span>
+					disabled={gridBusy || Boolean(operation || exporting) || !exportTarget} onClick={() => setExporting(exportTarget?.())} /></span>
 			</Tooltip>
 		</Flex>
 		{exporting && <DatabaseExportModal target={exporting} onClose={() => setExporting(undefined)} />}

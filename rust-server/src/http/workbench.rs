@@ -1,7 +1,7 @@
 use super::mysql::{self, ident, Error};
 use futures_util::TryStreamExt;
 use serde_json::{json, Value};
-use sqlx::{Column, Either, Executor, MySqlConnection, Row};
+use sqlx::{Column, Either, Executor, MySqlConnection, Row, TypeInfo};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -18,6 +18,67 @@ mod replay;
 use sqlx::Connection;
 mod metadata;
 type Runs = Arc<Mutex<HashMap<(String, String, String), (Instant, Value)>>>;
+
+// SQLx describes TINYINT(1) as BOOLEAN even when the actual value is not 0 or 1.
+// Match INFORMATION_SCHEMA.DATA_TYPE, including for unsigned integer expressions.
+pub(crate) fn query_data_type(name: &str) -> String {
+    match name {
+        "BOOLEAN" => "tinyint".to_owned(),
+        _ => name.trim_end_matches(" UNSIGNED").to_ascii_lowercase(),
+    }
+}
+
+#[test]
+fn query_column_types_match_table_data_types() {
+    for (wire, base) in [
+        ("BOOLEAN", "tinyint"), ("BIGINT UNSIGNED", "bigint"),
+        ("DECIMAL", "decimal"), ("JSON", "json"), ("DATETIME", "datetime"),
+    ] {
+        assert_eq!(query_data_type(wire), base);
+    }
+}
+
+// Use positional metadata, not a name map. Aliases can repeat across joins.
+#[derive(Default)]
+struct QueryColumns {
+    names: Vec<String>,
+    types: Vec<String>,
+}
+
+impl QueryColumns {
+    fn from_row(row: &sqlx::mysql::MySqlRow) -> Self {
+        let (names, types) = row
+            .columns()
+            .iter()
+            .map(|c| (c.name().to_owned(), query_data_type(c.type_info().name())))
+            .unzip();
+        Self { names, types }
+    }
+}
+
+// Both initial and replayed console queries use MySQL's text protocol. Keep
+// BIGINT and DECIMAL bytes as text all the way to the grid and clipboard.
+fn query_cell(raw: Option<Vec<u8>>, bytes: &mut usize) -> Value {
+    let Some(raw) = raw else { return Value::Null };
+    *bytes += raw.len() + 16;
+    match String::from_utf8(raw) {
+        Ok(text) => Value::String(text),
+        Err(e) => json!({"kind":"binary","bytes":e.as_bytes().len().to_string()}),
+    }
+}
+
+#[test]
+fn mysql_query_cells_preserve_exact_text() {
+    let mut size = 0;
+    for text in ["9007199254740993", "18446744073709551615", "-9223372036854775808", "-12345678901234567890.123456789000"] {
+        let before = size;
+        assert_eq!(query_cell(Some(text.as_bytes().to_vec()), &mut size), text);
+        assert_eq!(size - before, text.len() + 16);
+    }
+    assert_eq!(query_cell(None, &mut size), Value::Null);
+    assert_eq!(query_cell(Some(vec![255]), &mut size), json!({"kind":"binary","bytes":"1"}));
+}
+
 struct Progress {
     map: Runs,
     key: (String, String, String),
@@ -92,7 +153,7 @@ impl Workbench {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 let Some(map) = weak.upgrade() else { break };
                 if let Some(jobs) = jobs.upgrade() {
-                    jobs.lock().unwrap().retain(|_, job| job.is_recent());
+                    jobs.lock().unwrap().prune();
                 }
                 if let Some(slots) = metadata.upgrade() {
                     slots.lock().unwrap().retain(|_, slot| {
@@ -119,10 +180,7 @@ impl Workbench {
             .lock()
             .unwrap()
             .retain(|key, _| id.is_some_and(|v| v != key));
-        self.2
-            .lock()
-            .unwrap()
-            .retain(|_, job| id.is_some_and(|v| v != job.connection));
+        self.2.lock().unwrap().clear(id);
         self.0
             .lock()
             .unwrap()
@@ -290,9 +348,15 @@ impl Workbench {
             None
         };
         // A cancelled request drops its connection rather than recycling a half-read stream.
-        let mut s = if let Some(s) = guard.take() {
+        let mut s = if let Some(mut s) = guard.take() {
             if s.fingerprint != fingerprint {
                 return Err("连接设置已变更，请重新打开会话".into());
+            }
+            if let Some(job) = job {
+                if let Err(error) = job.begin(&mut s.conn, &cfg).await {
+                    *guard = Some(s);
+                    return Err(error);
+                }
             }
             s
         } else {
@@ -302,14 +366,17 @@ impl Workbench {
             {
                 return Err("会话或结果已过期".into());
             }
-            Session::open(&cfg, fingerprint, manual).await?
-        };
-        if let Some(job) = job {
-            if let Err(error) = job.begin(&mut s.conn, &cfg).await {
-                *guard = Some(s);
-                return Err(error);
+            let open = Session::open(&cfg, fingerprint, manual);
+            if let Some(job) = job {
+                job.opening(async {
+                    let mut session = open.await?;
+                    job.begin(&mut session.conn, &cfg).await?;
+                    Ok(session)
+                }).await?
+            } else {
+                open.await?
             }
-        }
+        };
         let result = match op {
             "session" => match body["action"].as_str() {
                 Some("commit" | "rollback") => {
@@ -398,12 +465,12 @@ impl Session {
         &mut self,
         sql: String,
         job: Option<&jobs::Job>,
-    ) -> Result<(Vec<Value>, Vec<String>, bool), Error> {
+    ) -> Result<(Vec<Value>, QueryColumns, bool), Error> {
         if job.is_some_and(jobs::Job::stopped) {
             return Err("已停止执行".into());
         }
         let mut rows = vec![];
-        let mut names = vec![];
+        let mut columns = QueryColumns::default();
         let mut size = 0;
         let mut truncated = false;
         let sql = jobs::statement(job, &sql);
@@ -411,7 +478,7 @@ impl Session {
         while let Some(item) = stream.try_next().await? {
             if let Either::Right(row) = item {
                 if rows.is_empty() {
-                    names = row.columns().iter().map(|c| c.name().to_string()).collect()
+                    columns = QueryColumns::from_row(&row);
                 }
                 if size >= 8 * 1024 * 1024 || rows.len() >= 10000 {
                     truncated = true;
@@ -420,23 +487,14 @@ impl Session {
                 let mut cells = vec![];
                 for j in 0..row.len() {
                     let value = row.try_get_unchecked::<Option<Vec<u8>>, _>(j)?;
-                    size += value.as_ref().map_or(0, |v| v.len() + 16);
-                    cells.push(match value {
-                        None => Value::Null,
-                        Some(bytes) => match String::from_utf8(bytes) {
-                            Ok(v) => Value::String(v),
-                            Err(e) => {
-                                json!({"kind":"binary","bytes":e.as_bytes().len().to_string()})
-                            }
-                        },
-                    });
+                    cells.push(query_cell(value, &mut size));
                 }
                 rows.push(Value::Array(cells))
             }
         }
         drop(stream);
 
-        Ok((rows, names, truncated))
+        Ok((rows, columns, truncated))
     }
     async fn replay(
         &mut self,
@@ -449,7 +507,7 @@ impl Session {
         let i = body["index"].as_u64().ok_or("结果不存在")? as usize;
         let mut page = body["page"].as_u64().unwrap_or(1).clamp(1, 1000000) as usize;
         let start = Instant::now();
-        let (rows, names, count, automatic, truncated) =
+        let (rows, columns, count, automatic, truncated) =
             if let Some(paging) = stmt["paging"].as_array() {
                 let sql = |p: usize| {
                     format!(
@@ -459,46 +517,46 @@ impl Session {
                         paging[1].as_str().unwrap()
                     )
                 };
-                let (mut rows, mut names, mut truncated) = self.read_page(sql(page), job).await?;
+                let (mut rows, mut columns, mut truncated) = self.read_page(sql(page), job).await?;
                 if refresh && page > 1 && rows.is_empty() {
                     let (mut low, mut high) = (1, page);
                     while low + 1 < high {
                         let mid = (low + high) / 2;
-                        let (data, columns, cut) = self.read_page(sql(mid), job).await?;
+                        let (data, meta, cut) = self.read_page(sql(mid), job).await?;
                         if data.is_empty() {
                             high = mid;
                         } else {
                             low = mid;
                             rows = data;
-                            names = columns;
+                            columns = meta;
                             truncated = cut;
                         }
                     }
                     page = low;
                     if low == 1 {
-                        (rows, names, truncated) = self.read_page(sql(1), job).await?;
+                        (rows, columns, truncated) = self.read_page(sql(1), job).await?;
                     }
                 }
                 let count = rows.len();
-                (rows, names, count, true, truncated)
+                (rows, columns, count, true, truncated)
             } else {
                 if !refresh {
                     return Err("该查询不支持自动翻页".into());
                 }
-                let (rows, names, truncated) = self
+                let (rows, columns, truncated) = self
                     .read_page(stmt["sql"].as_str().ok_or("缺少语句")?.to_owned(), job)
                     .await?;
                 let count = rows.len();
                 page = page.min(count.div_ceil(500).max(1));
                 (
                     rows.into_iter().skip((page - 1) * 500).take(500).collect(),
-                    names,
+                    columns,
                     count,
                     false,
                     truncated,
                 )
             };
-        let mut output = json!({"columns":names,"rows":rows,"rowCount":count,"truncated":truncated,"readOnly":true,"pendingTransaction":self.pending});
+        let mut output = json!({"columns":columns.names,"columnTypes":columns.types,"rows":rows,"rowCount":count,"truncated":truncated,"readOnly":true,"pendingTransaction":self.pending});
         if automatic {
             output["autoLimit"] = json!(500);
             output["hasNext"] = json!(count == 500);
@@ -508,6 +566,7 @@ impl Session {
             self.prepare_result(cfg, i, stmt, &mut output).await;
         }
         if refresh {
+            output["exportLayout"] = stmt["exportLayout"].clone();
             output["statement"] = json!(i + 1);
             output["part"] = json!(1);
             output["summary"] = stmt["summary"].clone();
@@ -544,6 +603,7 @@ impl Session {
         let i = number("index")?;
         let stmt = self.metadata.get(i).ok_or("结果不存在")?.clone();
         output["columns"] = stmt["resultColumns"].clone();
+        output["columnTypes"] = stmt["resultColumnTypes"].clone();
         self.prepare_result(cfg, i, &stmt, &mut output).await;
         Ok(output)
     }
@@ -611,8 +671,9 @@ impl Session {
                 match stream.try_next().await {
                     Ok(Some(Either::Right(row))) => {
                         if rows.is_empty() {
-                            result["columns"] =
-                                json!(row.columns().iter().map(|c| c.name()).collect::<Vec<_>>());
+                            let columns = QueryColumns::from_row(&row);
+                            result["columns"] = json!(columns.names);
+                            result["columnTypes"] = json!(columns.types);
                         }
                         if bytes >= 8 * 1024 * 1024 || rows.len() >= 10000 {
                             result["truncated"] = json!(true);
@@ -621,10 +682,7 @@ impl Session {
                         let mut cells = vec![];
                         for index in 0..row.len() {
                             let raw = row.try_get_unchecked::<Option<Vec<u8>>, _>(index)?;
-                            cells.push(match raw{
-                                None=>Value::Null,
-                                Some(v)=>{bytes+=v.len()+16;match String::from_utf8(v){Ok(text)=>Value::String(text),Err(e)=>json!({"kind":"binary","bytes":e.as_bytes().len().to_string()})}}
-                            });
+                            cells.push(query_cell(raw, &mut bytes));
                         }
                         rows.push(Value::Array(cells));
                     }
@@ -650,9 +708,11 @@ impl Session {
                 }
             }
             if let Some(context) = context.filter(|_| result["error"].is_null()) {
+                result["exportLayout"] = stmt["exportLayout"].clone();
                 result["refreshable"] = json!(true);
                 if rows.is_empty() {
                     result["columns"] = json!([]);
+                    result["columnTypes"] = json!([]);
                     result["rows"] = json!([]);
                     result["rowCount"] = json!(0);
                 }
@@ -666,6 +726,7 @@ impl Session {
             }
             if result["error"].is_null() && !rows.is_empty() {
                 self.metadata[i]["resultColumns"] = result["columns"].clone();
+                self.metadata[i]["resultColumnTypes"] = result["columnTypes"].clone();
                 self.prepare_result(cfg, i, stmt, &mut result).await;
             }
             self.rows.push(rows);

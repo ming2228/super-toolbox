@@ -1,24 +1,31 @@
-import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Key} from "react";
-import {ConfigProvider, Dropdown, Table, Typography, theme, type TableColumnType, type TableProps, type TableRef} from "antd";
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode} from "react";
+import {ConfigProvider, Dropdown, Flex, Table, Typography, theme, type TableColumnType, type TableProps, type TableRef} from "antd";
 import {useDatabaseRowActions, type DatabaseRowActions} from "./DatabaseRowActions.tsx";
 import type {DatabaseRow, DatabaseRowSource} from "../../../shared/databaseManager.ts";
 import DatabaseGridToolbar, {type DatabaseGridEditing, type DatabaseGridRefresh} from "./DatabaseGridToolbar.tsx";
 import type {DatabaseExportTarget} from "../http/databaseExport.ts";
 import DatabaseCellPreview, {type LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 import {useDatabaseGridEdits, type GridDraftHistoryControl} from "./useDatabaseGridEdits.ts";
+import {filtersForColumns, type GridMemory} from "./databaseResultMemory.ts";
+import {useDatabaseScripts} from "./useDatabaseScripts.tsx";
 import {databaseCellFilterKey, databaseCellSingleLine, databaseCellText, databaseColumnFilter} from "./databaseColumnFilter.tsx";
+import {defaultExportNames} from "./databaseExportPlan.ts";
+import {databaseRowNumber} from "./databasePreview.ts";
 
 const horizontalScrollbarHeight = 8;
 const columnSampleSize = 32;
 const databaseTableTheme = {components: {Table: {headerBorderRadius: 0}}};
 
-export type DatabaseGridColumn<Row> = TableColumnType<Row> & {filterName?: string};
+export type DatabaseGridColumn<Row> = TableColumnType<Row> & {filterName?: string; mysqlType?: string};
 
-export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSource, rowActions, dataSource, page, loadCellText, editing, draftHistory, updateDeniedColumns, exportTarget, refresh, ...props}: Omit<TableProps<Row>, "columns"> & {
+export default function DatabaseGrid<Row extends DatabaseRow>({memory, columns, rowSource, rowActions, dataSource, page, pager, resultCount, loadCellText, editing, draftHistory, updateDeniedColumns, exportTarget, refresh, ...props}: Omit<TableProps<Row>, "columns"> & {
+	memory?: GridMemory;
 	columns: DatabaseGridColumn<Row>[];
 	rowSource?: DatabaseRowSource;
 	rowActions?: DatabaseRowActions;
 	page: number;
+	pager?: ReactNode;
+	resultCount?: {label: "共" | "已返回"; total: number};
 	loadCellText: LoadDatabaseCellText;
 	editing?: DatabaseGridEditing;
 	draftHistory?: GridDraftHistoryControl;
@@ -29,13 +36,16 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 	const gridRef = useRef<HTMLDivElement>(null);
 	const tableRef = useRef<TableRef>(null);
 	const [viewport, setViewport] = useState({width: 0, height: 160, header: 38});
-	const [filters, setFilters] = useState<ReadonlyMap<Key, ReadonlySet<string>>>(() => new Map());
+	const [savedFilters, setFilters] = useState(() => filtersForColumns(columns, memory?.filters));
+	const filterState = useMemo(() => filtersForColumns(columns, savedFilters), [columns, savedFilters]);
+	const filters = filterState.values;
+	useLayoutEffect(() => {
+		if (savedFilters !== filterState) setFilters(filterState);
+		if (memory) memory.filters = filterState;
+	}, [memory, savedFilters, filterState]);
 	const [expanded, setExpanded] = useState<{row: Row; column: number}>();
 	const [editBusy, setEditBusy] = useState(false);
-	const isBusy = editBusy || refresh.loading || (typeof props.loading === "boolean" ? props.loading : props.loading?.spinning === true);
-	const {token: {fontSize, fontFamily, fontWeightStrong, colorBgContainer, colorFillAlter}} = theme.useToken();
-
-	const filteredRows = useMemo(() => {
+	const candidates = useMemo(() => {
 		const active = columns.flatMap((column, index) => {
 			const values = filters.get(column.key ?? index);
 			return column.filterName !== undefined && values ? [{index, values}] : [];
@@ -43,17 +53,33 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 		return active.length ? dataSource?.filter(({cells}) =>
 			active.every(({index, values}) => values.has(databaseCellFilterKey(cells[index])))) : dataSource;
 	}, [columns, dataSource, filters]);
+	const scripts = useDatabaseScripts(dataSource, columns, page, candidates, loadCellText, memory);
+	const isBusy = editBusy || scripts.busy || Boolean(scripts.dialog) || refresh.loading ||
+		(typeof props.loading === "boolean" ? props.loading : props.loading?.spinning === true);
+	const showFilterCounts = !scripts.busy && Boolean(filters.size || scripts.filtered.length);
+	const pageCount = dataSource?.length ?? 0;
+	const filteredRows = scripts.rows;
+	const visibleCount = filteredRows?.length ?? 0;
+	const countLabel = resultCount && (!showFilterCounts || resultCount.total !== pageCount)
+		? `${resultCount.label} ${resultCount.total.toLocaleString()} 行` : undefined;
+	// The SQL preview references its exact draft object. Keep column permissions
+	// stable when the containing workspace re-renders while the preview loads.
+	const deniedKey = [...(updateDeniedColumns ?? []), ...scripts.transformed].join(",");
+	const denied = useMemo(() => deniedKey ? deniedKey.split(",").map(Number) : undefined, [deniedKey]);
+	const {token: {fontSize, fontFamily, fontWeightStrong, colorBgContainer, colorFillAlter}} = theme.useToken();
 
-	const editGrid = useDatabaseGridEdits({gridRef, rows: filteredRows, dataSource, page, editing, busy: isBusy, loadCellText, draftHistory, updateDeniedColumns});
+	// Never replace cells in a database row. Keys, drafts and UPDATE predicates all use the originals.
+	const editGrid = useDatabaseGridEdits({gridRef, rows: filteredRows, dataSource, page, editing, busy: isBusy,
+		loadCellText, draftHistory, updateDeniedColumns: denied, displayValue: scripts.value});
 
-	const {column: actionColumn, editor} = useDatabaseRowActions<Row>(rowSource, rowActions, isBusy || Boolean(editGrid.draft), updateDeniedColumns);
+	const {column: actionColumn, editor} = useDatabaseRowActions<Row>(rowSource, rowActions, isBusy || Boolean(editGrid.draft), denied);
 	const schema = rowSource?.schema;
 	const sizedColumns = useMemo(() => {
 		const context = document.createElement("canvas").getContext("2d");
 		const bodyFont = `${fontSize}px ${fontFamily}`;
 		const headerFont = `${fontWeightStrong} ${bodyFont}`;
 		const measure = (text: string) => context?.measureText(text).width ?? text.length * fontSize;
-		const rows = dataSource ?? [];
+		const rows = scripts.rows ?? [];
 		const sampleStep = Math.max(1, Math.ceil(rows.length / columnSampleSize));
 		return columns.map((column, index) => {
 			if (typeof column.width === "number") return {...column, width: column.width};
@@ -62,21 +88,23 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 			if (context) context.font = bodyFont;
 			let contentWidth = 0;
 			for (let row = 0; row < rows.length && contentWidth < 290; row += sampleStep) {
-				const text = databaseCellSingleLine(databaseCellText(rows[row]?.cells[index]));
+				const display = scripts.value(rows[row], index);
+				const text = databaseCellSingleLine(databaseCellText(display === undefined ? rows[row].cells[index] : display));
 				contentWidth = Math.max(contentWidth, measure(text.slice(0, 120)));
 			}
 			if (context) context.font = headerFont;
 			const headerPadding = column.filterName === undefined ? 18 : 44;
 			const primaryKey = schema?.primaryKey.includes(schema.columns[index]?.name);
 			const keyBadgeWidth = primaryKey ? measure("PK") + 5 : 0;
-			const headerWidth = measure(heading) + headerPadding + keyBadgeWidth;
+			const scriptWidth = (scripts.transformed.includes(index) ? 16 : 0) + (scripts.filtered.includes(index) ? 16 : 0);
+			const headerWidth = measure(heading) + headerPadding + keyBadgeWidth + scriptWidth;
 			const width = Math.ceil(Math.max(84, headerWidth, Math.min(290, contentWidth) + 16));
 			return {...column, width, title: primaryKey && typeof column.title !== "function"
 				? <span><small className="database-pk">PK</small>{column.title}</span> : column.title};
 		});
-	}, [columns, schema, dataSource, fontFamily, fontSize, fontWeightStrong]);
+	}, [columns, schema, scripts.rows, scripts.value, scripts.filtered, scripts.transformed, fontFamily, fontSize, fontWeightStrong]);
 	const filterColumns = useMemo(() => sizedColumns.map<TableColumnType<Row>>((column, index) => {
-		const {filterName, ...definition} = column;
+		const {filterName, mysqlType: _mysqlType, ...definition} = column;
 		const getCellProps: NonNullable<typeof column.onCell> = (row, rowIndex) => ({
 			role: "cell", ...definition.onCell?.(row, rowIndex),
 		});
@@ -84,12 +112,20 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 		const key = column.key ?? index;
 		return {...definition, ...databaseColumnFilter<Row>({
 			name: filterName || `列 ${index + 1}`, index, rows: dataSource ?? [], selected: filters.get(key),
+			scriptFilter: scripts.filtered.includes(index), transformed: scripts.transformed.includes(index),
+			scriptsDisabled: isBusy || Boolean(editGrid.draft), hasDraft: Boolean(editGrid.draft),
+			onScript: (mode, clear) => {
+				if (isBusy || editGrid.draft) return;
+				setExpanded(undefined);
+				if (clear) scripts.clear(index, mode);
+				else scripts.open(index, mode);
+			},
 			onApply: (values) => setFilters((previous) => {
-				if (!values && !previous.has(key)) return previous;
-				const next = new Map(previous);
+				if (previous.signature !== filterState.signature || (!values && !previous.values.has(key))) return previous;
+				const next = new Map(previous.values);
 				if (values) next.set(key, values);
 				else next.delete(key);
-				return next;
+				return {...previous, values: next};
 			}),
 		}),
 
@@ -127,21 +163,32 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 			},
 			render: (cell, row, rowIndex) => {
 				const address = {row, column: index};
-				const draft = editGrid.valueAt(address);
+				const display = scripts.value(row, index);
+				const draft = display === undefined ? editGrid.valueAt(address) : undefined;
 				const columnType = editGrid.columnAt(address);
 				if (expanded?.row === row && expanded.column === index) {
-					return <DatabaseCellPreview value={row.cells[index] ?? null} loadText={loadCellText} draft={draft} busy={isBusy}
-						updateDenied={updateDeniedColumns?.includes(index)}
+					return <DatabaseCellPreview value={display === undefined ? row.cells[index] ?? null : display} loadText={loadCellText} draft={draft} busy={isBusy}
+						updateDenied={denied?.includes(index)}
 						columnType={columnType} onDraft={columnType ? (value) => editGrid.stage([{...address, value}]) : undefined} />;
 				}
+				if (display !== undefined) return <span className="database-cell" title={`原始值 · ${databaseCellText(row.cells[index])}`}>
+					{display === null ? <Typography.Text type="secondary">NULL</Typography.Text> : databaseCellSingleLine(display)}
+				</span>;
 				if (draft === null) return <Typography.Text type="secondary">NULL</Typography.Text>;
 				if (draft !== undefined) return <span className="database-cell">{databaseCellSingleLine(draft)}</span>;
 				return definition.render ? definition.render(cell, row, rowIndex) : cell;
 			},
 		};
-	}), [sizedColumns, dataSource, filters, expanded, loadCellText, editGrid, isBusy, updateDeniedColumns]);
-	const tableColumns = actionColumn ? [...filterColumns, actionColumn] : filterColumns;
-	const tableWidth = Math.max(viewport.width, sizedColumns.reduce((width, column) => width + column.width, Number(actionColumn?.width ?? 0)), 1);
+	}), [sizedColumns, dataSource, filters, filterState.signature, expanded, loadCellText, editGrid, isBusy, denied, scripts]);
+	// Keep the display-only column outside the data indexes used for drafts and filters.
+	const numbers = useMemo(() => new Map(dataSource?.map((row,i) => [row,databaseRowNumber(page,i)])),[dataSource,page]);
+	const numberWidth = Math.max(60, String(databaseRowNumber(page, numbers.size)).length * 9 + 22);
+	const numberColumn: TableColumnType<Row> = {
+		key:-1, title:"行号", fixed:"left", width:numberWidth, align:"right",
+		className:"database-row-number", render:(_,row) => numbers.get(row)
+	};
+	const tableColumns = [numberColumn, ...filterColumns, ...(actionColumn ? [actionColumn] : [])];
+	const tableWidth = Math.max(viewport.width, sizedColumns.reduce((width, column) => width + column.width, numberWidth + Number(actionColumn?.width ?? 0)), 1);
 	const hasHorizontalScroll = tableWidth > viewport.width;
 	const bodyHeight = Math.max(1, viewport.height - viewport.header - (hasHorizontalScroll ? horizontalScrollbarHeight : 0));
 
@@ -164,11 +211,11 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 
 	useLayoutEffect(() => {
 		tableRef.current?.scrollTo({top: 0});
-	}, [page, filters]);
+	}, [page, filters, scripts.rows]);
 
 	useLayoutEffect(() => {
 		setExpanded(undefined);
-	}, [page, dataSource, filters]);
+	}, [page, dataSource, filters, scripts.rows]);
 
 	const {menu, setMenu} = editGrid;
 	useEffect(() => {
@@ -178,6 +225,7 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 			if (target?.closest(".database-grid-context")) return;
 			if (menu) setMenu(undefined);
 			if (target?.closest(".database-cell-edit-controls, .database-value-cell")) return;
+			if (target?.closest(".database-filter") && gridRef.current?.closest(".database-table-workspace")?.contains(target)) return;
 			setExpanded(undefined);
 		};
 		const closeOnEscape = (event: KeyboardEvent) => {
@@ -200,6 +248,7 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 	};
 
 	return <>
+		{scripts.dialog}
 		{editor}
 		<DatabaseGridToolbar editing={editing && {...editing, onApplied: (result) => {
 			clearEdits();
@@ -207,14 +256,29 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 		}, onBusyChange: (busy) => {
 			setEditBusy(busy);
 			editing.onBusyChange?.(busy);
-		}}} draft={editGrid.draft} gridBusy={isBusy} onDiscard={clearEdits} exportTarget={exportTarget} refresh={refresh} />
+		}}} draft={editGrid.draft} gridBusy={isBusy} onDiscard={clearEdits} refresh={refresh}
+			exportTarget={exportTarget && (() => {
+				if (!columns.length) return exportTarget;
+				const sourceColumns = columns.map(column => column.filterName ?? "");
+				const aliases = defaultExportNames(sourceColumns, exportTarget.exportLayout);
+				const rules = new Map(scripts.rules.map(({index, mode, language, code, typed}) =>
+					[mode + index, {index, mode, language, code, typed}]));
+				return {...exportTarget, grid: {
+					fields: scripts.fields, rows: dataSource ?? [], page, loadCellText,
+					sourceColumns,
+					columns: scripts.fields.map((_, index) => ({
+						index, alias: aliases[index], selected: true,
+						filter: rules.get("filter" + index), transform: rules.get("transform" + index)
+					}))
+				}};
+			})} />
 		<div ref={gridRef} role="region" aria-busy={isBusy} aria-label="数据表格" tabIndex={0}
 			onCopy={editGrid.onCopy} onPaste={editGrid.onPaste} onKeyDown={editGrid.onKeyDown}
 			className={hasHorizontalScroll ? "database-grid database-grid-wide" : "database-grid"}
 			style={{"--database-grid-body-height": `${bodyHeight}px`, "--database-grid-scrollbar-height": `${horizontalScrollbarHeight}px`,
 				"--database-grid-row-base": colorBgContainer, "--database-grid-row-tint": colorFillAlter} as CSSProperties}>
 		<ConfigProvider theme={databaseTableTheme}>
-			<Table<Row> {...props} ref={tableRef} columns={tableColumns} dataSource={filteredRows} virtual bordered size="small" pagination={false}
+			<Table<Row> {...props} loading={scripts.busy || props.loading} ref={tableRef} columns={tableColumns} dataSource={filteredRows} virtual bordered size="small" pagination={false}
 				rowClassName={(row, index, indent) => [
 					typeof props.rowClassName === "function" ? props.rowClassName(row, index, indent) : props.rowClassName,
 					editGrid.includesRow(row) && "database-grid-row-highlighted"
@@ -226,5 +290,14 @@ export default function DatabaseGrid<Row extends DatabaseRow>({columns, rowSourc
 				<span className="database-grid-menu-anchor" style={{left: menu.x, top: menu.y}} />
 			</Dropdown>}
 		</div>
+		<Flex className="database-table-footer database-query-pagination" align="center" justify="space-between" gap={8} wrap>
+			<Typography.Text type="secondary" role="status">
+				{countLabel}
+				{showFilterCounts && countLabel && " · "}
+				{(!countLabel || showFilterCounts) && `本页 ${pageCount.toLocaleString()} 行`}
+				{showFilterCounts && ` · 显示 ${visibleCount} 行 · 已过滤 ${pageCount - visibleCount} 行`}
+			</Typography.Text>
+			{pager}
+		</Flex>
 	</>;
 }

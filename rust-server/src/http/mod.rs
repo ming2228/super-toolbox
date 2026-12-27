@@ -204,6 +204,16 @@ async fn scoped_state(
         .await;
     scoped.cloned()
 }
+fn retains_queries(req: &Request, desktop: bool) -> bool {
+    // The desktop proxy adds its marker after stripping browser headers.
+    // A browser, even on loopback, must always use the WebSocket grace period.
+    req.extensions().get::<crate::accounts::Browser>().is_none()
+        && (desktop
+            || (req.headers().get("x-node-tools-app-query").is_some_and(|v| v == "1")
+                && !req.headers().contains_key("origin")
+                && !req.headers().contains_key("sec-fetch-site")))
+}
+
 async fn handle(
     State(mut state): State<HttpState>,
     axum::Extension(accounts): axum::Extension<Service>,
@@ -290,13 +300,14 @@ async fn handle(
     {
         return error(403, "仅限本机同源访问").into_response();
     }
+    let retain_queries = retains_queries(&req, state.desktop);
     let path = req.uri().path().trim_start_matches('/').to_owned();
     if let Some((id, op)) = path
         .strip_prefix("databaseManager/connections/")
         .and_then(|rest| rest.split_once('/'))
     {
         if req.method() == "POST" && (op == "export" || op.starts_with("export/")) {
-            return Box::pin(workbench::export::handle(&state, access, &path, id, op, req))
+            return Box::pin(workbench::export::handle(&state, access, &path, id, op, req, retain_queries))
                 .await
                 .unwrap_or_else(|e| error(400, &e.to_string()).into_response());
         }
@@ -538,14 +549,8 @@ async fn dispatch(
             settings.policy.permissions.push("project");
         }
     }
+    let retain_queries = retains_queries(&req, state.desktop);
     let method = req.method().clone();
-    // The desktop proxy adds its marker after stripping browser headers.
-    // A browser, even on loopback, must always use the WebSocket grace period.
-    let retain_queries = req.extensions().get::<crate::accounts::Browser>().is_none()
-        && (state.desktop
-            || (req.headers().get("x-node-tools-app-query").is_some_and(|v| v == "1")
-                && !req.headers().contains_key("origin")
-                && !req.headers().contains_key("sec-fetch-site")));
     let headers: HashMap<_, _> = req
         .headers()
         .iter()

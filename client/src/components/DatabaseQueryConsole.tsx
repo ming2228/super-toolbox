@@ -11,6 +11,7 @@ import {formatSql} from "../utils/sqlFormat.ts";
 import SqlEditor, {type SqlEditorHandle} from "./quickSql/SqlEditor.tsx";
 import type {SqlEditorAnnotations} from "./quickSql/SqlEditorAnnotations.ts";
 import DatabaseConsoleResults from "./DatabaseConsoleResults.tsx";
+import {restoredResult} from "./databasePreview.ts";
 import {ddlMessage, renderDatabaseSqlHover} from "./databaseSqlHover.ts";
 
 type ActiveQuery = {run: QueryRun; detach: (reason?: "close" | "finished") => void; stop: () => Promise<void>};
@@ -117,7 +118,7 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 		setError("");
 		setStopped(false);
 		setExecution(undefined);
-		setWatch({stopping: !!task.stopping, reconnecting: !start});
+		setWatch({stopping: !!task.stopping, reconnecting: !start, phase: start ? "submitting" : undefined});
 		const release = isDesktopApp() ? trackDesktopRun(console, task) : undefined;
 		const monitor = new QueryMonitor<T>(
 			(action, attach, signal, timeout) => manager.queryControl<T>(profile.id, session, task.runId, action, attach, signal, timeout),
@@ -168,11 +169,9 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 			// A reload loses the original batch. Show only the returned page without inventing replay or edit tokens.
 			const page = await follow<DatabaseAutomaticQueryPage | DatabaseQueryRefresh>(task, source);
 			if (!page) return;
-			const item = "result" in page ? page.result : page;
 			data = {batchId: task.runId, elapsedMs: "elapsedMs" in page ? page.elapsedMs : 0,
 				pendingTransaction: page.pendingTransaction, readOnly: true,
-				results: [{statement: task.statement, part: 1, summary: `已恢复第 ${task.page} 页`,
-					columns: item.columns, rows: item.rows, truncated: item.truncated}]};
+				results: [restoredResult(task.statement, task.page, page)]};
 		}
 		if (!data) return;
 		queryStarted.current = true;
@@ -257,12 +256,15 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 					okText="确认停止" cancelText="取消" okButtonProps={{danger: true}} disabled={watch.stopping}
 					onConfirm={() => { if (queries.get(session) === activeQuery) void activeQuery.stop(); }}>
 					<Button danger size="small" icon={<StopOutlined />} loading={watch.stopping}>
-						{watch.stopping ? "正在停止" : "停止"}
+						{watch.stopping ? "正在停止查询" : "停止"}
 					</Button>
 				</Popconfirm>}
 				{watch?.reconnecting && <Tag color="warning" title={watch.retained ? "服务端保留查询，正在重新获取状态" :
 					"连接中断超过 30 秒，服务端将自动停止查询"}>正在恢复查询连接</Tag>}
-				{stopped && <Tag>查询已停止</Tag>}
+				{watch?.phase && !watch.stopping && !watch.reconnecting && <Tag color="processing">
+					{{submitting: "正在提交查询", confirming: "正在确认查询状态", connecting: "正在连接数据库", executing: "正在执行 SQL"}[watch.phase]}
+				</Tag>}
+				{stopped && <Tag>已停止执行</Tag>}
 				{execution?.progress.elapsedMs !== undefined && <span className="database-statement-time" aria-label="语句执行耗时"
 					title={`第 ${execution.progress.statement} 条语句`}>{(execution.progress.elapsedMs / 1000).toFixed(1)} 秒</span>}
 				{(profile.settings?.transaction === "manual" || pending) && <>

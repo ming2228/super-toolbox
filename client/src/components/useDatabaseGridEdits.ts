@@ -3,7 +3,7 @@ import {App} from "antd";
 import {normalizeDatabaseCellValue} from "../../../shared/databaseCellValues.ts";
 import {databaseUpdateDeniedMessage, type DatabaseCell, type DatabaseCellEdits} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
-import {createGridDraftHistory, moveGridDraftHistory, stageGridDrafts, type GridDraftHistory} from "../utils/databaseGridDraftHistory.ts";
+import {createGridDraftHistory, gridDraftRows, moveGridDraftHistory, stageGridDrafts, type GridDraftHistory} from "../utils/databaseGridDraftHistory.ts";
 import type {LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 import type {DatabaseGridEditing} from "./DatabaseGridToolbar.tsx";
 import {databaseCellText} from "./databaseColumnFilter.tsx";
@@ -54,7 +54,7 @@ function writePlainText(text: string, focus: HTMLElement | null) {
 }
 
 export function useDatabaseGridEdits<Row extends GridRow>({
-	gridRef, rows, dataSource, page, editing, busy, loadCellText, draftHistory, updateDeniedColumns,
+	gridRef, rows, dataSource, page, editing, busy, loadCellText, draftHistory, updateDeniedColumns, displayValue, localCopy = false,
 }: {
 	gridRef: RefObject<HTMLDivElement | null>;
 	rows?: readonly Row[];
@@ -63,8 +63,10 @@ export function useDatabaseGridEdits<Row extends GridRow>({
 	editing?: DatabaseGridEditing;
 	busy: boolean;
 	loadCellText: LoadDatabaseCellText;
+	localCopy?: boolean;
 	draftHistory?: GridDraftHistoryControl;
 	updateDeniedColumns?: readonly number[];
+	displayValue: (row: Row, column: number) => string | null | undefined;
 }) {
 	const {message, notification} = App.useApp();
 	const [localHistory, setLocalHistory] = useState(createGridDraftHistory);
@@ -122,16 +124,16 @@ export function useDatabaseGridEdits<Row extends GridRow>({
 
 	const draft = useMemo<DatabaseCellEdits | undefined>(() => {
 		if (!session || !drafts.size) return;
-		return {session, rows: [...drafts].map(([editId, changes]) => ({editId,
-			changes: [...changes].map(([column, value]) => ({column, value})),
-		}))};
-	}, [drafts, session]);
+		const rows = gridDraftRows(drafts, updateDeniedColumns);
+		if (rows.length) return {session, rows};
+	}, [drafts, session, updateDeniedColumns]);
 
 	const valueAt = ({row, column}: Address<Row>) => row.editId ? drafts.get(row.editId)?.get(column) : undefined;
 	const columnAt = ({row, column}: Address<Row>) => row.editId && !updateDeniedColumns?.includes(column) ? editing?.column(column) : undefined;
 	const originalAt = ({row, column}: Address<Row>): DatabaseCell => row.cells[column] ?? null;
 
 	const stage = (edits: Edit<Row>[], fromPaste = false) => {
+		if (busy || edits.some(cell => !columnAt(cell))) return;
 		if (!fromPaste) draftActions.current = createDraftActionQueue();
 		const changes = edits.flatMap(({row, column, value}) => row.editId ? [{editId: row.editId, column, value}] : []);
 		setHistory((current) => stageGridDrafts(current, changes, fromPaste));
@@ -154,17 +156,21 @@ export function useDatabaseGridEdits<Row extends GridRow>({
 		setMenu(position);
 	};
 
-	const textAt = (cell: Address<Row>) => {
-		const edited = valueAt(cell);
-		if (edited !== undefined) return edited === null ? "NULL" : edited;
+	const textAt = (cell: Address<Row>, originalOnly = false) => {
+		if (!originalOnly) {
+			const display = displayValue(cell.row, cell.column);
+			if (display !== undefined) return databaseCellText(display);
+			const edited = valueAt(cell);
+			if (edited !== undefined) return edited === null ? "NULL" : edited;
+		}
 		const value = originalAt(cell);
 		return value && typeof value === "object" && value.kind === "truncated"
 			? value.textId ? fullTexts.current.get(value.textId) : undefined
 			: databaseCellText(value);
 	};
 
-	const fullTextAt = async (cell: Address<Row>, signal: AbortSignal): Promise<string> => {
-		const current = textAt(cell);
+	const fullTextAt = async (cell: Address<Row>, signal: AbortSignal, originalOnly: boolean): Promise<string> => {
+		const current = textAt(cell, originalOnly);
 		if (current !== undefined) return current;
 		const original = originalAt(cell);
 		if (!original || typeof original !== "object" || original.kind !== "truncated" || !original.textId) {
@@ -182,10 +188,10 @@ export function useDatabaseGridEdits<Row extends GridRow>({
 		return response.result.text;
 	};
 
-	const copyToClipboard = async (selected: Address<Row>[]): Promise<string[] | undefined> => {
+	const copyToClipboard = async (selected: Address<Row>[], originalOnly = false): Promise<string[] | undefined> => {
 		const controller = new AbortController();
 		try {
-			const texts = selected.map(textAt);
+			const texts = selected.map(cell => textAt(cell, originalOnly));
 			if (texts.every((text) => text !== undefined)) {
 				await writePlainText(texts.join("\n"), gridRef.current);
 				return texts;
@@ -193,7 +199,7 @@ export function useDatabaseGridEdits<Row extends GridRow>({
 			const read = async () => {
 				const chunks: string[] = [];
 				for (let offset = 0; offset < selected.length; offset += 6) {
-					chunks.push(...await Promise.all(selected.slice(offset, offset + 6).map((cell) => fullTextAt(cell, controller.signal))));
+					chunks.push(...await Promise.all(selected.slice(offset, offset + 6).map((cell) => fullTextAt(cell, controller.signal, originalOnly))));
 				}
 				return chunks;
 			};
@@ -210,8 +216,9 @@ export function useDatabaseGridEdits<Row extends GridRow>({
 		}
 	};
 
-	const rememberCopy = (copied: Promise<string[] | undefined>) =>
-		saveAfterCopy(copied, () => {void message.warning("已复制纯文本，无法保存单元格分隔信息");});
+	const rememberCopy = (copied: Promise<string[] | undefined>) => {
+		if (!localCopy) saveAfterCopy(copied, () => {void message.warning("已复制纯文本，无法保存单元格分隔信息");});
+	};
 
 	const onCopy = (event: ClipboardEvent<HTMLDivElement>) => {
 		const target = event.target;
@@ -224,7 +231,7 @@ export function useDatabaseGridEdits<Row extends GridRow>({
 		if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget || !bounds) return;
 		event.preventDefault();
 		const selected = addresses();
-		const texts = selected.map(textAt);
+		const texts = selected.map(cell => textAt(cell));
 		if (texts.every((text) => text !== undefined)) {
 			event.clipboardData.setData("text/plain", texts.join("\n"));
 			rememberCopy(Promise.resolve(texts));
@@ -293,7 +300,7 @@ export function useDatabaseGridEdits<Row extends GridRow>({
 			event.currentTarget.ownerDocument.activeElement !== event.currentTarget) return;
 		event.preventDefault();
 		const redo = event.shiftKey;
-		queueDraftAction(() => setHistory((current) => moveGridDraftHistory(current, redo)));
+		queueDraftAction(() => setHistory((current) => moveGridDraftHistory(current, redo, updateDeniedColumns)));
 	};
 
 	const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
@@ -335,18 +342,21 @@ export function useDatabaseGridEdits<Row extends GridRow>({
 	};
 
 	const menuSelection = menu ? addresses() : [];
+	const hasTransformed = menuSelection.some(({row, column}) => displayValue(row, column) !== undefined);
 	return {
 		draft, clearDrafts, stage, columnAt, valueAt, select, includes, includesRow,
 		hasFocusCell: ({row, column}: Address<Row>) => selection?.end.row === row && selection.end.column === column,
 		menu, setMenu, openMenu, onCopy, onPaste, onKeyDown,
 		menuItems: [
-			{key: "copy", label: "复制", disabled: !bounds},
+			{key: "copy", label: hasTransformed ? "复制显示值" : "复制", disabled: !bounds},
+			...(hasTransformed ? [{key: "copyOriginal", label: "复制原始值"}] : []),
 			{key: "paste", label: "粘贴", disabled: busy || !menuSelection.length || !menuSelection.every(columnAt)},
 			{key: "null", label: "设置为 NULL", disabled: busy || !menuSelection.length || !menuSelection.every((cell) => columnAt(cell)?.nullable)},
 		],
 		onMenuClick: (key: string) => {
 			setMenu(undefined);
 			if (key === "copy") rememberCopy(copyToClipboard(addresses()));
+			else if (key === "copyOriginal") rememberCopy(copyToClipboard(addresses(), true));
 			else if (key === "paste") pasteFromClipboard();
 			else if (key === "null") setNull();
 		},

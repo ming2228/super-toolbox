@@ -1,8 +1,8 @@
 import {useEffect, useState, useSyncExternalStore} from "react";
 import {DownloadOutlined} from "@ant-design/icons";
-import {Button, Empty, Flex, Popover, Typography, theme} from "antd";
+import {Button, Empty, Flex, Popconfirm, Popover, Typography, theme} from "antd";
 import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
-import {exportIndicator, running, type DatabaseExportQueue, type ExportTask} from "./databaseExportQueue.ts";
+import {canClearExport, exportIndicator, running, type DatabaseExportQueue, type ExportTask} from "./databaseExportQueue.ts";
 import "./DatabaseExportButton.css";
 
 const labels = {
@@ -23,15 +23,31 @@ function ExportRow({task, queue}: {task: ExportTask; queue: DatabaseExportQueue}
 				title={expanded ? "收起语句" : "展开语句"} style={{color: token.colorTextSecondary}}
 				onClick={() => setExpanded(!expanded)}>{expanded ? task.sql : task.sql.slice(0, 320).replace(/\s+/g, " ")}</button>
 			{task.filter && <div className="database-export-detail">{task.filter}</div>}
+			{task.readRows != null && <div className="database-export-detail">已读取 {task.readRows.toLocaleString()}{stage === "running" && totalRows != null && <> / {totalRows.toLocaleString()}</>} 行 · 已过滤 {task.filteredRows ?? 0} 行
+				{!!task.filterErrors && <> · 过滤异常 {task.filterErrors} 行</>}
+				{!!task.transformErrors && <> · 转换异常 {task.transformErrors} 个值</>}
+			</div>}
+			{task.stopWarning && <div className="database-export-detail" style={{color: token.colorWarningText}}>{task.stopWarning}</div>}
 			{task.error && <div className="database-export-detail" style={{color: token.colorError}}>{task.error}</div>}
+			{task.stopExpired && stage === "failed" &&
+				<Popconfirm title="仅移除此条本地记录？"
+					description="无法确认远程任务已停止。移除后将无法重试停止，请先核对数据库执行情况。"
+					okText="仅移除记录" cancelText="保留" okButtonProps={{danger:true}}
+					onConfirm={() => queue.removeExpired(task.id)}>
+					<Button size="small" type="link" danger>移除本地记录</Button>
+				</Popconfirm>}
 		</td>
 		<td>
-			<div className="database-export-count">{rows.toLocaleString()} / {totalRows?.toLocaleString() ?? "—"} 行</div>
-			<span style={{fontSize: token.fontSizeSM, color}}>{labels[stage]}</span>
+			<div className="database-export-count">已导出 {rows.toLocaleString()}{task.readRows == null && totalRows != null && <> / {totalRows.toLocaleString()}</>} 行</div>
+			<span style={{fontSize: token.fontSizeSM, color}}>{task.retryStop && stage === "failed" ? "停止未确认" : labels[stage]}</span>
 		</td>
 		<td>
-			{(stage === "running" || stage === "downloading" || stage === "cancelling") &&
-				<Button size="small" type="text" danger disabled={stage === "cancelling"} onClick={() => queue.cancel(task.id)}>取消</Button>}
+			{(stage === "running" || stage === "downloading" || stage === "cancelling" || task.retryStop) &&
+				<Popconfirm title={stage === "downloading" ? "确认取消下载？" : "确认停止导出？"}
+					description={task.filename} okText="确认停止" cancelText="继续" okButtonProps={{danger:true}}
+					disabled={stage === "cancelling"} onConfirm={() => queue.cancel(task.id)}>
+					<Button size="small" type="text" danger disabled={stage === "cancelling"}>{task.retryStop ? "重试停止" : "取消"}</Button>
+				</Popconfirm>}
 		</td>
 	</tr>;
 }
@@ -58,7 +74,7 @@ export default function DatabaseExportButton({queue}: {queue: DatabaseExportQueu
 		destroyOnHidden arrow={false} content={<section className="database-export-list" aria-label="导出列表">
 			<Flex justify="space-between" align="center">
 				<Typography.Text strong>导出任务</Typography.Text>
-				{tasks.some(t => !running(t)) &&
+				{tasks.some(canClearExport) &&
 					<Button type="link" size="small" onClick={() => queue.clearFinished()}>清除已结束</Button>}
 			</Flex>
 			{tasks.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无导出任务" /> :

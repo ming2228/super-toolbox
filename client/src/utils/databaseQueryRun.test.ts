@@ -57,10 +57,92 @@ test("recover a lost registration response and reattach using a fresh ticket wit
 	monitor.detach();
 });
 
-test("a stop requested before registration is sent once and keeps earlier statement results", async () => {
+test("stop completes before a delayed registration without polling or resubmitting", async () => {
+	const actions: string[] = [];
+	const pending = Promise.withResolvers<typeof failure>();
+	const monitor = new QueryMonitor(async action => {
+		actions.push(action);
+		return success({state: "done", stopped: true});
+	}, unexpected, noop, unexpected);
+	const done = monitor.follow(() => pending.promise);
+	await monitor.stop();
+	assert.equal((await done)?.stopped, true);
+	pending.resolve(failure);
+	await tick();
+	assert.deepEqual(actions, ["stop"]);
+});
+
+test("confirmed early stop interrupts a hanging status poll after a lost submission response", async () => {
+	const monitor = new QueryMonitor(async (action, _, signal) => {
+		if (action === "stop") return success({state: "done", stopped: true});
+		assert.equal(action, "status");
+		await new Promise(resolve => signal!.addEventListener("abort", resolve));
+		return failure;
+	}, unexpected, noop, unexpected);
+	const done = monitor.follow(async () => failure);
+	await tick();
+	await monitor.stop();
+	assert.deepEqual(await done, {state: "done", stopped: true});
+});
+
+test("failed stop cannot detach a delayed retained registration", async () => {
+	const pending = Promise.withResolvers<ReturnType<typeof success<{state:"running"; retained:boolean}>>>();
+	const actions: string[] = [];
+	const monitor = new QueryMonitor<string>(async action => {
+		actions.push(action);
+		return action === "stop" ? failure : success({state:"done",result:"saved"});
+	}, unexpected, noop, noop);
+	const done = monitor.follow(() => pending.promise);
+	await monitor.stop();
+	await tick();
+	assert.deepEqual(actions, ["stop"]);
+	pending.resolve(success({state:"running", retained:true}));
+	assert.equal((await done)?.result, "saved");
+	assert.deepEqual(actions, ["stop","status","ack"]);
+});
+
+test("failed stop still allows recovery of a missing registration", async () => {
+	let polls = 0;
+	const monitor = new QueryMonitor(async action => {
+		if (action === "stop") return failure;
+		return ++polls === 1 ? success({state:"missing"}) : success({state:"done",result:"saved"});
+	}, unexpected, noop, noop);
+	const done = monitor.follow(async () => failure);
+	await monitor.stop();
+	assert.equal((await done)?.result, "saved");
+});
+
+test("a stop failure and missing job do not claim the query stopped", async t => {
+	t.mock.timers.enable({apis:["setTimeout"]});
+	const monitor = new QueryMonitor(async action => action === "stop" ? failure : success({state: "missing"}), unexpected, noop, noop);
+	const done = monitor.follow(async () => failure);
+	await monitor.stop();
+	for (let i=0; i<61; i++) { await tick(); t.mock.timers.tick(500); }
+	assert.equal((await done)?.state, "error");
+});
+
+test("a registration timeout followed by five missing responses still tracks the original SQL", async () => {
+	let submissions = 0, polls = 0;
+	const views: QueryView[] = [];
+	const monitor = new QueryMonitor<string>(async action => {
+		if (action === "status" && ++polls <= 5) return success({state: "missing"});
+		if (polls <= 7) return success({state: "running", phase: polls === 6 ? "connecting" : "executing"});
+		return success({state: "done", result: "ok"});
+	}, unexpected, view => views.push(view), unexpected);
+	const status = await monitor.follow(async () => {
+		submissions++;
+		return {...failure, message: "timeout of 8000ms exceeded"};
+	});
+	assert.equal(status?.result, "ok");
+	assert.equal(submissions, 1);
+	assert.deepEqual([...new Set(views.map(view => view.phase))], ["confirming", "connecting", "executing"]);
+});
+
+test("a stop for an active run is sent once and keeps earlier statement results", async () => {
 	const actions: string[] = [];
 	const monitor = new QueryMonitor<number>(async action => {
 		actions.push(action);
+		if (action === "stop") return success({state: "stopping"});
 		return success({state: "done", stopped: true, result: 42});
 	}, unexpected, noop, unexpected);
 	const finished = monitor.follow(async () => success({state: "running"}));

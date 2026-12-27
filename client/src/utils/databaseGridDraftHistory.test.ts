@@ -1,6 +1,27 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {createGridDraftHistory, moveGridDraftHistory, stageGridDrafts} from "./databaseGridDraftHistory.ts";
+import {createGridDraftHistory, gridDraftRows, moveGridDraftHistory, stageGridDrafts} from "./databaseGridDraftHistory.ts";
+
+test("SQL drafts omit converted and denied columns, keeping sibling edits on the original row ID", () => {
+	const {drafts} = stageGridDrafts(createGridDraftHistory(), [
+		{editId: "row1", column: 0, value: "9007199254740993"},
+		{editId: "row1", column: 1, value: null},
+		{editId: "row2", column: 2, value: "test"},
+	], true);
+	assert.deepEqual(gridDraftRows(drafts, [0, 2]), [{editId: "row1", changes: [{column: 1, value: null}]}]);
+	assert.deepEqual(gridDraftRows(drafts, [0, 1, 2]), []);
+	assert.equal(gridDraftRows(drafts)[0].changes[0].value, "9007199254740993");
+});
+
+test("a converted column prevents replaying an old paste until its transform is cleared", () => {
+	const step = [{editId: "row1", column: 0, value: "one"}, {editId: "row1", column: 1, value: "two"}];
+	const pasted = stageGridDrafts(createGridDraftHistory(), step, true);
+	const undone = moveGridDraftHistory(pasted, false);
+	assert.equal(moveGridDraftHistory(undone, true, [0]), undone);
+	assert.equal(undone.drafts.size, 0);
+	assert.deepEqual(moveGridDraftHistory(undone, true, [2]).drafts, pasted.drafts);
+	assert.deepEqual(moveGridDraftHistory(undone, true, []).drafts, pasted.drafts);
+});
 
 test("undoes and redoes whole paste steps with the prior draft values", () => {
 	const first = {editId: "row1", column: 0};

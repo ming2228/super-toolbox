@@ -1,5 +1,5 @@
 //! Full result exports use the original read-only SQL, never the paged preview.
-use super::super::{shares, HttpState};
+use super::super::{query_watch::Watch, shares, HttpState};
 use super::export_writer::{self, Format, Writer};
 use super::*;
 use axum::{
@@ -14,7 +14,7 @@ use std::{
     fs::File,
     io::Seek,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         OnceLock,
     },
 };
@@ -24,31 +24,100 @@ use tokio::{
 };
 use tokio_util::io::ReaderStream;
 
+pub(super) mod processing;
+
+const STOP_RETRY: Duration = Duration::from_secs(60);
+
 // The queue limits each job. Share a second limit across simultaneous jobs.
 static ENCODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
 
-pub(super) type Jobs = Arc<Mutex<HashMap<String, Job>>>;
+pub(super) type Jobs = Arc<Mutex<Registry>>;
+
+#[derive(Default)]
+pub(super) struct Registry {
+    active: HashMap<String, Job>,
+    // Cancel can overtake a remote POST during authorization. A marker
+    // blocks late admission, but does not certify that a query was stopped.
+    cancelled: VecDeque<(String, String, Instant)>,
+    // Keep only a bounded receipt after the worker releases its session.
+    // A missing ID alone is not evidence that a query stopped.
+    receipts: VecDeque<(String, String, Vec<u8>, Instant)>,
+}
+
+impl Registry {
+    fn prevent_late_start(&mut self, connection: &str, key: &str) {
+        if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return;
+        }
+        self.cancelled.retain(|(conn, k, _)| conn != connection || k != key);
+        if self.cancelled.len() >= 4096 {
+            self.cancelled.pop_front();
+        }
+        self.cancelled.push_back((connection.to_owned(), key.to_owned(), Instant::now()));
+    }
+
+    fn release(&mut self, key: &str) {
+        if let Some(job) = self.active.remove(key) {
+            if self.receipts.len() >= 512 { self.receipts.pop_front(); }
+            self.receipts.push_back((key.to_owned(), job.connection, job.fingerprint, Instant::now()));
+        }
+    }
+
+    pub(super) fn prune(&mut self) {
+        self.cancelled.retain(|(_, _, at)| at.elapsed() < Duration::from_secs(300));
+        self.receipts.retain(|(_, _, _, at)| at.elapsed() < Duration::from_secs(600));
+        self.active.retain(|_, job| job.result.is_none() || job.is_recent());
+    }
+
+    pub(super) fn clear(&mut self, id: Option<&str>) {
+        self.active.retain(|_, job| id.is_some_and(|v| v != job.connection));
+        self.receipts.retain(|(_, conn, _, _)| id.is_some_and(|v| v != conn));
+    }
+}
 #[derive(Default)]
 struct Stats {
+    stopping_read: AtomicBool,
     rows: AtomicUsize,
+    read_rows: AtomicUsize,
+    filtered_rows: AtomicUsize,
+    filter_errors: AtomicUsize,
+    transform_errors: AtomicUsize,
     total: OnceLock<u64>,
     sql: OnceLock<String>,
 }
 
+fn disconnected(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Io(_) | sqlx::Error::Tls(_) | sqlx::Error::Protocol(_))
+}
+
+#[test]
+fn export_transport_failure_is_not_completion() {
+    for kind in [std::io::ErrorKind::UnexpectedEof, std::io::ErrorKind::ConnectionReset] {
+        let error: Error = sqlx::Error::Io(kind.into()).into();
+        assert!(error.downcast_ref::<sqlx::Error>().is_some_and(disconnected));
+    }
+    assert!(disconnected(&sqlx::Error::Protocol("truncated packet".into())));
+    assert!(!disconnected(&sqlx::Error::RowNotFound));
+}
+
 impl Stats {
-    async fn count(&self, conn: &mut MySqlConnection, source: &str, filter: Option<&str>) {
+    async fn count(&self, conn: &mut MySqlConnection, source: &str, filter: Option<&str>, control: &jobs::Job) -> Result<(), Error> {
         // Keep trailing line comments inside the derived table. Some otherwise valid
         // SELECTs (e.g. duplicate column names) cannot be used there. Counting is optional.
         let sql = format!(
             "SELECT /*+ MAX_EXECUTION_TIME(5000) */ CAST(COUNT(*) AS UNSIGNED) FROM (\n{source}\n) AS export_rows"
         );
+        let sql = jobs::statement(Some(control), &sql);
         let mut count = sqlx::query_scalar::<_, u64>(&sql).persistent(false);
         if let Some(value) = filter {
             count = count.bind(value);
         }
-        if let Ok(total) = count.fetch_one(conn).await {
-            let _ = self.total.set(total);
+        match count.fetch_one(conn).await {
+            Ok(total) => { let _ = self.total.set(total); }
+            Err(error) if disconnected(&error) => return Err(error.into()),
+            Err(_) => {}
         }
+        Ok(())
     }
 }
 
@@ -57,15 +126,20 @@ pub(super) struct Job {
     fingerprint: Vec<u8>,
     started: Instant,
     last: Instant,
+    cancel_requested: Option<Instant>,
     stats: Arc<Stats>,
+    client: Option<Arc<processing::Client>>,
     // Dropping a job also cancels it on expiry or vault lock.
-    _stop: oneshot::Sender<()>,
-    finished: oneshot::Receiver<()>,
+    stop: Option<oneshot::Sender<()>>,
+    control: Arc<jobs::Job>,
+    finished: tokio::sync::watch::Receiver<bool>,
+    watch: Option<Watch>,
     result: Option<(Duration, Result<File, String>)>,
 }
 impl Job {
-    pub(super) fn is_recent(&self) -> bool {
-        self.last.elapsed() < Duration::from_secs(600)
+    fn is_recent(&self) -> bool {
+        let active = self.client.is_some() && self.result.is_none();
+        self.last.elapsed() < Duration::from_secs(if active { 90 } else { 600 })
     }
     fn progress(&self, include_sql: bool) -> Value {
         let (status, elapsed, message) = match &self.result {
@@ -85,9 +159,16 @@ impl Job {
                 .filter(|n| *n >= rows as u64)
         };
         let mut progress = json!({"status":status,"rows":rows,"totalRows":total,
+            "readRows": self.stats.read_rows.load(Ordering::Relaxed).max(rows),
+            "filteredRows": self.stats.filtered_rows.load(Ordering::Relaxed),
+            "filterErrors": self.stats.filter_errors.load(Ordering::Relaxed),
+            "transformErrors": self.stats.transform_errors.load(Ordering::Relaxed),
             "elapsedMs":elapsed.as_millis(),"message":message});
         if let Some(sql) = self.stats.sql.get().filter(|_| include_sql) {
             progress["sql"] = json!(sql);
+        }
+        if self.result.is_none() && self.stats.stopping_read.load(Ordering::Relaxed) {
+            progress["stopWarning"] = json!("尚未确认剩余查询已停止，服务端将在 60 秒后重试。取消导出会放弃文件。");
         }
         progress
     }
@@ -98,6 +179,7 @@ struct Options {
     format: Format,
     threads: usize,
     limit: Option<u64>,
+    output_limit: Option<u64>,
 }
 impl Options {
     fn parse(body: &Value) -> Result<Self, Error> {
@@ -112,22 +194,59 @@ impl Options {
             Some(n) => n
                 .as_u64()
                 .filter(|n| (1..=6).contains(n))
-                .ok_or("导出线程数应为 1 到 6")? as usize,
+                .ok_or("最大线程数应为 1 到 6")? as usize,
         };
-        let limit = match &body["limit"] {
-            Value::Null => None,
-            n => Some(
-                n.as_u64()
-                    .filter(|n| (1..=9_007_199_254_740_991).contains(n))
-                    .ok_or("导出行数应为正整数")?,
-            ),
+        let parse_limit = |value: &Value| match value {
+            Value::Null => Ok(None),
+            n => n.as_u64()
+                .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+                .map(Some)
+                .ok_or("导出行数应为正整数"),
         };
+        let limit = parse_limit(&body["limit"])?;
+        let output_limit = parse_limit(&body["outputLimit"])?;
+        if output_limit.is_some() && (limit.is_some() || !body["processing"].is_null() || body["source"] != "query") {
+            return Err("独立导出上限仅适用于未配置字段的原始查询".into());
+        }
         Ok(Self {
             format,
             threads,
             limit,
+            output_limit,
         })
     }
+}
+
+async fn stop_job(registry: &Jobs, key: &str, control: &Arc<jobs::Job>) -> Result<(), Error> {
+    {
+        let mut jobs = registry.lock().unwrap();
+        if let Some(job) = jobs.active.get_mut(key).filter(|job| Arc::ptr_eq(&job.control, control)) {
+            // An explicit cancel is independent of the last successful poll or
+            // socket. Even a lost HTTP response must leave a retry deadline.
+            job.cancel_requested.get_or_insert_with(Instant::now);
+        }
+    }
+    // A failed control connection must not evict the job or block on a
+    // transactional reader. Another attempt can target this same session.
+    control.stop_export().await
+        .map_err(|e| format!("无法确认 MySQL 已停止查询，请重试，{e}"))?;
+    let mut finished = {
+        let mut jobs = registry.lock().unwrap();
+        let Some(job) = jobs.active.get_mut(key) else {
+            return if jobs.receipts.iter().any(|(id, ..)| id == key) { Ok(()) }
+                else { Err("导出任务已失效，无法确认停止".into()) };
+        };
+        if !Arc::ptr_eq(&job.control, control) { return Err("导出任务已变更".into()); }
+        job.stop.take();
+        job.client.take();
+        job.finished.clone()
+    };
+    finished.wait_for(|done| *done).await.map_err(|_| "无法确认导出已停止")?;
+    let mut jobs = registry.lock().unwrap();
+    if jobs.active.get(key).is_some_and(|j| Arc::ptr_eq(&j.control, control)) {
+        jobs.release(key);
+    }
+    Ok(())
 }
 
 pub(in crate::http) async fn handle(
@@ -137,6 +256,7 @@ pub(in crate::http) async fn handle(
     id: &str,
     op: &str,
     req: Request,
+    retain_queries: bool,
 ) -> Result<Response, Error> {
     if id.is_empty()
         || !req
@@ -146,13 +266,19 @@ pub(in crate::http) async fn handle(
     {
         return Err("请求来源未授权".into());
     }
+    let remote_id = req.headers().get("x-node-tools-export-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| retain_queries && !state.desktop && v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned);
     let Json(body) = Json::<Value>::from_request(req, &()).await?;
     let shares = access.resolve(path, "POST", &body).await?;
+    // Never forward submitted result data to the credentials worker.
+    let auth_body = if op == "export" { &body } else { &Value::Null };
     // Recheck access and connection settings on every poll and download.
     let mut packet = state
         .store
         .call(json!({"op":"credentials","area":"databaseManager","id":id,
-        "action":op,"shares":shares,"body":body,"headers":{"x-node-tools-database":"1"}}))
+        "action":op,"shares":shares,"body":auth_body,"headers":{"x-node-tools-database":"1"}}))
         .await?;
     if packet["response"]["code"] != 200 {
         return Ok(Json(packet["response"].take()).into_response());
@@ -165,41 +291,72 @@ pub(in crate::http) async fn handle(
     if op == "export" {
         let key = state
             .sessions
-            .start_export(id, cfg, fingerprint, body, statements)?;
-        return Ok(crate::ok(json!({"jobId":key})).into_response());
+            .start_export(id, cfg, fingerprint, body, statements, retain_queries, remote_id)?;
+        return Ok(crate::ok(json!({"jobId":key,"retained":retain_queries})).into_response());
     }
     let (key, action) = op
         .strip_prefix("export/")
         .and_then(|v| v.split_once('/'))
         .ok_or("导出操作无效")?;
     let authorized = |job: &Job| job.connection == id && job.fingerprint == fingerprint;
-    if action == "cancel" {
-        let removed = {
+    if matches!(action, "next" | "submit") {
+        let client = {
             let mut jobs = state.sessions.2.lock().unwrap();
-            if jobs.get(key).is_some_and(|job| !authorized(job)) {
-                return Err("导出任务已失效".into());
+            let job = jobs.active
+                .get_mut(key)
+                .filter(|j| authorized(j))
+                .ok_or("导出任务已失效")?;
+            job.last = Instant::now();
+            if job.result.is_some() {
+                return Ok(crate::ok(json!({"done":true})).into_response());
             }
-            jobs.remove(key)
+            job.client.clone().ok_or("该导出不需要客户端处理")?
         };
-        // A live session must drain its stream before it can safely be reused.
-        // A download already owns its file and will release it on HTTP abort.
-        if let Some(job) = removed {
-            drop(job._stop);
-            let _ = job.finished.await;
-        }
+        let result = if action == "next" {
+            client.next(body["id"].as_u64().ok_or("缺少有效的导出批次序号")?).await?
+        } else {
+            client.submit(body)?
+        };
+        return Ok(crate::ok(result).into_response());
+    }
+    if action == "cancel" {
+        let control = {
+            let mut jobs = state.sessions.2.lock().unwrap();
+            let Some(job) = jobs.active.get_mut(key) else {
+                if jobs.receipts.iter().any(|(k, conn, fp, _)| k == key && conn == id && *fp == fingerprint) {
+                    return Ok(crate::ok(Value::Null).into_response());
+                }
+                jobs.prevent_late_start(id, key);
+                return Ok(crate::error(410, "导出任务已失效，无法确认停止，请核对数据库执行情况").into_response());
+            };
+            if !authorized(job) { return Err("导出任务已失效".into()); }
+            job.last = Instant::now();
+            job.control.clone()
+        };
+        stop_job(&state.sessions.2, key, &control).await?;
         return Ok(crate::ok(Value::Null).into_response());
     }
     let mut jobs = state.sessions.2.lock().unwrap();
-    let job = jobs
+    let job = jobs.active
         .get_mut(key)
         .filter(|j| authorized(j))
         .ok_or("导出任务已失效")?;
     job.last = Instant::now();
     match action {
-        "progress" => Ok(crate::ok(job.progress(body["omitSql"] != true)).into_response()),
+        "progress" => {
+            let mut progress = job.progress(body["omitSql"] != true);
+            if let Some(watch) = &job.watch {
+                if body["attach"] == true {
+                    progress["ticket"] = json!(watch.issue());
+                } else if watch.stale() {
+                    progress["reconnect"] = json!(true);
+                }
+            }
+            Ok(crate::ok(progress).into_response())
+        }
         "download" => {
             let (_, file) = job.result.take().ok_or("文件尚未生成")?;
-            jobs.remove(key);
+            jobs.release(key);
             let file = file?;
             let size = file.metadata()?.len();
             let stream = ReaderStream::new(tokio::fs::File::from_std(file));
@@ -221,8 +378,11 @@ impl Workbench {
         fingerprint: Vec<u8>,
         body: Value,
         statements: Option<Value>,
+        retain_queries: bool,
+        remote_id: Option<String>,
     ) -> Result<String, Error> {
         let options = Options::parse(&body)?;
+        let (processing, client) = processing::create(&body, options)?;
         let sid = body["session"]
             .as_str()
             .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -248,62 +408,177 @@ impl Workbench {
         if !current.is_some_and(|s| s.pinned || s.pending || source.session_bound()) {
             guard = None;
         }
-        let key = uuid::Uuid::new_v4().simple().to_string();
+        let key = remote_id.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
         let stats = Arc::new(Stats::default());
+        let watch = (!retain_queries).then(Watch::default);
         let (stop, mut cancelled) = oneshot::channel();
-        let (finished_tx, finished) = oneshot::channel();
+        let (finished_tx, finished) = tokio::sync::watch::channel(false);
+        let control = Arc::new(jobs::Job::new());
         let now = Instant::now();
         {
             let mut jobs = self.2.lock().unwrap();
-            if jobs.len() >= 8 {
+            // Keep the marker for retries. Admission shares the cancellation lock.
+            if jobs.cancelled.iter().any(|(conn, k, _)| conn == id && k == &key) {
+                return Err("导出已取消".into());
+            }
+            if jobs.active.contains_key(&key) || jobs.receipts.iter().any(|(k, ..)| *k == key) {
+                return Err("导出任务已存在".into());
+            }
+            if jobs.active.len() >= 8 {
                 return Err("导出任务过多，请稍后重试".into());
             }
-            jobs.insert(
+            jobs.active.insert(
                 key.clone(),
                 Job {
                     connection: id.to_owned(),
                     fingerprint: fingerprint.clone(),
                     started: now,
                     last: now,
+                    cancel_requested: None,
                     stats: stats.clone(),
-                    _stop: stop,
+                    client,
+                    watch: watch.clone(),
+                    stop: Some(stop),
+                    control: control.clone(),
                     finished,
                     result: None,
                 },
             );
         }
         let jobs = Arc::downgrade(&self.2);
+        {
+            let jobs = jobs.clone();
+            let key = key.clone();
+            let owner = Arc::downgrade(&control);
+            tokio::spawn(async move {
+                let mut delay = Duration::from_millis(500);
+                loop {
+                    tokio::time::sleep(delay).await;
+                    let Some(jobs) = jobs.upgrade() else { break };
+                    let Some(control) = owner.upgrade() else { break };
+                    {
+                        let registry = jobs.lock().unwrap();
+                        let Some(job) = registry.active.get(&key) else { break };
+                        if !Arc::ptr_eq(&job.control, &control) || job.result.is_some() { break; }
+                        let retry_due = job.cancel_requested.is_some_and(|at| at.elapsed() >= STOP_RETRY);
+                        if !retry_due && job.is_recent() && !watch.as_ref().is_some_and(Watch::expired) { continue; }
+                    }
+                    // Never remove the only retry handle merely because the
+                    // browser closed its socket. Keep manual retry available.
+                    if stop_job(&jobs, &key, &control).await.is_ok() { break; }
+                    delay = STOP_RETRY;
+                }
+                if let Some(watch) = watch { watch.retire(); }
+            });
+        }
         let job_id = key.clone();
         tokio::spawn(async move {
+            let pinned = guard.is_some();
             let result: Result<File, Error> = async {
-                // Keep temporary tables, session variables and open transactions on their original session.
-                if let Some(s) = guard.as_deref_mut().and_then(Option::as_mut) {
-                    let result = source
-                        .run(s, &cfg, options, stats, Some(&mut cancelled))
-                        .await;
-                    s.last = Instant::now();
-                    return result;
-                }
-                let mut s = tokio::select! {
-                    _=&mut cancelled=>return Err("已取消".into()),
-                    s=Session::open(&cfg,fingerprint,false)=>s?,
+                let mut dedicated;
+                let s = if let Some(s) = guard.as_deref_mut().and_then(Option::as_mut) {
+                    s
+                } else {
+                    dedicated = tokio::select! {
+                        biased;
+                        _ = &mut cancelled => return Err("已取消".into()),
+                        s = Session::open(&cfg, fingerprint, false) => s?,
+                    };
+                    &mut dedicated
                 };
+                let work = async {
+                    source.run(s, &cfg, options, stats.clone(), processing, &control, pinned)
+                        .await
+                        .inspect_err(|error| {
+                            if error.downcast_ref::<sqlx::Error>().is_some_and(disconnected) {
+                                control.export_reader_lost();
+                            }
+                        })
+                };
+                tokio::pin!(work);
                 tokio::select! {
-                    _=&mut cancelled=>Err("已取消".into()),
-                    result=source.run(&mut s,&cfg,options,stats,None)=>result,
+                    biased;
+                    _ = &mut cancelled => {
+                        // Keep the original session locked while KILL is in flight.
+                        // Poll the reader too, so a full result socket cannot stall KILL.
+                        // Clearing the registry (e.g. vault lock) removes the
+                        // watchdog too. Keep retrying until KILL or reader EOF.
+                        let kill = control.retry_export_stop(STOP_RETRY);
+                        tokio::pin!(kill);
+                        tokio::select! {
+                            biased;
+                            _ = &mut kill => {
+                                if pinned { let _ = work.await; }
+                            }
+                            _ = &mut work => {}
+                        };
+                        Err("已取消".into())
+                    }
+                    result = &mut work => result,
                 }
+            }.await;
+            // A transport failure is not EOF. Keep the target and registration
+            // until a successful KILL or a read-only check confirms inactivity.
+            if control.export_disconnected() {
+                if let Some(slot) = guard.as_deref_mut() {
+                    slot.take();
+                }
+                stats.stopping_read.store(true, Ordering::Relaxed);
+                control.retry_export_stop(STOP_RETRY).await;
             }
-            .await;
+            control.end().await;
+            if let Some(s) = guard.as_deref_mut().and_then(Option::as_mut) {
+                s.last = Instant::now();
+            }
             drop(guard);
-            let _ = finished_tx.send(());
             if let Some(jobs) = jobs.upgrade() {
-                if let Some(job) = jobs.lock().unwrap().get_mut(&job_id) {
+                let mut registry = jobs.lock().unwrap();
+                if let Some(job) = registry.active.get_mut(&job_id)
+                    .filter(|job| Arc::ptr_eq(&job.control, &control)) {
+                    job.client = None;
+                    if let Some(watch) = job.watch.take() { watch.retire(); }
                     job.result = Some((now.elapsed(), result.map_err(|e| e.to_string())));
+                    if job.stop.is_none() || job.cancel_requested.is_some() { registry.release(&job_id); }
                 }
             }
+            finished_tx.send_replace(true);
         });
         Ok(key)
     }
+}
+
+// A local limit ends the export, not necessarily the SELECT. Keep the
+// registration and connection until KILL succeeds or the stream ends.
+// Read and discard in parallel with retries so a full socket cannot block
+// termination. Transaction sessions always need a fully drained stream.
+async fn stop_remaining(
+    stream: &mut futures_util::stream::BoxStream<'_, Result<MySqlRow, sqlx::Error>>,
+    control: &jobs::Job,
+    stats: &Stats,
+    pinned: bool,
+) -> Result<(), Error> {
+    let mut confirmed = control.stop_export().await.is_ok();
+    stats.stopping_read.store(!confirmed, Ordering::Relaxed);
+    let mut retry = tokio::time::Instant::now() + STOP_RETRY;
+    let result = loop {
+        if confirmed && !pinned { break Ok(()); }
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(retry), if !confirmed => {
+                confirmed = control.stop_export().await.is_ok();
+                retry = tokio::time::Instant::now() + STOP_RETRY;
+            }
+            row = stream.try_next() => match row {
+                Ok(Some(_)) => continue,
+                Ok(None) => break Ok(()),
+                // The control response can be lost after the server acted.
+                Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("70100") => break Ok(()),
+                Err(e) => break Err(e.into()),
+            }
+        }
+    };
+    stats.stopping_read.store(false, Ordering::Relaxed);
+    result
 }
 
 enum Source {
@@ -377,17 +652,15 @@ impl Source {
         cfg: &Value,
         options: Options,
         stats: Arc<Stats>,
-        mut cancel: Option<&mut oneshot::Receiver<()>>,
+        mut processing: Option<processing::Processor>,
+        control: &jobs::Job,
+        pinned: bool,
     ) -> Result<File, Error> {
         let mut output = Pipeline::new(options, &stats.rows);
         let mut columns = Vec::new();
+        let mut types = Vec::new();
         let mut binary = Vec::new();
-        let mut cancelled = || {
-            cancel.as_mut().is_some_and(|rx| {
-                rx.try_recv()
-                    .is_err_and(|e| e == oneshot::error::TryRecvError::Closed)
-            })
-        };
+        control.begin(&mut s.conn, cfg).await?;
         let (sql, table_count, filter) = match self {
             Self::Query {
                 batch,
@@ -416,12 +689,13 @@ impl Source {
                     count.push_str(&limit);
                 }
                 columns = serde_json::from_value(plan["columns"].take())?;
+                types = serde_json::from_value(plan["types"].take())?;
                 binary = serde_json::from_value(plan["binary"].take())?;
                 (text, Some(count), q.remove("filter"))
             }
         };
         let sql = stats.sql.get_or_init(|| sql).as_str();
-        if cancelled() {
+        if control.stopped() {
             return Err("已取消".into());
         }
         // Only verified, replayable SELECTs or the server-generated table plan reach here.
@@ -430,13 +704,16 @@ impl Source {
                 &mut s.conn,
                 table_count.as_deref().unwrap_or(sql),
                 filter.as_deref(),
+                control,
             )
-            .await;
-        if cancelled() {
+            .await?;
+        if control.stopped() {
             return Err("已取消".into());
         }
+        let tagged = jobs::statement(Some(control), sql);
+        let sql = tagged.as_ref();
         let mut stream = if table_count.is_some() {
-            let mut query = sqlx::query(sql);
+            let mut query = sqlx::query(sql).persistent(false);
             if let Some(value) = filter {
                 query = query.bind(value);
             }
@@ -444,14 +721,39 @@ impl Source {
         } else {
             (&mut s.conn).fetch(sql)
         };
-        while let Some(row) = stream.try_next().await? {
-            if cancelled() {
-                // Don't discard or roll back a live transaction just because a file was cancelled.
+        let limit_hit = processing.as_ref().and_then(processing::Processor::limit_signal);
+        loop {
+            // The client can fill its quota while MySQL is computing the next
+            // row. Wake the reader without waiting for another full page.
+            let row = if let Some(signal) = &limit_hit {
+                tokio::select! {
+                    biased;
+                    _ = signal.notified() => {
+                        processing.as_mut().unwrap().discard_unissued();
+                        stop_remaining(&mut stream, control, &stats, pinned).await?;
+                        break;
+                    }
+                    row = stream.try_next() => row?,
+                }
+            } else {
+                stream.try_next().await?
+            };
+            let Some(row) = row else { break };
+            if control.stopped() {
+                // A buffered row does not confirm a failed KILL. Keep both
+                // dedicated and pinned readers registered for stop_job retries.
+                // A confirmed cancellation can still drop a dedicated reader
+                // through the outer cancellation select.
                 while stream.try_next().await?.is_some() {}
                 return Err("已取消".into());
             }
             if columns.is_empty() {
                 columns = row.columns().iter().map(|c| c.name().to_owned()).collect();
+                types = row
+                    .columns()
+                    .iter()
+                    .map(|c| query_data_type(c.type_info().name()))
+                    .collect();
                 binary = row
                     .columns()
                     .iter()
@@ -470,19 +772,45 @@ impl Source {
                     })
                     .collect();
             }
-            output.push(row, &binary, &columns).await?;
+            if let Some(proc) = processing.as_mut() {
+                let result = proc
+                    .push(&mut output, &stats, row, &binary, &columns, &types)
+                    .await;
+                if !matches!(result, Ok(false)) {
+                    // A local/filtered limit can finish before the server SELECT.
+                    // Explicit SQL LIMITs already bound the read on the server.
+                    if options.limit.is_none() || result.is_err() {
+                        stop_remaining(&mut stream, control, &stats, pinned).await?;
+                    } else if pinned {
+                        while stream.try_next().await?.is_some() {}
+                    }
+                    result?;
+                    break;
+                }
+            } else {
+                output.push(row, &binary, &columns).await?;
+                // Count both encoded rows and the pending page, even before its first flush.
+                if options.output_limit == Some((output.sent + output.page.len()) as u64) {
+                    stop_remaining(&mut stream, control, &stats, pinned).await?;
+                    break;
+                }
+            }
         }
         drop(stream);
         if columns.is_empty() {
-            columns = (&mut s.conn)
-                .describe(sql)
-                .await?
-                .columns()
-                .iter()
-                .map(|c| c.name().to_owned())
-                .collect();
+            if control.stopped() {
+                return Err("已取消".into());
+            }
+            let description = (&mut s.conn).describe(sql).await?;
+            columns = description.columns().iter().map(|c| c.name().to_owned()).collect();
+            types = description.columns().iter().map(|c| query_data_type(c.type_info().name())).collect();
         }
-        output.finish(&columns).await
+        control.end().await;
+        if let Some(proc) = processing {
+            proc.finish(output, &stats, &columns, &types).await
+        } else {
+            output.finish(&columns).await
+        }
     }
 }
 
@@ -492,6 +820,7 @@ struct Pipeline<'a> {
     options: Options,
     read: &'a AtomicUsize,
     writer: Option<Writer>,
+    json_keys: Arc<[String]>,
     pending: VecDeque<Encoded>,
     page: Page,
     bytes: usize,
@@ -503,6 +832,7 @@ impl<'a> Pipeline<'a> {
             options,
             read,
             writer: None,
+            json_keys: Arc::default(),
             pending: VecDeque::new(),
             page: Vec::new(),
             bytes: 0,
@@ -515,6 +845,25 @@ impl<'a> Pipeline<'a> {
         binary: &[bool],
         columns: &[String],
     ) -> Result<(), Error> {
+        self.page.push(Self::cells(row, binary, &mut self.bytes)?);
+        // Report reads immediately, even when the first encoding batch isn't full yet.
+        self.read
+            .store(self.sent + self.page.len(), Ordering::Relaxed);
+        // Bound memory on wide rows, and never split one encoded batch across work sheets.
+        if self.page.len() >= 5000
+            || self.bytes >= 2 * 1024 * 1024
+            || (self.options.format == Format::Xlsx
+                && (self.sent + self.page.len()) % export_writer::SHEET_ROWS == 0)
+        {
+            self.queue(columns).await?;
+        }
+        Ok(())
+    }
+    fn cells(
+        row: MySqlRow,
+        binary: &[bool],
+        size: &mut usize,
+    ) -> Result<Vec<Option<String>>, Error> {
         if row.len() != binary.len() {
             return Err("结果列已变化，请重新查询".into());
         }
@@ -531,27 +880,20 @@ impl<'a> Pipeline<'a> {
                     hex(&bytes)
                 }
             });
-            self.bytes += 24 + text.as_ref().map_or(0, String::len);
+            *size += 24 + text.as_ref().map_or(0, String::len);
             cells.push(text);
         }
-        self.page.push(cells);
-        // Report reads immediately, even when the first encoding batch isn't full yet.
-        self.read
-            .store(self.sent + self.page.len(), Ordering::Relaxed);
-        // Bound memory on wide rows, and never split one encoded batch across work sheets.
-        if self.page.len() >= 5000
-            || self.bytes >= 2 * 1024 * 1024
-            || (self.options.format == Format::Xlsx
-                && (self.sent + self.page.len()) % export_writer::SHEET_ROWS == 0)
-        {
-            self.queue(columns).await?;
-        }
-        Ok(())
+        Ok(cells)
     }
     async fn queue(&mut self, columns: &[String]) -> Result<(), Error> {
         let format = self.options.format;
         if self.writer.is_none() {
-            let names = columns.to_owned();
+            let names = if format == Format::Json {
+                self.json_keys = export_writer::json_keys(columns).into();
+                Vec::new()
+            } else {
+                columns.to_owned()
+            };
             self.writer = Some(
                 spawn_blocking(move || {
                     Writer::new(
@@ -567,15 +909,26 @@ impl<'a> Pipeline<'a> {
             return Ok(());
         }
         let page = std::mem::take(&mut self.page);
-        let first = self.sent;
-        self.sent += page.len();
         self.bytes = 0;
+        self.encode(page.len(), move |first, keys| {
+            export_writer::encode(format, keys, first, page)
+        })
+        .await
+    }
+    async fn encode(
+        &mut self,
+        count: usize,
+        encode: impl FnOnce(usize, &[String]) -> Result<Vec<u8>, String> + Send + 'static,
+    ) -> Result<(), Error> {
+        let first = self.sent;
+        let keys = self.json_keys.clone();
+        self.sent += count;
         let permit = ENCODERS.acquire().await?;
         self.pending.push_back((
-            page.len(),
+            count,
             spawn_blocking(move || {
                 let _permit = permit;
-                export_writer::encode(format, first, page)
+                encode(first, &keys)
             }),
         ));
         if self.pending.len() >= self.options.threads

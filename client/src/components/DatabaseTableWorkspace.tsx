@@ -147,13 +147,14 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 		setLoading(true);
 		setQuery((current) => ({...current, page, fallbackPage: Math.min(currentPage, page - 1)}));
 	};
-	const tableColumns = schema?.columns.map(({name}, index) => ({
+	const tableColumns = useMemo(() => schema?.columns.map(({name, dataType}, index) => ({
+		mysqlType: dataType,
 		filterName: name,
 		title: <DatabaseFieldDdl name={name} connectionId={connectionId} connectionName={profile.name}
 			source={{database, table, column: name}} />,
 		key: name,
 		render: (_: unknown, row: DatabaseRow) => display(row.cells[index] ?? null)
-	})) ?? [];
+	})) ?? [], [schema?.columns, connectionId, profile.name, database, table]);
 
 	return (
 		<div className="database-table-workspace">
@@ -195,12 +196,9 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 							connectionId, session, column: (index) => schema.columns[index]?.writable ? schema.columns[index] : undefined,
 							onBusyChange: setEditingCell,
 							onApplied: () => {markPending(); refresh();},
-						}} />
-					<Flex className="database-table-footer" align="center" justify="space-between" gap={8} wrap>
-						<Typography.Text type="secondary">本页 {result?.rows.length.toLocaleString() ?? 0} 行</Typography.Text>
-						<DatabasePagination page={currentPage} confirmedPages={confirmedPages} canFetchNext={canFetchNext}
-							busy={busy} onPage={goToPage} />
-					</Flex>
+						}}
+						pager={<DatabasePagination page={currentPage} confirmedPages={confirmedPages} canFetchNext={canFetchNext}
+							busy={busy} onPage={goToPage} />} />
 			</>}
 			{schema && inserting && !readOnly && <DatabaseRowEditor schema={schema} row={null} updateDeniedColumns={updateDeniedColumns}
 				onClose={() => setInserting(false)} onSave={(fields) => save(null, fields)} />}

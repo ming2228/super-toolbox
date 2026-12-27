@@ -1,4 +1,4 @@
-import {useCallback, useMemo, useState} from "react";
+import {useCallback, useLayoutEffect, useMemo, useState} from "react";
 import {Alert, App, Flex, Tabs, Tag, Tooltip, Typography} from "antd";
 import {databaseQueryPageSize, type DatabaseAutomaticQueryPage, type DatabaseCell, type DatabaseCellEditsResult, type DatabaseQueryRefresh, type DatabaseQueryReplay, type DatabaseQueryResult, type DatabaseResultSet} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
@@ -12,28 +12,31 @@ import type {DatabaseExportTarget} from "../http/databaseExport.ts";
 import type {LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 import DatabasePagination from "./DatabasePagination.tsx";
 import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
+import {pageColumnTypes, resultMemories, savedRows, type AppliedEdits, type QueryRow, type ResultMemory} from "./databaseResultMemory.ts";
 import type {GridDraftHistoryControl} from "./useDatabaseGridEdits.ts";
 
 type Page = {rowSource?: DatabaseResultSet["rowSource"]; page: number; rows: DatabaseCell[][]; editIds?: (string | null)[]; truncated?: boolean; readOnly?: boolean;
-	editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};
+	columnTypes?: string[]; editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};
 type DiscoveredPages = {count: number; hasNext: boolean};
-type QueryRow = {index: number; key?: string[]; cells: DatabaseCell[]; editId?: string};
-type AppliedEdits = ReadonlyMap<string, ReadonlyMap<number, DatabaseCell> | null>;
+
 type ChangePage = (page: number, fetchNext?: boolean) => void;
 const emptyDraftHistory = createGridDraftHistory();
 
-function QueryRows({item, connectionId, connectionName, session, current, confirmedPages, canFetchNext, busy, onPage, loadCellText, editing, applied, draftHistory, refresh, rowActions, exportTarget}: {
-	item: DatabaseResultSet; current?: Page; confirmedPages: number; canFetchNext: boolean;
+function QueryRows({memory, item, connectionId, connectionName, session, current, confirmedPages, canFetchNext, busy, onPage, loadCellText, editing, applied, draftHistory, refresh, rowActions, exportTarget}: {
+	memory: ResultMemory; item: DatabaseResultSet; current?: Page; confirmedPages: number; canFetchNext: boolean;
 	connectionId: string; connectionName: string; session: string;
 	busy: boolean; onPage: ChangePage;
 	loadCellText: LoadDatabaseCellText; editing?: DatabaseGridEditing; applied: AppliedEdits; draftHistory: GridDraftHistoryControl;
 	refresh: DatabaseGridRefresh; rowActions?: DatabaseRowActions; exportTarget?: DatabaseExportTarget;
 }) {
+	const types = current?.columnTypes ?? item.columnTypes;
+	const editTypes = current?.editColumnTypes ?? item.editColumnTypes;
 	const columns = useMemo(() => (item.columns ?? []).map((name, column) => {
 		const source = item.columnSources?.[column];
 		const title = source ? <DatabaseFieldDdl name={name} connectionId={connectionId} connectionName={connectionName} source={source} session={session} />
 			: source === null ? <Tooltip title="无对应字段定义"><span>{name}</span></Tooltip> : name;
 		return {
+			mysqlType: types?.[column] ?? editTypes?.[column]?.dataType,
 			filterName: name, title, key: column, render: (_: unknown, {cells}: QueryRow) => {
 				const value = cells[column];
 				const text = databaseCellText(value);
@@ -41,14 +44,15 @@ function QueryRows({item, connectionId, connectionName, session, current, confir
 					: <span className="database-cell">{databaseCellSingleLine(text)}</span>;
 			}
 		};
-	}), [item.columns, item.columnSources, connectionId, connectionName, session]);
-	const page = current?.page ?? 1;
+	}), [item.columns, item.columnSources, types, editTypes, connectionId, connectionName, session]);
+	const page = current?.page ?? item.restoredPage ?? 1;
 	const visible = current?.rows ?? item.rows;
 	const editIds = current ? current.editIds : item.editIds;
 	const rowSource = current ? current.rowSource : item.rowSource;
 	const keyIndexes = useMemo(() => rowSource?.schema.primaryKey.map(key =>
 		rowSource.schema.columns.findIndex(column => column.name === key)), [rowSource]);
-	const rows = useMemo(() => (visible ?? []).map((cells, index) => {
+	const source = current ?? item;
+	const rows = useMemo(() => savedRows(memory, source, applied) ?? (visible ?? []).map((cells, index) => {
 		const editId = editIds?.[index] ?? undefined;
 		const edit = editId ? applied.get(editId) : undefined;
 		const key = editId && edit === undefined && keyIndexes?.map(position => cells[position]);
@@ -58,21 +62,21 @@ function QueryRows({item, connectionId, connectionName, session, current, confir
 			index: (page - 1) * databaseQueryPageSize + index,
 			editId: edit === undefined ? editId : undefined,
 		};
-	}), [page, visible, editIds, applied, keyIndexes]);
+	}), [memory, source, page, visible, editIds, applied, keyIndexes]);
+	useLayoutEffect(() => {
+		memory.snapshot = {source, applied, rows};
+	}, [memory, source, applied, rows]);
 	const total = item.rowCount ?? item.rows?.length ?? 0;
 	const automatic = item.hasNext !== undefined;
 
 	return <>
 		{(current?.truncated ?? item.truncated) && <Alert type="info" title="结果读取中断或超出缓存上限，当前显示已保存的部分" />}
-		<DatabaseGrid<QueryRow> rowSource={rowSource} rowActions={rowActions} page={page} rowKey="index" loading={busy && !refresh.loading} dataSource={rows} columns={columns} loadCellText={loadCellText}
+		<DatabaseGrid<QueryRow> memory={memory} rowSource={rowSource} rowActions={rowActions} page={page} rowKey="index" loading={busy && !refresh.loading} dataSource={rows} columns={columns} loadCellText={loadCellText}
 			editing={editing} draftHistory={draftHistory} updateDeniedColumns={current ? current.updateDeniedColumns : item.updateDeniedColumns}
-			exportTarget={exportTarget} refresh={refresh} />
-		<Flex className="database-table-footer database-query-pagination" align="center" justify="space-between" gap={8} wrap>
-			<Typography.Text type="secondary">{automatic ? `本页 ${rows.length.toLocaleString()} 行`
-				: `${item.autoLimit === undefined ? "共" : "已返回"} ${total.toLocaleString()} 行`}</Typography.Text>
-			<DatabasePagination page={page} confirmedPages={confirmedPages}
-				canFetchNext={automatic ? canFetchNext : undefined} busy={busy} onPage={onPage} />
-		</Flex>
+			exportTarget={exportTarget} refresh={refresh}
+			resultCount={automatic || item.restoredPage ? undefined : {label: item.autoLimit === undefined ? "共" : "已返回", total}}
+			pager={item.restoredPage ? <Typography.Text type="secondary">第 {page} 页</Typography.Text> : <DatabasePagination page={page} confirmedPages={confirmedPages}
+				canFetchNext={automatic ? canFetchNext : undefined} busy={busy} onPage={onPage} />} />
 	</>;
 }
 
@@ -84,6 +88,8 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 	onBusyChange: (busy: boolean) => void; onPendingChange: (pending: boolean) => void;
 }) {
 	const {modal, notification, message} = App.useApp();
+	// DatabaseQueryConsole keys this component by batchId. A new run starts empty.
+	const [memories] = useState(() => resultMemories(result.results));
 	const [activeIndex, setActiveIndex] = useState(0);
 	const [refreshed, setRefreshed] = useState<Partial<Record<number, DatabaseQueryRefresh>>>({});
 	const [refreshingIndex, setRefreshingIndex] = useState<number>();
@@ -150,7 +156,7 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 			const {result: data, page} = response;
 			setRefreshed((previous) => ({...previous, [activeIndex]: response}));
 			setResultPage({page, rowSource: data.rowSource, rows: data.rows ?? [], editIds: data.editIds, readOnly: data.readOnly,
-				truncated: data.truncated, editColumnTypes: data.editColumnTypes, updateDeniedColumns: data.updateDeniedColumns});
+				truncated: data.truncated, columnTypes: data.columnTypes, editColumnTypes: data.editColumnTypes, updateDeniedColumns: data.updateDeniedColumns});
 			if (data.hasNext !== undefined) {
 				const hasNext = data.hasNext;
 				setDiscoveries((previous) => ({...previous, [activeIndex]: {count: page, hasNext}}));
@@ -223,7 +229,8 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 				if (!response.success) return showError("翻页失败", response.message);
 				data = response.result;
 			}
-			const next: Page = {page, rows: data.rows, editIds: data.editIds, readOnly: data.readOnly, updateDeniedColumns: data.updateDeniedColumns};
+			const next: Page = {page, rows: data.rows, columnTypes: pageColumnTypes(data, current?.columnTypes, item.columnTypes), editIds: data.editIds,
+				readOnly: data.readOnly, updateDeniedColumns: data.updateDeniedColumns};
 			if ("hasNext" in data) {
 				next.rowSource = data.rowSource;
 				next.truncated = data.truncated;
@@ -272,9 +279,9 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 			})} />
 		<section className="database-result-set" aria-label={`语句 ${item.statement} 的结果`}>
 			{item.error ? <Alert type="error" showIcon title={`第 ${item.statement} 条语句执行失败`} description={item.error} />
-				: item.columns ? <QueryRows key={activeIndex} item={item} connectionId={connectionId} connectionName={connectionName}
+				: item.columns ? <QueryRows key={activeIndex} memory={memories[activeIndex]} item={item} connectionId={connectionId} connectionName={connectionName}
 					session={session} current={current} busy={busy} loadCellText={loadCellText}
-					exportTarget={replay && {connectionId, name: `查询结果-${item.statement}`,
+					exportTarget={replay && {connectionId, exportLayout:item.exportLayout, name: `查询结果-${item.statement}`,
 						manualLimit: item.autoLimit === undefined, input: {source: "query", batchId: result.batchId, ...replay}}}
 					confirmedPages={confirmedPages} canFetchNext={canFetchNext} editing={editing} rowActions={rowActions} applied={applied} draftHistory={draftHistory}
 					refresh={{enabled: Boolean(replay), loading: refreshingIndex === activeIndex, onRefresh: requestRefresh}}

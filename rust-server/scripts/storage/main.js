@@ -1,3 +1,4 @@
+import {exportLayout} from "./exportLayout.js";
 import {storage} from "./httpVersions.js";
 import {beforeHttp,publicCall} from "./httpCollab.js";
 import {installShares,shareResources,appendShares} from "./shares.js";
@@ -158,6 +159,7 @@ async function dispatch(req){
                 // read-only expression policy as the original workbench.
                 const ast=readOnlyStatement(stmt.sql);
                 stmt.replayable=ast?.type==="select";
+                if(stmt.replayable)stmt.exportLayout=exportLayout(ast);
                 stmt.localOnly=usesSessionVariables(ast);
                 if(/^\s*SELECT\b/i.test(stmt.sql)){
                     const table=ast?.from?.length===1?ast.from[0]:null;

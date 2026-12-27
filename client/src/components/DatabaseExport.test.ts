@@ -52,13 +52,15 @@ test("表导出保留生效的筛选及行数，按序获取进度并直接传�
 	assert.equal(post.mock.callCount(), 3);
 });
 
-test("按结果凭证重放手写 LIMIT，不额外传行数或把 JSON 文件作为接口响应解析", async t => {
+test("空结果缺少字段配置时保留手写 LIMIT 和 OFFSET，独立传递导出上限", async t => {
 	const post = t.mock.method(request, "post", async url => url === base ? started : done);
 	const file = new Blob(['{"columns":[],"rows":[]}'], {type: "application/octet-stream"});
 	t.mock.method(raw, "post", async () => ({status: 200, headers: {}, data: file}));
 	const result = await runDatabaseExport(query, {format: "json", threads: 1, limit: 10}, new AbortController().signal, () => {});
-	assert.deepEqual(post.mock.calls[0].arguments[1], {...query.input, format: "json", threads: 1});
+	assert.deepEqual(post.mock.calls[0].arguments[1], {...query.input, format: "json", threads: 1, outputLimit: 10});
 	assert.equal(result, file);
+	await runDatabaseExport(query, options, new AbortController().signal, () => {});
+	assert.deepEqual(post.mock.calls[2].arguments[1], {...query.input, ...options});
 });
 
 test("取消正在创建的任务时，等待任务编号并使用独立请求释放任务", async t => {
@@ -170,4 +172,19 @@ test("列表按任务取消，未完成的任务保留，取消不触发失败�
 	assert.deepEqual(queue.snapshot().map(t => t.stage), ["cancelled", "cancelled"]);
 	assert.deepEqual(post.mock.calls.slice(2).map(c => c.arguments[0]), [base + "/1/cancel", base + "/2/cancel"]);
 	assert.equal(exportIndicator(queue.snapshot()), undefined);
+});
+
+test("导出上限仅按查询行数下推，手写 LIMIT 不覆盖，普通字段无需浏览器往返",async t=>{
+	const post=t.mock.method(request,"post",async url=>url===base ? started : done);
+	t.mock.method(raw,"post",async()=>({status:200,headers:{"content-type":"application/octet-stream"},data:new Blob()}));
+	const plan = {fields:[{name:"a",type:"int"},{name:"b",type:"varchar"}],
+		columns:[{index:1,alias:"新名称",selected:true},{index:0,alias:"a",selected:false}],
+		discardFilterErrors:true,keepTransformErrors:false};
+	for (const [target,limitBy,pushed] of [[table,"filtered",false],[table,"query",true],[query,"query",false]] as const) {
+		const i=post.mock.callCount();
+		await runDatabaseExport(target,{...options,limit:7,plan:{...plan,limitBy}},new AbortController().signal,()=>{});
+		assert.equal(post.mock.callCount(),i+2);
+		assert.deepEqual(post.mock.calls[i].arguments[1],{...target.input,...options,...(pushed?{limit:7}:{}),
+			processing:{columns:["新名称"],sourceColumns:["a","b"],sourceTypes:["int","varchar"],limit:7,limitBy,projection:[1]}});
+	}
 });

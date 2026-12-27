@@ -5,7 +5,8 @@ import {isDesktopApp} from "../http/apiBase.ts";
 export type QueryRun = {session: string; runId: string; stopping?: boolean} & (
 	{kind: "query"; from: number} | {kind: "page" | "refresh"; page: number; statement: number}
 );
-export type QueryView = {stopping: boolean; reconnecting: boolean; retained?: boolean; progress?: DatabaseStatementProgress};
+export type QueryView = {stopping: boolean; reconnecting: boolean; retained?: boolean; progress?: DatabaseStatementProgress;
+	phase?: DatabaseQueryStatus<unknown>["phase"] | "submitting" | "confirming"};
 export type QueryStart = (id: string) => Promise<AppClient.Result<DatabaseQueryRegistration>>;
 type Control<T> = (action: DatabaseQueryAction, attach?: boolean, signal?: AbortSignal, timeout?: number) =>
 	Promise<AppClient.Result<DatabaseQueryStatus<T>>>;
@@ -101,6 +102,10 @@ export class QueryMonitor<T> {
 	private disconnected = false;
 	private retryAt = 0;
 	private registered = false;
+	private phase?: QueryView["phase"];
+	private stopPending = false;
+	private cancelledBeforeStart = false;
+	private stopFailed = false;
 	private retained?: boolean;
 	private stopping = false;
 	private stopSent = false;
@@ -119,7 +124,7 @@ export class QueryMonitor<T> {
 	}
 
 	private update() {
-		if (!this.detached) this.publish({stopping: this.stopping, retained: this.retained, reconnecting: this.offline || this.disconnected, progress: this.progress});
+		if (!this.detached) this.publish({phase: this.phase, stopping: this.stopping, retained: this.retained, reconnecting: this.offline || this.disconnected, progress: this.progress});
 	}
 
 	private connect(ticket: string) {
@@ -159,13 +164,20 @@ export class QueryMonitor<T> {
 		if (this.detached || this.stopSent) return;
 		this.stopping = true;
 		this.update();
-		if (!this.registered) return;
+		this.stopFailed = false;
 		this.stopSent = true;
+		this.stopPending = true;
 		const response = await this.control("stop", false, undefined, 12000);
+		this.stopPending = false;
 		if (this.detached) return;
-		if (!response.success) {
+		if (response.success && response.result?.state === "done" && response.result.stopped) {
+			// Only a pre-registration cancellation returns a terminal stop response.
+			this.cancelledBeforeStart = true;
+			this.request?.abort();
+		} else if (!response.success) {
+			this.stopFailed = true;
 			this.stopSent = this.stopping = false;
-			this.report(response.message);
+			this.report(/timeout of \d+ms exceeded/i.test(response.message) ? "停止请求超时，正在核对查询状态" : response.message);
 			this.update();
 		}
 		this.wake?.();
@@ -194,21 +206,42 @@ export class QueryMonitor<T> {
 
 	async follow(start?: QueryStart, runId = ""): Promise<DatabaseQueryStatus<T> | undefined> {
 		// An ambiguous registration response must never cause a second POST of the SQL.
-		const initial = await start?.(runId);
-		this.registered = !!initial?.success;
-		if (initial?.success) this.retained = initial.result.retained;
-		// Close can race registration. Also close after the registration request settles.
-		if (this.closing && initial) void this.control("close");
-		if (this.detached) return;
-		if (initial && !initial.success && initial.code < 500) return {state: "error", error: initial.message};
-		if (this.stopping) void this.stop();
+		const registration: {response?: Awaited<ReturnType<QueryStart>>} = {};
+		if (start) {
+			const submitted = start(runId).then(response => {
+				registration.response = response;
+				if (this.closing) void this.control("close");
+				this.wake?.();
+			});
+			// The stop response can settle before the original POST.
+			if (!this.cancelledBeforeStart && !this.detached) await Promise.race([submitted, new Promise<void>(resolve => {
+				// A failed stop tells us nothing about whether the pending SQL was registered.
+				this.wake = () => { if (this.detached || this.cancelledBeforeStart || !this.stopFailed) resolve(); };
+			})]);
+			this.wake = undefined;
+		}
 		let missing = 0;
 		let timeout = 8000;
 		while (!this.detached) {
+			if (this.cancelledBeforeStart) return {state: "done", stopped: true};
+			if (!this.registered && start) {
+				const initial = registration.response;
+				if (initial?.success) {
+					if (initial.result.state === "done") return initial.result;
+					this.registered = true;
+					this.retained = initial.result.retained;
+				} else {
+					if (initial && initial.code < 500) return {state: "error", error: initial.message};
+					this.phase = "confirming";
+					this.update();
+				}
+			}
 			const attach = !this.retained && !this.socket && Date.now() >= this.retryAt;
 			this.request = new AbortController();
+			const checkStop = this.stopSent && !this.stopPending;
 			const response = await this.control("status", attach, this.request.signal, timeout);
 			if (this.detached) return;
+			if (this.cancelledBeforeStart) return {state: "done", stopped: true};
 			if (!response.success) {
 				if (response.code < 500) return {state: "error", error: response.message};
 				this.offline = true;
@@ -222,11 +255,18 @@ export class QueryMonitor<T> {
 			this.offline = false;
 			const status = response.result;
 			if (status?.state === "missing") {
-				if (!this.registered && ++missing < 4) {
+				if (this.stopPending) {
+					await this.wait(250);
+					continue;
+				}
+				// Bound only repeated "missing" replies, never the duration of a running query.
+				if (!this.registered && ++missing < (start ? 61 : 4)) {
 					await this.wait(500);
 					continue;
 				}
-				return {state: "missing", error: initial && !initial.success ? initial.message : "查询已过期或服务已重启，请核对执行结果"};
+				if (this.stopFailed) return {state: "error", error: "未收到停止确认，请核对查询是否已执行"};
+				if (start && !this.registered) return {state: "error", error: "未能确认查询状态，请先核对数据库执行情况，避免重复执行"};
+				return {state: "missing", error: "查询已过期或服务已重启，请核对执行结果"};
 			}
 			if (status?.state === "done" || status?.state === "error") {
 				// The server admits another run in this session only after ACK.
@@ -237,9 +277,10 @@ export class QueryMonitor<T> {
 			}
 			if (status?.state !== "running" && status?.state !== "stopping") return {state: "error", error: "查询状态无效"};
 			this.registered = true;
+			this.phase = status.phase;
 			this.retained = status.retained === true;
 			if (status.state === "stopping") this.stopping = this.stopSent = true;
-			if (this.stopping && !this.stopSent) void this.stop();
+			else if (checkStop) this.stopping = this.stopSent = false;
 			if (status.progress) this.progress = status.progress;
 			// After a network switch the browser may still think the old socket is open.
 			if (status.reconnect && this.ready) {

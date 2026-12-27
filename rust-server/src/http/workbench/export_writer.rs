@@ -1,4 +1,8 @@
+use serde::ser::{SerializeMap, Serializer};
+use serde_json::value::RawValue;
 use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{self, Write},
 };
@@ -16,9 +20,53 @@ pub(super) enum Format {
     Json,
 }
 
+/// Legacy exports may have duplicate SQL labels. Reserve all original labels
+/// before assigning suffixes so a later column never loses its own name.
+pub(super) fn json_keys(columns: &[String]) -> Vec<String> {
+    let reserved: HashSet<_> = columns.iter().map(String::as_str).collect();
+    let mut counts = HashMap::new();
+    columns
+        .iter()
+        .map(|name| {
+            let count = counts.entry(name).or_insert(0usize);
+            loop {
+                *count += 1;
+                if *count == 1 {
+                    return name.clone();
+                }
+                let candidate = format!("{name}_{count}");
+                if !reserved.contains(candidate.as_str()) {
+                    return candidate;
+                }
+            }
+        })
+        .collect()
+}
+
+fn json_row<T: serde::Serialize>(
+    bytes: &mut Vec<u8>,
+    index: usize,
+    keys: &[String],
+    row: &[T],
+) -> Result<(), String> {
+    if keys.len() != row.len() {
+        return Err("结果列已变化，请重新查询".into());
+    }
+    if index != 0 {
+        bytes.push(b',');
+    }
+    let mut serializer = serde_json::Serializer::new(bytes);
+    let mut object = serializer.serialize_map(Some(keys.len())).map_err(|e| e.to_string())?;
+    for (key, value) in keys.iter().zip(row) {
+        object.serialize_entry(key, value).map_err(|e| e.to_string())?;
+    }
+    object.end().map_err(|e| e.to_string())
+}
+
 /// A batch can be encoded without owning the file or waiting for earlier batches.
 pub(super) fn encode(
     format: Format,
+    keys: &[String],
     first_row: usize,
     rows: Vec<Vec<Option<String>>>,
 ) -> Result<Vec<u8>, String> {
@@ -27,32 +75,120 @@ pub(super) fn encode(
         return Err("导出批次跨越了 Excel 工作表边界".into());
     }
     for (i, row) in rows.into_iter().enumerate() {
-        let cells = row.iter().map(|v| v.as_deref());
+        let cells = row.iter().map(|v| Cell::text(v.as_deref()));
         match format {
             Format::Csv => csv_row(&mut bytes, cells),
-            Format::Json => {
-                if first_row != 0 || i != 0 {
-                    bytes.push(b',');
-                }
-                serde_json::to_writer(&mut bytes, &row).map_err(|e| e.to_string())?;
-            }
+            Format::Json => json_row(&mut bytes, first_row + i, keys, &row)?,
             Format::Xlsx => xlsx_row(&mut bytes, first_row % SHEET_ROWS + i + 2, cells)?,
         }
     }
     Ok(bytes)
 }
 
-fn csv_row<'a>(out: &mut Vec<u8>, cells: impl Iterator<Item = Option<&'a str>>) {
+/// Each literal is validated separately, including nested JSON. Never round-trip
+/// the numeric tokens through a native number when writing the exported data.
+pub(super) fn encode_typed(
+    format: Format,
+    keys: &[String],
+    first_row: usize,
+    rows: Vec<Vec<String>>,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    if format == Format::Xlsx && rows.len() > SHEET_ROWS - first_row % SHEET_ROWS {
+        return Err("导出批次跨越了 Excel 工作表边界".into());
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        let literals = row
+            .iter()
+            .enumerate()
+            .map(|(j, value)| {
+                serde_json::from_str::<&RawValue>(value)
+                    .map_err(|_| format!("导出第 {} 行第 {} 列不是有效的 JSON 值", first_row + i + 1, j + 1))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if format == Format::Json {
+            json_row(&mut bytes, first_row + i, keys, &literals)?;
+            continue;
+        }
+        let cells = literals
+            .into_iter()
+            .map(Cell::from_literal)
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter();
+        if format == Format::Csv {
+            csv_row(&mut bytes, cells);
+        } else {
+            xlsx_row(&mut bytes, first_row % SHEET_ROWS + i + 2, cells)?;
+        }
+    }
+    Ok(bytes)
+}
+
+enum Cell<'a> {
+    Blank,
+    Text(Cow<'a, str>),
+    Number(&'a str),
+    Boolean(&'a str),
+}
+
+impl<'a> Cell<'a> {
+    fn text(value: Option<&'a str>) -> Self {
+        value.map_or(Self::Blank, |s| Self::Text(Cow::Borrowed(s)))
+    }
+
+    fn from_literal(value: &'a RawValue) -> Result<Self, String> {
+        let raw = value.get();
+        Ok(match raw.as_bytes()[0] {
+            b'n' => Self::Blank,
+            b't' | b'f' => Self::Boolean(raw),
+            b'"' => Self::Text(Cow::Owned(serde_json::from_str(raw).map_err(|e| e.to_string())?)),
+            b'[' | b'{' => Self::Text(Cow::Borrowed(raw)),
+            _ => Self::Number(raw),
+        })
+    }
+}
+
+// Excel has 15 significant decimal digits and cannot store subnormal numbers.
+fn excel_number(raw: &str) -> bool {
+    let digits = raw.split(['e', 'E']).next().unwrap().bytes()
+        .filter(u8::is_ascii_digit)
+        .skip_while(|&b| b == b'0')
+        .count();
+    digits == 0 || (digits <= 15 && raw.parse::<f64>().is_ok_and(|n| n.is_normal()))
+}
+
+// A minus followed exclusively by decimal digits and an optional fraction
+// needs no formula escape. Never trim or parse this through a floating point type.
+fn negative_decimal(text: &str) -> bool {
+    let Some(number) = text.strip_prefix('-') else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|byte| byte.is_ascii_digit());
+    match number.split_once('.') {
+        Some((whole, fraction)) => digits(whole) && digits(fraction),
+        None => digits(number),
+    }
+}
+
+fn csv_row<'a>(out: &mut Vec<u8>, cells: impl Iterator<Item = Cell<'a>>) {
     for (i, cell) in cells.enumerate() {
         if i != 0 {
             out.push(b',');
         }
-        let Some(text) = cell else { continue };
+        let text = match cell {
+            Cell::Blank => continue,
+            Cell::Number(raw) | Cell::Boolean(raw) => {
+                out.extend_from_slice(raw.as_bytes());
+                continue;
+            }
+            Cell::Text(ref value) => value.as_ref(),
+        };
         // CSV quoting alone doesn't prevent a spreadsheet from evaluating formulas.
         let trimmed = text
             .trim_start_matches(|c: char| c.is_whitespace() || c.is_control() || c == '\u{feff}');
         let protect = text.starts_with(['\t', '\r', '\n'])
-            || trimmed.starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠']);
+            || (trimmed.starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
+                && !negative_decimal(text));
         let quote = text.contains([',', '"', '\r', '\n']);
         if quote {
             out.push(b'"');
@@ -76,7 +212,7 @@ fn csv_row<'a>(out: &mut Vec<u8>, cells: impl Iterator<Item = Option<&'a str>>) 
 fn xlsx_row<'a>(
     out: &mut Vec<u8>,
     number: usize,
-    cells: impl Iterator<Item = Option<&'a str>>,
+    cells: impl Iterator<Item = Cell<'a>>,
 ) -> Result<(), String> {
     write!(out, r#"<row r="{number}">"#).unwrap();
     for (i, cell) in cells.enumerate() {
@@ -84,9 +220,21 @@ fn xlsx_row<'a>(
             return Err("Excel 最多支持 16384 列，请改用 CSV 或 JSON 导出".into());
         }
         // Always emit a cell, even for NULL, so later columns stay in position.
-        let Some(text) = cell else {
-            out.extend_from_slice(b"<c/>");
-            continue;
+        let text = match cell {
+            Cell::Blank => {
+                out.extend_from_slice(b"<c/>");
+                continue;
+            }
+            Cell::Boolean(raw) => {
+                write!(out, r#"<c t="b"><v>{}</v></c>"#, u8::from(raw == "true")).unwrap();
+                continue;
+            }
+            Cell::Number(raw) if excel_number(raw) => {
+                write!(out, r#"<c t="n"><v>{raw}</v></c>"#).unwrap();
+                continue;
+            }
+            Cell::Number(raw) => raw,
+            Cell::Text(ref value) => value.as_ref(),
         };
         if text.len() > CELL_LENGTH
             && text.encode_utf16().take(CELL_LENGTH + 1).count() > CELL_LENGTH
@@ -149,20 +297,17 @@ impl Writer {
         Ok(Self(match format {
             Format::Csv => {
                 let mut header = b"\xef\xbb\xbf".to_vec();
-                csv_row(&mut header, names);
+                csv_row(&mut header, names.map(Cell::text));
                 file.write_all(&header).map_err(io_error)?;
                 Output::Csv(file)
             }
             Format::Json => {
-                let mut header = br#"{"columns":"#.to_vec();
-                serde_json::to_writer(&mut header, &columns).map_err(|e| e.to_string())?;
-                header.extend_from_slice(br#","rows":["#);
-                file.write_all(&header).map_err(io_error)?;
+                file.write_all(b"[").map_err(io_error)?;
                 Output::Json(file)
             }
             Format::Xlsx => {
                 let mut header = Vec::new();
-                xlsx_row(&mut header, 1, names)?;
+                xlsx_row(&mut header, 1, names.map(Cell::text))?;
                 let mut workbook = Box::new(Workbook {
                     zip: ZipWriter::new(file),
                     header,
@@ -187,7 +332,7 @@ impl Writer {
         match self.0 {
             Output::Csv(file) => Ok(file),
             Output::Json(mut file) => {
-                file.write_all(b"]}").map_err(io_error)?;
+                file.write_all(b"]").map_err(io_error)?;
                 Ok(file)
             }
             Output::Xlsx(book) => book.finish().map_err(io_error),
@@ -311,8 +456,10 @@ mod tests {
     #[test]
     fn json_keeps_duplicate_columns_null_and_order_across_batches() {
         let mut writer = writer(Format::Json, &["列", "列"]);
+        let keys = json_keys(&["列".into(), "列".into()]);
         let first = encode(
             Format::Json,
+            &keys,
             0,
             vec![
                 vec![None, Some("".into())],
@@ -320,17 +467,96 @@ mod tests {
             ],
         )
         .unwrap();
-        let last = encode(Format::Json, 2, vec![vec![Some("0001".into()), None]]).unwrap();
+        let last = encode(Format::Json, &keys, 2, vec![vec![Some("0001".into()), None]]).unwrap();
         writer.append(&first, 2).unwrap();
         writer.append(&last, 1).unwrap();
         let result: serde_json::Value = serde_json::from_str(&read_text(writer)).unwrap();
         assert_eq!(
             result,
-            serde_json::json!({
-                "columns":["列", "列"],
-                "rows":[[null,""],["a\n\"b",null],["0001",null]]
-            })
+            serde_json::json!([
+                {"列":null,"列_2":""},
+                {"列":"a\n\"b","列_2":null},
+                {"列":"0001","列_2":null}
+            ])
         );
+    }
+
+    #[test]
+    fn json_keys_reserve_existing_suffixes() {
+        let keys = json_keys(&["v", "v", "v_2", "v", "v_2"].map(str::to_owned));
+        assert_eq!(keys, ["v", "v_3", "v_2", "v_4", "v_2_2"]);
+        assert!(encode(Format::Json, &keys, 0, vec![vec![None]]).is_err());
+    }
+
+    #[test]
+    fn typed_json_preserves_values_and_exact_numbers_across_batches() {
+        let raw = r#"{"id":184467440737095516159,"list":[1.00000000000000000001,false]}"#;
+        let mut writer = writer(Format::Json, &["z", "a"]);
+        for (i, row) in [[raw, "null"], ["true", r#""001""#]].into_iter().enumerate() {
+            let batch = encode_typed(Format::Json, &["z".into(), "a".into()], i, vec![row.map(str::to_owned).to_vec()]).unwrap();
+            writer.append(&batch, 1).unwrap();
+        }
+        assert_eq!(
+            read_text(writer),
+            format!(r#"[{{"z":{raw},"a":null}},{{"z":true,"a":"001"}}]"#)
+        );
+    }
+
+    #[test]
+    fn typed_spreadsheets_distinguish_text_from_values() {
+        let values = [
+            "null", "true", "false", "-1e3", r#""-1e3""#, r#""\u003d1""#, "[1,2]",
+            "1234567890123456", "1.123456789012345", "1e-400", "1e400",
+        ];
+        let batch = |format| {
+            String::from_utf8(encode_typed(format, &[], 0, vec![values.map(str::to_owned).to_vec()]).unwrap()).unwrap()
+        };
+        assert_eq!(batch(Format::Csv), ",true,false,-1e3,'-1e3,'=1,\"[1,2]\",1234567890123456,1.123456789012345,1e-400,1e400\r\n");
+        let xml = batch(Format::Xlsx);
+        roxmltree::Document::parse(&xml).unwrap();
+        assert!(xml.starts_with(r#"<row r="2"><c/><c t="b"><v>1</v></c><c t="b"><v>0</v></c><c t="n"><v>-1e3</v></c>"#));
+        for text in ["-1e3", "=1", "[1,2]", "1234567890123456", "1.123456789012345", "1e-400", "1e400"] {
+            assert!(xml.contains(&format!(">{text}</t>")));
+        }
+    }
+
+    #[test]
+    fn typed_batches_reject_invalid_cells_and_cross_sheet_rows() {
+        for format in [Format::Csv, Format::Xlsx, Format::Json] {
+            for value in ["", "-1+1", "false,true", "01", "[1,]", "NaN", "1</v>", r#""\q""#] {
+                assert!(encode_typed(format, &["v".into()], 0, vec![vec![value.into()]]).is_err(), "{value}");
+            }
+        }
+        assert!(encode_typed(Format::Xlsx, &[], SHEET_ROWS - 1, vec![vec![], vec![]]).is_err());
+    }
+
+    #[test]
+    fn mysql_exports_keep_full_integer_and_decimal_text() {
+        let values = [
+            "18446744073709551615",
+            "-9223372036854775808",
+            "9007199254740993.12345678901234567890",
+            "-0.0000000000000000000100",
+        ];
+        let batch = |format| {
+            encode(format, &["a","b","c","d"].map(str::to_owned), 0, vec![values.map(|s| Some(s.to_owned())).to_vec()]).unwrap()
+        };
+        assert_eq!(batch(Format::Csv), format!("{}\r\n", values.join(",")).as_bytes());
+        assert_eq!(batch(Format::Json), serde_json::to_vec(&serde_json::json!({"a":values[0],"b":values[1],"c":values[2],"d":values[3]})).unwrap());
+        let xlsx = String::from_utf8(batch(Format::Xlsx)).unwrap();
+        assert_eq!(xlsx.matches("inlineStr").count(), values.len());
+        for text in values {
+            assert!(xlsx.contains(&format!(">{text}</t>")));
+        }
+    }
+
+    #[test]
+    fn only_strict_negative_decimals_skip_csv_formula_escaping() {
+        for value in ["-", "-.1", "-1.", "-1.0.1", "-1+2", "-1e3", "-1\t", " -1", "－1", "+1", "=1"] {
+            let mut output = Vec::new();
+            csv_row(&mut output, std::iter::once(Cell::text(Some(value))));
+            assert_eq!(output[0], b'\'', "{value:?}");
+        }
     }
 
     #[test]
@@ -338,6 +564,7 @@ mod tests {
         let mut writer = writer(Format::Csv, &["=1", "姓名", "a,b"]);
         let rows = encode(
             Format::Csv,
+            &[],
             0,
             vec![
                 vec![Some(" \t@cmd".into()), Some("中\r\n\"文\"".into()), None],
@@ -371,7 +598,7 @@ mod tests {
         assert_eq!(read_text(writer(Format::Csv, &["id"])), "\u{feff}id\r\n");
         assert_eq!(
             read_text(writer(Format::Json, &["id"])),
-            r#"{"columns":["id"],"rows":[]}"#
+            "[]"
         );
         let file = writer(Format::Xlsx, &["id"]).finish().unwrap();
         let mut zip = zip::ZipArchive::new(file).unwrap();
@@ -390,6 +617,7 @@ mod tests {
         book.rows = SHEET_ROWS - 1;
         let last = encode(
             Format::Xlsx,
+            &[],
             SHEET_ROWS - 1,
             vec![vec![
                 Some("01234567890123456789".into()),
@@ -401,6 +629,7 @@ mod tests {
         writer.append(&last, 1).unwrap();
         let next = encode(
             Format::Xlsx,
+            &[],
             SHEET_ROWS,
             vec![vec![Some("=1+2".into()), None, None]],
         )
@@ -427,11 +656,12 @@ mod tests {
 
     #[test]
     fn xlsx_rejects_overflow_instead_of_silently_truncating() {
-        assert!(encode(Format::Xlsx, SHEET_ROWS - 1, vec![vec![], vec![]]).is_err());
-        assert!(encode(Format::Xlsx, 0, vec![vec![None; SHEET_COLUMNS + 1]]).is_err());
-        assert!(encode(Format::Xlsx, 0, vec![vec![Some("字".repeat(CELL_LENGTH))]]).is_ok());
+        assert!(encode(Format::Xlsx, &[], SHEET_ROWS - 1, vec![vec![], vec![]]).is_err());
+        assert!(encode(Format::Xlsx, &[], 0, vec![vec![None; SHEET_COLUMNS + 1]]).is_err());
+        assert!(encode(Format::Xlsx, &[], 0, vec![vec![Some("字".repeat(CELL_LENGTH))]]).is_ok());
         assert!(encode(
             Format::Xlsx,
+            &[],
             0,
             vec![vec![Some("字".repeat(CELL_LENGTH + 1))]]
         )

@@ -1,4 +1,4 @@
-//! Desktop proxy ownership of retained remote console runs.
+//! Desktop proxy ownership of retained remote console runs and exports.
 use super::{
     destination, origin, to_bytes, Body, Client, Deserialize, Duration, Serialize, Value, OFFLINE,
 };
@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex},
 };
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{watch, Semaphore, SemaphorePermit};
 
 // Keep outstanding registrations through normal process exit as well as a
 // crash. Dropping a window, router or request must not unregister a live run.
@@ -18,6 +18,7 @@ static SLOTS: Semaphore = Semaphore::const_new(32);
 struct Active {
     _registration: Registration,
     _slot: SemaphorePermit<'static>,
+    export_activity: Option<watch::Sender<()>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -27,6 +28,8 @@ struct Target {
     connection: String,
     session: String,
     run: String,
+    #[serde(default)]
+    export: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -41,7 +44,29 @@ struct Input {
 
 pub(super) struct Query {
     target: Target,
-    submit: bool,
+    action: Action,
+}
+
+#[derive(PartialEq)]
+enum Action {
+    Submit,
+    Release,
+    Download,
+}
+
+// Cover abandoned WebViews too. The server expires idle exports after at most
+// ten minutes. Drop the timer immediately on a normal download or cancel.
+fn track_export(target: Target) -> watch::Sender<()> {
+    let (tx, mut rx) = watch::channel(());
+    tokio::spawn(async move {
+        while let Ok(changed) = tokio::time::timeout(Duration::from_secs(660), rx.changed()).await {
+            if changed.is_err() {
+                return;
+            }
+        }
+        RUNS.lock().unwrap().remove(&target);
+    });
+    tx
 }
 
 fn token(s: &str) -> bool {
@@ -70,7 +95,7 @@ pub(super) async fn inspect(
             .strip_prefix("query/results/")
             .is_some_and(|batch| token(batch.strip_suffix("/refresh").unwrap_or(batch)));
     if parts.method != Method::POST
-        || (!submit && op != "query/control")
+        || (!submit && op != "query/control" && op != "export" && !op.starts_with("export/"))
         || !valid_id(id)
         || parts
             .headers
@@ -87,6 +112,44 @@ pub(super) async fn inspect(
     else {
         return Ok(None);
     };
+    if op == "export" || op.starts_with("export/") {
+        let (run, action) = if op == "export" {
+            (uuid::Uuid::new_v4().simple().to_string(), Some(Action::Submit))
+        } else {
+            let Some((job, operation)) = op.strip_prefix("export/").and_then(|s| s.split_once('/'))
+            else {
+                return Ok(None);
+            };
+            if !token(job) {
+                return Ok(None);
+            }
+            let action = match operation {
+                "cancel" => Some(Action::Release),
+                "download" => Some(Action::Download),
+                "progress" | "next" | "submit" => None,
+                _ => return Ok(None),
+            };
+            (job.to_owned(), action)
+        };
+        let target = Target {
+            base: base.to_owned(),
+            account: account.to_owned(),
+            connection: id.to_owned(),
+            session: String::new(),
+            run,
+            export: true,
+        };
+        if action != Some(Action::Submit) {
+            let runs = RUNS.lock().unwrap();
+            let Some(active) = runs.get(&target) else {
+                return Ok(None);
+            };
+            if let Some(activity) = &active.export_activity {
+                activity.send_replace(());
+            }
+        }
+        return Ok(action.map(|action| Query { target, action }));
+    }
     // Same JSON limit as the database router. Skip SQL and replay data while
     // decoding and forward the original bytes, including any unknown fields.
     let bytes = to_bytes(std::mem::take(body), 32 * 1024 * 1024)
@@ -108,11 +171,15 @@ pub(super) async fn inspect(
         connection: id.to_owned(),
         session: input.session,
         run: input.run_id,
+        export: false,
     };
     if !submit && !RUNS.lock().unwrap().contains_key(&target) {
         return Ok(None);
     }
-    Ok(Some(Query { target, submit }))
+    Ok(Some(Query {
+        target,
+        action: if submit { Action::Submit } else { Action::Release },
+    }))
 }
 
 impl Query {
@@ -123,7 +190,22 @@ impl Query {
         mut request: reqwest::RequestBuilder,
     ) -> Result<(reqwest::Response, Option<Vec<u8>>), &'static str> {
         let target = self.target;
-        let registration = if self.submit {
+        let submit = self.action == Action::Submit;
+        if self.action == Action::Download {
+            let remote = request.send().await.map_err(|_| OFFLINE)?;
+            // The server transfers file ownership before sending these headers.
+            // JSON errors leave the job registered for the client's cancel.
+            if remote.status() == reqwest::StatusCode::OK
+                && remote
+                    .headers()
+                    .get("content-type")
+                    .is_some_and(|v| v == "application/octet-stream")
+            {
+                RUNS.lock().unwrap().remove(&target);
+            }
+            return Ok((remote, None));
+        }
+        let registration = if submit {
             const FAILED: &str = "无法向守护进程登记远程查询";
             let slot = SLOTS.try_acquire().map_err(|_| "远程查询任务过多")?;
             let value = serde_json::to_value(&target).map_err(|_| FAILED)?;
@@ -132,6 +214,7 @@ impl Query {
                     .await
                     .map_err(|_| FAILED)?,
                 _slot: slot,
+                export_activity: target.export.then(|| track_export(target.clone())),
             });
             let mut runs = RUNS.lock().unwrap();
             if runs.contains_key(&target) {
@@ -139,17 +222,20 @@ impl Query {
             }
             runs.insert(target.clone(), guard.clone());
             request = request.header("x-node-tools-app-query", "1");
+            if target.export {
+                request = request.header("x-node-tools-export-id", &target.run);
+            }
             Some(guard)
         } else {
             RUNS.lock().unwrap().get(&target).cloned()
         };
-        let receipt = read_receipt(request, self.submit).await;
+        let receipt = read_receipt(request, submit, &target).await;
         let success = receipt.as_ref().is_ok_and(|(_, _, ok)| *ok);
-        if self.submit && receipt.is_err() {
+        if submit && receipt.is_err() {
             // A transport failure can happen after the server accepted the run.
             close(&target).await;
         }
-        if (self.submit && !success) || (!self.submit && success) {
+        if submit != success {
             let mut runs = RUNS.lock().unwrap();
             if let Some(guard) = registration.as_ref() {
                 if runs.get(&target).is_some_and(|r| Arc::ptr_eq(r, guard)) {
@@ -165,12 +251,15 @@ impl Query {
 async fn read_receipt(
     request: reqwest::RequestBuilder,
     submit: bool,
+    target: &Target,
 ) -> Result<(reqwest::Response, Vec<u8>, bool), &'static str> {
-    let mut remote = request
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-        .map_err(|_| OFFLINE)?;
+    let request = if target.export && !submit {
+        // Cancellation waits for the export stream to drain.
+        request
+    } else {
+        request.timeout(Duration::from_secs(8))
+    };
+    let mut remote = request.send().await.map_err(|_| OFFLINE)?;
     let mut bytes = Vec::new();
     while let Some(chunk) = remote.chunk().await.map_err(|_| OFFLINE)? {
         if bytes.len() + chunk.len() > 64 * 1024 {
@@ -179,8 +268,12 @@ async fn read_receipt(
         bytes.extend_from_slice(&chunk);
     }
     let ok = remote.status().is_success()
-        && serde_json::from_slice::<Value>(&bytes)
-            .is_ok_and(|v| v["success"] == true && (!submit || v["result"]["retained"] == true));
+        && serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| {
+            v["success"] == true
+                && (!submit
+                    || (v["result"]["retained"] == true
+                        && (!target.export || v["result"]["jobId"] == target.run)))
+        });
     Ok((remote, bytes, ok))
 }
 
@@ -193,16 +286,20 @@ pub(crate) async fn close_orphan(value: Value) {
 async fn close(target: &Target) {
     if origin(&target.base).as_ref() != Ok(&target.base)
         || !valid_id(&target.connection)
-        || !token(&target.session)
+        || (!target.export && !token(&target.session))
         || !token(&target.run)
         || target.account.is_empty()
     {
         return;
     }
-    let path = format!(
-        "/databaseManager/connections/{}/query/control",
-        target.connection
-    );
+    let (operation, body) = if target.export {
+        (format!("export/{}/cancel", target.run), serde_json::json!({}))
+    } else {
+        ("query/control".to_owned(), serde_json::json!({
+            "session": target.session, "runId": target.run, "action": "close"
+        }))
+    };
+    let path = format!("/databaseManager/connections/{}/{operation}", target.connection);
     let Ok(uri) = path.parse() else { return };
     let Some(url) = destination(&target.base, &uri) else {
         return;
@@ -219,9 +316,7 @@ async fn close(target: &Target) {
         .post(url)
         .header("x-node-tools-account", &target.account)
         .header("x-node-tools-database", "1")
-        .json(&serde_json::json!({
-            "session": target.session, "runId": target.run, "action": "close"
-        }))
+        .json(&body)
         .send()
         .await;
 }
@@ -230,11 +325,93 @@ async fn close(target: &Target) {
 mod tests {
     use super::*;
     use axum::{
+        extract::Path,
         http::{HeaderMap, Request},
         routing::post,
         Json, Router,
     };
     use serde_json::json;
+
+    #[tokio::test]
+    async fn export_proxy_registers_before_start_and_releases_on_cancel_or_streaming_download() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let start = async |headers: HeaderMap, Json(body): Json<Value>| {
+            assert_eq!(headers.get_all("x-node-tools-app-query").iter().count(), 1);
+            assert_eq!(headers["x-node-tools-app-query"], "1");
+            assert_eq!(headers.get_all("x-node-tools-export-id").iter().count(), 1);
+            let job = headers["x-node-tools-export-id"].to_str().unwrap();
+            assert!(token(job));
+            assert_ne!(job, "a".repeat(32));
+            assert!(RUNS.lock().unwrap().keys().any(|t| t.export && t.run == job));
+            crate::ok(json!({"jobId":job, "retained":body["retain"]}))
+        };
+        let cancel = move |headers: HeaderMap, Path(job): Path<String>, Json(body): Json<Value>| {
+            let tx = tx.clone();
+            async move {
+                assert_eq!(headers["x-node-tools-database"], "1");
+                assert_eq!(headers["x-node-tools-account"], "account");
+                assert!(!headers.contains_key("x-node-tools-app-query"));
+                assert!(!headers.contains_key("x-node-tools-export-id"));
+                assert_eq!(body, json!({}));
+                tx.send(job).unwrap();
+                crate::ok(Value::Null)
+            }
+        };
+        let download = async || {
+            ([("content-type", "application/octet-stream")], vec![42u8; 128 * 1024])
+        };
+        let app = Router::new()
+            .route("/databaseManager/connections/42/export", post(start))
+            .route("/databaseManager/connections/42/export/{job}/cancel", post(cancel))
+            .route("/databaseManager/connections/42/export/{job}/download", post(download));
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::super::Connections::new(dir.path());
+        let req = |path: &str, body: Value| {
+            Request::post(format!("/databaseManager/connections/42/export{path}"))
+                .header("x-node-tools-account", "account")
+                .header("x-node-tools-database", "1")
+                .header("content-type", "application/json")
+                .header("x-node-tools-app-query", "0")
+                .header("x-node-tools-export-id", "a".repeat(32))
+                .body(Body::from(body.to_string())).unwrap()
+        };
+        for action in ["cancel", "download", "unretained"] {
+            let start = store
+                .proxy(req("", json!({"retain":action != "unretained"})), &base)
+                .await
+                .unwrap();
+            let bytes = to_bytes(start.into_body(), 1024).await.unwrap();
+            let response: Value = serde_json::from_slice(&bytes).unwrap();
+            let job = response["result"]["jobId"].as_str().unwrap();
+            let active = || {
+                RUNS.lock().unwrap().keys().find(|t| t.base == base && t.run == job).cloned()
+            };
+            if action == "unretained" {
+                assert!(active().is_none());
+                continue;
+            }
+            let target = active().unwrap();
+            if action == "cancel" {
+                close_orphan(serde_json::to_value(target).unwrap()).await;
+                assert_eq!(rx.try_recv().unwrap(), job);
+            }
+            let result = store
+                .proxy(req(&format!("/{job}/{action}"), json!({})), &base)
+                .await
+                .unwrap();
+            assert!(active().is_none());
+            if action == "download" {
+                let bytes = to_bytes(result.into_body(), 128 * 1024).await.unwrap();
+                assert_eq!(bytes.len(), 128 * 1024);
+            } else {
+                assert_eq!(rx.try_recv().unwrap(), job);
+            }
+        }
+        task.abort();
+    }
 
     #[tokio::test]
     async fn only_explicit_managed_queries_are_tagged() {

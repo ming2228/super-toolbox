@@ -27,6 +27,17 @@ pub(super) fn first_text(row: MySqlRow) -> Result<String, sqlx::Error> {
     metadata_text(&row, 0)
 }
 
+pub(crate) async fn identity(conn: &mut MySqlConnection) -> Result<(u64, String), Error> {
+    let text = sqlx::query(
+        "SELECT CONCAT(CONNECTION_ID(), ':', @@server_id, ':', @@hostname, ':', @@port)",
+    )
+    .try_map(first_text)
+    .fetch_one(conn)
+    .await?;
+    let (id, server) = text.split_once(':').ok_or("无法确认 MySQL 会话")?;
+    Ok((id.parse()?, server.to_owned()))
+}
+
 pub(crate) fn ident(value: &str) -> Result<String, Error> {
     if value.is_empty() || value.contains('\0') || value.chars().count() > 64 {
         return Err("无效的数据库标识符".into());
@@ -369,9 +380,10 @@ pub(crate) async fn run(
     // Exports use the same projection, bound filter and primary-key order, without the preview page.
     if action == "export" {
         let names: Vec<_> = columns.iter().map(|c| &c["name"]).collect();
+        let types: Vec<_> = columns.iter().map(|c| &c["dataType"]).collect();
         // The count needs the same filter but no projected casts or primary-key sort.
         return Ok(
-            json!({"sql":sql,"countSource":format!("SELECT 1 {source}"),"columns":names,"binary":binary}),
+            json!({"sql":sql,"countSource":format!("SELECT 1 {source}"),"columns":names,"types":types,"binary":binary}),
         );
     }
     sql.push_str(&format!(" LIMIT {} OFFSET {}", size + 1, (page - 1) * size));
