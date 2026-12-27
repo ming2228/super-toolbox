@@ -31,7 +31,7 @@ static FIELD: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Mode {
     Raw,

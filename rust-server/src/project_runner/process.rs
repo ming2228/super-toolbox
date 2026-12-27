@@ -271,6 +271,41 @@ impl SharedBuild {
     }
 }
 
+// Only keep the latest filter's matching sequence numbers, never a copy of the logs.
+#[derive(Default)]
+struct LogMatches {
+    query: zeroize::Zeroizing<String>,
+    mode: Mode,
+    through: u64,
+    hits: VecDeque<u64>,
+}
+
+impl LogMatches {
+    fn update(&mut self, buffer: &VecDeque<(u64, &'static str, LogText)>, query: &str, mode: Mode) {
+        if self.mode != mode || self.query.as_str() != query {
+            *self = Self {
+                query: zeroize::Zeroizing::new(query.to_owned()),
+                mode,
+                ..Self::default()
+            };
+        }
+        let Some(first) = buffer.front() else {
+            self.hits.clear();
+            return;
+        };
+        while self.hits.front().is_some_and(|seq| *seq < first.0) {
+            self.hits.pop_front();
+        }
+        let start = buffer.partition_point(|row| row.0 <= self.through);
+        for (seq, _, line) in buffer.range(start..) {
+            if line.get(mode).to_lowercase().contains(query) {
+                self.hits.push_back(*seq);
+            }
+            self.through = *seq;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Live {
     listeners: Vec<(std::sync::Weak<Mutex<Live>>, String)>,
@@ -291,6 +326,7 @@ struct Live {
     code: Option<i32>,
     seq: u64,
     buffer: VecDeque<(u64, &'static str, LogText)>,
+    matches: LogMatches,
     bytes: usize,
     classpath: Option<String>,
     operation: Option<&'static str>,
@@ -316,6 +352,7 @@ impl Live {
         self.seq = 0;
         self.bytes = 0;
         self.buffer.clear();
+        self.matches = LogMatches::default();
     }
 
     fn push(&mut self, stream: &'static str, text: String) {
@@ -470,19 +507,26 @@ impl Run {
         let until = input.until.unwrap_or(u64::MAX);
         let mode = input.log_mode;
         let query = input.query.trim().to_lowercase();
-        let memory = |s: &Live| {
-            let matches = s.buffer.iter().filter(|(seq, _, line)| {
-                *seq <= until
-                    && (query.is_empty() || line.get(mode).to_lowercase().contains(&query))
-            });
+        let memory = |s: &mut Live| {
+            let filtered = !query.is_empty();
+            if filtered {
+                s.matches.update(&s.buffer, &query, mode);
+            }
+            let first_match = if filtered {
+                s.matches.hits.front().copied()
+            } else {
+                s.buffer.front().map(|row| row.0)
+            };
+            let start = s.buffer.partition_point(|row| row.0 <= after);
+            let matches = s
+                .buffer
+                .range(start..)
+                .take_while(|row| row.0 <= until)
+                .filter(|row| !filtered || s.matches.hits.binary_search(&row.0).is_ok());
             let mut lines = VecDeque::new();
-            let mut older = false;
+            let mut older = first_match.is_some_and(|seq| seq <= after.min(until));
             let mut newer = false;
             for (seq, stream, text) in matches {
-                if *seq <= after {
-                    older = true;
-                    continue;
-                }
                 if before.is_some_and(|end| *seq >= end) {
                     newer = true;
                     break;
@@ -512,7 +556,7 @@ impl Run {
             json!({"generation":s.generation,"latest":s.seq,"lines":lines,"hasOlder":older,"hasNewer":newer})
         };
         {
-            let s = self.0.lock().unwrap();
+            let mut s = self.0.lock().unwrap();
             let first = s.buffer.front().map_or(1, |l| l.0);
             let end = before
                 .unwrap_or(u64::MAX)
@@ -528,7 +572,7 @@ impl Run {
                 || s.disk_error.is_some()
                 || (s.seq > 0 && (first == 1 || query.is_empty() && covered))
             {
-                return Ok(memory(&s));
+                return Ok(memory(&mut s));
             }
         }
         if let Some(page) = super::journal::read(
@@ -544,7 +588,7 @@ impl Run {
         )? {
             return serde_json::to_value(page).map_err(|_| "读取日志失败".into());
         }
-        Ok(memory(&self.0.lock().unwrap()))
+        Ok(memory(&mut self.0.lock().unwrap()))
     }
 
     pub(super) fn lines(&self, after: u64) -> Vec<Value> {
@@ -1538,6 +1582,43 @@ mod tests {
         assert_eq!(pending.await.unwrap_err(), "已停止");
         drop(first);
         assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[test]
+    fn live_log_search_tracks_new_lines_eviction_and_generation() {
+        let run = Run::default();
+        let page = |after, query: &str| {
+            let input = crate::project_runner::Input {
+                after,
+                query: query.into(),
+                ..Default::default()
+            };
+            run.page(Path::new("."), false, &input).unwrap()
+        };
+        {
+            let mut live = run.0.lock().unwrap();
+            live.reset_log("first".into(), true);
+            live.push("out", "HIT".into());
+            live.push("out", "skip".into());
+        }
+        assert_eq!(page(None, "hit")["lines"][0]["seq"], 1);
+        let idle = page(Some(2), "hit");
+        assert_eq!(idle["lines"], json!([]));
+        assert_eq!(idle["hasOlder"], true);
+        run.log("hit");
+        assert_eq!(page(Some(2), "hit")["lines"][0]["seq"], 3);
+        assert_eq!(page(Some(3), "miss")["hasOlder"], false);
+        assert_eq!(page(Some(3), "hit")["hasOlder"], true);
+        {
+            let mut live = run.0.lock().unwrap();
+            for _ in 0..3000 {
+                live.push("out", "other".into());
+            }
+        }
+        assert_eq!(page(Some(3003), "hit")["hasOlder"], false);
+        run.0.lock().unwrap().reset_log("second".into(), true);
+        run.log("hit");
+        assert_eq!(page(None, "hit")["lines"][0]["seq"], 1);
     }
 
     #[test]
