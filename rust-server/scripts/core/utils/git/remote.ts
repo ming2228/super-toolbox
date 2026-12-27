@@ -2,7 +2,7 @@ import {accountForTest, accountDetails, choice, chooseAccount, credentials, forg
 import files, {execFile, gitAuth} from "../../../storage/git.js";
 import type {Router, RouteRequest} from "../../router.js";
 import {Result} from "../../entity/Result.js";
-import {assertNoOperation, resolveWorktree} from "./read.js";
+import {assertNoOperation, readPushRefs, readPushState, resolveWorktree} from "./read.js";
 import {createGitRepo, getGitRepo, listGitRepos} from "./repoStore.js";
 import {githubRejection} from "./githubRejection.js";
 
@@ -261,35 +261,19 @@ async function headState(dir: string) {
 }
 
 async function state(dir: string, admin: boolean, repo: string) {
-	const {current, head} = await headState(dir);
 	const names = (await git(dir, "remote")).split("\n").filter(name => remoteName.test(name));
 	const remotes = await Promise.all(names.map(name => remoteInfo(dir, name, admin ? repo : undefined)));
-	const refs = await git(dir, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)", "refs/remotes", "refs/heads");
+	const refs = await readPushRefs(dir);
+	const {current, head} = refs.current ? refs : await headState(dir);
+	const {tracking, upstream} = refs;
+	const branches = refs.branches.filter(b => names.includes(b.remote));
 	const preferred = (current && (await config(dir, `branch.${current}.pushRemote`)).at(-1))
 		|| (await config(dir, "remote.pushDefault")).at(-1) || "";
 	// A configured but unsupported destination must not silently fall back to another remote.
 	const pushRemote = !preferred || remoteName.test(preferred) ? preferred : null;
-	const tracking: Array<{local: string; upstream: string}> = [];
-	let upstream = "";
-	const branches: Array<{remote: string; branch: string; hash: string}> = [];
-	for (const line of refs.split("\n")) {
-		const [ref, hash, sym, tracked] = line.split("\0");
-		if (ref === "refs/heads/" + current) upstream = tracked;
-		if (ref.startsWith("refs/heads/") && tracked?.startsWith("refs/remotes/")) {
-			tracking.push({local: ref.slice("refs/heads/".length), upstream: tracked.slice("refs/remotes/".length)});
-		}
-		if (sym || !ref.startsWith("refs/remotes/")) continue;
-		const [, , remote, ...parts] = ref.split("/");
-		if (names.includes(remote)) branches.push({remote, branch: parts.join("/"), hash});
-	}
-	let counts: {ahead: number; behind: number} | null = null;
-	if (head && branches.some(b => upstream === `refs/remotes/${b.remote}/${b.branch}`)) {
-		const text = await git(dir, "rev-list", "--left-right", "--count", head + "..." + upstream);
-		const [ahead, behind] = text.split(/\s+/).map(Number);
-		counts = {ahead, behind};
-	}
+	const pushState = await readPushState(dir, {...refs, branches});
 	const auth = admin ? await savedAuth(dir) : undefined;
-	return {current, head, upstream: upstream.replace(/^refs\/remotes\//, ""), counts, remotes, branches, tracking, pushRemote,
+	return {current, head, upstream, ...pushState, remotes, branches, tracking, pushRemote,
 		auth: admin ? auth ?? defaults : temporary, hasAuth: !!auth, systemHelper: admin ? await systemHelper(dir) : ""};
 }
 

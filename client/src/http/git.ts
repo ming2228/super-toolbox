@@ -203,6 +203,8 @@ function resolveConflict(id: string, body: ConflictResolution, worktree?: string
 
 function getLog(id: string, query: {worktree?: string; all?: boolean; skip?: number; search?: string; author?: boolean}) {
 	const q = new URLSearchParams();
+	// The Git page shares push state across all pages via /remote.
+	q.set("skipPushState", "1");
 	if (query.worktree) q.set("worktree", query.worktree);
 	if (query.search) q.set("search", query.search);
 	if (query.author) q.set("author", "1");

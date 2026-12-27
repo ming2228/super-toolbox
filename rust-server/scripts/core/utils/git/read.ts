@@ -116,36 +116,79 @@ function pageOf(rows: ReturnType<typeof parseGitLog>): GitLogPage {
 	return {commits: layoutCommitGraph(rows.slice(0, LOG_PAGE_SIZE)), hasMore};
 }
 
-async function annotatePushState(worktree: string, page: GitLogPage) {
-	// Snapshot both tips using local refs only. The first N rows can include other
-	// branches, or omit commits due to pagination, merges and search filters.
+// Read both tips from one reference listing. Subsequent Git commands must use
+// immutable hashes so a concurrent fetch cannot change either side of the range.
+export async function readPushRefs(worktree: string) {
 	const text = await gitOut(["-C", worktree, "for-each-ref",
 		"--format=%(HEAD)%00%(objectname)%00%(refname)%00%(upstream)%00%(symref)", "refs/heads", "refs/remotes"]);
-	const refs = text.split(/\r?\n/).map(row => row.split("\0"));
-	const current = refs.find(([mark]) => mark === "*");
-	if (!current) return; // detached HEAD
-	const [, head, branch, tracked] = current;
-	const remotes = refs.filter(([, , name, , symbolic]) => name?.startsWith("refs/remotes/") && !symbolic);
-	if (!tracked) {
-		const name = branch.slice("refs/heads/".length);
-		page.pushNotice = remotes.some(([, , ref]) => ref.split("/").slice(3).join("/") === name)
-			? "当前分支未设置上游" : "当前分支尚未发布";
-		return;
+	const tracking: Array<{local: string; upstream: string}> = [];
+	const branches: Array<{remote: string; branch: string; hash: string}> = [];
+	let current = "", head = "", upstream = "";
+	for (const line of text.split(/\r?\n/)) {
+		const [mark, hash, ref, tracked, symbolic] = line.split("\0");
+		if (ref?.startsWith("refs/heads/")) {
+			const local = ref.slice("refs/heads/".length);
+			if (mark === "*") {
+				current = local;
+				head = hash;
+				upstream = tracked.replace(/^refs\/remotes\//, "");
+			}
+			if (tracked.startsWith("refs/remotes/")) tracking.push({local, upstream:tracked.slice("refs/remotes/".length)});
+		} else if (ref?.startsWith("refs/remotes/") && !symbolic) {
+			const [, , remote, ...parts] = ref.split("/");
+			branches.push({remote, branch:parts.join("/"), hash});
+		}
 	}
-	const upstream = remotes.find(([, , ref]) => ref === tracked);
-	if (!upstream) {
-		page.pushNotice = "当前分支没有可用的远端跟踪分支";
-		return;
+	return {current, head, upstream, branches, tracking};
+}
+
+type PushState = {
+	counts: {ahead:number; behind:number} | null;
+	unpushedHashes: string[];
+	pushNotice?: string;
+};
+
+export async function readPushState(worktree: string, refs: Awaited<ReturnType<typeof readPushRefs>>): Promise<PushState> {
+	const {head, current, upstream, branches} = refs;
+	const missing = (pushNotice?: string): PushState => ({counts:null, unpushedHashes:[], pushNotice});
+	if (!current || !head) return missing();
+	if (!upstream) return missing(branches.some(b => b.branch === current) ? "当前分支未设置上游" : "当前分支尚未发布");
+	const target = branches.find(b => b.remote + "/" + b.branch === upstream);
+	if (!target) return missing("当前分支没有可用的远端跟踪分支");
+	const unpushedHashes: string[] = [];
+	let behind = 0;
+	if (head !== target.hash) {
+		try {
+			// Each commit occurs once. Scan in place to avoid allocating an array
+			// of every upstream-only commit when the current branch is far behind.
+			const out = await gitOut(["-C", worktree, "rev-list", "--left-right", head + "..." + target.hash]);
+			if (!out) return missing("暂时无法判断推送状态");
+			for (let start = 0; start < out.length;) {
+				const next = out.indexOf("\n", start);
+				const line = out.slice(start, next < 0 ? out.length : next).trimEnd();
+				if (!/^[<>](?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(line)) return missing("暂时无法判断推送状态");
+				if (line[0] === "<") unpushedHashes.push(line.slice(1));
+				else behind++;
+				start = next < 0 ? out.length : next + 1;
+			}
+		} catch {
+			return missing("暂时无法判断推送状态");
+		}
 	}
-	if (head === upstream[1]) return;
-	const ahead = await gitOut(["-C", worktree, "rev-list", upstream[1] + ".." + head]);
-	const hashes = new Set(ahead.trim().split(/\s+/));
+	return {counts:{ahead:unpushedHashes.length, behind}, unpushedHashes};
+}
+
+async function annotatePushState(worktree: string, page: GitLogPage) {
+	const refs = await readPushRefs(worktree);
+	const state = await readPushState(worktree, refs);
+	if (state.pushNotice) page.pushNotice = state.pushNotice;
+	const hashes = new Set(state.unpushedHashes);
 	for (const commit of page.commits) {
-		if (hashes.has(commit.hash)) commit.unpushedTo = tracked.slice("refs/remotes/".length);
+		if (hashes.has(commit.hash)) commit.unpushedTo = refs.upstream;
 	}
 }
 
-async function systemLog(worktree: string, all: boolean, skip: number, search?: string, author?: boolean): Promise<GitLogPage> {
+async function systemLog(worktree: string, all: boolean, skip: number, search?: string, author?: boolean, skipPushState = false): Promise<GitLogPage> {
 	const args = [
 		"-C", worktree, "log", "--topo-order", "-n", String(LOG_PAGE_SIZE + 1), `--skip=${skip}`, "--date=iso-strict",
 		"--pretty=format:%H%x1f%P%x1f%an%x1f%aI%x1f%D%x1f%s%x1f%b%x1e",
@@ -155,6 +198,7 @@ async function systemLog(worktree: string, all: boolean, skip: number, search?: 
 	const out = await gitOut(args, {emptyRepoOk: true});
 	if (!out.trim()) return {commits: [], hasMore: false};
 	const page = pageOf(parseGitLog(out));
+	if (skipPushState) return page;
 	try {
 		await annotatePushState(worktree, page);
 	} catch {
@@ -191,11 +235,11 @@ export async function readOverview(repoPath: string): Promise<GitOverview> {
 	return systemOverview(repoPath);
 }
 
-export async function readLog(repoPath: string, opts: {worktreePath?: string; all: boolean; skip: number; search?: string; author?: boolean}): Promise<GitLogPage> {
+export async function readLog(repoPath: string, opts: {worktreePath?: string; all: boolean; skip: number; search?: string; author?: boolean; skipPushState?: boolean}): Promise<GitLogPage> {
 	assertSkip(opts.skip);
 	if ((await detectDriver()) === "unavailable") needsSystemGit();
 	const worktree = await resolveWorktree(repoPath, opts.worktreePath);
-	return systemLog(worktree, opts.all, opts.skip, opts.search?.trim(), opts.author);
+	return systemLog(worktree, opts.all, opts.skip, opts.search?.trim(), opts.author, opts.skipPushState);
 }
 
 export async function readCommitFiles(repoPath: string, hash: string, worktreePath?: string): Promise<GitFileChange[]> {

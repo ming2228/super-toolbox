@@ -3,14 +3,14 @@ import {pickServerDirectory} from "../utils/serverPathPicker.ts";
 import GitEnvironmentManager, {useGitEnvironment} from "../components/git/GitEnvironmentManager";
 import {gitCapabilities, unsupportedActions} from "../components/git/gitCapabilities";
 import {useGitWatch} from "../components/git/useGitWatch.ts";
-import {retainChecked} from "../components/git/gitRefresh.ts";
+import {pendingTarget, retainChecked} from "../components/git/gitRefresh.ts";
 import {layoutCommitGraph} from "../../../shared/gitGraph.ts";
 import GitScopePicker from "../components/git/GitScopePicker.tsx";
 import GitOperations, {type GitAction} from "../components/git/GitOperations.tsx";
 import GitStash from "../components/git/GitStash.tsx";
-import {trackedLocal, type BranchSnapshot, type RemoteBranch} from "../components/git/gitBranchPicker.ts";
+import {trackedLocal, type RemoteBranch} from "../components/git/gitBranchPicker.ts";
 import SwitchPrompt from "../components/git/SwitchPrompt.tsx";
-import GitRemote, {type GitRemoteHandle} from "../components/git/GitRemote.tsx";
+import GitRemote, {type GitRemoteHandle, type RemoteSnapshot} from "../components/git/GitRemote.tsx";
 import GitCredentialsSettings from "../components/git/GitCredentialsSettings.tsx";
 import GitTracking from "../components/git/GitTracking.tsx";
 import {saveDownload} from "../utils/saveDownload.ts";
@@ -372,7 +372,7 @@ export default function GitPage() {
 	const [commits, setCommits] = useState<GitCommit[]>([]);
 	const [skip, setSkip] = useState(0);
 	const [hasMore, setHasMore] = useState(false);
-	const [pushNotice, setPushNotice] = useState<string>();
+	const [legacyPushNotice, setPushNotice] = useState<string>();
 	const [logLoading, setLogLoading] = useState(false);
 
 	const [selectedHash, setSelectedHash] = useState<string | null>(null);
@@ -385,7 +385,7 @@ export default function GitPage() {
 	const [branches, setBranches] = useState<string[]>([]);
 	const [currentBranch, setCurrentBranch] = useState<string | null>(null);
 	const [currentHead, setCurrentHead] = useState("");
-	const [remoteSnapshot, setRemoteSnapshot] = useState<BranchSnapshot>();
+	const [remoteSnapshot, setRemoteSnapshot] = useState<RemoteSnapshot>();
 	const [trackRequest, setTrackRequest] = useState<RemoteBranch & {url: string}>();
 	const [trackName, setTrackName] = useState("");
 	const [switchPrompt, setSwitchPrompt] = useState<{target: SwitchTarget; state: Selection}>();
@@ -474,6 +474,7 @@ export default function GitPage() {
 		setTrackRequest(undefined);
 		setSwitchPrompt(undefined);
 		setSnapshot(undefined);
+		setRemoteSnapshot(undefined);
 		previews.current.clear();
 		setChecked([]);
 		setChangeFiles([]);
@@ -1096,6 +1097,25 @@ export default function GitPage() {
 	const branchDisabled = (!workspaceReady && !listingTooLarge) || scopeBusy || unavailable || operationActive;
 	const remoteData = remoteSnapshot && remoteSnapshot.repoId === repoId && remoteSnapshot.worktree === worktreeParam
 		? remoteSnapshot : undefined;
+	const pushNotice = remoteData?.pending ? remoteData.pushNotice : legacyPushNotice;
+	// A commit can land between the initial log and remote reads, before polling
+	// has a baseline. Reconcile once if the two reads still disagree after settling.
+	const reconciled = useRef<string | undefined>(undefined);
+	const historyHead = commits[0]?.hash;
+	const remoteHead = remoteData?.head;
+	useEffect(() => {
+		if (unavailable || !repoId || overviewRepoId !== repoId || search || allBranches || busy || logLoading || !remoteHead) return;
+		if (remoteHead === historyHead) {reconciled.current = undefined; return;}
+		const key = JSON.stringify([repoId, worktreeParam, remoteHead, historyHead]);
+		if (key === reconciled.current) return;
+		const timer = window.setTimeout(() => {
+			reconciled.current = key;
+			setRefsTick(n => n + 1);
+			void fetchLog(0, skip);
+		}, 500);
+		return () => window.clearTimeout(timer);
+	}, [unavailable, repoId, overviewRepoId, worktreeParam, search, allBranches, busy, logLoading,
+		remoteHead, historyHead, fetchLog, skip]);
 	const upstreams = useMemo(() => new Map(remoteData?.tracking?.map(item => [item.local, item.upstream])), [remoteData]);
 	const duplicateName = !!trackRequest && (branches.includes(trackName.trim()) || trackName.trim() === currentBranch);
 	const switchTo = async (target: SwitchTarget, confirmed?: {state: Selection; save: "stash" | "temp"}) => {
@@ -1271,7 +1291,7 @@ export default function GitPage() {
 								<span className="git-commit-content">
 									<span className="git-commit-title">
 										<span className="git-commit-subject">{c.subject}</span>
-										<Unpushed target={c.unpushedTo}/>
+										<Unpushed target={pendingTarget(remoteData, c)}/>
 									</span>
 									{c.refs.length > 0 && <span className="git-commit-refs">
 										{c.refs.map((r) => (
@@ -1301,7 +1321,7 @@ export default function GitPage() {
 					<div className="git-summary">
 						<span className="git-commit-title">
 							<strong title={selectedCommit.subject}>{selectedCommit.subject}</strong>
-							<Unpushed target={selectedCommit.unpushedTo} detail/>
+							<Unpushed target={pendingTarget(remoteData, selectedCommit)} detail/>
 						</span>
 						<div>{selectedCommit.author} · {formatDate(selectedCommit.date)} · <Text code copyable={{text:selectedCommit.hash}}>{shortHash(selectedCommit.hash)}</Text></div>
 					</div>
@@ -1524,7 +1544,7 @@ export default function GitPage() {
 					]} />
 				<div className="git-sync-area">
 					{!unavailable && access && <GitRemote ref={remoteHandle} onOpenCredentials={() => setCredentialsOpen(true)} onOpenBranches={() => setTracking("")}
-						onBranches={setRemoteSnapshot} access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick + credentialRevision} onRefresh={refresh}
+						snapshot={remoteData} onBranches={setRemoteSnapshot} access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick + credentialRevision} onRefresh={refresh}
 						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded || !!workspaceError}
 						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>}
 					{repoId && <Tooltip title="刷新工作区">

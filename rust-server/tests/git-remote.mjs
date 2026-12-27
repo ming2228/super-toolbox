@@ -389,7 +389,12 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 	await send("pull", {...guard, head: second});
 	assert.equal(git(path, "rev-parse", "HEAD"), git(source, "rev-parse", "HEAD"));
 	git(path, "commit", "--allow-empty", "-m", "third");
-	assert.deepEqual((await api(endpoint)).counts, {ahead: 1, behind: 0});
+	const ahead = await api(endpoint);
+	assert.deepEqual(ahead.counts, {ahead: 1, behind: 0});
+	assert.deepEqual(ahead.unpushedHashes, [git(path, "rev-parse", "HEAD")]);
+	const unmarked = await api(endpoint.replace(/remote$/, "log?skipPushState=1&search=third"));
+	assert.equal(unmarked.commits[0].hash, ahead.unpushedHashes[0]);
+	assert.equal(unmarked.commits[0].unpushedTo, undefined);
 	await send("push", {...guard, confirm: "origin/main"}, 409);
 	await send("checkPush", guard, 409);
 	const head = git(path, "rev-parse", "HEAD");
@@ -432,7 +437,9 @@ exit 1
 	const local = git(path, "rev-parse", "HEAD");
 	await send("pull", {...guard, head: local}, 409);
 	assert.equal(git(path, "rev-parse", "HEAD"), local);
-	assert.deepEqual((await api(endpoint)).counts, {ahead: 1, behind: 1});
+	const divergent = await api(endpoint);
+	assert.deepEqual(divergent.counts, {ahead: 1, behind: 1});
+	assert.deepEqual(divergent.unpushedHashes, [local]);
 });
 
 test("HTTPS accounts are scoped to one origin and a repository can override the default", {

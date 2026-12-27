@@ -290,6 +290,7 @@ export async function gitRoutes(router: Router) {
 				worktreePath: worktree,
 				all: all === "1",
 				search: request.query.search, author: request.query.author === "1",
+				skipPushState: request.query.skipPushState === "1",
 				skip: skip === undefined ? 0 : Number(skip)
 			}));
 		} catch (e) {

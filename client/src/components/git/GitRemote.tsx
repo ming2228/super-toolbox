@@ -3,6 +3,7 @@ import {Alert, Button, Dropdown, Flex, Form, Input, Modal, Spin, message} from "
 import {CloudOutlined, DownOutlined, KeyOutlined, ReloadOutlined} from "@ant-design/icons";
 import GitTransfer from "./GitTransfer.tsx";
 import {fetchOthers, transferBody, type Target} from "./gitTransfer.ts";
+import {sharedPushState} from "./gitRefresh.ts";
 import type {BranchSnapshot} from "./gitBranchPicker.ts";
 import BranchComparison from "./BranchComparison.tsx";
 import gitApi, {type GitAccess} from "../../http/git.ts";
@@ -17,13 +18,15 @@ export type GitRemoteHandle = {submit: (action: string, body: object, success: s
 type Props = {
 	ref?: Ref<GitRemoteHandle>;
 	onOpenCredentials: () => void; onOpenBranches: () => void;
-	onBranches: (state: BranchSnapshot | undefined) => void;
+	snapshot?: RemoteSnapshot;
+	onBranches: (state: RemoteSnapshot | undefined) => void;
 	access: GitAccess;
 	repoId: string | null; worktree?: string; disabled: boolean; revision: number;
 	onRefresh: () => void; onCloned: (id: string) => void;
 	cloneRequested: boolean; onCloneHandled: () => void; onBusyChange: (busy: boolean) => void;
 };
-type Snapshot = RemoteState & Pick<BranchSnapshot, "tracking">;
+type Snapshot = RemoteState & Pick<BranchSnapshot, "tracking"> & {unpushedHashes?: string[]; pushNotice?: string};
+export type RemoteSnapshot = Snapshot & {repoId: string; worktree?: string; pending?: ReadonlySet<string>};
 const labels: Record<string, string> = {
 	clone:"克隆", push:"推送", pull:"拉取", test:"测试连接", checkPush:"预检推送", fetch:"抓取",
 	delete:"删除远程分支", add:"添加远端", edit:"修改远端"
@@ -34,11 +37,10 @@ export default function GitRemote(props: Props) {
 	return <RemotePanel key={JSON.stringify([props.repoId, props.worktree, props.access.credentials, props.access.system])} {...props}/>;
 }
 
-function RemotePanel({ref, onOpenCredentials, onOpenBranches, onBranches, access, repoId, worktree, disabled,
+function RemotePanel({ref, snapshot, onOpenCredentials, onOpenBranches, onBranches, access, repoId, worktree, disabled,
 	revision, onRefresh, onCloned, cloneRequested, onCloneHandled, onBusyChange}: Props) {
 	const visible = useKeepAliveActive();
 	const [panel, setPanel] = useState<"manage" | "clone">();
-	const [snapshot, setSnapshot] = useState<Snapshot>();
 	const [failure, setFailure] = useState<{title: string; message: string; compare?: {head:string; ref:string}}>();
 	const [busy, setBusy] = useState("");
 	const [refresh, setRefresh] = useState(0);
@@ -65,25 +67,20 @@ function RemotePanel({ref, onOpenCredentials, onOpenBranches, onBranches, access
 	}, [cloneRequested, onCloneHandled]);
 
 	useEffect(() => {
-		if (!endpoint || !visible) return;
+		if (!endpoint || !repoId || !visible) return;
 		let active = true;
 		setReadError("");
 		void http.get<Snapshot>(endpoint).then(res => {
 			if (!active) return;
 			if (!res.success || !res.result) {
 				setReadError(res.message || "读取远端状态失败");
-				setSnapshot(undefined);
+				onBranches(undefined);
 				return;
 			}
-			setSnapshot(res.result);
+			onBranches(sharedPushState({...res.result, repoId, worktree, tracking:res.result.tracking ?? []}));
 		});
 		return () => {active = false;};
-	}, [endpoint, revision, refresh, visible]);
-
-	useEffect(() => {
-		onBranches(snapshot && repoId ? {repoId, worktree, branches:snapshot.branches, counts:snapshot.counts,
-			tracking:snapshot.tracking ?? [], remotes:snapshot.remotes.map(({name,url}) => ({name,url}))} : undefined);
-	}, [snapshot, repoId, worktree, onBranches]);
+	}, [endpoint, revision, refresh, visible, repoId, worktree, onBranches]);
 
 	const locked = disabled || !!busy;
 	const canUse = (item: {url: string | null}) => !!item.url && (!sshAddress(item.url) || access.credentials);

@@ -4,7 +4,7 @@ import {mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {test} from "node:test";
-import {readLog} from "../core/utils/git/read.ts";
+import {readLog, readPushRefs, readPushState} from "../core/utils/git/read.ts";
 
 test("history marks only commits ahead of the checked-out branch's upstream", async t => {
 	const dir = mkdtempSync(join(tmpdir(), "git-history-"));
@@ -19,15 +19,18 @@ test("history marks only commits ahead of the checked-out branch's upstream", as
 		else Reflect.deleteProperty(globalThis, "host");
 		rmSync(dir, {recursive: true, force: true});
 	});
+	let revLists = 0;
 	Object.assign(globalThis, {host: {
 		git(op: string, raw: string) {
 			const params = JSON.parse(raw);
 			if (op === "resolve") return JSON.stringify({value: resolve(...params)});
 			if (op === "real") return JSON.stringify({value: params[0]});
 			assert.equal(op, "git");
+			if (params[0].includes("rev-list")) revLists++;
 			return JSON.stringify({value: {code: 0, stdout: git(...params[0]), stderr: ""}});
 		}
 	}});
+	const state = async () => readPushState(dir, await readPushRefs(dir));
 	const log = (skip = 0, search = "", all = false) => readLog(dir, {all, skip, search});
 	const marked = async (skip = 0, search = "", all = false) => (await log(skip, search, all)).commits
 		.filter(c => c.unpushedTo).map(c => [c.subject, c.unpushedTo]);
@@ -48,12 +51,26 @@ test("history marks only commits ahead of the checked-out branch's upstream", as
 	assert.deepEqual(await marked(1), [["one", "origin/release"]]);
 	assert.deepEqual(await marked(0, "base"), []);
 	assert.deepEqual(await marked(0, "one"), [["one", "origin/release"]]);
+	const before = revLists;
+	const plain = await readLog(dir, {all:true, skip:0, search:"one", skipPushState:true});
+	assert.deepEqual(plain.commits.map(c => c.subject), ["one"]);
+	assert.equal(plain.commits[0].unpushedTo, undefined);
+	assert.equal(revLists, before);
 	git("update-ref", "refs/remotes/origin/release", "other");
 	assert.deepEqual(await marked(), [["two", "origin/release"], ["one", "origin/release"]]);
+	const snapshot = await readPushRefs(dir);
+	const count = revLists;
+	const diverged = await readPushState(dir, snapshot);
+	assert.equal(revLists, count + 1);
+	assert.deepEqual(diverged.counts, {ahead:2, behind:1});
+	assert.deepEqual(diverged.unpushedHashes, [git("rev-parse","HEAD").trim(), git("rev-parse","HEAD^").trim()]);
 	git("update-ref", "refs/remotes/origin/release", "HEAD");
+	assert.deepEqual(await readPushState(dir, snapshot), diverged);
+	assert.deepEqual(await state(), {counts:{ahead:0, behind:0}, unpushedHashes:[]});
 	assert.deepEqual(await marked(), []);
 	git("update-ref", "-d", "refs/remotes/origin/release");
 	assert.equal((await log()).pushNotice, "当前分支没有可用的远端跟踪分支");
+	assert.equal((await state()).counts, null);
 	git("switch", "--detach");
 	assert.deepEqual(await marked(), []);
 	assert.equal((await log()).pushNotice, undefined);
