@@ -63,7 +63,7 @@ export function sshSummary(auth?: Auth) {
 	return auth.ssh === "agent" ? "SSH Agent" : "系统 OpenSSH";
 }
 
-export type Operation = {remote?: string; url?: string | null; newUrl?: string; confirm?: string; setup?: boolean; head?: string};
+export type Operation = {remote?: string; url?: string | null; newUrl?: string; confirm?: string; setup?: boolean; pullTarget?: boolean; head?: string};
 
 export function authenticatedOperation<T extends {success: boolean}>(action: string, body: Operation,
 	request: (action: string, body: object) => Promise<T>) {

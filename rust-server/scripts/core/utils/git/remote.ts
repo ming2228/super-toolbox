@@ -339,9 +339,13 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 		if (action === "test" || action === "checkPush") return operation.result;
 	};
 	if (action === "test") return network("ls-remote", "--", name, "HEAD");
-	const fetchBranches = () => execute("fetch", "--prune", "--no-prune-tags", "--no-recurse-submodules", "--refmap=", "--", name,
+	// Concurrent workers own disjoint refs/remotes/<name>/ namespaces. Do not write
+	// FETCH_HEAD, shared tags or maintenance files from any of these fetches.
+	const fetchBranches = () => execute("fetch", "--prune", "--no-prune-tags", "--no-tags", "--no-write-fetch-head",
+		"--no-auto-maintenance", "--no-write-commit-graph", "--no-recurse-submodules", "--refmap=", "--", name,
 		`+refs/heads/*:refs/remotes/${name}/*`);
-	if (action === "fetch") return (await fetchBranches()).persist(repo, name, dir);
+	const preparePull = action === "fetch" && body.pullTarget === true;
+	if (action === "fetch" && !preparePull) return (await fetchBranches()).persist(repo, name, dir);
 	const checkHead = async () => {
 		try { await assertNoOperation(dir); }
 		catch { throw new RemoteError("请先完成或中止正在进行的 Git 操作", 409); }
@@ -379,7 +383,7 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 		if ((await headState(dir)).current !== local) throw new RemoteError("当前分支已变化，请刷新", 409);
 		return git(dir, "branch", "--set-upstream-to=" + remoteRef, "--", local);
 	}
-	if (action !== "push" && action !== "checkPush" && action !== "pull") throw new RemoteError("不支持此远端操作");
+	if (!preparePull && action !== "mergeFetched" && action !== "push" && action !== "checkPush" && action !== "pull") throw new RemoteError("不支持此远端操作");
 	const {head, current} = await checkHead();
 	const upstream = await git(dir, "for-each-ref", "--format=%(upstream)", "refs/heads/" + current);
 	const oneTime = body.temporary === true;
@@ -400,11 +404,19 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 		return;
 	}
 	if (!oneTime && !upstream) throw new RemoteError("请先设置上游分支");
-	const fetchedBranches = await fetchBranches();
+	const fetchedBranches = action === "mergeFetched" ? undefined : await fetchBranches();
 	await checkHead();
 	// A deleted branch may still match a descendant or a symbolic reference.
 	const [ref, fetched, sym] = (await git(dir, "for-each-ref", "--count=1", "--format=%(refname)%00%(objectname)%00%(symref)", remoteRef)).split("\0");
 	if (ref !== remoteRef || !fetched || sym) throw new RemoteError(`远端分支不存在：${destination}，请刷新后重新选择`, 409);
+	if (preparePull) {
+		await fetchedBranches!.persist(repo, name, dir);
+		return {fetched, url};
+	}
+	// A second client may have advanced the tracking branch while the remaining
+	// remotes were being fetched. Only merge the exact tip selected by this batch.
+	if (action === "mergeFetched" && body.fetched !== fetched)
+		throw new RemoteError("远端分支已变化，请重新拉取", 409);
 	const [ahead, behind] = (await git(dir, "rev-list", "--left-right", "--count", head + "..." + fetched)).split(/\s+/).map(Number);
 	if (ahead && behind) {
 		const base = await run(["-C", dir, "merge-base", head, fetched], true);
@@ -415,7 +427,7 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 		await checkHead();
 		await git(dir, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetched);
 	}
-	await fetchedBranches.persist(repo, name, dir);
+	await fetchedBranches?.persist(repo, name, dir);
 }
 
 // Read tests use the effective fetch URL. A separate push URL never receives

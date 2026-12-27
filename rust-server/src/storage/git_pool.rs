@@ -12,17 +12,18 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{
-    Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, OwnedSemaphorePermit, RwLock, RwLockReadGuard,
-    RwLockWriteGuard, Semaphore,
+    Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard,
+    OwnedSemaphorePermit, RwLock, RwLockReadGuard, RwLockWriteGuard, Semaphore,
 };
 
-const WORKERS: usize = 2;
+const WORKERS: usize = 3;
 const IDLE: Duration = Duration::from_secs(120);
 type Reply = Result<Value, String>;
 type Flight = OnceCell<Reply>;
 type Slot = Arc<AsyncMutex<Option<(Queue, Instant)>>>;
-static REPOS: LazyLock<Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>> =
-    LazyLock::new(Default::default);
+type FetchLocks = Mutex<HashMap<String, Weak<AsyncMutex<()>>>>;
+type RepoGate = RwLock<FetchLocks>;
+static REPOS: LazyLock<Mutex<HashMap<PathBuf, Weak<RepoGate>>>> = LazyLock::new(Default::default);
 static REGISTRATION: LazyLock<Arc<AsyncMutex<()>>> = LazyLock::new(Default::default);
 static EXCLUSIVE: RwLock<()> = RwLock::const_new(());
 
@@ -39,7 +40,7 @@ pub(super) struct Pool {
 pub(super) struct Lease {
     _slot: OwnedMutexGuard<Option<(Queue, Instant)>>,
     _capacity: OwnedSemaphorePermit,
-    _repo: Option<OwnedMutexGuard<()>>,
+    _repo: Option<RepoLease>,
     _shared: Option<RwLockReadGuard<'static, ()>>,
     _exclusive: Option<RwLockWriteGuard<'static, ()>>,
     _admission: OwnedSemaphorePermit,
@@ -82,15 +83,57 @@ fn common_dir(dir: &Path, id: &str) -> Option<PathBuf> {
     }
     git.canonicalize().ok()
 }
-fn repo_gate(path: PathBuf) -> Arc<AsyncMutex<()>> {
+fn repo_gate(path: PathBuf) -> Arc<RepoGate> {
     let mut map = REPOS.lock().unwrap();
     map.retain(|_, gate| gate.strong_count() > 0);
     if let Some(gate) = map.get(&path).and_then(Weak::upgrade) {
         return gate;
     }
-    let gate = Arc::default();
+    let gate = Arc::new(RwLock::with_max_readers(FetchLocks::default(), WORKERS as u32));
     map.insert(path, Arc::downgrade(&gate));
     gate
+}
+
+enum RepoLease {
+    Registration { _guard: OwnedMutexGuard<()> },
+    Exclusive { _guard: OwnedRwLockWriteGuard<FetchLocks> },
+    Fetch {
+        _remote: OwnedMutexGuard<()>,
+        _repo: OwnedRwLockReadGuard<FetchLocks>,
+    },
+}
+
+// Only the plain HTTP fetch route writes exclusively to a single remote's
+// tracking namespace. Pull, remote edits and MCP dispatch keep exclusive access.
+fn fetch_remote<'a>(path: &str, input: &'a Value) -> Option<&'a str> {
+    let (id, route) = path.strip_prefix("git/repos/")?.split_once('/')?;
+    let body = &input["body"];
+    if id.is_empty() || route != "remote" || input["method"] != "POST"
+        || input["gitReady"] == true || body["action"] != "fetch"
+    {
+        return None;
+    }
+    let name = body["remote"].as_str()?;
+    (!name.is_empty() && name.len() <= 127
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
+        .then_some(name)
+}
+
+async fn lock_repo(gate: Arc<RepoGate>, remote: Option<&str>) -> RepoLease {
+    let Some(name) = remote else {
+        return RepoLease::Exclusive { _guard: gate.write_owned().await };
+    };
+    let repo = gate.read_owned().await;
+    let guard = {
+        let mut locks = repo.lock().unwrap();
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        // Case variants can refer to the same loose refs on Windows and macOS.
+        let entry = locks.entry(name.to_ascii_lowercase()).or_default();
+        let lock = entry.upgrade().unwrap_or_default();
+        *entry = Arc::downgrade(&lock);
+        lock
+    };
+    RepoLease::Fetch { _remote: guard.lock_owned().await, _repo: repo }
 }
 
 impl Pool {
@@ -153,6 +196,7 @@ impl Pool {
             }
         };
         let probing = path == "git/credential-test";
+        let remote = fetch_remote(path, &input).map(str::to_owned);
         let registering = matches!(path, "git/clone" | "git/repos") && input["method"] == "POST";
         let execute = || async move {
             let mut shared = None;
@@ -164,7 +208,7 @@ impl Pool {
                     .await
                     .map_err(|_| "无法识别 Git 仓库")?;
                 if let Some(path) = common {
-                    repo = Some(repo_gate(path).lock_owned().await);
+                    repo = Some(lock_repo(repo_gate(path), remote.as_deref()).await);
                     shared = Some(EXCLUSIVE.read().await);
                 } else {
                     // Let the route return the original validation error safely.
@@ -172,7 +216,7 @@ impl Pool {
                 }
             } else if registering {
                 // Serialize registration with clone, without blocking other repositories.
-                repo = Some(REGISTRATION.clone().lock_owned().await);
+                repo = Some(RepoLease::Registration { _guard: REGISTRATION.clone().lock_owned().await });
                 shared = Some(EXCLUSIVE.read().await);
             } else if probing || input["method"] == "GET" {
                 shared = Some(EXCLUSIVE.read().await);
@@ -237,5 +281,44 @@ impl Pool {
         } else {
             execute().await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tokio::time::timeout;
+
+    #[test]
+    fn only_plain_fetch_requests_share_repo_access() {
+        let path = "git/repos/id/remote";
+        let mut input = json!({"method":"POST","body":{"action":"fetch","remote":"origin"}});
+        assert_eq!(fetch_remote(path, &input), Some("origin"));
+        assert_eq!(fetch_remote("git/repos/id/other", &input), None);
+        input["body"]["action"] = json!("pull");
+        assert_eq!(fetch_remote(path, &input), None);
+        input["body"]["action"] = json!("fetch");
+        input["gitReady"] = json!(true);
+        assert_eq!(fetch_remote(path, &input), None);
+    }
+
+    #[tokio::test]
+    async fn repo_fetches_are_bounded_and_keep_other_operations_exclusive() {
+        let path = PathBuf::from("test-fetch-pool");
+        let lock = |name| lock_repo(repo_gate(path.clone()), name);
+        let wait = Duration::from_millis(15);
+        let origin = lock(Some("origin")).await;
+        assert!(timeout(wait, lock(Some("ORIGIN"))).await.is_err());
+        let second = timeout(wait, lock(Some("second"))).await.unwrap();
+        let third = timeout(wait, lock(Some("third"))).await.unwrap();
+        assert!(timeout(wait, lock(Some("fourth"))).await.is_err());
+        drop((second, third));
+        assert!(timeout(wait, lock(None)).await.is_err());
+        drop(origin);
+        let exclusive = timeout(wait, lock(None)).await.unwrap();
+        assert!(timeout(wait, lock(Some("origin"))).await.is_err());
+        drop(exclusive);
+        assert!(timeout(wait, lock(Some("origin"))).await.is_ok());
     }
 }

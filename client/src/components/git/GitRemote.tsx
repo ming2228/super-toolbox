@@ -2,7 +2,7 @@ import {useEffect, useImperativeHandle, useRef, useState, type Ref} from "react"
 import {Alert, Button, Dropdown, Flex, Form, Input, Modal, Spin, message} from "antd";
 import {CloudOutlined, DownOutlined, KeyOutlined, ReloadOutlined} from "@ant-design/icons";
 import GitTransfer from "./GitTransfer.tsx";
-import {fetchOthers, transferBody, type Target} from "./gitTransfer.ts";
+import {fetchRemotes, promptQueue, transferBody, type Target} from "./gitTransfer.ts";
 import {sharedPushState} from "./gitRefresh.ts";
 import type {BranchSnapshot} from "./gitBranchPicker.ts";
 import BranchComparison from "./BranchComparison.tsx";
@@ -49,7 +49,9 @@ function RemotePanel({ref, snapshot, onOpenCredentials, onOpenBranches, onBranch
 	const [notice, setNotice] = useState("");
 	const [source, setSource] = useState("");
 	const [path, setPath] = useState("");
-	const [prompt, setPrompt] = useState<CredentialPrompt>();
+	const [prompt, setPrompt] = useState<CredentialPrompt & {id:number}>();
+	const [enqueue] = useState(() => promptQueue());
+	const promptId = useRef(0);
 	const resolver = useRef<(choice?: CredentialChoice) => void>(undefined);
 	const mounted = useRef(true);
 	const endpoint = repoId ? gitApi.remoteUrl(repoId, worktree) : "";
@@ -94,16 +96,16 @@ function RemotePanel({ref, snapshot, onOpenCredentials, onOpenBranches, onBranch
 		const operation = authenticatedOperation(action, body, (kind, payload) => gitApi.runRemote(endpoint, kind, payload));
 		const result = await withAuthentication(
 			operation.send,
-			failure => new Promise(resolve => {
+			failure => enqueue(() => new Promise<CredentialChoice | undefined>(resolve => {
 				if (!mounted.current) return resolve(undefined);
 				const target = operation.currentUrl();
 				const remote = snapshot?.remotes.find(r => r.name === body.remote && r.url === target);
 				resolver.current = resolve;
-				setPrompt({url:target, remote:body.confirm || body.remote, label:labels[action], retry:failure?.code === 422,
+				setPrompt({id:++promptId.current, url:target, remote:body.confirm || body.remote, label:labels[action], retry:failure?.code === 422,
 					changesRemote:operation.changesRemote, head:body.head,
 					reason:failure?.message, info:remote?.https, bound:remote?.auth,
 					fallback:action !== "clone" && snapshot?.hasAuth ? snapshot.auth : undefined});
-			}), editAuth);
+			})), editAuth);
 		if (url !== operation.currentUrl() && operation.changesRemote) message.info("已验证并修改远端地址：" + operation.currentUrl());
 		if (action === "clone") setSource(operation.currentUrl());
 		if (result?.success) {
@@ -138,18 +140,27 @@ function RemotePanel({ref, snapshot, onOpenCredentials, onOpenBranches, onBranch
 		setBusy(action); clear(); onBusyChange(true);
 		try {
 			const cloning = action === "clone";
-			if ((action === "pull" || action === "fetchAll") && snapshot) {
-				const warnings = await fetchOthers(snapshot.remotes, action === "pull" ? operation.remote : undefined,
-					async item => canUse(item) ? await execute("fetch", {remote:item.name, url:item.url})
-						?? {success:false, message:"已取消抓取"} : {success:false, message:sshDenied});
+			let merge: Operation & {fetched: string} | undefined;
+			if (action === "pull" || action === "fetchAll") {
+				if (!snapshot) return false;
+				const {warnings, target} = await fetchRemotes(snapshot.remotes, action === "pull" ? operation.remote : undefined,
+					(item, selected) => canUse(item) ? execute("fetch", selected
+						? {...operation, pullTarget:true}
+						: {remote:item.name, url:item.url}) : Promise.resolve({success:false, message:sshDenied}));
+				if (!mounted.current) return false;
 				if (warnings.length) message.warning({content:<div style={{whiteSpace:"pre-wrap"}}>部分远端抓取失败{"\n"}{warnings.join("\n")}</div>, duration:8});
 				if (action === "fetchAll") {
 					if (operation.setup) onOpenBranches();
 					else if (!warnings.length) message.success(success);
 					return !warnings.length;
 				}
+				if (!target?.success || !target.result?.fetched || !target.result.url) {
+					message.error(target?.message || "未取得目标分支，请刷新后重试");
+					return false;
+				}
+				merge = {...operation, url:target.result.url, fetched:target.result.fetched};
 			}
-			const res = await execute(action, operation, editAuth);
+			const res = merge ? await gitApi.runRemote(endpoint, "mergeFetched", merge) : await execute(action, operation, editAuth);
 			if (!res) return false;
 			if (!res.success) {
 				const diverged = action === "pull" && /^(分支已分叉|没有共同历史)/.test(res.message);
@@ -234,7 +245,7 @@ function RemotePanel({ref, snapshot, onOpenCredentials, onOpenBranches, onBranch
 				</Form>
 			</Flex>
 		</Modal>
-		{prompt && <CredentialDialog prompt={prompt} canSave={access.credentials} finish={choice => {
+		{prompt && <CredentialDialog key={prompt.id} prompt={prompt} canSave={access.credentials} finish={choice => {
 			const resolve = resolver.current;
 			resolver.current = undefined; setPrompt(undefined); resolve?.(choice);
 		}}/>}

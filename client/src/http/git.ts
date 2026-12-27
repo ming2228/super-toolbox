@@ -180,7 +180,7 @@ function remoteUrl(id: string, worktree?: string) {
 
 function runRemote(endpoint: string, action: string, body: object) {
 	const clone = action === "clone";
-	return defaultInstance.post<{id: string} & AuthResult>(
+	return defaultInstance.post<{id: string; fetched?: string; url?: string} & AuthResult>(
 		clone ? BASE + "/clone" : endpoint, clone ? body : {...body, action}, {timeout: 150_000});
 }
 
