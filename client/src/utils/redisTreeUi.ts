@@ -4,19 +4,16 @@ import type {Key} from "react";
 export const LOAD_MORE_KEY_PREFIX = "load-more:";
 
 export function folderNodeKey(prefixPath: string[], name: string): string {
-	const base = prefixPath.length ? `${prefixPath.join("/")}/` : "";
-	return `folder:${base}${name}`;
+	// "/" separates tree nodes, but it may also be part of a single Redis segment.
+	const path = [...prefixPath, name].map(part => part.replaceAll("%", "%25").replaceAll("/", "%2F"));
+	return "folder:" + path.join("/");
 }
 
 export function parseFolderNodeKey(key: string): {prefixPath: string[]; name: string} | null {
 	if (!key.startsWith("folder:")) return null;
-	const rest = key.slice("folder:".length);
-	const slash = rest.lastIndexOf("/");
-	if (slash < 0) return {prefixPath: [], name: rest};
-	return {
-		prefixPath: rest.slice(0, slash).split("/").filter(Boolean),
-		name: rest.slice(slash + 1)
-	};
+	const parts = key.slice("folder:".length).split("/").map(part => part.replaceAll("%2F", "/").replaceAll("%25", "%"));
+	if (parts.includes("")) return null;
+	return {prefixPath: parts.slice(0, -1), name: parts[parts.length - 1]};
 }
 
 export function rootLoadMoreKey(): string {

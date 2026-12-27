@@ -1,7 +1,7 @@
 import {readFileSync} from "node:fs";
 import {beforeEach, afterEach} from "node:test";
 import {DatabaseSync} from "node:sqlite";
-import {randomBytes, randomUUID} from "node:crypto";
+import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {closeVaultDb} from "../core/utils/vaultDb.js";
 import {clearVaultSession, resetUnlockFailures} from "../core/utils/vaultSession.js";
 
@@ -22,6 +22,7 @@ function storageHost(db: DatabaseSync) {
 		},
 		crypto(op: string, value: string, key: string) {
 			switch (op) {
+				case "hash": return JSON.stringify({value:createHash("sha256").update(value).digest("hex")});
 				case "device": return JSON.stringify({value: "test-device"});
 				case "random": return JSON.stringify({value: randomBytes(32).toString("base64url")});
 				case "encrypt": {

@@ -1,4 +1,5 @@
 import Redis, {idleTimer, cancelIdle} from "../../storage/redis.js";
+import {deleteTask} from "./redisDeleteTask.js";
 import {getRedisAccountForConnect} from "./redisAccountStore.js";
 import {getBaseRedisConnectionId, parseRedisConnectionScope} from "./redisConnectionScope.js";
 import {parseDatabasesConfig, parseRedisOverview, type RedisOverview} from "./redisInfoParse.js";
@@ -345,42 +346,19 @@ export interface DeleteFolderKeysResult {
 	deleted: number;
 }
 
+export function runDeleteTask(scope:string, input:Parameters<typeof deleteTask>[1]) {
+	return deleteTask(scope,input,getClient);
+}
+
 export async function deleteKeysByFolderPrefix(
 	connectionId: string,
 	body: DeleteFolderKeysRequest
 ): Promise<DeleteFolderKeysResult> {
-	const {connectionId: id} = parseRedisConnectionScope(connectionId);
-	const cfg = getRedisAccountForConnect(id);
-	const delimiter = resolveDelimiter(cfg.keyDelimiter);
-	const prefixPath = body.prefixPath ?? [];
-	if (prefixPath.length === 0) {
-		throw Object.assign(new Error("无效的文件夹路径"), {statusCode: 400});
-	}
-	const rawPrefix = buildRawPrefix(prefixPath, delimiter);
-	const filterInput = body.filterPattern ?? "";
-	const matchPattern = buildScanMatchForLayer(filterInput, prefixPath, delimiter);
-	const filterPattern = normalizeScanPattern(filterInput.trim() || "*");
-
-	const client = await getClient(connectionId);
-	let cursor = "0";
-	let deleted = 0;
-	const maxLoops = 10000;
-	const delBatch = 500;
-
-	for (let loop = 0; loop < maxLoops; loop++) {
-		const [nextCursor, batch] = await client.scan(cursor, "MATCH", matchPattern, "COUNT", 500);
-		cursor = String(nextCursor);
-
-		const toDelete = filterKeysForFolderDelete(batch, rawPrefix, filterPattern);
-		for (let i = 0; i < toDelete.length; i += delBatch) {
-			const chunk = toDelete.slice(i, i + delBatch);
-			if (chunk.length) deleted += await client.del(...chunk);
-		}
-
-		if (cursor === "0") break;
-	}
-
-	return {deleted};
+	let job = await runDeleteTask(connectionId, {action:"start",filterPattern:body.filterPattern,
+		folders:[{path:body.prefixPath,selected:true}]});
+	while (!job.done) job = await runDeleteTask(connectionId,{action:"step",taskId:job.taskId});
+	if (job.error) throw new Error(job.error);
+	return {deleted:job.deleted};
 }
 
 async function assertKeyType(client: Redis, key: string, expected: RedisKeyType) {
@@ -446,10 +424,6 @@ export async function deleteZSetMember(connectionId: string, key: string, member
 export type {ScanTreeRequest, ScanTreeResponse} from "./redisKeyTreeScan.js";
 import {
 	scanKeyTree as scanKeyTreeImpl,
-	buildRawPrefix,
-	buildScanMatchForLayer,
-	filterKeysForFolderDelete,
-	resolveDelimiter,
 	type ScanTreeRequest,
 	type ScanTreeResponse
 } from "./redisKeyTreeScan.js";

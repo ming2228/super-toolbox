@@ -61,8 +61,7 @@ export function buildScanMatchForLayer(
 	delimiter: string
 ): string {
 	if (prefixPath.length > 0) {
-		const escaped = prefixPath.map(escapeGlobSegment).join(delimiter);
-		return `${escaped}${delimiter}*`;
+		return escapeGlobSegment(buildRawPrefix(prefixPath, delimiter)) + "*";
 	}
 	const trimmed = filterInput.trim();
 	if (!trimmed) return "*";
@@ -139,21 +138,21 @@ export class TreePageBuilder {
 		private filterPattern: string
 	) {}
 
-	addKey(key: string): boolean {
+	addKey(key: string, replay = false): boolean {
 		if (this.nodes.length >= this.pageSize) return false;
 		if (!keyPassesFilter(key, this.rawPrefix, this.filterPattern)) return false;
 
 		const relative = this.rawPrefix ? key.slice(this.rawPrefix.length) : key;
 		if (!relative) return false;
 
-		this.consumedKeyCount++;
+		if (!replay) this.consumedKeyCount++;
 		const sepIndex = relative.indexOf(this.delimiter);
 		if (sepIndex >= 0) {
 			const name = relative.slice(0, sepIndex);
 			if (!name || this.folderSeen.has(name)) return true;
 			this.folderSeen.add(name);
-			this.nodes.push({type: "folder", name});
-		} else {
+			if (!replay) this.nodes.push({type: "folder", name});
+		} else if (!replay) {
 			this.nodes.push({type: "leaf", key});
 		}
 		return true;
@@ -233,32 +232,39 @@ export async function scanKeyTree(
 	const filterPattern = normalizeScanPattern(filterInput.trim() || "*");
 	const pageSize = Math.min(200, Math.max(1, body.pageSize ?? 100));
 
-	let cursor = String(body.cursor ?? "0");
 	const builder = new TreePageBuilder(rawPrefix, delimiter, pageSize, filterPattern);
-	const maxLoops = 500;
-
-	for (let loop = 0; loop < maxLoops; loop++) {
-		const client = await getClient(connectionId);
-		const [nextCursor, batch] = await client.scan(cursor, "MATCH", matchPattern, "COUNT", 200);
-		cursor = String(nextCursor);
-
-		for (const key of batch) {
-			builder.addKey(key);
-			if (builder.isFull()) {
-				return {
-					nodes: await attachLeafTypeTtl(getClient, connectionId, builder.build().nodes),
-					cursor,
-					hasMore: cursor !== "0"
-				};
-			}
-		}
-
-		if (cursor === "0") break;
-	}
+	const client = await getClient(connectionId);
+	const cursor = await fillTreePage(builder, String(body.cursor ?? "0"),
+		start => client.scanForDelete(start, "MATCH", matchPattern, "COUNT", 500));
 
 	return {
 		nodes: await attachLeafTypeTtl(getClient, connectionId, builder.build().nodes),
-		cursor: "0",
-		hasMore: false
+		cursor,
+		hasMore: cursor !== "0"
 	};
+}
+
+// Match the Rust scan-tree cursor format. Redis COUNT is only a hint, so a
+// page can end inside a batch even when SCAN has already returned cursor 0.
+export async function fillTreePage(
+	builder: TreePageBuilder,
+	token: string,
+	scan: (cursor: string) => Promise<[string, string[]]>
+): Promise<string> {
+	if (!/^\d+(?::\d+)?$/.test(token)) throw Object.assign(new Error("无效的游标"), {statusCode:400});
+	const [start, offset = "0"] = token.split(":");
+	let cursor = start;
+	let skip = Number(offset);
+	for (let loop = 0; loop < 500; loop++) {
+		const [next, batch] = await scan(cursor);
+		for (let i = 0; i < batch.length; i++) {
+			// Replay earlier folder names so they cannot occupy another slot.
+			builder.addKey(batch[i], i < skip);
+			if (builder.isFull() && i + 1 < batch.length) return `${cursor}:${i + 1}`;
+		}
+		cursor = next;
+		skip = 0;
+		if (cursor === "0" || builder.isFull()) break;
+	}
+	return cursor;
 }

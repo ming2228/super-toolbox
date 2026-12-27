@@ -23,6 +23,32 @@ fn value(v: redis::Value) -> Result<Value, Error> {
         _ => return Err("Redis 响应格式不支持".into()),
     })
 }
+
+// A timeout or ACL error must never trigger a second delete: the key might
+// already have been removed and recreated by another client.
+fn unknown_unlink(error: &redis::RedisError) -> bool {
+    if error.code() != Some("ERR") {
+        return false;
+    }
+    let Some(reason) = error.detail().and_then(|s| s.split(',').next()) else {
+        return false;
+    };
+    matches!(
+        reason.trim().to_ascii_lowercase().as_str(),
+        "unknown command 'unlink'" | "unknown command \"unlink\"" | "unknown command `unlink`"
+    )
+}
+
+fn deletion_keys(batch: Vec<Vec<u8>>) -> Result<Vec<String>, Error> {
+    batch
+        .into_iter()
+        .map(|key| {
+            String::from_utf8(key)
+                .map_err(|_| "扫描到非 UTF-8 的 Key，已停止删除，避免误删同名文本 Key".into())
+        })
+        .collect()
+}
+
 impl Clients {
     pub fn clear(&self) {
         self.connections.borrow_mut().clear();
@@ -90,6 +116,20 @@ impl Clients {
             return value(pipeline.query_async(&mut conn).await?);
         }
         let args: Vec<String> = serde_json::from_str(raw)?;
+        if name == "scanForDelete" {
+            let (cursor, batch): (String, Vec<Vec<u8>>) =
+                cmd("SCAN").arg(args).query_async(&mut conn).await?;
+            return Ok(json!([cursor, deletion_keys(batch)?]));
+        }
+        if name == "unlink" {
+            let deleted = match cmd("UNLINK").arg(&args).query_async::<u64>(&mut conn).await {
+                Err(error) if unknown_unlink(&error) => {
+                    cmd("DEL").arg(args).query_async::<u64>(&mut conn).await?
+                }
+                result => result?,
+            };
+            return Ok(json!(deleted));
+        }
         let result = cmd(name)
             .arg(args)
             .query_async::<redis::Value>(&mut conn)
@@ -105,5 +145,33 @@ impl Clients {
             }
         }
         value(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unlink_fallback_requires_explicit_unknown_command() {
+        let error = |detail: &str| {
+            redis::RedisError::from((redis::ErrorKind::ResponseError, "Redis", detail.to_owned()))
+        };
+        assert!(unknown_unlink(&error("unknown command 'UNLINK'")));
+        assert!(unknown_unlink(&error(
+            "unknown command 'unlink', with args beginning with: 'item'"
+        )));
+        assert!(!unknown_unlink(&error(
+            "unknown command 'OTHER', with args beginning with: 'UNLINK'"
+        )));
+        assert!(!unknown_unlink(&error("NOPERM command 'UNLINK' is not allowed")));
+        assert!(!unknown_unlink(&error("UNLINK timeout")));
+    }
+
+    #[test]
+    fn deletion_rejects_lossy_key_names() {
+        let text = "键:\u{fffd}".as_bytes().to_vec();
+        assert_eq!(deletion_keys(vec![text.clone()]).unwrap(), ["键:\u{fffd}"]);
+        assert!(deletion_keys(vec![text, vec![0xff]]).is_err());
     }
 }

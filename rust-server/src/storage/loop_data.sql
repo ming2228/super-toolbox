@@ -14,3 +14,14 @@ CREATE TABLE IF NOT EXISTS loop_data.loop_result (
     detail_enc TEXT NOT NULL,
     PRIMARY KEY(run_id, iteration)
 ) WITHOUT ROWID;
+
+-- Only the task and a per-task digest of each key survive between scan pages.
+CREATE TABLE IF NOT EXISTS loop_data.redis_delete_run (
+    task_id TEXT PRIMARY KEY NOT NULL,
+    expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS loop_data.redis_delete_seen (
+    task_id TEXT NOT NULL REFERENCES redis_delete_run(task_id) ON DELETE CASCADE,
+    key_hash TEXT NOT NULL,
+    PRIMARY KEY(task_id, key_hash)
+) WITHOUT ROWID;

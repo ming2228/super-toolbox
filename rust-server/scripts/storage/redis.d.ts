@@ -28,12 +28,14 @@ export default class Redis {
 	info(): Promise<string>;
 	config(operation: "GET", name: string): Promise<string[]>;
 	scan(cursor: string, match: "MATCH", pattern: string, count: "COUNT", limit: number): Promise<[string, string[]]>;
+	scanForDelete(cursor: string, match: "MATCH", pattern: string, count: "COUNT", limit: number): Promise<[string, string[]]>;
 	exists(...keys: string[]): Promise<number>;
 	type(key: string): Promise<string>;
 	ttl(key: string): Promise<number>;
 	expire(key: string, seconds: number): Promise<number>;
 	persist(key: string): Promise<number>;
 	del(...keys: string[]): Promise<number>;
+	unlink(...keys: string[]): Promise<number>;
 	set(key: string, value: string): Promise<"OK">;
 	getBuffer(key: string): Promise<{valid: boolean; toString(): string} | null>;
 	hgetall(key: string): Promise<Record<string, string>>;

@@ -28,14 +28,13 @@ import {
 import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
 import type {DataNode} from "antd/es/tree";
 import redis from "../http/redis.ts";
+import RedisDeleteModal from "../components/redis/RedisDeleteModal.tsx";
+import {emptySelection, isRedisKeySelected, selectionChecks, toggleSelection, type RedisSelection} from "../utils/redisSelection.ts";
 import preferences from "../http/redisPreferences.ts";
 import TruncatedTextPopover from "../components/TruncatedTextPopover.tsx";
 import {
 	LOAD_MORE_KEY_PREFIX,
 	collectFolderKeysInTree,
-	collectLeafRedisKeysFromChecked,
-	collectLoadedDescendantLeafKeys,
-	folderNodeKey,
 	getExpandedDescendantFolderKeys,
 	isDescendantFolderNodeKey,
 	isLeafTreeKey,
@@ -43,7 +42,6 @@ import {
 	mergeAppendTreeChildren,
 	parseFolderNodeKey,
 	redisKeyFromLeafNodeKey,
-	removeLeafKeysFromTree,
 	rootLoadMoreKey,
 	scanNodesToDataNodes,
 	updateNodeChildren
@@ -59,20 +57,12 @@ import SetEditor from "../components/redis/SetEditor.tsx";
 import ZSetEditor from "../components/redis/ZSetEditor.tsx";
 import RedisServerInfoDrawer from "../components/redis/RedisServerInfoDrawer.tsx";
 import RedisBatchDrawer from "../components/redis/RedisBatchDrawer.tsx";
+import {createScanQueue} from "../utils/redisScanQueue.ts";
+import {RedisDbPicker} from "../components/redis/RedisDbPicker.tsx";
 import {buildDbSelectOptions} from "../utils/redisOverview.ts";
 import {chunkKeys, formatMemoryBytes, formatRedisTtl} from "../utils/redisMetaFormat.ts";
 
 const {Text} = Typography;
-
-function buildFolderRawPrefix(prefixPath: string[], delimiter: string): string {
-	if (prefixPath.length === 0) return "";
-	return prefixPath.join(delimiter) + delimiter;
-}
-
-function keyIsUnderFolder(key: string, folderPath: string[], delimiter: string): boolean {
-	const rawPrefix = buildFolderRawPrefix(folderPath, delimiter);
-	return rawPrefix ? key.startsWith(rawPrefix) : false;
-}
 
 type TreeMeta = {cursor: string; hasMore: boolean};
 
@@ -106,33 +96,16 @@ function leafKeysNeedingMemory(nodes: DataNode[]): string[] {
 	return keys;
 }
 
-function checkedKeysFromTreeEvent(
-	checked: Key[] | {checked?: Key[]},
-	info?: {checked?: unknown}
-): Key[] {
-	const raw = Array.isArray(info?.checked)
-		? info.checked
-		: Array.isArray(checked)
-			? checked
-			: (checked.checked ?? []);
-	return raw.filter((k) => {
-		const s = String(k);
-		return isLeafTreeKey(s) || s.startsWith("folder:");
-	});
-}
-
 function RedisFolderTitle({
 	name,
 	nodeKey,
 	loading,
-	deleting,
 	onRefresh,
 	onDelete
 }: {
 	name: string;
 	nodeKey: string;
 	loading: boolean;
-	deleting: boolean;
 	onRefresh: (nodeKey: string) => void;
 	onDelete: (nodeKey: string) => void;
 }) {
@@ -155,25 +128,19 @@ function RedisFolderTitle({
 						onRefresh(nodeKey);
 					}}
 				/>
-				<Popconfirm
-					title={`删除文件夹「${name}」及其下所有 Key？`}
-					description="此操作不可恢复"
-					okText="删除"
-					okButtonProps={{danger: true}}
-					onConfirm={() => onDelete(nodeKey)}
-				>
-					<Button
-						type="text"
-						size="small"
-						danger
-						className="redis-folder-title__btn"
-						icon={<DeleteOutlined />}
-						loading={deleting}
-						title="删除文件夹"
-						aria-label={`删除文件夹 ${name}`}
-						onClick={(e) => e.stopPropagation()}
-					/>
-				</Popconfirm>
+				<Button
+					type="text"
+					size="small"
+					danger
+					className="redis-folder-title__btn"
+					icon={<DeleteOutlined />}
+					title="删除文件夹"
+					aria-label={`删除文件夹 ${name}`}
+					onClick={(e) => {
+						e.stopPropagation();
+						onDelete(nodeKey);
+					}}
+				/>
 			</Space>
 		</Flex>
 	);
@@ -183,7 +150,6 @@ function decorateTreeTitles(
 	nodes: DataNode[],
 	opts: {
 		refreshingFolderKey: string | null;
-		deletingFolderKey: string | null;
 		memoryByKey: Record<string, number | null>;
 		onRefreshFolder: (nodeKey: string) => void;
 		onDeleteFolder: (nodeKey: string) => void;
@@ -215,7 +181,6 @@ function decorateTreeTitles(
 						name={parsed?.name ?? key}
 						nodeKey={key}
 						loading={opts.refreshingFolderKey === key}
-						deleting={opts.deletingFolderKey === key}
 						onRefresh={opts.onRefreshFolder}
 						onDelete={opts.onDeleteFolder}
 					/>
@@ -281,15 +246,306 @@ function getDetailValue(detail: RedisTool.KeyDetail): unknown {
 	}
 }
 
+type DbTarget = {db: number; scope: string; selection: RedisSelection};
+
+function RedisDbTree({activeConnectionScope, db, multi, appliedFilter, delimiter, collapse, selection, selectedKey,
+	onCheck, requestDelete, loadDetail, schedule}: {
+	activeConnectionScope: string;
+	db: number;
+	multi: boolean;
+	appliedFilter: string;
+	delimiter: string;
+	collapse: number;
+	selection: RedisSelection;
+	selectedKey: string;
+	onCheck: (next: RedisSelection) => void;
+	requestDelete: (rules: RedisSelection) => void;
+	loadDetail: (key: string) => void;
+	schedule: ReturnType<typeof createScanQueue>;
+}) {
+	const activeConnectionScopeRef = useRef(activeConnectionScope);
+	const [error, setError] = useState("");
+	const [treeData, setTreeData] = useState<DataNode[]>([]);
+	const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
+	const [rootMeta, setRootMeta] = useState<TreeMeta>({cursor: "0", hasMore: false});
+	const [treeLoading, setTreeLoading] = useState(true);
+	const [refreshingFolderKey, setRefreshingFolderKey] = useState<string | null>(null);
+	const treeMetaRef = useRef<Map<string, TreeMeta>>(new Map());
+	const treeDataRef = useRef<DataNode[]>([]);
+	const checks = useMemo(() => selectionChecks(selection, treeData, delimiter), [selection, treeData, delimiter]);
+	const [memoryByKey, setMemoryByKey] = useState<Record<string, number | null>>({});
+	const memoryEpochRef = useRef(0);
+	const loadKeysMemory = useCallback(async (scope: string, keys: string[], epoch: number) => {
+		if (keys.length === 0) return;
+		for (const chunk of chunkKeys(keys, 50)) {
+			if (epoch !== memoryEpochRef.current) return;
+			if (activeConnectionScopeRef.current !== scope) return;
+			const res = await redis.getKeysMemory(scope, {keys: chunk});
+			if (epoch !== memoryEpochRef.current) return;
+			if (activeConnectionScopeRef.current !== scope) return;
+			if (res.code !== 200 || !res.result) {
+				message.warning("无法获取 Key 体积");
+				setMemoryByKey((prev) => {
+					if (epoch !== memoryEpochRef.current) return prev;
+					const next = {...prev};
+					for (const key of chunk) next[key] = null;
+					return next;
+				});
+				continue;
+			}
+			const items = res.result.items;
+			setMemoryByKey((prev) => {
+				if (epoch !== memoryEpochRef.current) return prev;
+				const next = {...prev};
+				for (const item of items) {
+					next[item.key] = item.bytes;
+				}
+				return next;
+			});
+		}
+	}, []);
+
+	const fetchTreePage = useCallback(async (opts: {
+		prefixPath: string[];
+		cursor?: string;
+		append?: boolean;
+		parentNodeKey?: string | null;
+	}) => {
+		if (activeConnectionScopeRef.current !== activeConnectionScope) return;
+		const epoch = memoryEpochRef.current;
+		const scope = activeConnectionScope;
+		const isRoot = !opts.parentNodeKey;
+		if (isRoot) {setTreeLoading(true); setError("");}
+
+		const res = await schedule(() => redis.scanKeyTree(scope, {
+			filterPattern: appliedFilter,
+			prefixPath: opts.prefixPath,
+			cursor: opts.cursor ?? "0",
+			pageSize: 100
+		}), () => epoch === memoryEpochRef.current);
+		if (!res) return;
+
+		if (epoch !== memoryEpochRef.current || scope !== activeConnectionScopeRef.current) return;
+		if (isRoot) setTreeLoading(false);
+		if (res.code !== 200 || !res.result) {
+			if (isRoot) setError(res.message || "查询失败");
+			else message.error(res.message);
+			return;
+		}
+
+		const loadMoreKey = isRoot
+			? rootLoadMoreKey()
+			: `${LOAD_MORE_KEY_PREFIX}${opts.parentNodeKey}`;
+
+		const newChildren = scanNodesToDataNodes(res.result.nodes, opts.prefixPath, {
+			hasMore: res.result.hasMore,
+			loadMoreKey: res.result.hasMore ? loadMoreKey : undefined
+		});
+		const meta: TreeMeta = {cursor: res.result.cursor, hasMore: res.result.hasMore};
+
+		if (isRoot) {
+			if (opts.append) {
+				setTreeData((prev) => {
+					const next = mergeAppendTreeChildren(prev, newChildren, loadMoreKey);
+					treeDataRef.current = next;
+					return next;
+				});
+			} else {
+				treeDataRef.current = newChildren;
+				setTreeData(newChildren);
+			}
+			setRootMeta(meta);
+		} else {
+			setTreeData((prev) => {
+				const next = updateNodeChildren(
+					prev,
+					opts.parentNodeKey!,
+					newChildren,
+					!!opts.append,
+					loadMoreKey
+				);
+				treeDataRef.current = next;
+				return next;
+			});
+			treeMetaRef.current.set(opts.parentNodeKey!, meta);
+		}
+
+		void loadKeysMemory(
+			scope,
+			leafKeysNeedingMemory(newChildren),
+			epoch
+		);
+	}, [activeConnectionScope, appliedFilter, loadKeysMemory, schedule]);
+
+	const loadFolderChildren = useCallback(
+		async (nodeKey: string, append = false, cursor = "0") => {
+			const parsed = parseFolderNodeKey(nodeKey);
+			if (!parsed) return;
+			const prefixPath = [...parsed.prefixPath, parsed.name];
+			await fetchTreePage({
+				prefixPath,
+				cursor,
+				append,
+				parentNodeKey: nodeKey
+			});
+		},
+		[fetchTreePage]
+	);
+
+	const reloadFolderChildren = useCallback(
+		async (nodeKey: string) => {
+			setRefreshingFolderKey(nodeKey);
+			try {
+				const descendantKeys = getExpandedDescendantFolderKeys(nodeKey, expandedKeys);
+				for (const k of [...treeMetaRef.current.keys()]) {
+					if (k === nodeKey || isDescendantFolderNodeKey(nodeKey, k)) {
+						treeMetaRef.current.delete(k);
+					}
+				}
+
+				await loadFolderChildren(nodeKey, false, "0");
+
+				// 按深度从浅到深依次刷新；勿用「是否已在树中」过滤——深层文件夹要等父层加载后才出现
+				let pending = [...descendantKeys];
+				while (pending.length > 0) {
+					const inTree = collectFolderKeysInTree(treeDataRef.current);
+					const batch = pending.filter((k) => inTree.has(k));
+					const deferred = pending.filter((k) => !inTree.has(k));
+					for (const childKey of batch) {
+						await loadFolderChildren(childKey, false, "0");
+					}
+					if (deferred.length === 0) break;
+					if (deferred.length === pending.length) break;
+					pending = deferred;
+				}
+
+				setExpandedKeys((prev) =>
+					pruneExpandedKeysAfterSubtreeReload(prev, treeDataRef.current, nodeKey)
+				);
+			} finally {
+				setRefreshingFolderKey(null);
+			}
+		},
+		[loadFolderChildren, expandedKeys]
+	);
+
+	const deleteFolder = useCallback((nodeKey: string) => {
+		const parsed = parseFolderNodeKey(nodeKey);
+		if (!parsed) return;
+		requestDelete({folders:[{path:[...parsed.prefixPath, parsed.name], selected:true}], keys:[]});
+	}, [requestDelete]);
+
+	const displayTreeData = useMemo(
+		() =>
+			decorateTreeTitles(treeData, {
+				refreshingFolderKey,
+				memoryByKey,
+				onRefreshFolder: (nodeKey) => void reloadFolderChildren(nodeKey),
+				onDeleteFolder: (nodeKey) => void deleteFolder(nodeKey)
+			}),
+		[treeData, refreshingFolderKey, memoryByKey, reloadFolderChildren, deleteFolder]
+	);
+
+	useEffect(() => {
+		activeConnectionScopeRef.current = activeConnectionScope;
+		void fetchTreePage({prefixPath: []}).catch(reason => {
+			setError(reason instanceof Error ? reason.message : "查询失败");
+			setTreeLoading(false);
+		});
+		return () => {
+			activeConnectionScopeRef.current = "";
+			memoryEpochRef.current++;
+		};
+	}, [activeConnectionScope, fetchTreePage]);
+
+	useEffect(() => {setExpandedKeys([]);}, [collapse]);
+	return <div>
+		{multi && <Text strong>DB {db}　</Text>}
+		{!treeData.length && !treeLoading && !error && <Text type="secondary">无匹配 Key</Text>}
+		{error && <Text type="danger">{error}</Text>}
+		<Tree
+			className="redis-keys-tree"
+			treeData={displayTreeData}
+			blockNode
+			checkable
+			checkStrictly
+			checkedKeys={checks}
+			onCheck={(_, info) => {
+				const nodeKey = String(info.node.key);
+				onCheck(toggleSelection(selection, nodeKey, info.checked, delimiter));
+			}}
+			expandedKeys={expandedKeys}
+			onExpand={(keys, info) => {
+				setExpandedKeys(keys);
+				if (!info.expanded) return;
+				const nodeKey = String(info.node.key);
+				if (!parseFolderNodeKey(nodeKey)) return;
+				const hasLoadedChildren = (info.node.children ?? []).some((child) => {
+					const k = String(child.key);
+					return k.startsWith("folder:") || k.startsWith("leaf:");
+				});
+				if (!hasLoadedChildren) {
+					void loadFolderChildren(nodeKey);
+				}
+			}}
+			selectedKeys={selectedKey ? [`leaf:${selectedKey}`] : []}
+			loadData={async (node) => {
+				const nodeKey = String(node.key);
+				if (!parseFolderNodeKey(nodeKey)) return;
+				const hasLoadedChildren = (node.children ?? []).some((child) => {
+					const k = String(child.key);
+					return k.startsWith("folder:") || k.startsWith("leaf:");
+				});
+				if (hasLoadedChildren) return;
+				await loadFolderChildren(nodeKey);
+			}}
+			onSelect={(_, info) => {
+				const nodeKey = String(info.node.key);
+				if (nodeKey.startsWith(LOAD_MORE_KEY_PREFIX)) {
+					const parentKey = nodeKey.slice(LOAD_MORE_KEY_PREFIX.length);
+					const isRoot = parentKey === "root";
+					const meta = isRoot ? rootMeta : treeMetaRef.current.get(parentKey);
+					if (!meta?.hasMore) return;
+					const parsed = isRoot ? null : parseFolderNodeKey(parentKey);
+					const prefixPath = isRoot
+						? []
+						: [...parsed!.prefixPath, parsed!.name];
+					void fetchTreePage({
+						prefixPath,
+						cursor: meta.cursor,
+						append: true,
+						parentNodeKey: isRoot ? null : parentKey
+					});
+					return;
+				}
+				if (nodeKey.startsWith("leaf:")) {
+					void loadDetail(nodeKey.slice(5));
+				}
+			}}
+		/>
+		{treeLoading && <Spin size="small"/>}
+	</div>;
+}
+
 export default function RedisPage() {
 	const keepAliveActive = useKeepAliveActive();
 	const [loading, setLoading] = useState(true);
 	const [connections, setConnections] = useState<RedisTool.Connection[]>([]);
 	const [activeId, setActiveId] = useState("");
+	const [dbs, setDbs] = useState<number[]>([0]);
 	const [selectedDb, setSelectedDb] = useState(0);
+	const chooseDbs = (values: number[]) => {
+		setDbs(values);
+		setAppliedFilter(filterInputRef.current);
+		setSelectedDb(values[0] ?? 0);
+		setSelections({});
+		setDeleteRequest(null);
+		activeConnectionScopeRef.current = "";
+		clearDetail();
+		setKeyModalOpen(false);
+	};
 	const [selectedDbPreferences, setSelectedDbPreferences] = useState<Record<string, number>>({});
-	const [dbSaving, setDbSaving] = useState(false);
-	const dbSaveInFlightRef = useRef(false);
+	const dbSelections = useRef(new Map<string, number[]>());
 	const {entries, invalidate, loadOverview} = useRedisOverviews();
 	const overview = entries[activeId]?.overview;
 	const [refreshing, setRefreshing] = useState(false);
@@ -297,7 +553,6 @@ export default function RedisPage() {
 	const detailRequest = useRef(0);
 	// 覆盖连接后保留编辑器草稿，直到用户明确重新选库。
 	const [stale, setStale] = useState(false);
-	const pendingDb = useRef("");
 	const currentConnections = useRef(connections);
 	currentConnections.current = connections;
 	const [infoOpen, setInfoOpen] = useState(false);
@@ -307,7 +562,7 @@ export default function RedisPage() {
 	const [batchOpen, setBatchOpen] = useState(false);
 	const [batchVersion, setBatchVersion] = useState(0);
 	const infoOverviewReqRef = useRef(0);
-	const activeConnectionScope = activeId ? `${activeId}::db:${selectedDb}` : "";
+	const activeConnectionScope = activeId && dbs.length ? `${activeId}::db:${selectedDb}` : "";
 	const activeConnectionScopeRef = useRef(activeConnectionScope);
 	activeConnectionScopeRef.current = stale ? "" : activeConnectionScope;
 	const [filterInput, setFilterInput] = useState("");
@@ -315,17 +570,21 @@ export default function RedisPage() {
 	const filterInputRef = useRef("");
 	const filterPreferenceWriteRef = useRef(Promise.resolve());
 	filterInputRef.current = filterInput;
-	const [treeData, setTreeData] = useState<DataNode[]>([]);
-	const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
-	const [rootMeta, setRootMeta] = useState<TreeMeta>({cursor: "0", hasMore: false});
-	const [treeLoading, setTreeLoading] = useState(false);
-	const [refreshingFolderKey, setRefreshingFolderKey] = useState<string | null>(null);
-	const [deletingFolderKey, setDeletingFolderKey] = useState<string | null>(null);
-	const treeMetaRef = useRef<Map<string, TreeMeta>>(new Map());
-	const treeDataRef = useRef<DataNode[]>([]);
-	const [checkedKeys, setCheckedKeys] = useState<Key[]>([]);
-	const [memoryByKey, setMemoryByKey] = useState<Record<string, number | null>>({});
-	const memoryEpochRef = useRef(0);
+	const [appliedFilter, setAppliedFilter] = useState("");
+	const [revision, setRevision] = useState(0);
+	const [collapse, setCollapse] = useState(0);
+	const [selections, setSelections] = useState<Record<number, RedisSelection>>({});
+	const [deleteRequest, setDeleteRequest] = useState<DbTarget[] | null>(null);
+	const connection = connections.find(item => item.id === activeId);
+	const delimiter = connection?.keyDelimiter || ":";
+	const targets = dbs.flatMap(db => {
+		const selection = selections[db];
+		return selection && (selection.folders.length || selection.keys.length)
+			? [{db, scope:activeId + "::db:" + db, selection}] : [];
+	});
+	const selectedCount = targets.reduce((sum, {selection}) => sum
+		+ selection.folders.filter(rule => rule.selected).length + selection.keys.filter(rule => rule.selected).length, 0);
+	const [schedule] = useState(() => createScanQueue());
 	const [selectedKey, setSelectedKey] = useState("");
 	const [keyDetail, setKeyDetail] = useState<RedisTool.KeyDetail | null>(null);
 	const [detailLoading, setDetailLoading] = useState(false);
@@ -353,7 +612,7 @@ export default function RedisPage() {
 	const invalidateConnections = useCallback((ids: string[]) => {
 		if (!ids.length) return;
 		invalidate(ids);
-		if (ids.includes(pendingDb.current)) pendingDb.current = "";
+		for (const id of ids) dbSelections.current.delete(id);
 		if (ids.includes(infoConnectionId)) {
 			infoOverviewReqRef.current++;
 			setInfoOpen(false);
@@ -364,10 +623,8 @@ export default function RedisPage() {
 		setBatchVersion(version => version + 1);
 		if (ids.includes(activeId)) {
 			activeConnectionScopeRef.current = "";
-			memoryEpochRef.current++;
 			detailRequest.current++;
 			setStale(true);
-			setTreeLoading(false);
 			setDetailLoading(false);
 			setValueRefreshing(false);
 			setKeyModalOpen(false);
@@ -422,12 +679,13 @@ export default function RedisPage() {
 				const first = list?.[0];
 				if (first && configRequest.current === initialRequest) {
 					setActiveId(first.id);
-					setSelectedDb(dbPreferencesRes.result?.[first.id] ?? first.db ?? 0);
+					chooseDbs([0]);
 					void loadOverview(first.id);
 				}
 				if (preferenceRes.code === 200 && preferenceRes.result) {
 					setFilterLocked(preferenceRes.result.locked);
 					setFilterInput(preferenceRes.result.value);
+					setAppliedFilter(preferenceRes.result.locked ? preferenceRes.result.value : "");
 				}
 				if (dbPreferencesRes.code === 200 && dbPreferencesRes.result) {
 					setSelectedDbPreferences(dbPreferencesRes.result);
@@ -436,30 +694,6 @@ export default function RedisPage() {
 			.finally(() => setLoading(false));
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
 	}, []);
-
-	const selectDb = async (id: string, db: number) => {
-		if (!id || dbSaveInFlightRef.current || (!stale && id === activeId && db === selectedDb)) return;
-		const nextPreferences = {...selectedDbPreferences, [id]: db};
-		pendingDb.current = id;
-		dbSaveInFlightRef.current = true;
-		setDbSaving(true);
-		try {
-			const res = await preferences.setRedisSelectedDbPreferences(nextPreferences);
-			if (pendingDb.current !== id) return;
-			if (res.code !== 200) {
-				message.error(res.message);
-				return;
-			}
-			setSelectedDbPreferences(nextPreferences);
-			setStale(false);
-			setActiveId(id);
-			setSelectedDb(db);
-		} finally {
-			pendingDb.current = "";
-			dbSaveInFlightRef.current = false;
-			setDbSaving(false);
-		}
-	};
 
 	const loadInfoOverview = useCallback(async (connectionId: string) => {
 		if (!connectionId) {
@@ -512,7 +746,7 @@ export default function RedisPage() {
 	const activateSavedConnection = (item?: RedisTool.Connection) => {
 		setStale(false);
 		setActiveId(item?.id ?? "");
-		setSelectedDb(item ? selectedDbPreferences[item.id] ?? item.db ?? 0 : 0);
+		chooseDbs(item ? dbSelections.current.get(item.id) ?? [0] : []);
 		if (item) void loadOverview(item.id);
 	};
 
@@ -554,289 +788,41 @@ export default function RedisPage() {
 		} else message.error(res.message);
 	};
 
-	const loadKeysMemory = useCallback(async (scope: string, keys: string[], epoch: number) => {
-		if (keys.length === 0) return;
-		for (const chunk of chunkKeys(keys, 50)) {
-			if (epoch !== memoryEpochRef.current) return;
-			if (activeConnectionScopeRef.current !== scope) return;
-			const res = await redis.getKeysMemory(scope, {keys: chunk});
-			if (epoch !== memoryEpochRef.current) return;
-			if (activeConnectionScopeRef.current !== scope) return;
-			if (res.code !== 200 || !res.result) {
-				message.warning("无法获取 Key 体积");
-				setMemoryByKey((prev) => {
-					if (epoch !== memoryEpochRef.current) return prev;
-					const next = {...prev};
-					for (const key of chunk) next[key] = null;
-					return next;
-				});
-				continue;
-			}
-			const items = res.result.items;
-			setMemoryByKey((prev) => {
-				if (epoch !== memoryEpochRef.current) return prev;
-				const next = {...prev};
-				for (const item of items) {
-					next[item.key] = item.bytes;
-				}
-				return next;
-			});
-		}
+	const reloadRootTree = useCallback((filter = filterInputRef.current) => {
+		setAppliedFilter(filter);
+		setRevision(n => n + 1);
+		setSelections({});
 	}, []);
 
-	const fetchTreePage = useCallback(async (opts: {
-		prefixPath: string[];
-		cursor?: string;
-		append?: boolean;
-		parentNodeKey?: string | null;
-		filterOverride?: string;
-	}) => {
-		if (!activeId || activeConnectionScopeRef.current !== activeConnectionScope) return;
-		const epoch = memoryEpochRef.current;
-		const scope = activeConnectionScope;
-		const isRoot = !opts.parentNodeKey;
-		if (isRoot) setTreeLoading(true);
-
-		const res = await redis.scanKeyTree(scope, {
-			filterPattern: opts.filterOverride ?? filterInput,
-			prefixPath: opts.prefixPath,
-			cursor: opts.cursor ?? "0",
-			pageSize: 100
-		});
-
-		if (epoch !== memoryEpochRef.current || scope !== activeConnectionScopeRef.current) return;
-		if (isRoot) setTreeLoading(false);
-		if (res.code !== 200 || !res.result) {
-			message.error(res.message);
+	const requestDelete = (items: DbTarget[]) => {
+		if (!activeId || stale || !items.length) return;
+		if (filterInputRef.current !== appliedFilter) {
+			message.info("过滤条件已修改，请先按回车刷新并重新勾选");
 			return;
 		}
+		setDeleteRequest(items);
+	};
 
-		const loadMoreKey = isRoot
-			? rootLoadMoreKey()
-			: `${LOAD_MORE_KEY_PREFIX}${opts.parentNodeKey}`;
-
-		let newChildren = scanNodesToDataNodes(res.result.nodes, opts.prefixPath, {
-			hasMore: res.result.hasMore,
-			loadMoreKey: res.result.hasMore ? loadMoreKey : undefined
-		});
-		const meta: TreeMeta = {cursor: res.result.cursor, hasMore: res.result.hasMore};
-
-		if (isRoot) {
-			if (opts.append) {
-				setTreeData((prev) => {
-					const next = mergeAppendTreeChildren(prev, newChildren, loadMoreKey);
-					treeDataRef.current = next;
-					return next;
-				});
-			} else {
-				treeDataRef.current = newChildren;
-				setTreeData(newChildren);
-			}
-			setRootMeta(meta);
-		} else {
-			setTreeData((prev) => {
-				const next = updateNodeChildren(
-					prev,
-					opts.parentNodeKey!,
-					newChildren,
-					!!opts.append,
-					loadMoreKey
-				);
-				treeDataRef.current = next;
-				return next;
-			});
-			treeMetaRef.current.set(opts.parentNodeKey!, meta);
-		}
-
-		void loadKeysMemory(
-			scope,
-			leafKeysNeedingMemory(newChildren),
-			epoch
-		);
-	}, [activeId, activeConnectionScope, filterInput, loadKeysMemory]);
-
-	const reloadRootTree = useCallback((filterOverride?: string) => {
-		treeMetaRef.current.clear();
-		memoryEpochRef.current += 1;
-		setExpandedKeys([]);
-		setCheckedKeys([]);
-		setMemoryByKey({});
-		void fetchTreePage({
-			prefixPath: [],
-			cursor: "0",
-			append: false,
-			parentNodeKey: null,
-			filterOverride
-		});
-	}, [fetchTreePage]);
-
-	const collapseAllFolders = useCallback(() => {
-		setExpandedKeys([]);
-	}, []);
-
-	const loadFolderChildren = useCallback(
-		async (nodeKey: string, append = false, cursor = "0") => {
-			const parsed = parseFolderNodeKey(nodeKey);
-			if (!parsed) return;
-			const prefixPath = [...parsed.prefixPath, parsed.name];
-			await fetchTreePage({
-				prefixPath,
-				cursor,
-				append,
-				parentNodeKey: nodeKey
-			});
-		},
-		[fetchTreePage]
-	);
-
-	const reloadFolderChildren = useCallback(
-		async (nodeKey: string) => {
-			setRefreshingFolderKey(nodeKey);
-			try {
-				const descendantKeys = getExpandedDescendantFolderKeys(nodeKey, expandedKeys);
-				for (const k of [...treeMetaRef.current.keys()]) {
-					if (k === nodeKey || isDescendantFolderNodeKey(nodeKey, k)) {
-						treeMetaRef.current.delete(k);
-					}
-				}
-
-				await loadFolderChildren(nodeKey, false, "0");
-
-				// 按深度从浅到深依次刷新；勿用「是否已在树中」过滤——深层文件夹要等父层加载后才出现
-				let pending = [...descendantKeys];
-				while (pending.length > 0) {
-					const inTree = collectFolderKeysInTree(treeDataRef.current);
-					const batch = pending.filter((k) => inTree.has(k));
-					const deferred = pending.filter((k) => !inTree.has(k));
-					for (const childKey of batch) {
-						await loadFolderChildren(childKey, false, "0");
-					}
-					if (deferred.length === 0) break;
-					if (deferred.length === pending.length) break;
-					pending = deferred;
-				}
-
-				setExpandedKeys((prev) =>
-					pruneExpandedKeysAfterSubtreeReload(prev, treeDataRef.current, nodeKey)
-				);
-			} finally {
-				setRefreshingFolderKey(null);
-			}
-		},
-		[loadFolderChildren, expandedKeys]
-	);
-
-	const deleteFolder = useCallback(
-		async (nodeKey: string) => {
-			const parsed = parseFolderNodeKey(nodeKey);
-			if (!parsed || !activeId || activeConnectionScopeRef.current !== activeConnectionScope) return;
-			const folderPath = [...parsed.prefixPath, parsed.name];
-			const delimiter = connections.find((c) => c.id === activeId)?.keyDelimiter ?? ":";
-
-			setDeletingFolderKey(nodeKey);
-			try {
-				const res = await redis.deleteKeysByFolder(activeConnectionScope, {
-					prefixPath: folderPath,
-					filterPattern: filterInput
-				});
-				if (activeConnectionScopeRef.current !== activeConnectionScope) return;
-				if (res.code !== 200) {
-					message.error(res.message);
-					return;
-				}
-
-				const deleted = res.result?.deleted ?? 0;
-				if (deleted > 0) void loadOverview(activeId);
-				message.success(deleted > 0 ? `已删除 ${deleted} 个 Key` : "文件夹下无匹配 Key");
-
-				if (selectedKey && keyIsUnderFolder(selectedKey, folderPath, delimiter)) {
-					setSelectedKey("");
-					setKeyDetail(null);
-					setKeyExpired(false);
-				}
-
-				setExpandedKeys((prev) =>
-					prev.filter((k) => {
-						const s = String(k);
-						return s !== nodeKey && !isDescendantFolderNodeKey(nodeKey, s);
-					})
-				);
-
-				for (const k of [...treeMetaRef.current.keys()]) {
-					if (k === nodeKey || isDescendantFolderNodeKey(nodeKey, k)) {
-						treeMetaRef.current.delete(k);
-					}
-				}
-
-				if (parsed.prefixPath.length === 0) {
-					reloadRootTree();
-				} else {
-					const parentName = parsed.prefixPath[parsed.prefixPath.length - 1];
-					const parentKey = folderNodeKey(
-						parsed.prefixPath.slice(0, -1),
-						parentName
-					);
-					await reloadFolderChildren(parentKey);
-				}
-			} finally {
-				setDeletingFolderKey(null);
-			}
-		},
-		[
-			activeId,
-			connections,
-			filterInput,
-			selectedKey,
-			reloadRootTree,
-			reloadFolderChildren,
-			loadOverview,
-		]
-	);
-
-	const displayTreeData = useMemo(
-		() =>
-			decorateTreeTitles(treeData, {
-				refreshingFolderKey,
-				deletingFolderKey,
-				memoryByKey,
-				onRefreshFolder: (nodeKey) => void reloadFolderChildren(nodeKey),
-				onDeleteFolder: (nodeKey) => void deleteFolder(nodeKey)
-			}),
-		[treeData, refreshingFolderKey, deletingFolderKey, memoryByKey, reloadFolderChildren, deleteFolder]
-	);
-
-	const checkedRedisKeys = useMemo(
-		() => collectLeafRedisKeysFromChecked(checkedKeys),
-		[checkedKeys]
-	);
-
-	useEffect(() => {
-		if (loading || stale) return;
+	const clearDetail = useCallback(() => {
 		detailRequest.current++;
 		setDetailLoading(false);
 		setValueRefreshing(false);
 		setSelectedKey("");
 		setKeyDetail(null);
 		setKeyExpired(false);
-		treeDataRef.current = [];
-		treeMetaRef.current.clear();
-		setTreeData([]);
-		setRootMeta({cursor: "0", hasMore: false});
-		setExpandedKeys([]);
-		if (!activeId) {
-			setTreeLoading(false);
-			setCheckedKeys([]);
-			setMemoryByKey({});
-			memoryEpochRef.current++;
-			return;
-		}
+	}, []);
+
+	useEffect(() => {
+		if (loading || stale) return;
+		clearDetail();
+		setDeleteRequest(null);
 		if (!filterLocked) {
 			setFilterInput("");
 			persistFilterPreference({locked: false, value: ""});
 		}
-		reloadRootTree(filterLocked ? filterInputRef.current : "");
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- 仅连接或数据库切换后自动加载
-	}, [activeId, selectedDb, loading, stale]);
+		setAppliedFilter(filterLocked ? filterInputRef.current : "");
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- 仅连接切换后重置过滤条件
+	}, [activeId, loading, stale]);
 
 	const resolveTtlForSave = useCallback((): number | undefined => {
 		if (ttlEdit === null || ttlEdit < 0) return undefined;
@@ -876,8 +862,11 @@ export default function RedisPage() {
 		setKeyDetail((prev) => (prev && prev.key === selectedKey ? {...prev, ttl} : prev));
 	}, [activeId, activeConnectionScope, selectedKey, keyExpired]);
 
-	const loadDetail = useCallback(async (key: string) => {
-		if (!activeId) return;
+	const loadDetail = useCallback(async (db: number, key: string) => {
+		if (!activeId || !dbs.includes(db)) return;
+		const scope = activeId + "::db:" + db;
+		activeConnectionScopeRef.current = scope;
+		setSelectedDb(db);
 		setSelectedKey(key);
 		setKeyDetail(null);
 		setKeyExpired(false);
@@ -885,8 +874,8 @@ export default function RedisPage() {
 		setDetailLoading(true);
 		const request = ++detailRequest.current;
 		try {
-			const res = await redis.getKeyDetail(activeConnectionScope, key);
-			if (request !== detailRequest.current || activeConnectionScope !== activeConnectionScopeRef.current) return;
+			const res = await redis.getKeyDetail(scope, key);
+			if (request !== detailRequest.current || scope !== activeConnectionScopeRef.current) return;
 			if (res.code === 200 && res.result) {
 				setKeyDetail(res.result);
 				setTtlEdit(null);
@@ -898,7 +887,7 @@ export default function RedisPage() {
 		} finally {
 			if (request === detailRequest.current) setDetailLoading(false);
 		}
-	}, [activeId, activeConnectionScope]);
+	}, [activeId, dbs]);
 
 	const refreshValue = useCallback(async () => {
 		const key = keyDetail?.key ?? selectedKey;
@@ -995,91 +984,26 @@ export default function RedisPage() {
 		} else message.error(res.message);
 	};
 
-	const deleteCheckedLeaves = useCallback(async () => {
-		const keys = collectLeafRedisKeysFromChecked(checkedKeys);
-		if (!activeId || activeConnectionScopeRef.current !== activeConnectionScope || keys.length === 0) return;
-		const res = await redis.runBatch({
-			targets: [{connectionId: activeId, db: selectedDb}],
-			deletes: keys,
-			writes: []
-		});
-		if (activeConnectionScopeRef.current !== activeConnectionScope) return;
-		if (res.code !== 200) {
-			message.error(res.message);
-			return;
-		}
-		const target = res.result?.results?.[0];
-		const deleted = target?.deleted ?? [];
-		const errors = target?.errors ?? [];
-		if (errors.length > 0) {
-			const joined = errors.map((e) => e.message).filter(Boolean).join("；");
-			message.error(joined || errors[0]?.message || res.message);
-		}
-		if (deleted.length === 0) return;
-		setTreeData((prev) => {
-			const next = removeLeafKeysFromTree(prev, deleted);
-			treeDataRef.current = next;
-			return next;
-		});
-		setCheckedKeys([]);
-		setMemoryByKey((prev) => {
-			const next = {...prev};
-			for (const key of deleted) delete next[key];
-			return next;
-		});
-		if (selectedKey && deleted.includes(selectedKey)) {
-			setSelectedKey("");
-			setKeyDetail(null);
-			setKeyExpired(false);
-		}
+	const handleDeleteDone = () => {
+		if (deleteRequest?.some(item => item.scope === activeConnectionScopeRef.current &&
+			isRedisKeySelected(item.selection, selectedKey, delimiter))) clearDetail();
 		void loadOverview(activeId);
-		if (errors.length === 0) {
-			message.success(`已删除 ${deleted.length} 个 Key`);
-		}
-	}, [activeId, selectedDb, checkedKeys, selectedKey, loadOverview]);
+		reloadRootTree(appliedFilter);
+	};
 
-	const handleBatchDrawerDone = useCallback((payload: {
+	const refreshBatchScopes = (scopes: string[]) => {
+		for (const id of new Set(scopes.map(scope => scope.slice(0, scope.lastIndexOf("::db:"))))) {
+			void loadOverview(id);
+		}
+		if (scopes.includes(activeConnectionScopeRef.current)) clearDetail();
+		if (dbs.some(db => scopes.includes(activeId + "::db:" + db))) reloadRootTree(appliedFilter);
+	};
+
+	const handleBatchDrawerDone = (payload: {
 		results?: RedisTool.RedisBatchTargetResult[];
 		forceResults?: RedisTool.RedisBatchForceResult["results"];
-	}) => {
-		if (!activeId || activeConnectionScopeRef.current !== activeConnectionScope) return;
-		const matchedResults = (payload.results ?? []).filter(
-			(row) => row.connectionId === activeId && row.db === selectedDb
-		);
-		const matchedForce = (payload.forceResults ?? []).filter(
-			(row) => row.connectionId === activeId && row.db === selectedDb
-		);
-		if (matchedResults.length === 0 && matchedForce.length === 0) return;
-		const deleted = matchedResults.flatMap((row) => row.deleted);
-		const written = [
-			...matchedResults.flatMap((row) => row.written),
-			...matchedForce.filter((row) => row.ok).map((row) => row.key)
-		];
-		if (deleted.length > 0) {
-			setTreeData((prev) => {
-				const next = removeLeafKeysFromTree(prev, deleted);
-				treeDataRef.current = next;
-				return next;
-			});
-			setCheckedKeys((prev) =>
-				prev.filter((k) => {
-					const s = String(k);
-					return !isLeafTreeKey(s) || !deleted.includes(redisKeyFromLeafNodeKey(s));
-				})
-			);
-			setMemoryByKey((prev) => {
-				const next = {...prev};
-				for (const key of deleted) delete next[key];
-				return next;
-			});
-		}
-		if (selectedKey && (deleted.includes(selectedKey) || written.includes(selectedKey))) {
-			setSelectedKey("");
-			setKeyDetail(null);
-			setKeyExpired(false);
-		}
-		void loadOverview(activeId);
-	}, [activeId, selectedDb, selectedKey, loadOverview]);
+	}) => refreshBatchScopes([...(payload.results ?? []), ...(payload.forceResults ?? [])]
+		.map(row => row.connectionId + "::db:" + row.db));
 
 	const saveString = async (value: string) => {
 		if (activeConnectionScopeRef.current !== activeConnectionScope || !activeId || !selectedKey || !keyDetail) return;
@@ -1103,13 +1027,16 @@ export default function RedisPage() {
 
 	return (
 		<div className="redis-page">
-			{stale && <Alert type="warning" showIcon title="连接已变更，已暂停 Key 操作。请在左侧重新选择 DB，重新选择将丢弃当前未保存的编辑。" />}
+			{stale && <Alert type="warning" showIcon title="连接已变更，已暂停 Key 操作。请在左侧重新选择连接，重新选择将丢弃当前未保存的编辑。" />}
 			<Flex gap={12} className="redis-page-body">
-				<RedisConnections connections={connections} activeId={stale ? "" : activeId} selectedDb={selectedDb}
-					preferences={selectedDbPreferences} entries={entries} busy={dbSaving || refreshing}
-					refreshing={refreshing} loadOverview={loadOverview} onSelect={selectDb}
+				<RedisConnections connections={connections} activeId={stale ? "" : activeId}
+					entries={entries} refreshing={refreshing} loadOverview={loadOverview}
+					onSelect={id => {
+						if (id === activeId && !stale) return;
+						activateSavedConnection(connections.find(item => item.id === id));
+					}}
 					onInfo={openServerInfo} onEdit={openConnModal} onDelete={removeConnection}
-					onBatch={() => setBatchOpen(true)} onRefresh={ids => void refreshConnections(ids)} />
+					onBatch={() => setBatchOpen(true)} onRefresh={() => void refreshConnections(activeId && !stale ? [activeId] : [])} />
 
 				<div className="redis-key-workspace" inert={stale}>
 				{/* 中栏：Keys */}
@@ -1120,16 +1047,19 @@ export default function RedisPage() {
 					styles={{body: {display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden"}}}
 				>
 					<Flex gap={8} align="center" style={{marginBottom: 8}}>
-						<Text type="secondary">DB</Text>
-						<Select
-							options={buildDbSelectOptions(overview ?? {databases: null, keyspace: [], keyspaceAvailable: false}, selectedDb)}
-							value={selectedDb}
-							disabled={!activeId || dbSaving || refreshing}
-							onChange={db => void selectDb(activeId, db)}
-							style={{minWidth: 128}}
+						<Text type="secondary" title={overview && !overview.databases ? "未获取到库总数，全选仅覆盖已列出的 DB" : undefined}>DB</Text>
+						<RedisDbPicker
+							options={buildDbSelectOptions(overview ?? {databases:null, keyspace:[], keyspaceAvailable:false}, selectedDb)}
+							value={activeId ? dbs : []}
+							disabled={!activeId || refreshing || !overview}
+							onChange={values => {
+								dbSelections.current.set(activeId, values);
+								chooseDbs(values);
+							}}
 						/>
 						<Input
 							allowClear
+							disabled={!activeId || !dbs.length}
 							placeholder="过滤 key，留空显示全部"
 							value={filterInput}
 							onChange={(e) => {
@@ -1159,14 +1089,14 @@ export default function RedisPage() {
 							}
 							style={{flex: 1}}
 						/>
-						<Button icon={<ReloadOutlined />} loading={treeLoading} onClick={() => {
+						<Button icon={<ReloadOutlined />} disabled={!dbs.length} onClick={() => {
 							if (activeId && (!overview || overview.keyspaceAvailable === false)) void loadOverview(activeId);
 							reloadRootTree();
 						}} />
 					</Flex>
 					<Flex gap={8} style={{marginBottom: 8}}>
 						<Button
-							type="primary" disabled={!activeId}
+							type="primary" disabled={!activeId || dbs.length !== 1} title="请选择一个 DB 后新建 Key"
 							style={{flex: 1}}
 							onClick={() => {
 								keyForm.resetFields();
@@ -1176,107 +1106,35 @@ export default function RedisPage() {
 						>
 							新建 Key
 						</Button>
-						<Popconfirm
-							title={`删除选中的 ${checkedRedisKeys.length} 个 Key？`}
-							description="此操作不可恢复"
-							okText="删除"
-							okButtonProps={{danger: true}}
-							disabled={checkedRedisKeys.length === 0}
-							onConfirm={() => void deleteCheckedLeaves()}
-						>
-							<Button danger disabled={checkedRedisKeys.length === 0}>
-								删除选中 ({checkedRedisKeys.length})
-							</Button>
-						</Popconfirm>
+						<Button danger disabled={!selectedCount} onClick={() => requestDelete(targets)}>
+							删除选中 ({selectedCount})
+						</Button>
 						<Button
-							disabled={checkedKeys.length === 0}
-							onClick={() => setCheckedKeys([])}
+							disabled={!selectedCount}
+							onClick={() => setSelections({})}
 						>
 							取消勾选
 						</Button>
-						<ActionButton action="collapse" label="全部收起" onClick={collapseAllFolders} />
+						<ActionButton action="collapse" label="全部收起" onClick={() => setCollapse(n => n + 1)} />
 					</Flex>
 					<div className="redis-panel-scroll redis-keys-scroll">
-						{treeData.length === 0 && !treeLoading && (
-							<Text type="secondary">{activeId ? "无匹配 Key，可调整过滤条件" : "请展开连接并选择 DB"}</Text>
-						)}
-						<Tree
-							className="redis-keys-tree"
-							treeData={displayTreeData}
-							blockNode
-							checkable
-							checkedKeys={checkedKeys}
-							onCheck={(checked, info) => {
-								const nodeKey = String(info.node.key);
-								if (info.checked && parseFolderNodeKey(nodeKey)) {
-									const loaded = collectLoadedDescendantLeafKeys(treeDataRef.current, nodeKey);
-									if (loaded.length === 0) {
-										message.info("文件夹下还没有加载出 Key，请先展开后再勾选");
-										return;
-									}
-								}
-								setCheckedKeys(checkedKeysFromTreeEvent(checked, info));
-							}}
-							expandedKeys={expandedKeys}
-							onExpand={(keys, info) => {
-								setExpandedKeys(keys);
-								if (!info.expanded) return;
-								const nodeKey = String(info.node.key);
-								if (!parseFolderNodeKey(nodeKey)) return;
-								const hasLoadedChildren = (info.node.children ?? []).some((child) => {
-									const k = String(child.key);
-									return k.startsWith("folder:") || k.startsWith("leaf:");
-								});
-								if (!hasLoadedChildren) {
-									void loadFolderChildren(nodeKey);
-								}
-							}}
-							selectedKeys={selectedKey ? [`leaf:${selectedKey}`] : []}
-							loadData={async (node) => {
-								const nodeKey = String(node.key);
-								if (!parseFolderNodeKey(nodeKey)) return;
-								const hasLoadedChildren = (node.children ?? []).some((child) => {
-									const k = String(child.key);
-									return k.startsWith("folder:") || k.startsWith("leaf:");
-								});
-								if (hasLoadedChildren) return;
-								await loadFolderChildren(nodeKey);
-							}}
-							onSelect={(_, info) => {
-								const nodeKey = String(info.node.key);
-								if (nodeKey.startsWith(LOAD_MORE_KEY_PREFIX)) {
-									const parentKey = nodeKey.slice(LOAD_MORE_KEY_PREFIX.length);
-									const isRoot = parentKey === "root";
-									const meta = isRoot ? rootMeta : treeMetaRef.current.get(parentKey);
-									if (!meta?.hasMore) return;
-									const parsed = isRoot ? null : parseFolderNodeKey(parentKey);
-									const prefixPath = isRoot
-										? []
-										: [...parsed!.prefixPath, parsed!.name];
-									void fetchTreePage({
-										prefixPath,
-										cursor: meta.cursor,
-										append: true,
-										parentNodeKey: isRoot ? null : parentKey
-									});
-									return;
-								}
-								if (nodeKey.startsWith("leaf:")) {
-									void loadDetail(nodeKey.slice(5));
-								}
-							}}
-						/>
-						{treeLoading && (
-							<Flex justify="center" style={{padding: 8}}>
-								<Spin size="small" />
-							</Flex>
-						)}
+						{!activeId || !dbs.length ? <Text type="secondary">请选择连接和 DB</Text> :
+							!stale && dbs.map(db => {
+								const scope = activeId + "::db:" + db;
+								return <RedisDbTree key={JSON.stringify([scope, revision, appliedFilter])} activeConnectionScope={scope}
+									db={db} multi={dbs.length > 1} appliedFilter={appliedFilter} delimiter={delimiter}
+									collapse={collapse} selection={selections[db] ?? emptySelection()}
+									selectedKey={selectedDb === db ? selectedKey : ""}
+									onCheck={selection => setSelections(prev => ({...prev, [db]:selection}))}
+									requestDelete={selection => requestDelete([{scope, db, selection}])}
+									loadDetail={key => void loadDetail(db, key)} schedule={schedule}/>;
+							})}
 					</div>
 				</Card>
 
 				{/* 右栏：值编辑 */}
 				<Card
-					title={selectedKey || "值编辑"}
+					title={selectedKey ? "DB " + selectedDb + " · " + selectedKey : "值编辑"}
 					size="small"
 					className="redis-panel-card flex-1"
 					styles={{body: {display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden"}}}
@@ -1419,12 +1277,27 @@ export default function RedisPage() {
 				}}
 			/>
 
+			{deleteRequest && !stale && (
+				<RedisDeleteModal
+					targets={deleteRequest}
+					connectionName={connection?.name ?? activeId}
+					delimiter={delimiter}
+					filter={appliedFilter}
+					onClose={() => setDeleteRequest(null)}
+					onDone={handleDeleteDone}
+				/>
+			)}
+
 			<RedisBatchDrawer key={batchVersion}
 				open={batchOpen}
 				onClose={() => setBatchOpen(false)}
 				connections={connections}
 				selectedDbPreferences={selectedDbPreferences}
-				checkedKeys={stale ? [] : checkedKeys}
+				multiSource={targets.length > 1}
+				selection={!stale && targets.length === 1 ? targets[0].selection : emptySelection()}
+				delimiter={delimiter}
+				filter={appliedFilter}
+				onDeleteDone={refreshBatchScopes}
 				defaultConnectionId={stale ? "" : activeId}
 				onDone={handleBatchDrawerDone}
 			/>

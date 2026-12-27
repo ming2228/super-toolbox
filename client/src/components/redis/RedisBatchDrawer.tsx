@@ -1,10 +1,11 @@
-import {useEffect, useRef, useState, type Key} from "react";
+import {useEffect, useRef, useState} from "react";
 import {
 	Button,
 	Drawer,
 	Flex,
 	Input,
 	Modal,
+	Segmented,
 	Select,
 	Space,
 	Table,
@@ -25,7 +26,8 @@ import {
 	assembleRedisBatchWrites,
 	type RedisBatchWriteCardInput
 } from "../../utils/redisBatchForm.ts";
-import {collectLeafRedisKeysFromChecked} from "../../utils/redisTreeUi.ts";
+import type {RedisSelection} from "../../utils/redisSelection.ts";
+import RedisBatchDelete from "./RedisBatchDelete.tsx";
 import redis from "../../http/redis.ts";
 import RedisTypeMismatchModal from "./RedisTypeMismatchModal.tsx";
 import RedisBatchWriteCard from "./RedisBatchWriteCard.tsx";
@@ -37,7 +39,11 @@ interface Props {
 	onClose: () => void;
 	connections: RedisTool.Connection[];
 	selectedDbPreferences: Record<string, number>;
-	checkedKeys: Key[];
+	selection: RedisSelection;
+	multiSource: boolean;
+	delimiter: string;
+	filter: string;
+	onDeleteDone: (scopes: string[]) => void;
 	defaultConnectionId?: string;
 	onDone?: (payload: {
 		results?: RedisTool.RedisBatchTargetResult[];
@@ -61,10 +67,16 @@ export default function RedisBatchDrawer({
 	onClose,
 	connections,
 	selectedDbPreferences,
-	checkedKeys,
+	selection,
+	multiSource,
+	delimiter,
+	filter,
+	onDeleteDone,
 	defaultConnectionId,
 	onDone
 }: Props) {
+	const [deleteReady, setDeleteReady] = useState(false);
+	const [mode, setMode] = useState("批量删除");
 	const writeIdRef = useRef(1);
 	const lastWritesRef = useRef<RedisBatchWrite[]>([]);
 	const [targets, setTargets] = useState<{connectionId: string; db: number}[]>([]);
@@ -90,6 +102,7 @@ export default function RedisBatchDrawer({
 
 	useEffect(() => {
 		if (open) return;
+		setMode("批量删除");
 		setDeletes([]);
 		setDeleteDraft("");
 		setWriteRows([]);
@@ -101,7 +114,8 @@ export default function RedisBatchDrawer({
 		setForceResults([]);
 	}, [open]);
 
-	const checkedLeafKeys = collectLeafRedisKeysFromChecked(checkedKeys);
+	const hasFolderSelection = selection.folders.length > 0;
+	const checkedLeafKeys = hasFolderSelection ? [] : selection.keys.filter(row => row.selected).map(row => row.key);
 
 	const selectedConnectionIds = targets.map((t) => t.connectionId);
 
@@ -210,7 +224,7 @@ export default function RedisBatchDrawer({
 	return (
 		<>
 			<Drawer
-				title="批量操作"
+				title={<Segmented value={mode} options={["批量删除", "批量写入"]} disabled={running} onChange={setMode}/>}
 				open={open}
 				onClose={onClose}
 				width={960}
@@ -218,13 +232,19 @@ export default function RedisBatchDrawer({
 				footer={
 					<Flex justify="flex-end" gap={8}>
 						<Button onClick={onClose}>关闭</Button>
-						<Button type="primary" disabled={running} loading={running} onClick={handleExecute}>
+						{mode === "批量删除" ? <Button danger type="primary" disabled={!deleteReady} htmlType="submit" form="redis-batch-delete">
+							执行删除
+						</Button> : <Button type="primary" disabled={running} loading={running} onClick={handleExecute}>
 							执行
-						</Button>
+						</Button>}
 					</Flex>
 				}
 			>
-				<Flex vertical gap={16}>
+				{open && <div hidden={mode !== "批量删除"}>
+					<RedisBatchDelete connections={connections} defaultConnectionId={defaultConnectionId}
+						selection={selection} onReady={setDeleteReady} multiSource={multiSource} delimiter={delimiter} filter={filter} onClose={onClose} onDone={onDeleteDone}/>
+				</div>}
+				<Flex vertical gap={16} style={{display: mode === "批量写入" ? undefined : "none"}}>
 					<div>
 						<Text strong>目标</Text>
 						<Select
@@ -279,7 +299,7 @@ export default function RedisBatchDrawer({
 								style={{maxWidth: 280}}
 							/>
 							<Button onClick={addDeleteDraft}>添加到删除列表</Button>
-							<Tooltip title={checkedLeafKeys.length === 0 ? "请先在 Keys 树勾选 key，再打开批量操作" : `加入当前勾选的 ${checkedLeafKeys.length} 个 key`}>
+							<Tooltip title={hasFolderSelection ? "请切换到「批量删除」导入文件夹" : checkedLeafKeys.length === 0 ? "请先在 Keys 树勾选 key，再打开批量操作" : `加入当前勾选的 ${checkedLeafKeys.length} 个 key`}>
 								<span>
 									<Button disabled={checkedLeafKeys.length === 0} onClick={addCheckedDeletes}>
 										将当前树勾选加入删除列表

@@ -1,3 +1,4 @@
+import type {RedisSelection} from "../utils/redisSelection.ts";
 import defaultInstance from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 
@@ -102,6 +103,27 @@ function deleteKey(connectionId: string, key: string) {
 	);
 }
 
+export type DeleteTaskProgress = {
+	taskId: string;
+	scanned: number;
+	deleted: number;
+	skipped: number;
+	done: boolean;
+	stopped: boolean;
+	error?: string;
+};
+
+export type DeleteTaskRequest =
+	| ({action: "start"; filterPattern: string} & RedisSelection)
+	| {action: "step" | "stop"; taskId: string};
+
+function deleteTask(connectionId: string, body: DeleteTaskRequest) {
+	return defaultInstance.post<DeleteTaskProgress>(
+		BASE_URL + "/connections/" + connectionId + "/keys/delete-task",
+		body
+	);
+}
+
 function deleteKeysByFolder(
 	connectionId: string,
 	body: {prefixPath: string[]; filterPattern?: string}
@@ -194,6 +216,7 @@ export default {
 	updateKey,
 	updateKeyTtl,
 	deleteKey,
+	deleteTask,
 	deleteKeysByFolder,
 	upsertHashField,
 	deleteHashField,

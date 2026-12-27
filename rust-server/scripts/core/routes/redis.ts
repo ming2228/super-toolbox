@@ -196,6 +196,16 @@ export async function redisRoutes(router: Router) {
 		}
 	});
 
+	router.post("/connections/:id/keys/delete-task", async (request) => {
+		try {
+			vaultGate();
+			const {id} = request.params as {id:string};
+			return Result.ok(await redisService.runDeleteTask(id, request.body as Parameters<typeof redisService.runDeleteTask>[1]));
+		} catch (e) {
+			return handleError(e);
+		}
+	});
+
 	router.post("/connections/:id/keys/delete-folder", async (request) => {
 		try {
 			vaultGate();

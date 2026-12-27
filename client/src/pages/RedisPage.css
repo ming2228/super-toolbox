@@ -6,16 +6,18 @@
 	padding: 7px 8px;
 }
 
-.redis-connections .ant-tree {
-	background: transparent;
+.redis-connection-row {
+	display: flex;
+	align-items: center;
+	margin-bottom: 3px;
 }
 
-.redis-connections .ant-tree-node-content-wrapper {
+.redis-connection-row .redis-connection-name {
 	min-width: 0;
-	padding-inline: 0;
-}
-
-.redis-connection-name {
+	height: auto;
+	min-height: 32px;
+	justify-content: flex-start;
+	padding-inline: 8px;
 	display: flex;
 	align-items: center;
 	gap: 5px;

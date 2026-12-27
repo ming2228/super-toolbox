@@ -38,6 +38,6 @@ export default class Redis {
         return result;
     }
 }
-for(const command of "ping exists type ttl expire persist set del hdel lindex lpush rpush lrem lrange sadd srem smembers zadd zrem zrange scan info config".split(" ")){
+for(const command of "ping exists type ttl expire persist set del unlink hdel lindex lpush rpush lrem lrange sadd srem smembers zadd zrem zrange scan scanForDelete info config".split(" ")){
     Redis.prototype[command]=async function(...args){return call(this.id,command,args.map(String));};
 }

@@ -3,11 +3,33 @@ import assert from "node:assert/strict";
 import {
 	aggregateKeysToTreePage,
 	buildLayerPrefix,
+	fillTreePage,
 	filterKeysForFolderDelete,
 	matchRedisGlob,
 	resolveScanMatchPattern,
 	TreePageBuilder
 } from "../core/utils/redisKeyTreeScan.js";
+
+describe("fillTreePage", () => {
+	it("resumes the final batch and replays folder deduplication without losing leaves", async () => {
+		const scan = async (cursor: string): Promise<[string, string[]]> => {
+			assert.equal(cursor, "0");
+			return ["0", ["a:1", "b", "a:2", "c", "d"]];
+		};
+		const first = new TreePageBuilder("", ":", 2, "*");
+		const token = await fillTreePage(first, "0", scan);
+		assert.equal(token, "0:2");
+		assert.deepEqual(first.build().nodes, [{type:"leaf",key:"b"},{type:"folder",name:"a"}]);
+		const last = new TreePageBuilder("", ":", 2, "*");
+		assert.equal(await fillTreePage(last, token, scan), "0");
+		assert.deepEqual(last.build().nodes, [{type:"leaf",key:"c"},{type:"leaf",key:"d"}]);
+	});
+
+	it("retains a nonzero cursor when the scan budget is exhausted", async () => {
+		const builder = new TreePageBuilder("", ":", 2, "*");
+		assert.equal(await fillTreePage(builder, "0", async cursor => [String(Number(cursor)+1), []]), "500");
+	});
+});
 
 describe("buildLayerPrefix", () => {
 	it("root is empty", () => {
