@@ -1,5 +1,6 @@
 import type {Completion, CompletionContext} from "@codemirror/autocomplete";
 import {syntaxTree} from "@codemirror/language";
+import {scriptDependencies} from "./scriptApis.ts";
 import type {Language} from "./scriptEngine.ts";
 
 type Node = ReturnType<typeof syntaxTree>["topNode"];
@@ -14,7 +15,7 @@ const globals: Record<Language, string> = {
 };
 
 const builtins: Record<string, string> = {
-	JSON: "parse stringify",
+	decimal: "gte lte abs round toString toNumber",
 	Object: "entries keys values fromEntries assign hasOwn",
 	Array: "isArray from of",
 	Math: "round floor ceil min max abs trunc pow sqrt",
@@ -69,8 +70,10 @@ function memberOptions(ctx: CompletionContext, member: Node, root: unknown) {
 	const options = new Map<string, Completion>();
 	if (target.name === "VariableName") {
 		const name = ctx.state.sliceDoc(target.from, target.to);
-		if (["JSON", "Object", "Array", "Math"].includes(name)) return methods(name);
+		if (["Object", "Array", "Math"].includes(name)) return methods(name);
 	}
+	if (target.name === "CallExpression" && target.firstChild?.name === "VariableName" &&
+		ctx.state.sliceDoc(target.firstChild.from, target.firstChild.to) === "decimal") return methods("decimal");
 	for (const value of samples(ctx, target, root)) {
 		if (value == null) continue;
 		if (Array.isArray(value) || typeof value !== "object") {
@@ -94,11 +97,52 @@ function memberOptions(ctx: CompletionContext, member: Node, root: unknown) {
 	return Array.from(options.values());
 }
 
-export function scriptCompletion(language: Language, source: string) {
+// API descriptions and completions share signatures so a language never
+// borrows a method from another runtime (e.g. PHP ->add vs Lua :plus).
+function apiCompletions(language: Language) {
+	const names = new Map<string,Completion>();
+	const receivers = new Map<string, Completion[]>();
+	for (const {name,apis} of scriptDependencies[language]) {
+		for (const [signature,description,example] of apis) {
+			const parts = /^(\w+)(\([^)]*\))?(?:(->|\.|:)(\w+))?/.exec(signature)!;
+			const [, owner, call, operator, method] = parts;
+			const info = description + "\n" + example;
+			if (!method) {
+				names.set(owner,{label:owner,type:"function",detail:signature,info});
+				continue;
+			}
+			if (!names.has(owner)) names.set(owner,{label:owner,type:"namespace",detail:name});
+			const key = owner + (call ? "()" : "") + operator;
+			const items = receivers.get(key) ?? [];
+			items.push({label:method,type:"method",detail:signature,info});
+			receivers.set(key,items);
+		}
+	}
+	if (language === "javascript" || language === "typescript") {
+		receivers.get("decimal().")?.push(...methods("decimal"));
+	}
+	return {names,receivers};
+}
+
+function apiMembers(ctx: CompletionContext, from:number, receivers: Map<string,Completion[]>) {
+	const before = ctx.state.sliceDoc(Math.max(ctx.state.doc.lineAt(from).from, from - 512), from);
+	const match = /(?:^|[^$\w.:>])([a-zA-Z_]\w*)(\([^()]*\))?((?:(?:->|\.|:)\w+\([^()]*\))*)(->|\.|:)$/.exec(before);
+	if (!match) return;
+	const [,name,called,chain,operator] = match;
+	if (chain && !called) return;
+	return receivers.get(name + (called ? "()" : "") + operator);
+}
+
+export function scriptCompletion(language: Language, source: string, fields?: readonly {name:string}[]) {
 	const js = language === "javascript" || language === "typescript";
-	const words = globals[language].split(" ").map(label => ({
+	const {names, receivers} = apiCompletions(language);
+	const words: Completion[] = globals[language].split(" ").filter(label => !names.has(label)).map(label => ({
 		label, type: label === "data" || label === "$data" ? "variable" : "keyword"
 	}));
+	words.push(...names.values());
+	if (fields) for (const name of ["raw","row","rawRow","column","index","columnType"]) {
+		words.push({label:language === "php" ? "$"+name : name,type:"variable"});
+	}
 	let parsed = false;
 	let root: unknown;
 	return (ctx: CompletionContext) => {
@@ -106,10 +150,21 @@ export function scriptCompletion(language: Language, source: string) {
 		if (/Comment|String/.test(token.name)) return null;
 		const word = ctx.matchBefore(/[$_\p{ID_Continue}]+/u);
 		const from = word?.from ?? ctx.pos;
+		if (fields && /(?:^|\W)(?:\$?row|\$?rawRow)(?:\.|\?\.|->)$/.test(ctx.state.sliceDoc(Math.max(0,from-20),from))) {
+			return {from,options:fields.map(({name}) => ({label:name,type:"property"}))};
+		}
+		const suggestions = apiMembers(ctx, from, receivers);
+		if (suggestions) return {from, options:suggestions};
 		if (js && token.parent?.name === "MemberExpression" && [".", "?.", "PropertyName"].includes(token.name)) {
 			if (!parsed) {
 				parsed = true;
-				try { root = JSON.parse(source); } catch { /* Keep language completions for incomplete JSON. */ }
+				try {
+					root = JSON.parse(source);
+					if (fields && Array.isArray(root)) {
+						root = root.find(value => value !== null);
+						if (typeof root === "string" && /^[\[{]/.test(root)) root = JSON.parse(root);
+					}
+				} catch { /* Keep language completions for incomplete JSON. */ }
 			}
 			const options = memberOptions(ctx, token.parent, root);
 			return options.length ? {from, options} : null;

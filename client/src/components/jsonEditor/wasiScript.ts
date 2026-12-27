@@ -2,24 +2,15 @@ import {ConsoleStdout, File, OpenFile, PreopenDirectory, WASI} from "@bjorn3/bro
 
 type Language = "python" | "ruby" | "php";
 const marker = "\n__TOOLBOX_RESULT__";
-const literal = JSON.stringify(marker);
-const programs = {
-	python: {
-		command:["python", "-B", "/script.py"], name:"script.py",
-		header:"import json\ndef transform(data):\n",
-		footer:'\nvalue = transform(json.load(open("/data.json",encoding="utf-8")))\nprint(' + literal + ' + json.dumps(value, allow_nan=False, ensure_ascii=False))'
-	},
-	ruby: {
-		command:["ruby", "/script.rb"], name:"script.rb",
-		header:'require "json"\ndef transform(data)\n',
-		footer:'\nend\nvalue = transform(JSON.parse(File.read("/data.json")))\nputs ' + literal + ' + JSON.generate(value)'
-	},
-	php: {
-		command:["php", "-q", "-d", "html_errors=0", "-d", "display_errors=stderr", "-f", "/script.php"], name:"script.php",
-		header:"<?php\nfunction transform($data) {\n",
-		footer:'\n}\n$value = transform(json_decode(file_get_contents("/data.json"), false, 512, JSON_THROW_ON_ERROR));\necho ' + literal + ',json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);'
+// The worker only reaches this loader after the selected WASM has been verified.
+// Separate imports prevent an optional language from pulling in the other adapters.
+export async function loadProgram(language: Language) {
+	switch (language) {
+		case "python": return (await import("./pythonScript.ts")).pythonScript;
+		case "ruby": return (await import("./rubyScript.ts")).rubyScript;
+		case "php": return (await import("./phpScript.ts")).phpScript;
 	}
-};
+}
 
 // These pinned modules each define one unbounded linear memory. Add a 128 MiB
 // maximum (2048 pages, unsigned LEB128) before instantiation, after verification.
@@ -50,9 +41,10 @@ export function boundedModule(bytes:ArrayBuffer) {
 	throw Error("不支持的运行环境内存配置");
 }
 
-export function wasiScript(language:Language, bytes:ArrayBuffer, code:string, source:string, logs:string[]) {
-	const {command,name,header,footer} = programs[language];
-	const body = language === "python" ? code.replace(/^/gm, "    ") : code;
+export function wasiScript(program: Awaited<ReturnType<typeof loadProgram>>, bytes:ArrayBuffer, code:string, source:string, logs:string[]) {
+	const {command,name,header,footer} = program;
+	const language = command[0];
+	const body = language === "python" ? JSON.stringify(code) : code;
 	const file = (text:string) => new File(new TextEncoder().encode(text), {readonly:true});
 	const root = new PreopenDirectory("/",new Map([[name,file(header+body+footer)],["data.json",file(source)]]));
 	const capture = (limit:number) => {
@@ -89,7 +81,7 @@ export function wasiScript(language:Language, bytes:ArrayBuffer, code:string, so
 	if (status || split < 0) {
 		const detail = (error || log || "脚本未返回 JSON").slice(-3000).replace(/\x1b\[[0-9;]*m/g, "");
 		const location = [...detail.matchAll(/script\.(?:py|php|rb)(?::|", line | on line )(\d+)/g)].at(language === "ruby" ? 0 : -1);
-		const line = location ? Math.max(1,Number(location[1])-2) : undefined;
+		const line = location ? Math.max(1,Number(location[1])-(header.split("\n").length-1)) : undefined;
 		throw Object.assign(Error(detail), {line});
 	}
 	if (error) logs.push(error.slice(0,2000));

@@ -39,8 +39,67 @@ test("interrupts a nonterminating script", async () => {
 	await assert.rejects(quickScript("javascript", "while(true) {}", "null", []), /超时/);
 });
 
-test("does not silently convert unsafe numbers to rounded JSON or null", async () => {
-	for (const source of ["[9007199254740993]", "[1e400]"]) {
-		await assert.rejects(quickScript("javascript", "return data", source, []), /安全范围/);
+test("rejects already rounded or non-finite Number results", async () => {
+	for (const code of ["return [9007199254740993]", "return [1e400]"]) {
+		await assert.rejects(quickScript("javascript", code, "{}", []), /安全范围/);
+	}
+});
+
+test("JS and TS handle exact input, explicit parse/stringify and decimal math inside QuickJS", async () => {
+	const input = '{"id":9007199254740993,"price":0.12345678901234567891,"count":12}';
+	for (const language of ["javascript", "typescript"] as const) {
+		const logs: string[] = [];
+		const result = await quickScript(language, `
+			console.log(data);
+			const copy = JSON.parse(JSON.stringify(data));
+			return [typeof copy.id, typeof copy.count, Decimal.isDecimal(copy.price),
+				copy.id + 1n, copy.price, decimal("0.1").plus("0.2"), decimal("12").times(3)];
+		`, input, logs);
+		assert.equal(result,'["bigint","number",true,9007199254740994,0.12345678901234567891,0.3,36]');
+		assert.deepEqual(logs,[input]);
+	}
+	assert.match(await quickScript("javascript","return data", "[1e400]",[]), /^\[1e\+?400\]$/);
+});
+
+test("precision installation is scoped to one sandbox", async () => {
+	const hostParse = JSON.parse;
+	const hostStringify = JSON.stringify;
+	const code = 'JSON.stringify = () => "bad"; globalThis.decimal = null; return data;';
+	const input = '{"order":"示例","id":9007199254740993}';
+	assert.equal(await quickScript("javascript",code,input,[]),input);
+	assert.equal(await quickScript("javascript", 'return decimal("0.12").times(2)',"{}",[]), "0.24");
+	assert.equal(JSON.parse,hostParse);
+	assert.equal(JSON.stringify,hostStringify);
+});
+
+test("worker accepts unsafe integer input for both QuickJS languages", async () => {
+	type Result = {result?: string; error?: string};
+	let output: Result = {};
+	const worker = {postMessage(data:Result) { output = data; }, onmessage: undefined as unknown as (e:unknown) => Promise<void>};
+	const previous = Object.getOwnPropertyDescriptor(globalThis, "self");
+	try {
+		Object.defineProperty(globalThis, "self", {configurable:true, value:worker});
+		await import("./script.worker.ts");
+		for (const language of ["javascript", "typescript"]) {
+			await worker.onmessage({data:{language, code:"return data + 1n", source:"9007199254740993"}});
+			assert.equal(output.result, "9007199254740994");
+		}
+	} finally {
+		if (previous) Object.defineProperty(globalThis, "self", previous);
+		else Reflect.deleteProperty(globalThis, "self");
+	}
+});
+
+test("JS and TS validate Decimal inputs and return clone values as JSON numbers", async () => {
+	for (const language of ["javascript", "typescript"] as const) {
+		for (const expression of ["decimal('1').plus(9007199254740993)", "new Decimal('1e-9000000000000001')",
+			"new (decimal(1).constructor)(9007199254740993)", "Decimal.clone({minE:-3})(1).constructor('1e-5')",
+			"decimal('9007199254740992').eq(9007199254740993)", "decimal(1).lessThan(9007199254740993)",
+			"Decimal.clone({minE:-3}).sum('0.0011','-0.001')", "Decimal.clone({minE:-3}).pow('0.001',2)",
+			"Decimal.sum(1, '1e-9000000000000001')", "Decimal.clone().min(1, '1e-9000000000000001')"]) {
+			await assert.rejects(quickScript(language, "return " + expression, "null", []), /范围/);
+		}
+		const code = 'const D = Decimal.clone({precision: 4}); return [new D("9007199254740993"), D.div(1, 3)];';
+		assert.equal(await quickScript(language, code, "null", []), "[9007199254740993,0.3333]");
 	}
 });

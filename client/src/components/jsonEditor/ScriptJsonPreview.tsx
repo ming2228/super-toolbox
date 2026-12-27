@@ -1,3 +1,4 @@
+import {exactJson} from "../../utils/exactJson.ts";
 import {useEffect, useRef} from "react";
 import {createJSONEditor, Mode, type MenuItem} from "vanilla-jsoneditor-cn";
 
@@ -9,6 +10,7 @@ export default function ScriptJsonPreview({text}: {text:string}) {
 			target: container.current,
 			props: {
 				content: {text},
+				parser: exactJson,
 				mode: Mode.text,
 				readOnly:true,
 				askToFormat:false,

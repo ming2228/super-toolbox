@@ -1,3 +1,4 @@
+import {exactJson} from "../../utils/exactJson.ts";
 import {copyToClipboard} from "../../utils/utils.ts";
 import {lazy, Suspense, forwardRef, useEffect, useImperativeHandle, useRef, useState} from "react";
 import {Alert, Button, Flex, InputNumber, Space, Typography, message} from "antd";
@@ -59,7 +60,7 @@ function resolveStartMode(content: string, initialMode?: EditorViewMode): Mode {
 function contentToText(content: Content): string {
 	if (isTextContent(content)) return content.text;
 	try {
-		return JSON.stringify(content.json, null, 2) ?? "";
+		return exactJson.stringify(content.json, null, 2) ?? "";
 	} catch {
 		return "";
 	}
@@ -135,6 +136,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 			target: containerRef.current,
 			props: {
 				content: toTextContent(initialContent),
+				parser: exactJson,
 				mode: startMode,
 				mainMenuBar: true,
 				navigationBar: true,

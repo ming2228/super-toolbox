@@ -5,21 +5,13 @@ async function execute(input:WorkerInput):Promise<ScriptOutcome> {
 	const logs:string[] = [];
 	try {
 		if ("formatOnly" in input) return {result:formatPreview(input.source),logs};
-		const {language,code,source} = input;
-		// JS and Lua parse into doubles. PHP also falls back to doubles beyond
-		// its integer range. Never silently round an order ID before the script.
-		if (language === "ruby" || language === "python") JSON.parse(source);
-		else JSON.parse(source, (_, value) => {
-			if (typeof value === "number" && (!Number.isFinite(value) ||
-				(Number.isInteger(value) && !Number.isSafeInteger(value)))) {
-				throw Error("源数据包含超出安全范围的数字。请将长 ID 写成字符串，或改用 Python / Ruby 处理大整数。");
-			}
-			return value;
-		});
+		const {code,source} = input;
+		// Validate syntax only. Each target receives the original number tokens.
+		if ("bytes" in input) JSON.parse(source);
 		let result:string;
 		if ("bytes" in input) {
-			const {wasiScript} = await import("./wasiScript.ts");
-			result = wasiScript(input.language, input.bytes,code,source,logs);
+			const {loadProgram, wasiScript} = await import("./wasiScript.ts");
+			result = wasiScript(await loadProgram(input.language), input.bytes,code,source,logs);
 		} else if (input.language === "lua") {
 			const {luaScript} = await import("./luaScript.ts");
 			result = await luaScript(code,source,logs);

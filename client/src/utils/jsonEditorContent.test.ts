@@ -1,9 +1,18 @@
+import {exactJson} from "./exactJson.ts";
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
 import {analyzeJsonEditorContent, convertJsonEditorContent, restrictJsonViewMenu} from "./jsonEditorContent.ts";
 import type {MenuItem} from "vanilla-jsoneditor-cn";
 
 describe("JSON editor content", () => {
+	it("preserves exact numeric values in the structured parser and string conversion", () => {
+		const raw = '{"id":9007199254740993,"n":1e400,"a":-0,"ok":12}';
+		const data = exactJson.parse(raw) as {ok:number};
+		assert.equal(data.ok,12);
+		assert.equal(exactJson.stringify(data),raw);
+		assert.equal(convertJsonEditorContent(convertJsonEditorContent(raw, "to-string", 2), "to-json", 0),raw);
+	});
+
 	it("allows objects and arrays in structured views and offers string conversion", () => {
 		for (const text of ['{"shareTitle":"礼物"}', '[1,true,{"name":"礼物"}]', '{}', '[]']) {
 			assert.deepEqual(analyzeJsonEditorContent(text), {structured: true, conversion: "to-string"});

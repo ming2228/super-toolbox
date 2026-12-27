@@ -17,6 +17,7 @@ interface Props {
 	language: Language;
 	code: string;
 	source: string;
+	fields?: readonly {name:string}[];
 	onChange: (code: string) => void;
 	onRun: () => void;
 	line?: number;
@@ -67,7 +68,7 @@ export default function ScriptCode(props: Props) {
 	latest.current = props;
 
 	useLayoutEffect(() => {
-		const completion = scriptCompletion(language, source);
+		const completion = scriptCompletion(language, source, props.fields);
 		const view = new EditorView({
 			parent: container.current!,
 			doc: latest.current.code,
@@ -91,7 +92,7 @@ export default function ScriptCode(props: Props) {
 			view.destroy();
 			editor.current = null;
 		};
-	}, [language, source]);
+	}, [language, source, props.fields]);
 
 	useLayoutEffect(() => {
 		const view = editor.current!;

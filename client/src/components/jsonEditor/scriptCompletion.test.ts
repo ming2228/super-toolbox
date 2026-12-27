@@ -42,3 +42,28 @@ test("other languages expose input variables and keywords", () => {
 		assert.ok(labels.includes(language === "php" ? "$data" : "data"));
 	}
 });
+
+test("precision APIs appear in JavaScript and TypeScript", () => {
+	for (const language of ["javascript", "typescript"] as const) {
+		assert.ok(suggest("dec|", language).includes("decimal"));
+		assert.ok(suggest("Decimal.|", language).includes("isDecimal"));
+		assert.ok(suggest('decimal("0.1").|', language).includes("plus"));
+	}
+	assert.ok(!suggest("Dec|", "lua").includes("Decimal"));
+});
+
+test("each runtime suggests the APIs shown in its dependency list", () => {
+	assert.ok(suggest('decimal("1"):|', "lua").includes("plus"));
+	assert.ok(suggest('decimal("1"):plus("2"):|', "lua").includes("times"));
+	assert.ok(suggest('math.|', "lua").includes("floor"));
+	assert.ok(suggest("decimal($data->price)->ad|", "php").includes("add"));
+	assert.ok(suggest("decimal('1')->sub(1)->|", "php").includes("mul"));
+	assert.ok(suggest("json_de|", "php").includes("json_decode_exact"));
+	assert.ok(suggest("Decimal('1').|", "python").includes("quantize"));
+	assert.ok(suggest("json.|", "python").includes("loads"));
+	assert.ok(suggest("BigDecimal('1').|", "ruby").includes("round"));
+	assert.ok(suggest("JSON.|", "ruby").includes("generate"));
+	assert.ok(!suggest("JSON.|", "ruby").includes("stringify"));
+	assert.ok(suggest("decimal('1').plus('2').|").includes("div"));
+	assert.deepEqual(suggest("data.JSON.|", "javascript", '{"JSON":{"custom":true}}'),["custom"]);
+});

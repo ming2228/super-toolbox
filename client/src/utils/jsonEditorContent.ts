@@ -1,3 +1,4 @@
+import {formatJsonWhitespace} from "./jsonWhitespace.ts";
 import type {MenuItem} from "vanilla-jsoneditor-cn";
 
 export type JsonEditorConversion = "to-json" | "to-string";
@@ -24,9 +25,8 @@ export function convertJsonEditorContent(text: string, conversion: JsonEditorCon
 	if (analyzeJsonEditorContent(text).conversion !== conversion) {
 		throw new Error("当前内容无法执行此转换，请检查是否包含 JSON 对象或数组");
 	}
-	const value: unknown = JSON.parse(text);
-	if (conversion === "to-string") return JSON.stringify(JSON.stringify(value));
-	return JSON.stringify(JSON.parse(value as string), null, space);
+	if (conversion === "to-string") return JSON.stringify(formatJsonWhitespace(text, 0));
+	return formatJsonWhitespace(JSON.parse(text) as string, space);
 }
 
 export function restrictJsonViewMenu(items: MenuItem[], structured: boolean): MenuItem[] {

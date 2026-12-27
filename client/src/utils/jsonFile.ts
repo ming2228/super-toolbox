@@ -1,3 +1,4 @@
+import {formatJsonWhitespace} from "./jsonWhitespace.ts";
 import {randomId} from "./randomId.ts";
 import {saveDownload} from "./saveDownload.ts";
 import {JSON_PREVIEW_INLINE_LIMIT, parseJsonImportAsync} from "./jsonFormatAsync.ts";
@@ -10,8 +11,9 @@ export interface JsonEditorFile {
 }
 
 export function parseAndFormatJson(raw: string, space = 2): string {
-	const data = JSON.parse(raw.trim()) as unknown;
-	return JSON.stringify(data, null, space);
+	const text = raw.trim();
+	JSON.parse(text);
+	return formatJsonWhitespace(text, space);
 }
 
 export function validateJson(raw: string): {ok: true} | {ok: false; error: string} {

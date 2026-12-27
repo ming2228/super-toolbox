@@ -11,6 +11,12 @@ importers:
       better-mock:
         specifier: ^0.3.7
         version: 0.3.7
+      dayjs:
+        specifier: 1.11.23
+        version: 1.11.23
+      decimal.js:
+        specifier: 10.6.0
+        version: 10.6.0
       diff:
         specifier: ^9.0.0
         version: 9.0.0
@@ -26,6 +32,9 @@ importers:
       java-parser:
         specifier: ^3.0.1
         version: 3.0.1
+      lossless-json:
+        specifier: 4.3.4
+        version: 4.3.4
       node-sql-parser:
         specifier: ^5.4.0
         version: 5.4.0
@@ -137,6 +146,9 @@ importers:
       highlight.js:
         specifier: ^11.12.0
         version: 11.12.0
+      lossless-json:
+        specifier: ^4.3.4
+        version: 4.3.4
       mammoth:
         specifier: ^1.12.0
         version: 1.12.2
@@ -1587,6 +1599,9 @@ packages:
       supports-color:
         optional: true
 
+  decimal.js@10.6.0:
+    resolution: {integrity: sha512-YpgQiITW3JXGntzdUmyUR1V812Hn8T1YVXhCu+wO3OpS4eU9l4YdD3qjyiKdV6mvV29zapkMeD390UVEf2lkUg==}
+
   delayed-stream@1.0.0:
     resolution: {integrity: sha512-ZySD7Nf91aLB0RxL4KGrKHBXl7Eds1DAmEdcoVawXnLD7SDhpNgtuII2aAkg7a7QS41jxPSZ17p4VdGnMHk3MQ==}
     engines: {node: '>=0.4.0'}
@@ -1903,6 +1918,9 @@ packages:
 
   lop@0.4.2:
     resolution: {integrity: sha512-RefILVDQ4DKoRZsJ4Pj22TxE3omDO47yFpkIBoDKzkqPRISs5U1cnAdg/5583YPkWPaLIYHOKRMQSvjFsO26cw==}
+
+  lossless-json@4.3.4:
+    resolution: {integrity: sha512-zfmBtt+IgL7aiem9qNhAmW8/kZOVzA0Y219UNj/FN7p21hQ4ZOghT4y9FzxQAm/64e4wi4jR7lBXUXy2IrjaMA==}
 
   magic-string@0.30.21:
     resolution: {integrity: sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ==}
@@ -3750,6 +3768,8 @@ snapshots:
     optionalDependencies:
       supports-color: 8.1.1
 
+  decimal.js@10.6.0: {}
+
   delayed-stream@1.0.0: {}
 
   dequal@2.0.3: {}
@@ -4052,6 +4072,8 @@ snapshots:
       duck: 0.1.12
       option: 0.2.4
       underscore: 1.13.8
+
+  lossless-json@4.3.4: {}
 
   magic-string@0.30.21:
     dependencies:

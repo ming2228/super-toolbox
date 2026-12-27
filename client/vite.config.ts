@@ -4,10 +4,24 @@ import {cp, mkdtemp, readdir, readFile, rename, rm, writeFile} from "node:fs/pro
 import {fileURLToPath} from "node:url";
 import {defineConfig, type Plugin} from "vite";
 import react from "@vitejs/plugin-react";
+import {precisionBundle} from "./src/components/jsonEditor/precisionBundle.mjs";
 import {apiProxy} from "./vite.proxy.ts";
 
 const clientDir = path.dirname(fileURLToPath(import.meta.url));
 const appClientDir = path.resolve(clientDir, "../app-client");
+
+function quickJSPrecision(): Plugin {
+	return {
+		name: "quickjs-precision",
+		enforce: "pre",
+		load(id) {
+			if (!id.endsWith("/jsonEditor/precisionBundle.mjs")) return;
+			const sharedDir = path.resolve(clientDir, "../shared");
+			this.addWatchFile(path.join(sharedDir, "precision.ts"));
+			return "export function precisionBundle() { return " + JSON.stringify(precisionBundle(sharedDir)) + "; }";
+		}
+	};
+}
 
 function copyDesktopBuild(): Plugin {
 	return {
@@ -44,8 +58,8 @@ function copyDesktopBuild(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig({
-	plugins: [react(), copyDesktopBuild()],
-	worker: {format: "es"},
+	plugins: [react(), quickJSPrecision(), copyDesktopBuild()],
+	worker: {format: "es", plugins: () => [quickJSPrecision()]},
 	build: {
 		// Rust 服务按 /bundled/ 路径识别并缓存带指纹的静态资源
 		assetsDir: "bundled"

@@ -1,3 +1,5 @@
+import {formatJsonWhitespace, previewJsonWhitespace} from "./jsonWhitespace.ts";
+
 export interface JsonFormatWorkerPreviewIn {
 	mode: "preview";
 	raw: string;
@@ -43,11 +45,7 @@ function runPreview(raw: string, maxChars: number): JsonFormatWorkerOut {
 			const text = raw.length > maxChars ? `${raw.slice(0, maxChars)}\n…(已截断)` : raw;
 			return {text, truncated: raw.length > maxChars};
 		}
-		const pretty = JSON.stringify(data, null, 2);
-		if (pretty.length > maxChars) {
-			return {text: `${pretty.slice(0, maxChars)}\n…(已截断预览)`, truncated: true};
-		}
-		return {text: pretty, truncated: false};
+		return previewJsonWhitespace(trimmed, maxChars);
 	} catch {
 		const text = raw.length > maxChars ? `${raw.slice(0, maxChars)}\n…(已截断)` : raw;
 		return {text, truncated: raw.length > maxChars};
@@ -56,8 +54,9 @@ function runPreview(raw: string, maxChars: number): JsonFormatWorkerOut {
 
 function runImport(raw: string): JsonImportWorkerOut | JsonImportWorkerErrorOut {
 	try {
-		const data = JSON.parse(raw.trim()) as unknown;
-		return {ok: true, content: JSON.stringify(data, null, 2)};
+		const text = raw.trim();
+		JSON.parse(text);
+		return {ok: true, content: formatJsonWhitespace(text)};
 	} catch (e) {
 		const error = e instanceof Error ? e.message : String(e);
 		return {ok: false, error};

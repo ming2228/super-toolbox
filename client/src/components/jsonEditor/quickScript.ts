@@ -1,3 +1,5 @@
+import {precisionBundle} from "./precisionBundle.mjs";
+import {quickBatchInput} from "./databaseJson.ts";
 import variant from "@jitl/quickjs-singlefile-cjs-release-sync";
 import {newQuickJSWASMModuleFromVariant, Scope} from "quickjs-emscripten-core";
 import {originalPositionFor, TraceMap} from "@jridgewell/trace-mapping";
@@ -22,9 +24,9 @@ async function compileTypeScript(body: string) {
 
 // Runs inside QuickJS. Keep the source separate from executable code and capture
 // JSON methods before the script can replace globals.
-const runner = `((write) => {
+const precisionSource = precisionBundle();
+const runner = `((write, nativeParse) => {
 	const {parse, stringify} = JSON;
-	const {isFinite, isInteger, isSafeInteger} = Number;
 	function format(value) {
 		if (typeof value === "string") return value;
 		try { return stringify(value) ?? String(value); }
@@ -37,15 +39,14 @@ const runner = `((write) => {
 			write((prefix + args.map(format).join(" ")).slice(0, 1000));
 		};
 	}
-	return (transform, source) => {
-		const value = transform(parse(source));
+	return (transform, source, strings) => {
+		// Pool entries are only strings. JSON quoting preserves embedded NULs
+		// and lone surrogates across the VM's UTF-8 string boundary.
+		const pool = strings && nativeParse(strings);
+		const value = transform(parse(source, pool && ((_, item) =>
+			typeof item === "string" && item.charCodeAt(0) === 0 ? pool[item.slice(1)] : item)));
 		if (typeof value?.then === "function") throw Error("脚本需要同步返回 JSON，不支持 Promise");
-		const result = stringify(value, (_, v) => {
-			if (typeof v === "number" && (!isFinite(v) || (isInteger(v) && !isSafeInteger(v)))) {
-				throw Error("结果包含超出安全范围的数字，请使用字符串表示长 ID");
-			}
-			return v;
-		});
+		const result = stringify(value);
 		if (result === undefined) throw Error("请用 return 返回可转换为 JSON 的值");
 		return result;
 	};
@@ -54,6 +55,7 @@ const runner = `((write) => {
 export async function quickScript(language: "javascript" | "typescript", code: string, source: string, logs: string[]): Promise<string> {
 	const body = `(function transform(data) {\n${code}\n})`;
 	const {js, map} = language === "typescript" ? await compileTypeScript(body) : {js:body, map:undefined};
+	const batch = code.startsWith("// database batch\n") ? quickBatchInput(source) : undefined;
 	const engine = await newQuickJSWASMModuleFromVariant(variant);
 	return Scope.withScope(scope => {
 		const vm = scope.manage(engine.newContext());
@@ -67,11 +69,14 @@ export async function quickScript(language: "javascript" | "typescript", code: s
 			}
 		}));
 		try {
+			const nativeParse = scope.manage(vm.unwrapResult(vm.evalCode("JSON.parse")));
+			scope.manage(vm.unwrapResult(vm.evalCode(precisionSource, "precision.js")));
 			const factory = scope.manage(vm.unwrapResult(vm.evalCode(runner)));
-			const run = scope.manage(vm.unwrapResult(vm.callFunction(factory, vm.undefined, write)));
-			const input = scope.manage(vm.newString(source));
+			const run = scope.manage(vm.unwrapResult(vm.callFunction(factory, vm.undefined, write,nativeParse)));
+			const input = scope.manage(vm.newString(batch?.compact ?? source));
+			const pool = batch ? scope.manage(vm.newString(JSON.stringify([...batch.pool.keys()]))) : vm.undefined;
 			const transform = scope.manage(vm.unwrapResult(vm.evalCode(js, "transform.js", {type:"global", strict:true})));
-			const result = scope.manage(vm.unwrapResult(vm.callFunction(run, vm.undefined, transform, input)));
+			const result = scope.manage(vm.unwrapResult(vm.callFunction(run, vm.undefined, transform, input, pool)));
 			return vm.getString(result);
 		} catch (error) {
 			if (performance.now() >= deadline) throw scriptError("脚本运行超时（2 秒）");

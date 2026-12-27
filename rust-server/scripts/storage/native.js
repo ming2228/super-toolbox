@@ -40,7 +40,11 @@ export const vaultEncrypt=(value,key)=>cryptoOp("encrypt",value,key);
 export const vaultDecrypt=(value,key)=>cryptoOp("decrypt",value,key);
 export const encodeBase64=s=>cryptoOp("encode64",s);
 export const decodeBase64=s=>cryptoOp("decode64",s);
-export const formatJsonText=(s,space=2)=>JSON.stringify(JSON.parse(s),null,space);
+import {formatJsonWhitespace} from "../../../client/src/utils/jsonWhitespace.ts";
+export function formatJsonText(s,space=2) {
+    JSON.parse(s); // Validate syntax without re-encoding numbers through Number.
+    return formatJsonWhitespace(s, space, 96000);
+}
 export const randomUUID=()=>host.uuid();
 export const randomBytes=n=>{
     if(n===16)return {toString:()=>host.uuid().replaceAll("-","")};
