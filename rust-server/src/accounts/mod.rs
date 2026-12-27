@@ -309,8 +309,7 @@ impl Accounts {
             features.extend_from_slice(channel.root_features());
         }
         let project_level = self.tree.project_level(id, false);
-        if project_level.is_some() && (id != "root" || channel == Channel::Desktop || !self.desktop)
-        {
+        if project_level.is_some() {
             features.push(PROJECT);
         }
         let db = self.db.lock().map_err(err)?;

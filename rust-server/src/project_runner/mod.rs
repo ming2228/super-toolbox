@@ -1,4 +1,4 @@
-// Trust is managed by local root. Trusted projects run as the service user.
+// Trust is managed by authenticated root. Trusted projects run as the service user.
 // Only structured configuration is accepted. No shell or client-supplied PID.
 mod access;
 mod mcp;
@@ -286,9 +286,6 @@ async fn handle(State(manager): State<Arc<Manager>>, req: Request) -> Response {
     };
     let git = req.uri().path() == "/projectRunner/gitEnvironment";
     let local_admin = actor.id == "root" && local(&req, manager.desktop);
-    if !git && actor.id == "root" && !local_admin {
-        return crate::error(403, "请使用本机 root 管理项目").into_response();
-    }
     let action = req.uri().path().rsplit('/').next().unwrap_or("").to_owned();
     let Ok(Json(body)) = Json::<Value>::from_request(req, &()).await else {
         return crate::error(400, "运行参数无效").into_response();
@@ -299,7 +296,7 @@ async fn handle(State(manager): State<Arc<Manager>>, req: Request) -> Response {
         }
         manager.git_environment(body, local_admin).await
     } else {
-        manager.authorized(&actor, &action, body).await
+        manager.authorized(&actor, local_admin, &action, body).await
     };
     let result = match result {
         Err(message) if message == access::DENIED => {
@@ -679,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn no_remote_or_arbitrary_execution() {
+    fn local_connection_detection_and_structured_input() {
         assert!(serde_json::from_value::<Input>(json!({"command":"not allowed"})).is_err());
         assert!(serde_json::from_value::<Input>(json!({"pid":123})).is_err());
         let mut req = Request::new(axum::body::Body::empty());

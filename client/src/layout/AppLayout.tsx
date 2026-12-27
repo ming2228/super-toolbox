@@ -67,12 +67,7 @@ export default function AppLayout({account}: {account?: Session}) {
 			window.removeEventListener("focus", refresh);
 		};
 	}, [account, features]);
-	const allowed = useMemo(() => {
-		const paths = allowedToolPaths(features, account?.id);
-		const local = isLocalRunnerService();
-		if (!account || (account.id === "root" && !local)) paths.delete("/project-runner");
-		return paths;
-	}, [features, account?.id]);
+	const allowed = useMemo(() => allowedToolPaths(features, account?.id), [features, account?.id]);
 	const matched = matchKeepAlivePath(pathname);
 	const accountsOpen = account && pathname === "/accounts";
 	const serverSettings = account?.id === "root" && features?.includes("server-settings");
@@ -129,7 +124,7 @@ export default function AppLayout({account}: {account?: Session}) {
 					<KeepAliveOutlet matched={matched} allowed={allowed} />
 				</CanReceiveSharesContext.Provider>
 				{accountsOpen && <AccountsPage />}
-				{serverOpen && <ServerSettingsPage canManageRunner={allowed.has("/project-runner")} />}
+				{serverOpen && <ServerSettingsPage canManageRunner={isLocalRunnerService() && allowed.has("/project-runner")} />}
 				{pathname === "/" ? <LastRouteRedirect allowed={allowed} /> : null}
 				{pathname !== "/" && !selected ? <Navigate to={toolDestination(allowed, DEFAULT_ROUTE)} replace /> : null}
 			</Content>

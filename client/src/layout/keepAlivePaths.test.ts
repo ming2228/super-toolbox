@@ -70,6 +70,13 @@ describe("keepAlivePaths", () => {
 });
 
 describe("account tool access", () => {
+	it("uses the signed-in account and project grant for runner access on any service", () => {
+		assert.equal(allowedToolPaths(["project-runner"]).has("/project-runner"), false);
+		assert.equal(allowedToolPaths(["project-runner"], "root").has("/project-runner"), true);
+		assert.equal(allowedToolPaths(["project-runner"], "alice").has("/project-runner"), true);
+		assert.equal(allowedToolPaths(["redis"], "alice").has("/project-runner"), false);
+	});
+
 	it("requires root for Git even when a legacy account still lists it", () => {
 		assert.deepEqual([...allowedToolPaths(undefined, "root")], [...KEEP_ALIVE_PATHS]);
 		assert.equal(allowedToolPaths().has("/git"), false);

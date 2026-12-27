@@ -55,15 +55,15 @@ fn allowed(g: Grant, action: &str, debug_action: &str) -> bool {
             })
 }
 
-// Only interactive root can manage storage or open folders on the server desktop.
-fn environment_allowed(grant: Option<Grant>, action: &str) -> bool {
+// Only local interactive root can manage storage or open folders on the server desktop.
+fn environment_allowed(grant: Option<Grant>, local_admin: bool, action: &str) -> bool {
     match action {
         "list" | "check" | "versions" | "download" | "cancel" => true,
         "scan" | "forgetRoot" | "add" | "default" | "remove" | "delete" | "bind" => {
             grant != Some(Grant::Query)
         }
         "storage" | "previewStorage" | "saveStorage" | "cancelStorage" | "reveal" => {
-            grant.is_none()
+            local_admin && grant.is_none()
         }
         _ => false,
     }
@@ -71,7 +71,7 @@ fn environment_allowed(grant: Option<Grant>, action: &str) -> bool {
 
 fn mcp_environment_allowed(grant: Option<Grant>, action: &str) -> bool {
     // Root MCP keys must also stay within the non-admin project tool set.
-    grant != Some(Grant::Query) && environment_allowed(Some(Grant::Full), action)
+    grant != Some(Grant::Query) && environment_allowed(Some(Grant::Full), false, action)
 }
 
 fn environment_event(action: &str) -> Option<&'static str> {
@@ -166,11 +166,19 @@ impl Manager {
     pub(super) async fn authorized(
         &self,
         actor: &Actor,
+        local_admin: bool,
         action: &str,
         body: Value,
     ) -> Result<Value, String> {
-        self.authorize(&actor.service, &actor.id, Some(actor), action, body)
-            .await
+        self.authorize(
+            &actor.service,
+            &actor.id,
+            Some(actor),
+            local_admin,
+            action,
+            body,
+        )
+        .await
     }
     pub(super) async fn authorized_mcp(
         &self,
@@ -179,13 +187,14 @@ impl Manager {
         action: &str,
         body: Value,
     ) -> Result<Value, String> {
-        self.authorize(service, owner, None, action, body).await
+        self.authorize(service, owner, None, false, action, body).await
     }
     async fn authorize(
         &self,
         service: &Service,
         owner: &str,
         actor: Option<&Actor>,
+        local_admin: bool,
         action: &str,
         body: Value,
     ) -> Result<Value, String> {
@@ -225,7 +234,7 @@ impl Manager {
         let debug_action = body["action"].as_str().unwrap_or("");
         if action == "environment" {
             let permitted = if actor.is_some() {
-                environment_allowed(grant, debug_action)
+                environment_allowed(grant, local_admin, debug_action)
             } else {
                 mcp_environment_allowed(grant, debug_action)
             };
@@ -398,7 +407,7 @@ mod tests {
     #[test]
     fn environment_grants_do_not_confer_server_settings_or_mcp_access() {
         for action in ["list", "versions", "download", "check", "cancel"] {
-            assert!(environment_allowed(Some(Grant::Query), action));
+            assert!(environment_allowed(Some(Grant::Query), false, action));
             assert!(!allowed(Grant::Full, "environment", action));
         }
         for action in [
@@ -410,8 +419,9 @@ mod tests {
             "bind",
             "forgetRoot",
         ] {
-            assert!(!environment_allowed(Some(Grant::Query), action));
-            assert!(environment_allowed(Some(Grant::Full), action));
+            assert!(!environment_allowed(Some(Grant::Query), false, action));
+            assert!(environment_allowed(Some(Grant::Full), false, action));
+            assert!(environment_allowed(None, false, action));
         }
         for action in [
             "storage",
@@ -420,11 +430,12 @@ mod tests {
             "cancelStorage",
             "reveal",
         ] {
-            assert!(!environment_allowed(Some(Grant::Full), action));
-            assert!(environment_allowed(None, action));
+            assert!(!environment_allowed(Some(Grant::Full), false, action));
+            assert!(!environment_allowed(None, false, action));
+            assert!(environment_allowed(None, true, action));
         }
-        assert!(!environment_allowed(None, "alias"));
-        assert!(!environment_allowed(None, "unexpected"));
+        assert!(!environment_allowed(None, true, "alias"));
+        assert!(!environment_allowed(None, true, "unexpected"));
     }
 
     #[test]

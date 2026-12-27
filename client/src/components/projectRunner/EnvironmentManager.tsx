@@ -263,7 +263,7 @@ export default function EnvironmentManager({access, children}: {access: "root" |
 						{tool.issue && <Text type="danger">{tool.issue}{tool.managed && (editable ? " 请先删除该安装，再手动下载。" : " 请联系管理员处理。")}</Text>}
 					</Flex>)}
 					{active && open && dialog && (editable || dialog.action === "download") && <EnvironmentDialog
-						key={kind} canBrowse={localRoot} kind={kind} state={state} dialog={dialog} previous={downloads[kind]}
+						key={kind} canBrowse={access === "root"} kind={kind} state={state} dialog={dialog} previous={downloads[kind]}
 						onClose={() => setDialog(undefined)} onChange={(next, choice) => {
 							if (choice) setDownloads(current => ({...current, [kind]: {...choice, id: next.job?.id}}));
 							setDismissed(job?.id);

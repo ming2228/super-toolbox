@@ -1340,6 +1340,57 @@ async fn persisted_web_sessions_renew_and_logout_independently() {
 }
 
 #[tokio::test]
+async fn remote_root_can_manage_runner_but_not_shared_storage_or_desktop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, _) = Accounts::open(dir.path(), true, || unreachable!()).unwrap();
+    let desktop = crate::project_runner::routes(dir.path(), Key::new([7; 32]), true)
+        .fallback(|| async { crate::ok(json!(true)) })
+        .layer(axum::middleware::from_fn_with_state(service, gate));
+    success(
+        &desktop,
+        "",
+        "/accounts/change",
+        json!({"action":"password","password":"sample-123"}),
+    )
+    .await;
+    let (_listener, stop) = tokio::sync::watch::channel(());
+    let web = desktop.layer(axum::Extension(Browser(stop)));
+    let login = success(
+        &web,
+        "",
+        "/accounts/login",
+        json!({"username":"root","password":"sample-123"}),
+    )
+    .await;
+    let token = login["token"].as_str().unwrap();
+    assert!(login["features"].as_array().unwrap().contains(&json!(PROJECT)));
+    assert_eq!(login["projectLevel"], "full");
+    let list = success(&web, token, "/projectRunner/list", json!({})).await;
+    assert!(list["grant"].is_null() && list["issues"].is_array());
+    let root = dir.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    success(&web, token, "/projectRunner/browse", json!({"root":root})).await;
+    let dirs = success(&web, token, "/projectRunner/directories", json!({})).await;
+    success(
+        &web,
+        token,
+        "/projectRunner/saveDirectory",
+        json!({"revision":dirs["revision"],"root":root}),
+    )
+    .await;
+    for action in ["storage", "reveal"] {
+        let result = call(
+            &web,
+            token,
+            "/projectRunner/environment",
+            json!({"action":action}),
+        )
+        .await;
+        assert_eq!(result["code"], 403);
+    }
+}
+
+#[tokio::test]
 async fn legacy_project_grants_are_root_only_scoped_and_revocable() {
     let tmp = tempfile::tempdir().unwrap();
     let router = app(tmp.path()).await;
