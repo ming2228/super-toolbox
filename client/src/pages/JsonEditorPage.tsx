@@ -1,3 +1,4 @@
+import {EditorWrites} from "../utils/editorWrites.ts";
 import {guardDraft} from "../utils/draftGuard.ts";
 import {randomId} from "../utils/randomId.ts";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
@@ -20,7 +21,7 @@ import {
 	fetchFile,
 	loadEditorState,
 	listEditorFiles,
-	setActiveFileId,
+	setActiveFileId as storeActiveId,
 	updateFile
 } from "../utils/jsonEditorStorage.ts";
 
@@ -55,10 +56,12 @@ export default function JsonEditorPage() {
 	const activeFile = files.find((f) => f.id === activeFileId) ?? null;
 
 	const loadSeq = useRef(0);
+	const writes = useRef(new EditorWrites());
+	const setActiveFileId = (id: string | null) => writes.current.run("selection", () => storeActiveId(id));
 	const saves = useRef(new Map<string, JsonEditorFile>());
-	const persistFile = useCallback(async (file: JsonEditorFile) => {
+	const persistFile = useCallback((file: JsonEditorFile) => writes.current.run("file:" + file.id, async () => {
+		if (saves.current.get(file.id) !== file) return;
 		try {
-			saves.current.set(file.id, file);
 			const saved = await updateFile(file.id, {content: file.content});
 			if (saves.current.get(file.id) !== file) return;
 			saves.current.delete(file.id);
@@ -72,7 +75,7 @@ export default function JsonEditorPage() {
 			message.error(e instanceof Error ? e.message : "保存失败");
 			throw e;
 		}
-	}, []);
+	}), []);
 
 	const [debouncedPersist, cancelPersist] = useDebouncedCallback((file: JsonEditorFile) => {
 		void persistFile(file).catch(() => {});
@@ -123,42 +126,36 @@ export default function JsonEditorPage() {
 		void restoreEditor(activeFile?.id);
 	});
 
-	const flushActiveEditor = useCallback(async (): Promise<JsonEditorFile | null> => {
-		if (!activeFile || !editorRef.current) return activeFile;
-		cancelPersist();
-		const content = editorRef.current.getContent();
-		const updated: JsonEditorFile = {...activeFile, content, updatedAt: Date.now()};
-		setFiles((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
-		await persistFile(updated);
-		return updated;
+	const flushActiveEditor = useCallback(async () => {
+		if (!activeFile) return;
+		// onChange records the latest draft synchronously, before the debounce.
+		let draft;
+		while ((draft = saves.current.get(activeFile.id))) {
+			cancelPersist();
+			await persistFile(draft);
+		}
 	}, [activeFile, persistFile, cancelPersist]);
 
 	const activateFile = async (id: string) => {
+		const seq = ++loadSeq.current;
 		if (id === activeFileId) return;
 		try {
-			await flushActiveEditor();
-		} catch {
-			return;
-		}
-		const previousId = activeFileId;
-		const seq = loadSeq.current;
-		try {
-			await setActiveFileId(id);
 			const full = await fetchFile(id);
 			if (seq !== loadSeq.current) return;
-			setFiles((prev) => prev.map((f) => (f.id === id ? full : f)));
+			await flushActiveEditor();
+			if (seq !== loadSeq.current) return;
+			setFiles(prev => prev.map(f => f.id === id ? full : f));
 			setActiveId(id);
+			await setActiveFileId(id).catch(() => {
+				if (seq === loadSeq.current) message.warning("保存当前文件选择失败");
+			});
 		} catch (e) {
-			message.error(e instanceof Error ? e.message : "打开失败");
-			try {
-				await setActiveFileId(previousId);
-			} catch {
-				/* best-effort rollback */
-			}
+			if (seq === loadSeq.current) message.error(e instanceof Error ? e.message : "打开失败");
 		}
 	};
 
 	const createFromScript = async (content:string) => {
+		++loadSeq.current;
 		await flushActiveEditor();
 		const names = files.map(file => file.name);
 		const name = resolveUniqueFileName((activeFile?.name ?? "JSON").replace(/\.json$/i, "") + "-转换.json", names);
@@ -170,6 +167,7 @@ export default function JsonEditorPage() {
 	};
 
 	const handleNew = async () => {
+		++loadSeq.current;
 		try {
 			await flushActiveEditor();
 		} catch {
@@ -188,6 +186,7 @@ export default function JsonEditorPage() {
 	};
 
 	const handleImportFiles = async (fileList: FileList | File[]) => {
+		++loadSeq.current;
 		const arr = Array.from(fileList);
 		if (arr.length === 0) return;
 		setImporting(true);
@@ -264,6 +263,7 @@ export default function JsonEditorPage() {
 	};
 
 	const handleDelete = async (id: string) => {
+		++loadSeq.current;
 		try {
 			await deleteFile(id);
 			if (activeFileId === id) cancelPersist();
@@ -314,6 +314,7 @@ export default function JsonEditorPage() {
 	};
 
 	const handleClearAll = async () => {
+		++loadSeq.current;
 		try {
 			await clearAll();
 			cancelPersist();
