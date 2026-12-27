@@ -668,7 +668,11 @@ async fn dispatch(
             }
             return connections::run(&state, action, headers, query, body, shares).await;
         }
-        if path.starts_with("vault/") && method != "GET" {
+        let redis_preference = matches!(
+            path.trim_end_matches('/'),
+            "vault/redis-key-filter" | "vault/redis-selected-dbs"
+        );
+        if path.starts_with("vault/") && method != "GET" && !redis_preference {
             state.sessions.clear(None);
             redis_client::clear();
         }

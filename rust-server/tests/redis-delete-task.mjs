@@ -37,6 +37,7 @@ test("folder deletion protects reinserted keys and respects subtree exceptions a
     const cursors = [], removed = [];
     let fallback = false;
     const byDb = new Map([[1, []], [2, []]]);
+    const largeKeys = Array.from({length:100},(_,i)=>"缓存:"+i+":"+"x".repeat(600));
     function reply(socket, [command, ...args]) {
         switch (command.toUpperCase()) {
             case "CLIENT": return "+OK\r\n";
@@ -44,6 +45,8 @@ test("folder deletion protects reinserted keys and respects subtree exceptions a
             case "PING": return "+PONG\r\n";
             case "SCAN":
                 cursors.push(args[0]);
+                if (args[0] === "77") return page("81",largeKeys);
+                if (args[0] === "78") return Buffer.concat([Buffer.from("*2\r\n$1\r\n0\r\n*1\r\n$1\r\n"),Buffer.from([255,13,10])]);
                 if (args[0] === "0") return page("37", [renewed, keep, privateKey, nested]);
                 if (args[0] === "37") return page("0", [renewed, last]);
                 return "-ERR unexpected cursor\r\n";
@@ -179,5 +182,69 @@ test("folder deletion protects reinserted keys and respects subtree exceptions a
         assert.equal(result.skipped,1);
         assert.deepEqual(byDb.get(db).sort(),[renewed,nested,last].sort());
     }));
+    assert.equal(pending(),0);
+
+    async function mcpClient(name, permissions) {
+        const response = await standalone.request(standalone.base + "/mcpSettings/keys", {
+            method:"POST", headers:{"content-type":"application/json","x-node-tools-mcp-settings":"1"},
+            body:JSON.stringify({name,permissions})
+        });
+        const packet = await response.json();
+        assert.equal(packet.code,200,packet.message);
+        const {token} = packet.result;
+        return async (name, args) => {
+            const res = await fetch(standalone.base + "/mcp", {
+                method:"POST", headers:{"content-type":"application/json",authorization:"Bearer "+token},
+                body:JSON.stringify({jsonrpc:"2.0", id:1, method:"tools/call", params:{name:"redis_"+name, arguments:args}})
+            });
+            const {result, error} = await res.json();
+            if (error || result?.isError) throw Error(error?.message ?? result.content[0].text);
+            return result.structuredContent.results ?? result.structuredContent;
+        };
+    }
+    const read = await mcpClient("scan",["redis.read"]);
+    const remove = await mcpClient("remove",["redis.delete"]);
+    const other = await mcpClient("other",["redis.delete"]);
+    const targets = [1,2].map(db => ({connectionId:id, db}));
+    const secondReader = await mcpClient("reader",["redis.read"]);
+    const bad = {...targets[0],cursor:"78"};
+    await assert.rejects(read("scan_keys",bad),/UTF-8/);
+    assert.match((await read("scan_dbs",{targets:[bad]}))[0].error,/UTF-8/);
+    let part = await read("scan_dbs",{targets:targets.map(t=>({...t,cursor:"77"}))});
+    assert.equal(part.readTool,"redis_scan_read");
+    await assert.rejects(secondReader("scan_read",{fileId:part.fileId,offset:part.nextOffset}));
+    let encoded = part.base64;
+    while(part.nextOffset){
+        part=await read("scan_read",{fileId:part.fileId,offset:part.nextOffset});
+        encoded+=part.base64;
+    }
+    assert.deepEqual(JSON.parse(Buffer.from(encoded,"base64").toString()).results,
+        targets.map(t=>({...t,cursor:"81",hasMore:true,keys:largeKeys})));
+    const pages = await read("scan_dbs",{targets:[targets[0],{...targets[1],cursor:"37"}]});
+    assert.deepEqual(pages.map(row => [row.db,row.cursor,row.hasMore,row.keys[0]]),[[1,"37",true,renewed],[2,"0",false,renewed]]);
+    await assert.rejects(remove("scan_dbs",{targets}), /Unknown tool/);
+    const selection = {targets, prefixes:["cache:重","cache:la"],
+        folders:[{path:["cache","private"],selected:true}], keys:[{key:privateKey,selected:false}]};
+    await assert.rejects(read("delete_start",selection), /Unknown tool/);
+    await assert.rejects(remove("delete_start",{...selection,targets:[targets[0],targets[0]]}));
+    await assert.rejects(remove("delete_start",{targets}));
+    for (const keys of byDb.values()) keys.length = 0;
+    const started = await remove("delete_start",selection);
+    const tasks = started.map(({connectionId,db,taskId}) => ({connectionId,db,taskId}));
+    assert.notEqual(tasks[0].taskId,tasks[1].taskId);
+    assert.ok((await other("delete_step",{tasks})).every(row => row.error));
+    assert.ok((await remove("delete_stop",{tasks:[{...tasks[0],db:2}]}))[0].error);
+    assert.ok((await remove("delete_progress",{tasks})).every(row => row.deleted===0));
+    assert.deepEqual([...byDb.values()],[[],[]]);
+    const batch = await remove("delete_step",{tasks});
+    assert.ok(batch.every(row => row.deleted===2 && !row.done));
+    assert.equal(pending(),4);
+    assert.deepEqual(await remove("delete_progress",{tasks}),batch);
+    const [stop] = await remove("delete_stop",{tasks:[tasks[0]]});
+    assert.ok(stop.done && stop.stopped);
+    const [finish] = await remove("delete_step",{tasks:[tasks[1]]});
+    assert.ok(finish.done && finish.deleted===3 && finish.skipped===1);
+    assert.deepEqual(byDb.get(1).sort(),[renewed,nested].sort());
+    assert.deepEqual(byDb.get(2).sort(),[renewed,nested,last].sort());
     assert.equal(pending(),0);
 });

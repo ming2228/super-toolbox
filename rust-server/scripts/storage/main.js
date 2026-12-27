@@ -229,9 +229,10 @@ async function dispatch(req){
             if(method==="GET"&&rest[2]==="collations")return ok(await editor(rest[1],"collations",req.query));
         }
     }
-    if(workspace && area==="vault" && !(rest.length===1 && ["redis-key-filter","redis-selected-dbs"].includes(rest[0])))
+    const redisPreference=area==="vault" && rest.length===1 && ["redis-key-filter","redis-selected-dbs"].includes(rest[0]);
+    if(workspace && area==="vault" && !redisPreference)
         fail("接口不存在",404);
-    if(["vault","mysqlConn","databaseManager","mcpSettings"].includes(area)&&method!=="GET"&&
+    if(!redisPreference && ["vault","mysqlConn","databaseManager","mcpSettings"].includes(area)&&method!=="GET"&&
         (area!=="databaseManager"||rest[0]==="connections"&&rest.length===2))expireSessions();
     if(area==="vault" && ["set-key","unlock"].includes(rest[0])){
         if(!Number.isSafeInteger(body.idleTimeout)||body.idleTimeout<1||!["hours","minutes"].includes(body.idleUnit)) fail("无效的自动锁定时间");

@@ -78,11 +78,11 @@ function getKeyTtl(connectionId: string, key: string) {
 	);
 }
 
-function createKey(connectionId: string, body: { key: string; type: RedisTool.KeyType; value?: unknown; ttl?: number }) {
+function createKey(connectionId: string, body: { key: string; type: RedisTool.KeyType; value?: unknown; encoding?: "binary" | "utf8"; ttl?: number }) {
 	return defaultInstance.post<null>(BASE_URL + "/connections/" + connectionId + "/keys", body);
 }
 
-function updateKey(connectionId: string, body: { key: string; value?: unknown; ttl?: number }) {
+function updateKey(connectionId: string, body: { key: string; value?: unknown; encoding?: "binary" | "utf8"; ttl?: number }) {
 	return defaultInstance.post<null>(
 		BASE_URL + "/connections/" + connectionId + "/keys/update",
 		body

@@ -81,27 +81,65 @@ export function resolveScanMatchPattern(
 	return buildScanMatchForLayer(filterInput, prefixPath, delimiter);
 }
 
-/** Redis-style glob → regex (no brace expansion) */
-export function matchRedisGlob(key: string, pattern: string): boolean {
-	const normalized = normalizeScanPattern(pattern.trim() || "*");
-	let re = "^";
-	for (let i = 0; i < normalized.length; i++) {
-		const c = normalized[i];
-		if (c === "*") re += ".*";
-		else if (c === "?") re += ".";
-		else if (c === "[") {
-			const end = normalized.indexOf("]", i);
-			if (end < 0) re += "\\[";
-			else {
-				re += normalized.slice(i, end + 1);
-				i = end;
-			}
+// Redis matches bytes. Keep ASCII metacharacters readable and represent each
+// non-ASCII UTF-8 byte by one code unit, including in bracket expressions.
+function byteString(value: string): string {
+	if (!/[^\x00-\x7f]/.test(value)) return value;
+	return encodeURIComponent(value).replace(/%([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex,16)));
+}
+
+function matchClass(glob: string, start: number, byte: string): number {
+	const negate = glob[start] === "^";
+	let i = start + Number(negate);
+	let hit = false;
+	while (i < glob.length && glob[i] !== "]") {
+		if (glob[i] === "\\" && i + 1 < glob.length) {
+			if (glob[i + 1] === byte) hit = true;
+			i += 2;
+		} else if (glob[i + 1] === "-" && i + 2 < glob.length) {
+			// Redis accepts reversed ranges and compares signed char values.
+			const from = glob.charCodeAt(i) << 24;
+			const to = glob.charCodeAt(i + 2) << 24;
+			const value = byte.charCodeAt(0) << 24;
+			if (value >= Math.min(from, to) && value <= Math.max(from, to)) hit = true;
+			i += 3;
 		} else {
-			re += c.replace(/[\\^$+.|(){}]/g, "\\$&");
+			if (glob[i] === byte) hit = true;
+			i++;
 		}
 	}
-	re += "$";
-	return new RegExp(re).test(key);
+	return hit !== negate ? Math.min(i + 1, glob.length) : -1;
+}
+
+export function matchRedisGlob(key: string, pattern: string): boolean {
+	const glob = byteString(normalizeScanPattern(pattern));
+	if (glob === "*") return true;
+	const bytes = byteString(key);
+	// Retry only the latest star, without recursive or regex backtracking.
+	let i = 0, p = 0, star = -1, retry = 0;
+	while (i < bytes.length) {
+		if (glob[p] === "*") {
+			star = ++p;
+			retry = i;
+			continue;
+		}
+		let next = -1;
+		if (glob[p] === "[") next = matchClass(glob, p + 1, bytes[i]);
+		else if (glob[p] === "?") next = p + 1;
+		else {
+			const literal = glob[p] === "\\" && p + 1 < glob.length ? p + 1 : p;
+			if (glob[literal] === bytes[i]) next = literal + 1;
+		}
+		if (next >= 0) {
+			p = next;
+			i++;
+		} else if (star >= 0) {
+			p = star;
+			i = ++retry;
+		} else return false;
+	}
+	while (glob[p] === "*") p++;
+	return p === glob.length;
 }
 
 function keyPassesFilter(key: string, rawPrefix: string, filterPattern: string): boolean {

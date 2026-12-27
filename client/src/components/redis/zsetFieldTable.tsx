@@ -1,5 +1,6 @@
+import {checkedScore, scoreText} from "../../utils/redisPrecision.ts";
 import {memo, useMemo, useState} from "react";
-import {Button, Input, InputNumber, Popconfirm, Space, Table, Typography} from "antd";
+import {Button, Input, message, Popconfirm, Space, Table, Typography} from "antd";
 import {looksLikeJsonStructure} from "../../utils/jsonFormatAsync.ts";
 import {previewCellText} from "./redisCellPreview.ts";
 
@@ -31,7 +32,7 @@ export const ZSetFieldTable = memo(function ZSetFieldTable({
 			dataSource={data}
 			scroll={scrollY != null ? {y: scrollY} : undefined}
 			columns={[
-				{title: "Score", dataIndex: "score", width: 100},
+				{title: "Score", dataIndex: "score", width: 100, render: scoreText},
 				{
 					title: "Member",
 					dataIndex: "member",
@@ -83,11 +84,11 @@ interface AddRowProps {
 
 export function ZSetFieldAddRow({readOnly, onAdd}: AddRowProps) {
 	const [member, setMember] = useState("");
-	const [score, setScore] = useState(0);
+	const [score, setScore] = useState("0");
 
 	return (
 		<Space wrap>
-			<InputNumber value={score} onChange={(v) => setScore(v ?? 0)} disabled={readOnly} />
+			<Input aria-label="Score" style={{width: 120}} value={score} onChange={e => setScore(e.target.value)} disabled={readOnly} />
 			<Input
 				placeholder="member"
 				value={member}
@@ -100,7 +101,8 @@ export function ZSetFieldAddRow({readOnly, onAdd}: AddRowProps) {
 				disabled={readOnly}
 				onClick={() => {
 					if (!member) return;
-					onAdd(member, score);
+					try { onAdd(member, checkedScore(score)); }
+					catch (error) { message.error((error as Error).message); return; }
 					setMember("");
 				}}
 			>

@@ -1,3 +1,5 @@
+import {formatJsonWhitespace, previewJsonWhitespace} from "./jsonWhitespace.ts";
+
 export type StringViewMode = "json-pretty" | "json-compact" | "text" | "hex";
 
 export function tryParseJson(text: string): { ok: true; data: unknown } | { ok: false; error: string } {
@@ -28,8 +30,7 @@ export function formatJsonPreview(raw: string, maxChars = 200_000): string {
 	if (parsed.data === null || typeof parsed.data !== "object") {
 		return raw.length > maxChars ? `${raw.slice(0, maxChars)}\n…(已截断)` : raw;
 	}
-	const pretty = JSON.stringify(parsed.data, null, 2);
-	return pretty.length > maxChars ? `${pretty.slice(0, maxChars)}\n…(已截断预览)` : pretty;
+	return previewJsonWhitespace(trimmed, maxChars).text;
 }
 
 export function formatStringView(raw: string, mode: StringViewMode, encoding: "utf8" | "binary" = "utf8"): string {
@@ -37,7 +38,12 @@ export function formatStringView(raw: string, mode: StringViewMode, encoding: "u
 	if (mode === "text") return raw;
 	const parsed = tryParseJson(raw.trim());
 	if (!parsed.ok) return raw;
-	return mode === "json-compact" ? JSON.stringify(parsed.data) : JSON.stringify(parsed.data, null, 2);
+	try {
+		return formatJsonWhitespace(raw.trim(), mode === "json-compact" ? 0 : 2);
+	} catch (error) {
+		if (error instanceof RangeError) return raw;
+		throw error;
+	}
 }
 
 export function textToHex(text: string): string {
@@ -45,7 +51,13 @@ export function textToHex(text: string): string {
 	return Array.from(bytes).map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+export function isByteHex(hex: string): boolean {
+	return hex.length % 2 === 0 && !/[^a-fA-F0-9]/.test(hex);
+}
+
 export function hexToText(hex: string): string {
-	const bytes = hex.match(/.{1,2}/g)?.map(b => parseInt(b, 16)) || [];
-	return new TextDecoder().decode(new Uint8Array(bytes));
+	if (!isByteHex(hex)) throw new Error("Hex 数据必须由完整的十六进制字节组成");
+	const bytes = new Uint8Array(hex.length / 2);
+	for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+	return new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(bytes);
 }

@@ -39,14 +39,110 @@ fn unknown_unlink(error: &redis::RedisError) -> bool {
     )
 }
 
-fn deletion_keys(batch: Vec<Vec<u8>>) -> Result<Vec<String>, Error> {
+// Preserve list indices. Invalid bytes cannot equal any UTF-8 LREM target or marker.
+fn list_for_delete(rows: Vec<Vec<u8>>) -> Value {
+    Value::Array(
+        rows.into_iter()
+            .map(|bytes| String::from_utf8(bytes).map_or(Value::Null, Value::String))
+            .collect(),
+    )
+}
+
+fn scan_keys(batch: Vec<Vec<u8>>) -> Result<Vec<String>, Error> {
     batch
         .into_iter()
         .map(|key| {
             String::from_utf8(key)
-                .map_err(|_| "扫描到非 UTF-8 的 Key，已停止删除，避免误删同名文本 Key".into())
+                .map_err(|_| "扫描到非 UTF-8 的 Key，已停止操作，避免误删同名文本 Key".into())
         })
         .collect()
+}
+
+// SET XX alone can overwrite a collection recreated between TYPE and SET.
+const UPDATE_STRING: &str = r#"
+local kind = redis.call("TYPE", KEYS[1]).ok
+if kind == "none" then return false end
+if kind ~= "string" then return redis.error_reply("ERR Key 类型已变更，请刷新后重试") end
+local result = redis.pcall("SET", KEYS[1], ARGV[1], unpack(ARGV, 2))
+if ARGV[3] ~= "KEEPTTL" or type(result) ~= "table" or result.err ~= "ERR syntax error" then
+    return result
+end
+-- Redis before 6.0 rejects KEEPTTL.
+local ttl = redis.call("PTTL", KEYS[1])
+if ttl == -2 then return false end
+if ttl == -1 then return redis.call("SET", KEYS[1], ARGV[1], "XX") end
+return redis.call("SET", KEYS[1], ARGV[1], "XX", "PX", math.max(1, ttl))
+"#;
+
+fn eval_rejected(error: &redis::RedisError) -> bool {
+    let detail = error.detail().unwrap_or_default().to_ascii_lowercase();
+    let detail = detail.replace(['`', '"'], "'");
+    match error.code() {
+        Some("ERR") => detail.split(',').next() == Some("unknown command 'eval'"),
+        Some("NOPERM") => {
+            detail.contains("run the 'eval' command")
+                || detail.contains("execute the 'eval' command")
+        }
+        _ => false,
+    }
+}
+
+async fn watched_update(
+    conn: &mut MultiplexedConnection,
+    key: &str,
+    bytes: &[u8],
+    options: &[String],
+    legacy: bool,
+) -> Result<redis::Value, Error> {
+    cmd("WATCH").arg(key).query_async::<()>(conn).await?;
+    let kind = cmd("TYPE").arg(key).query_async::<String>(conn).await?;
+    if kind != "string" {
+        cmd("UNWATCH").query_async::<()>(conn).await?;
+        if kind == "none" {
+            return Ok(redis::Value::Nil);
+        }
+        return Err("Key 类型已变更，请刷新后重试".into());
+    }
+    let mut set = cmd("SET");
+    set.arg(key).arg(bytes);
+    if legacy {
+        let ttl = cmd("PTTL").arg(key).query_async::<i64>(conn).await?;
+        set.arg("XX");
+        if ttl >= 0 {
+            set.arg("PX").arg(ttl.max(1));
+        }
+    } else {
+        set.arg(options);
+    }
+    // Issue MULTI separately. If ACL denies it, no write must reach Redis.
+    cmd("MULTI").query_async::<()>(conn).await?;
+    let queued = set.query_async::<String>(conn).await;
+    if !matches!(queued.as_deref(), Ok("QUEUED")) {
+        cmd("DISCARD").query_async::<()>(conn).await?;
+        queued?;
+        return Err("Redis 写入未进入事务".into());
+    }
+    match cmd("EXEC").query_async::<redis::Value>(conn).await? {
+        redis::Value::Nil => Err("Key 已变更，请刷新后重试".into()),
+        redis::Value::Array(mut replies) if replies.len() == 1 => Ok(replies.remove(0)),
+        _ => Err("Redis 事务响应无效".into()),
+    }
+}
+
+fn unsupported_keep_ttl(options: &[String], error: &redis::RedisError) -> bool {
+    options == ["XX", "KEEPTTL"]
+        && error.code() == Some("ERR")
+        && error.detail() == Some("syntax error")
+}
+
+fn decode_hex(text: &str) -> Result<Vec<u8>, Error> {
+    if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Hex 数据必须由完整的十六进制字节组成".into());
+    }
+    Ok((0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16))
+        .collect::<Result<Vec<_>, _>>()?)
 }
 
 impl Clients {
@@ -116,10 +212,59 @@ impl Clients {
             return value(pipeline.query_async(&mut conn).await?);
         }
         let args: Vec<String> = serde_json::from_str(raw)?;
-        if name == "scanForDelete" {
+        if matches!(name, "set" | "setHex") {
+            let [key, input, options @ ..] = args.as_slice() else {
+                return Err("缺少 Key 或写入数据".into());
+            };
+            let decoded;
+            let bytes = if name == "setHex" {
+                decoded = decode_hex(input)?;
+                decoded.as_slice()
+            } else {
+                input.as_bytes()
+            };
+            if options.first().is_some_and(|option| option == "XX") {
+                let result = cmd("EVAL")
+                    .arg(UPDATE_STRING)
+                    .arg(1)
+                    .arg(key)
+                    .arg(bytes)
+                    .arg(options)
+                    .query_async::<redis::Value>(&mut conn)
+                    .await;
+                match result {
+                    Err(error) if eval_rejected(&error) => {}
+                    result => return value(result?),
+                }
+                let watched = watched_update(&mut conn, key, bytes, options, false).await;
+                let legacy = watched
+                    .as_ref()
+                    .err()
+                    .and_then(|err| err.downcast_ref::<redis::RedisError>())
+                    .is_some_and(|e| unsupported_keep_ttl(options, e));
+                if legacy {
+                    return value(watched_update(&mut conn, key, bytes, options, true).await?);
+                }
+                return value(watched?);
+            }
+            return value(
+                cmd("SET")
+                    .arg(key)
+                    .arg(bytes)
+                    .arg(options)
+                    .query_async(&mut conn)
+                    .await?,
+            );
+        }
+        if name == "lrangeForDelete" {
+            let rows = cmd("LRANGE").arg(args).query_async(&mut conn).await?;
+            return Ok(list_for_delete(rows));
+        }
+        // Any scanned key may be reused in a later exact-key mutation.
+        if matches!(name, "scan" | "scanForDelete") {
             let (cursor, batch): (String, Vec<Vec<u8>>) =
                 cmd("SCAN").arg(args).query_async(&mut conn).await?;
-            return Ok(json!([cursor, deletion_keys(batch)?]));
+            return Ok(json!([cursor, scan_keys(batch)?]));
         }
         if name == "unlink" {
             let deleted = match cmd("UNLINK").arg(&args).query_async::<u64>(&mut conn).await {
@@ -169,9 +314,59 @@ mod tests {
     }
 
     #[test]
-    fn deletion_rejects_lossy_key_names() {
+    fn watch_fallback_only_for_rejected_eval() {
+        let rejected = |raw: &[u8]| {
+            eval_rejected(
+                &redis::parse_redis_value(raw)
+                    .and_then(redis::Value::extract_error)
+                    .unwrap_err(),
+            )
+        };
+        assert!(rejected(b"-ERR unknown command 'EVAL', with args beginning with:\r\n"));
+        assert!(rejected(b"-NOPERM this user has no permissions to run the 'eval' command\r\n"));
+        assert!(!rejected(b"-NOPERM this user has no permissions to run the 'set' command\r\n"));
+        assert!(!rejected(b"-ERR Error running script\r\n"));
+        assert!(!rejected(b"-ERR unknown command 'OTHER', with args beginning with: 'EVAL'\r\n"));
+    }
+
+    #[test]
+    fn legacy_update_only_retries_rejected_keep_ttl_syntax() {
+        let syntax = redis::parse_redis_value(b"-ERR syntax error\r\n")
+            .and_then(redis::Value::extract_error)
+            .unwrap_err();
+        let options = ["XX".into(), "KEEPTTL".into()];
+        assert!(unsupported_keep_ttl(&options, &syntax));
+        assert!(!unsupported_keep_ttl(&["NX".into()], &syntax));
+        let denied = redis::parse_redis_value(b"-NOPERM permission denied\r\n")
+            .and_then(redis::Value::extract_error)
+            .unwrap_err();
+        assert!(!unsupported_keep_ttl(&options, &denied));
+        let timeout = redis::RedisError::from(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        assert!(!unsupported_keep_ttl(&options, &timeout));
+    }
+
+    #[test]
+    fn hex_writes_use_original_bytes() {
+        assert_eq!(decode_hex("FF0080ab").unwrap(), [255, 0, 128, 171]);
+        assert!(decode_hex("").unwrap().is_empty());
+        for bad in ["a", "fg", "+1", "你好"] {
+            assert!(decode_hex(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn list_delete_distinguishes_replacement_text_from_invalid_bytes() {
+        let rows = vec![vec![0xff], "\u{fffd}".as_bytes().to_vec(), vec![]];
+        assert_eq!(list_for_delete(rows), json!([null, "\u{fffd}", ""]));
+    }
+
+    #[test]
+    fn scan_rejects_lossy_key_names() {
         let text = "键:\u{fffd}".as_bytes().to_vec();
-        assert_eq!(deletion_keys(vec![text.clone()]).unwrap(), ["键:\u{fffd}"]);
-        assert!(deletion_keys(vec![text, vec![0xff]]).is_err());
+        assert_eq!(scan_keys(vec![text.clone()]).unwrap(), ["键:\u{fffd}"]);
+        let mut invalid = "键:".as_bytes().to_vec();
+        invalid.push(0xff);
+        assert_eq!(String::from_utf8_lossy(&invalid), "键:\u{fffd}");
+        assert!(scan_keys(vec![text, invalid]).is_err());
     }
 }

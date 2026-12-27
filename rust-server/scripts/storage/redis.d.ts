@@ -36,7 +36,9 @@ export default class Redis {
 	persist(key: string): Promise<number>;
 	del(...keys: string[]): Promise<number>;
 	unlink(...keys: string[]): Promise<number>;
-	set(key: string, value: string): Promise<"OK">;
+	set(key: string, value: string, ...options: string[]): Promise<"OK" | null>;
+	setHex(key: string, value: string, ...options: string[]): Promise<"OK" | null>;
+	deleteListIndex(script: string, key: string, index: number, expected?: string): Promise<number>;
 	getBuffer(key: string): Promise<{valid: boolean; toString(): string} | null>;
 	hgetall(key: string): Promise<Record<string, string>>;
 	hset(key: string, values: Record<string, string>): Promise<number>;

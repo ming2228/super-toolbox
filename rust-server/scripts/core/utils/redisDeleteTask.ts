@@ -63,9 +63,9 @@ function connection(scope:string) {
 	return {delimiter, target:JSON.stringify([cfg.host,cfg.port,cfg.tls,cfg.username,db ?? cfg.db,delimiter])};
 }
 
-function newTask(scope:string, input:Input) {
+function newTask(scope:string, input:Input, owner?:string) {
 	const {delimiter,target} = connection(scope);
-	return {taskId:randomUUID(), scope, target, plan:deletionPlan(input,delimiter), touched:Date.now(),
+	return {taskId:randomUUID(), scope, owner, target, plan:deletionPlan(input,delimiter), touched:Date.now(),
 		cursor:"0", offset:0, scanned:0, skipped:0, deleted:0};
 }
 type Task = ReturnType<typeof newTask>;
@@ -98,12 +98,13 @@ async function removePage(task:Task, client:Client, keys:string[]) {
 	}
 }
 
-export async function deleteTask(scope:string, input:Input, getClient:(scope:string)=>Promise<Client>) {
+export const MAX_DELETE_TASKS = 32;
+export async function deleteTask(scope:string, input:Input, getClient:(scope:string)=>Promise<Client>, owner?:string) {
 	const now = Date.now();
 	for (const job of active.values()) if (now - job.touched > expiry) finish(job,true);
 	if (input?.action === "start") {
-		if (active.size >= 32) invalid("删除任务过多，请先结束已有任务");
-		const task = newTask(scope,input);
+		if (active.size >= MAX_DELETE_TASKS) invalid("删除任务过多，请先结束已有任务");
+		const task = newTask(scope,input,owner);
 		const db = getVaultDb();
 		// Clients may disappear without sending stop. Clear abandoned records, including
 		// those left by a previous service process, without touching live tasks.
@@ -113,7 +114,8 @@ export async function deleteTask(scope:string, input:Input, getClient:(scope:str
 		return progress(task);
 	}
 	const task = active.get(input?.taskId ?? "");
-	if (!task || task.scope !== scope) invalid("删除任务已结束、已过期或不属于当前数据库");
+	if (!task || task.scope !== scope || task.owner !== owner) invalid("删除任务已结束、已过期或不属于当前数据库或调用方");
+	if (input.action === "progress") return progress(task);
 	if (input.action === "stop") return finish(task,true);
 	if (input.action !== "step") invalid("无效的删除操作");
 	try {

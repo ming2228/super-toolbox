@@ -245,7 +245,34 @@ function isTtlOnlyUpdate(body: {value?: unknown; ttl?: number}) {
 	return body.ttl !== undefined && (body.value === undefined || body.value === null);
 }
 
+type StringWrite = {
+	key: string;
+	value?: unknown;
+	ttl?: number;
+	encoding?: "utf8" | "binary";
+};
+
+export async function writeString(client: Pick<Redis, "set" | "setHex">, body: StringWrite, create: boolean) {
+	const options = [create ? "NX" : "XX"];
+	if (body.ttl !== undefined) {
+		const seconds = Math.floor(Number(body.ttl));
+		if (!Number.isFinite(seconds)) throw Object.assign(new Error("TTL 无效"), {statusCode: 400});
+		if (seconds > 0) options.push("EX", String(Math.min(seconds, 2147483647)));
+	} else if (!create) {
+		options.push("KEEPTTL");
+	}
+	const value = String(body.value ?? "");
+	const result = body.encoding === "binary"
+		? await client.setHex(body.key, value, ...options)
+		: await client.set(body.key, value, ...options);
+	if (result === null) {
+		if (create) throw new Error("Key 已存在");
+		throw Object.assign(new Error("Key 不存在"), {statusCode: 404});
+	}
+}
+
 export async function createKey(connectionId: string, body: {
+	encoding?: "utf8" | "binary";
 	key: string;
 	type: RedisKeyType;
 	value?: unknown;
@@ -256,8 +283,7 @@ export async function createKey(connectionId: string, body: {
 	if (await client.exists(key)) throw new Error("Key 已存在");
 	switch (type) {
 		case "string":
-			await client.set(key, String(body.value ?? ""));
-			break;
+			return writeString(client, body, true);
 		case "hash": {
 			const obj = (body.value || {}) as Record<string, string>;
 			if (Object.keys(obj).length) await client.hset(key, obj);
@@ -287,22 +313,23 @@ export async function createKey(connectionId: string, body: {
 }
 
 export async function updateKey(connectionId: string, body: {
+	encoding?: "utf8" | "binary";
 	key: string;
 	value?: unknown;
 	ttl?: number;
 }) {
 	const client = await getClient(connectionId);
-	const exists = await client.exists(body.key);
-	if (!exists) throw Object.assign(new Error("Key 不存在"), {statusCode: 404});
 	if (isTtlOnlyUpdate(body)) {
+		if (!await client.exists(body.key)) throw Object.assign(new Error("Key 不存在"), {statusCode: 404});
 		await applyTtl(client, body.key, body.ttl);
 		return;
 	}
-	const detail = await getKeyDetail(connectionId, body.key);
-	switch (detail.type) {
+	const type = await client.type(body.key);
+	if (type === "none") throw Object.assign(new Error("Key 不存在"), {statusCode: 404});
+	if (body.encoding !== undefined && type !== "string") throw new Error("Key 类型已变更，请刷新后重试");
+	switch (type) {
 		case "string":
-			await client.set(body.key, String(body.value ?? ""));
-			break;
+			return writeString(client, body, false);
 		case "hash": {
 			await client.del(body.key);
 			const obj = (body.value || {}) as Record<string, string>;
@@ -327,6 +354,8 @@ export async function updateKey(connectionId: string, body: {
 			for (const item of arr) await client.zadd(body.key, item.score, item.member);
 			break;
 		}
+		default:
+			throw new Error("不支持的数据类型: " + type);
 	}
 	if (body.ttl !== undefined) await applyTtl(client, body.key, body.ttl);
 }
@@ -346,8 +375,8 @@ export interface DeleteFolderKeysResult {
 	deleted: number;
 }
 
-export function runDeleteTask(scope:string, input:Parameters<typeof deleteTask>[1]) {
-	return deleteTask(scope,input,getClient);
+export function runDeleteTask(scope:string, input:Parameters<typeof deleteTask>[1], owner?:string) {
+	return deleteTask(scope,input,getClient,owner);
 }
 
 export async function deleteKeysByFolderPrefix(
@@ -386,15 +415,57 @@ export async function pushListItem(connectionId: string, key: string, value: str
 	else await client.rpush(key, value);
 }
 
+// LREM alone would remove the first duplicate. Verify the selected row and
+// reserve a marker before modifying anything, then restore it if LREM fails.
+export const DELETE_LIST_INDEX = `
+local key, index = KEYS[1], tonumber(ARGV[1])
+local item = redis.call("LRANGE", key, index, index)[1]
+if not item or (ARGV[2] and ARGV[2] ~= item) then return 0 end
+-- A directional LREM suffices unless this value occurs on both sides.
+-- Prefer LPOS, then use the same LRANGE permission as the list viewer
+-- when LPOS is unavailable. Bound each Lua allocation.
+local function contains(value, start, stop)
+    if stop and stop < start then return false end
+    local pos = redis.pcall("LPOS", key, value, "RANK", stop and 1 or -1)
+    if type(pos) ~= "table" then return pos and pos >= start and (not stop or pos <= stop) end
+    while not stop or start <= stop do
+        local last = stop and math.min(start + 255, stop) or start + 255
+        local rows = redis.call("LRANGE", key, start, last)
+        for _, v in ipairs(rows) do
+            if v == value then return true end
+        end
+        if #rows < 256 then break end
+        start = last + 1
+    end
+    return false
+end
+if not contains(item, 0, index - 1) then return redis.call("LREM", key, 1, item) end
+if not contains(item, index + 1) then return redis.call("LREM", key, -1, item) end
+local marker = "\\0super-toolbox:" .. redis.sha1hex(key .. ARGV[1])
+if contains(marker, 0, index - 1) then return 0 end
+redis.call("LSET", key, index, marker)
+local result = redis.pcall("LREM", key, 1, marker)
+if result ~= 1 then redis.call("LSET", key, index, item) end
+return result
+`;
+
+export async function removeListItem(client: Pick<Redis, "deleteListIndex" | "lrem">, key: string, opts: {value?: string; index?: number}) {
+	if (opts.index === undefined && typeof opts.value === "string") {
+		await client.lrem(key, 1, opts.value);
+		return;
+	}
+	if (opts.index === undefined || !Number.isSafeInteger(opts.index) || opts.index < 0) {
+		throw Object.assign(new Error("无效的列表索引"), {statusCode: 400});
+	}
+	if (await client.deleteListIndex(DELETE_LIST_INDEX, key, opts.index, opts.value) !== 1) {
+		throw Object.assign(new Error("列表已变更，请刷新后重试"), {statusCode: 409});
+	}
+}
+
 export async function deleteListItem(connectionId: string, key: string, opts: {value?: string; index?: number}) {
 	const client = await getClient(connectionId);
 	await assertKeyType(client, key, "list");
-	if (opts.value !== undefined) {
-		await client.lrem(key, 1, opts.value);
-	} else if (opts.index !== undefined) {
-		const val = await client.lindex(key, opts.index);
-		if (val !== null) await client.lrem(key, 1, val);
-	}
+	await removeListItem(client, key, opts);
 }
 
 export async function addSetMember(connectionId: string, key: string, member: string) {

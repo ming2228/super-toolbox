@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {deletionPlan} from "../core/utils/redisDeleteTask.ts";
 
+test("filters selected prefixes and explicit keys using Redis byte glob semantics", () => {
+	for (const selection of [{prefixes:["a:"]}, {keys:["a:x","a:中"].map(key => ({key, selected:true}))}]) {
+		const plan = deletionPlan({action:"start", ...selection, filterPattern:"a:?"}, ":");
+		assert.equal(plan.matches("a:x"),true);
+		assert.equal(plan.matches("a:中"),false);
+	}
+});
+
 test("prefixes preserve whitespace and literal glob characters without adding a delimiter", () => {
 	const raw = " [x]*?\\ ";
 	const plan = deletionPlan({action:"start",prefixes:[raw,raw]},":");

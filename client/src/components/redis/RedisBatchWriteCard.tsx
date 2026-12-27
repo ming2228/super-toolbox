@@ -1,3 +1,4 @@
+import {checkedScore, scoreText} from "../../utils/redisPrecision.ts";
 import {useState} from "react";
 import {Button, Card, Flex, Input, InputNumber, Select, Space, Tag, Typography, message} from "antd";
 import {MinusCircleOutlined} from "@ant-design/icons";
@@ -186,13 +187,16 @@ function ZSetDraftEditor({
 	onChange: (next: ZSetItemDraft[]) => void;
 }) {
 	const [member, setMember] = useState("");
-	const [score, setScore] = useState<number | null>(0);
+	const [score, setScore] = useState("0");
 
 	const add = () => {
+		let numeric: number;
+		try { numeric = checkedScore(score); }
+		catch (error) { message.error((error as Error).message); return; }
 		const result = addZSetMemberDraft(
 			items,
 			member,
-			score,
+			numeric,
 			nextDraftId(items.map((item) => item.id))
 		);
 		if (!result.ok) {
@@ -201,16 +205,17 @@ function ZSetDraftEditor({
 		}
 		onChange(result.next);
 		setMember("");
-		setScore(0);
+		setScore("0");
 	};
 
 	return (
 		<Flex vertical gap={8}>
 			<Space wrap>
-				<InputNumber
+				<Input
+					style={{width: 120}}
 					placeholder="score"
 					value={score}
-					onChange={(v) => setScore(typeof v === "number" ? v : null)}
+					onChange={(v) => setScore(v.target.value)}
 				/>
 				<Input
 					placeholder="member"
@@ -234,7 +239,7 @@ function ZSetDraftEditor({
 			{items.map((item) => (
 				<Flex key={item.id} align="center" gap={8}>
 					<Text code style={{width: 72}}>
-						{item.score}
+						{scoreText(item.score)}
 					</Text>
 					<Text ellipsis style={{flex: 1, minWidth: 0}}>
 						{item.member}

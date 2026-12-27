@@ -59,6 +59,18 @@ describe("filterKeysForFolderDelete", () => {
 });
 
 describe("matchRedisGlob", () => {
+	it("matches UTF-8 bytes, escaped metacharacters, ranges and line breaks", () => {
+		assert.equal(matchRedisGlob("a:中", "a:?"), false);
+		assert.equal(matchRedisGlob("a:中", "a:???"), true);
+		assert.equal(matchRedisGlob("a:😀", "a:????"), true);
+		assert.equal(matchRedisGlob("a:中", "a:[中]"), false);
+		assert.equal(matchRedisGlob("a:hello\nx", "a:*x"), true);
+		assert.equal(matchRedisGlob("a:*", "a:\\*"), true);
+		assert.equal(matchRedisGlob("a:\\unwanted", "a:\\*"), false);
+		assert.equal(matchRedisGlob("a:x", "a:[z-a]"), true);
+		assert.equal(matchRedisGlob("a:x", "a:[^a-z]"), false);
+		assert.equal(matchRedisGlob("a:]", "a:[\\]]"), true);
+	});
 	it("matches star pattern", () => {
 		assert.equal(matchRedisGlob("user:1", "*"), true);
 		assert.equal(matchRedisGlob("session", "*"), true);

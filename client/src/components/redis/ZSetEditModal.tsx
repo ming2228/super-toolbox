@@ -1,5 +1,6 @@
+import {checkedScore, scoreText} from "../../utils/redisPrecision.ts";
 import {useRef, useState} from "react";
-import {Input, InputNumber, Modal, Space, Typography} from "antd";
+import {Input, message, Modal, Space, Typography} from "antd";
 
 interface Props {
 	member: string;
@@ -20,15 +21,18 @@ export default function ZSetEditModal({
 }: Props) {
 	const areaRef = useRef<HTMLTextAreaElement>(null);
 	const [open, setOpen] = useState(true);
-	const [score, setScore] = useState(() => scoresRef.current[member] ?? 0);
+	const [score, setScore] = useState(() => scoreText(scoresRef.current[member] ?? 0));
 	const initialMember = valueRef.current[member] ?? member;
 
 	const requestClose = () => setOpen(false);
 
 	const handleOk = async () => {
 		const nextMember = areaRef.current?.value ?? "";
+		let numeric: number;
+		try { numeric = checkedScore(score); }
+		catch (error) { message.error((error as Error).message); return; }
 		try {
-			await onSave(nextMember, score);
+			await onSave(nextMember, numeric);
 		} catch {
 			return;
 		}
@@ -55,10 +59,10 @@ export default function ZSetEditModal({
 				</div>
 				<div>
 					<Typography.Text type="secondary">Score</Typography.Text>
-					<InputNumber
+					<Input
 						style={{width: "100%"}}
 						value={score}
-						onChange={(v) => setScore(v ?? 0)}
+						onChange={(v) => setScore(v.target.value)}
 					/>
 				</div>
 				<div>

@@ -1,3 +1,4 @@
+import {redisCollection} from "../utils/redisPrecision.ts";
 import {isReceived, useRefreshOnReturn} from "./connectionSharing";
 import {useCallback, useEffect, useMemo, useRef, useState, type Key} from "react";
 import {
@@ -59,7 +60,7 @@ import RedisServerInfoDrawer from "../components/redis/RedisServerInfoDrawer.tsx
 import RedisBatchDrawer from "../components/redis/RedisBatchDrawer.tsx";
 import {createScanQueue} from "../utils/redisScanQueue.ts";
 import {RedisDbPicker} from "../components/redis/RedisDbPicker.tsx";
-import {buildDbSelectOptions} from "../utils/redisOverview.ts";
+import {redisDbSelections} from "../utils/redisOverview.ts";
 import {chunkKeys, formatMemoryBytes, formatRedisTtl} from "../utils/redisMetaFormat.ts";
 
 const {Text} = Typography;
@@ -534,20 +535,16 @@ export default function RedisPage() {
 	const [activeId, setActiveId] = useState("");
 	const [dbs, setDbs] = useState<number[]>([0]);
 	const [selectedDb, setSelectedDb] = useState(0);
-	const chooseDbs = (values: number[]) => {
-		setDbs(values);
-		setAppliedFilter(filterInputRef.current);
-		setSelectedDb(values[0] ?? 0);
-		setSelections({});
-		setDeleteRequest(null);
-		activeConnectionScopeRef.current = "";
-		clearDetail();
-		setKeyModalOpen(false);
-	};
 	const [selectedDbPreferences, setSelectedDbPreferences] = useState<Record<string, number>>({});
-	const dbSelections = useRef(new Map<string, number[]>());
+	const [dbSelections] = useState(redisDbSelections);
 	const {entries, invalidate, loadOverview} = useRedisOverviews();
-	const overview = entries[activeId]?.overview;
+	const activeEntry = entries[activeId];
+	const overview = activeEntry?.overview;
+	const dbOptions = useMemo(() => dbSelections.options(activeId, activeEntry, dbs),
+		[activeId, activeEntry, dbSelections, dbs]);
+	const dbCount = overview?.databases;
+	const invalidDbs = !!dbCount && dbCount > 0 && dbs.some(db => db >= dbCount);
+	const awaitingOverview = !overview && !entries[activeId]?.error && dbs.some(db => db > 0);
 	const [refreshing, setRefreshing] = useState(false);
 	const configRequest = useRef(0);
 	const detailRequest = useRef(0);
@@ -600,6 +597,26 @@ export default function RedisPage() {
 	const [connForm] = Form.useForm<RedisTool.ConnectionInput>();
 	const [keyForm] = Form.useForm<{ key: string; type: RedisTool.KeyType; value: string; ttl?: number }>();
 
+	const clearDetail = useCallback(() => {
+		detailRequest.current++;
+		setDetailLoading(false);
+		setValueRefreshing(false);
+		setSelectedKey("");
+		setKeyDetail(null);
+		setKeyExpired(false);
+	}, []);
+
+	const chooseDbs = useCallback((values: number[]) => {
+		setDbs(values);
+		setAppliedFilter(filterInputRef.current);
+		setSelectedDb(values[0] ?? 0);
+		setSelections({});
+		setDeleteRequest(null);
+		activeConnectionScopeRef.current = "";
+		clearDetail();
+		setKeyModalOpen(false);
+	}, [clearDetail]);
+
 	const persistFilterPreference = useCallback((preference: {locked: boolean; value: string}) => {
 		filterPreferenceWriteRef.current = filterPreferenceWriteRef.current
 			.catch(() => undefined)
@@ -612,7 +629,6 @@ export default function RedisPage() {
 	const invalidateConnections = useCallback((ids: string[]) => {
 		if (!ids.length) return;
 		invalidate(ids);
-		for (const id of ids) dbSelections.current.delete(id);
 		if (ids.includes(infoConnectionId)) {
 			infoOverviewReqRef.current++;
 			setInfoOpen(false);
@@ -679,7 +695,7 @@ export default function RedisPage() {
 				const first = list?.[0];
 				if (first && configRequest.current === initialRequest) {
 					setActiveId(first.id);
-					chooseDbs([0]);
+					chooseDbs(dbSelections.read(first.id));
 					void loadOverview(first.id);
 				}
 				if (preferenceRes.code === 200 && preferenceRes.result) {
@@ -746,7 +762,7 @@ export default function RedisPage() {
 	const activateSavedConnection = (item?: RedisTool.Connection) => {
 		setStale(false);
 		setActiveId(item?.id ?? "");
-		chooseDbs(item ? dbSelections.current.get(item.id) ?? [0] : []);
+		chooseDbs(item ? dbSelections.read(item.id) : []);
 		if (item) void loadOverview(item.id);
 	};
 
@@ -782,6 +798,7 @@ export default function RedisPage() {
 	const removeConnection = async (id: string) => {
 		const res = await redis.deleteConnection(id);
 		if (res.code === 200) {
+			dbSelections.remove(id);
 			message.success("已删除");
 			const list = await refreshConnections();
 			if (list && id === activeId && !stale) activateSavedConnection(list[0]);
@@ -803,14 +820,16 @@ export default function RedisPage() {
 		setDeleteRequest(items);
 	};
 
-	const clearDetail = useCallback(() => {
-		detailRequest.current++;
-		setDetailLoading(false);
-		setValueRefreshing(false);
-		setSelectedKey("");
-		setKeyDetail(null);
-		setKeyExpired(false);
-	}, []);
+	useEffect(() => {
+		if (activeId && !stale) dbSelections.remember(activeId, dbOptions);
+	}, [activeId, stale, dbSelections, dbOptions]);
+
+	useEffect(() => {
+		if (!activeId || stale || !invalidDbs || !dbCount) return;
+		const valid = dbs.filter(db => db < dbCount);
+		dbSelections.save(activeId, valid);
+		chooseDbs(valid);
+	}, [activeId, stale, dbCount, invalidDbs, dbs, dbSelections, chooseDbs]);
 
 	useEffect(() => {
 		if (loading || stale) return;
@@ -829,12 +848,13 @@ export default function RedisPage() {
 		return Math.floor(ttlEdit);
 	}, [ttlEdit]);
 
-	const recreateKey = useCallback(async (value: unknown, ttl?: number) => {
+	const recreateKey = useCallback(async (value: unknown, ttl?: number, encoding?: "binary" | "utf8") => {
 		if (activeConnectionScopeRef.current !== activeConnectionScope || !activeId || !selectedKey || !keyDetail) return false;
 		let success = false;
 		const res = await redis.createKey(activeConnectionScope, {
 			key: selectedKey,
 			type: keyDetail.type,
+			encoding: keyDetail.type === "string" ? encoding ?? keyDetail.encoding : undefined,
 			value,
 			ttl
 		});
@@ -948,9 +968,9 @@ export default function RedisPage() {
 		let parsed: unknown = values.value;
 		if (values.type === "hash" || values.type === "set" || values.type === "list" || values.type === "zset") {
 			try {
-				parsed = JSON.parse(values.value || (values.type === "hash" ? "{}" : "[]"));
-			} catch {
-				message.error("初始值必须是合法 JSON");
+				parsed = redisCollection(values.type, values.value);
+			} catch (error) {
+				message.error(error instanceof Error && !(error instanceof SyntaxError) ? error.message : "初始值必须是合法 JSON");
 				return;
 			}
 		}
@@ -1005,20 +1025,23 @@ export default function RedisPage() {
 	}) => refreshBatchScopes([...(payload.results ?? []), ...(payload.forceResults ?? [])]
 		.map(row => row.connectionId + "::db:" + row.db));
 
-	const saveString = async (value: string) => {
+	const saveString = async (value: string, encoding: "binary" | "utf8") => {
 		if (activeConnectionScopeRef.current !== activeConnectionScope || !activeId || !selectedKey || !keyDetail) return;
+		const request = detailRequest.current;
 		if (keyExpired) {
-			await recreateKey(value, resolveTtlForSave());
-			return;
-		}
-		const res = await redis.updateKey(activeConnectionScope, {key: selectedKey, value});
-		if (activeConnectionScopeRef.current !== activeConnectionScope) return;
-		if (res.code === 200) {
-			message.success("已保存");
-			if (keyDetail.type === "string") {
-				setKeyDetail({...keyDetail, value});
+			if (!await recreateKey(value, resolveTtlForSave(), encoding)) return;
+		} else {
+			const res = await redis.updateKey(activeConnectionScope, {key: selectedKey, value, encoding});
+			if (request !== detailRequest.current || activeConnectionScopeRef.current !== activeConnectionScope) return;
+			if (res.code !== 200) {
+				message.error(res.message);
+				return;
 			}
-		} else message.error(res.message);
+			message.success("已保存");
+		}
+		if (request === detailRequest.current && activeConnectionScopeRef.current === activeConnectionScope) {
+			setKeyDetail(prev => prev?.type === "string" && prev.key === selectedKey ? {...prev, value, encoding} : prev);
+		}
 	};
 
 	if (loading) {
@@ -1047,13 +1070,13 @@ export default function RedisPage() {
 					styles={{body: {display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden"}}}
 				>
 					<Flex gap={8} align="center" style={{marginBottom: 8}}>
-						<Text type="secondary" title={overview && !overview.databases ? "未获取到库总数，全选仅覆盖已列出的 DB" : undefined}>DB</Text>
+						<Text type="secondary" title={activeId && !overview?.databases ? "未获取到库总数，全选仅覆盖已列出的 DB" : undefined}>DB</Text>
 						<RedisDbPicker
-							options={buildDbSelectOptions(overview ?? {databases:null, keyspace:[], keyspaceAvailable:false}, selectedDb)}
+							options={dbOptions}
 							value={activeId ? dbs : []}
-							disabled={!activeId || refreshing || !overview}
+							disabled={!activeId || refreshing || stale}
 							onChange={values => {
-								dbSelections.current.set(activeId, values);
+								if (!dbSelections.save(activeId, values)) message.warning("本地存储不可用，DB 选择仅在当前页面保留");
 								chooseDbs(values);
 							}}
 						/>
@@ -1119,7 +1142,7 @@ export default function RedisPage() {
 					</Flex>
 					<div className="redis-panel-scroll redis-keys-scroll">
 						{!activeId || !dbs.length ? <Text type="secondary">请选择连接和 DB</Text> :
-							!stale && dbs.map(db => {
+							!stale && awaitingOverview ? <Spin /> : !stale && !invalidDbs && dbs.map(db => {
 								const scope = activeId + "::db:" + db;
 								return <RedisDbTree key={JSON.stringify([scope, revision, appliedFilter])} activeConnectionScope={scope}
 									db={db} multi={dbs.length > 1} appliedFilter={appliedFilter} delimiter={delimiter}
