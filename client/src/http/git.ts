@@ -1,4 +1,5 @@
 import type {Revision} from "../components/git/gitRefresh";
+import type {AuthResult} from "../components/git/gitRemoteAuth.ts";
 import {parseWorkspace} from "../components/git/parseWorkspace";
 import defaultInstance from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
@@ -173,10 +174,14 @@ function switchBranch(id: string, target: SwitchTarget, state: Pick<Selection, "
 	});
 }
 
-function deleteRemoteBranch(id: string, target: {remote: string; branch: string; hash: string; url: string}, worktree?: string) {
-	return defaultInstance.post(withWorktree(repoUrl(id, "/remote"), worktree), {
-		action: "delete", ...target, confirm: target.remote + "/" + target.branch
-	}, {timeout: 150_000});
+function remoteUrl(id: string, worktree?: string) {
+	return withWorktree(repoUrl(id, "/remote"), worktree);
+}
+
+function runRemote(endpoint: string, action: string, body: object) {
+	const clone = action === "clone";
+	return defaultInstance.post<{id: string} & AuthResult>(
+		clone ? BASE + "/clone" : endpoint, clone ? body : {...body, action}, {timeout: 150_000});
 }
 
 function mergeBranch(id: string, branch: string, targetBranch: string, worktree?: string, confirmUnrelated?: string,
@@ -264,7 +269,8 @@ export default {
 	compare,
 	commitChanges,
 	switchBranch,
-	deleteRemoteBranch,
+	remoteUrl,
+	runRemote,
 	mergeBranch,
 	abortMerge,
 	readConflict,

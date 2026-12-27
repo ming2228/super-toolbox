@@ -56,6 +56,7 @@ async fn git(
     let remote = args
         .first()
         .and_then(|arg| arg.strip_prefix("--toolbox-remote="));
+    let https_transfer = remote == Some("https");
     // Keep merge diagnostics parseable and display non-ASCII paths as UTF-8.
     let fast_forward = args.get(2).is_some_and(|arg| arg == "merge")
         && args.get(3).is_some_and(|arg| arg == "--ff-only");
@@ -65,7 +66,7 @@ async fn git(
     if remote.is_some() || fast_forward {
         command.env("LC_ALL", "C").env("LANGUAGE", "C");
     }
-    let mut remember = None;
+    let mut exchange = None;
     // A shared service must not supply its OS account's Git or netrc identity
     // to user-initiated transfers. Hold the empty home until Git exits.
     let _isolated_home;
@@ -78,7 +79,10 @@ async fn git(
         if options["admin"] != true && (agent || protocol == "ssh" || probe) {
             return Err("仅服务端管理员可测试已保存的身份".into());
         }
-        if options["admin"] != true || probe {
+        if options["admin"] != true
+            || probe
+            || (matches!(protocol, "http" | "https") && options["selection"] != "system")
+        {
             _isolated_home = tempfile::tempdir()?;
             let home = _isolated_home.path();
             if probe {
@@ -119,7 +123,8 @@ async fn git(
                 end += 2;
             }
             command.args(&args[1..end]);
-            remember = credentials::configure(&mut command, options).await?;
+            command.args(["-c", "http.extraHeader=", "-c", "http.emptyAuth=false"]);
+            exchange = credentials::configure(&mut command, options).await?;
             args.drain(..end);
         } else {
             args.remove(0);
@@ -182,15 +187,20 @@ async fn git(
         }
         return status::response(out, request);
     }
-    let warning = if status.success() {
-        remember.as_ref().and_then(|exchange| exchange.persist())
-    } else {
-        None
-    };
-    Ok(
-        json!({"credentialUsed":remember.as_ref().is_some_and(|exchange|exchange.used()),"warning":warning,"code":status.code().unwrap_or(1),"stderr":String::from_utf8_lossy(&err),
-        "stdout":if buffer{binary(&out)}else{json!(String::from_utf8_lossy(&out))}}),
-    )
+    let used = exchange.as_ref().is_some_and(|exchange| exchange.used());
+    drop(exchange);
+    let mut result = json!({
+        "credentialUsed": used,
+        "code": status.code().unwrap_or(1),
+        "stderr": String::from_utf8_lossy(&err),
+        "stdout": if buffer { binary(&out) } else { json!(String::from_utf8_lossy(&out)) }
+    });
+    if https_transfer && status.success() && !used {
+        if let Some(identity) = credentials::anonymous_identity(options).await {
+            result["identityStatus"] = json!(identity);
+        }
+    }
+    Ok(result)
 }
 async fn reveal_worktree(path: &Path) -> Result<(), Error> {
     if !path.is_absolute()

@@ -255,18 +255,19 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 		await remote(userRemote,{...http,action:"test"},user,403);
 		await send("credentialSave",{...http,...creds},400);
 		await send("test",{...http,credentials:creds},400);
-		await send("test",http,400);
+		await send("test",http,428);
 		assert.equal(authenticated,0);
 		const credentials={...creds,insecureConfirmed:true};
 		assert.equal((await send("test",{...http,credentials})).authenticated,true);
 		assert.ok(authenticated>0);
-		await send("test",http,400);
+		await send("test",http,428);
 		const readOnly={remote:"public",url:http.url.replace("/repo.git","/public.git")};
 		await send("add",readOnly);
 		assert.equal((await send("test",{...readOnly,credentials})).authenticated,false);
+		assert.equal((await send("test",{...readOnly,selection:"anonymous"})).authenticated,false);
 		git(path,"switch","-c","preview");
 		const preview = {credentials, current:"preview", branch:"preview", head:initial.head};
-		await send("checkPush",{...readOnly,...preview},400,/认证失败/);
+		await send("checkPush",{...readOnly,...preview},422,/认证失败/);
 		assert.ok(deniedPush,"push check must contact git-receive-pack even when reads succeed");
 		const writable = {remote:"writable",url:http.url.replace("/repo.git","/bare.git")};
 		await send("add", writable);
@@ -277,8 +278,35 @@ test("Git remote operations use a temporary bare repository and reject stale or 
 		await send("pull", {...writable, ...preview});
 		git(path,"switch","main");
 		git(path,"remote","remove","writable");
-		git(path,"remote","remove","public");
 		assert.doesNotMatch(git(path,"config","--local","--list"),/fixture-secret/);
+		if (process.platform === "win32") {
+			const confirmed = {...http, insecureConfirmed:true};
+			try {
+				assert.equal((await send("test",{...confirmed, credentials:{...creds, remember:true}})).authenticated,true);
+				const saved = await api("/credentials");
+				assert.equal(saved.length,1);
+				assert.equal(saved[0].origin,new URL(http.url).origin);
+				assert.equal(saved[0].isDefault,false);
+				assert.equal((await send("test",confirmed)).authenticated,true);
+				// A different remote without an explicit binding still needs a choice.
+				await send("test",{...readOnly, insecureConfirmed:true},428);
+				assert.equal(saved[0].verified,true);
+				const publicResult = await send("test",{...readOnly, insecureConfirmed:true,
+					credentials:{...creds,username:"anonymous-read",remember:true}});
+				assert.equal(publicResult.authenticated,false);
+				assert.equal(publicResult.authStatus,"unverified");
+				const pending = (await api("/credentials")).find(a => a.username==="anonymous-read");
+				assert.equal(pending.verified,false);
+				assert.equal(pending.uses,1);
+				assert.equal((await api(endpoint)).remotes.find(r=>r.name===readOnly.remote).https.selection,pending.id);
+				assert.equal((await send("test",{...readOnly,insecureConfirmed:true})).authenticated,false);
+			} finally {
+				for (const account of await api("/credentials")) {
+					if (account.origin === new URL(http.url).origin) await api("/credentials",{action:"delete",id:account.id});
+				}
+			}
+		}
+		git(path,"remote","remove","public");
 		git(path,"remote","remove","local-http");
 	} finally {server.close();}
 	const topic = initial.branches.find(b => b.branch === "topic/test");
@@ -471,9 +499,9 @@ test("HTTPS accounts are scoped to one origin and a repository can override the 
 		return {
 			target: {repoId:id,remote:"origin",url},
 			send, state: async () => (await api(endpoint)).remotes[0].https,
-			async check(user, credentials) {
+			async check(user, credentials, expected = user ? 200 : 428) {
 				seen.length = 0;
-				await send("test",{credentials},user ? [200] : [400]);
+				await send("test",{credentials},[expected]);
 				assert.deepEqual([...new Set(seen)],user ? [user] : []);
 			}
 		};
@@ -527,14 +555,14 @@ test("HTTPS accounts are scoped to one origin and a repository can override the 
 	assert.equal((await probe({...manual,draft:{...draft,username:"renamed",password:""}})).authenticated,true);
 	assert.deepEqual([...new Set(seen)],["renamed"]);
 	seen.length = 0;
-	await probe({...manual,draft:{...draft,password:"wrong"}},[400]);
+	await probe({...manual,draft:{...draft,password:"wrong"}},[422]);
 	assert.deepEqual(seen,[],"an invalid draft must not use saved credentials");
 	assert.equal((await probe({url:origin+"/public.git",draft})).authenticated,false);
 	assert.deepEqual(await accounts(),original);
 	assert.equal((await probe(manual)).authenticated,true);
 	assert.deepEqual([...new Set(seen)],["work"]);
 	seen.length = 0;
-	await probe({id:work.id,url:origin+"/restricted.git"},[400]);
+	await probe({id:work.id,url:origin+"/restricted.git"},[422]);
 	assert.deepEqual([...new Set(seen)],["work"],"a rejected test must not fall back to the service default");
 	assert.equal((await probe({id:work.id,url:origin+"/public.git"})).authenticated,false);
 	assert.equal(publicAuthorization,false);
@@ -569,7 +597,7 @@ test("HTTPS accounts are scoped to one origin and a repository can override the 
 	await b.check("work");
 	await a.check("personal");
 	await b.send("selectAccount",{selection:"system"});
-	await b.check(null);
+	await b.check(null,undefined,422);
 	await b.send("selectAccount",{selection:"auto"});
 	await update("default",{id:work.id});
 	await b.check("work");

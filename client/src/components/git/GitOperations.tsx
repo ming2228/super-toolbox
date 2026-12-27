@@ -3,7 +3,7 @@ import {Alert, App, Button, Checkbox, Flex, Input, Modal, Select, Spin, Typograp
 import defaultInstance from "../../http/defaultInstance.ts";
 import {apiUrl} from "../../http/apiBase.ts";
 import {deletionTarget, type BranchSnapshot} from "./gitBranchPicker.ts";
-import gitApi, {type GitBranchList} from "../../http/git.ts";
+import type {GitBranchList} from "../../http/git.ts";
 
 type Props = {
 	repoId: string | null;
@@ -13,6 +13,7 @@ type Props = {
 	requested?: GitAction;
 	initialSource?: string;
 	remoteData?: BranchSnapshot;
+	deleteRemote: (target: NonNullable<ReturnType<typeof deletionTarget>>) => Promise<boolean>;
 	commitHash?: string;
 	onHandled: () => void;
 	cherryPick?: GitBranchList["cherryPick"];
@@ -42,7 +43,7 @@ export default function GitOperations(props: Props) {
 	return props.repoId ? <Operations key={JSON.stringify([props.repoId, props.worktree])} {...props} repoId={props.repoId}/> : null;
 }
 
-function Operations({repoId, worktree, disabled, requested, initialSource, remoteData, onRefresh, onHandled, commitHash, cherryPick}: Props & {repoId: string}) {
+function Operations({repoId, worktree, disabled, requested, initialSource, remoteData, deleteRemote, onRefresh, onHandled, commitHash, cherryPick}: Props & {repoId: string}) {
 	const {modal} = App.useApp();
 	const [deleteTarget, setDeleteTarget] = useState<ReturnType<typeof deletionTarget>>();
 	const [active, setActive] = useState<Action>();
@@ -120,11 +121,11 @@ function Operations({repoId, worktree, disabled, requested, initialSource, remot
 		}
 		if (deleting && deleteTarget) {
 			const ref = deleteTarget.remote + "/" + deleteTarget.branch;
-			const remote = await gitApi.deleteRemoteBranch(repoId, deleteTarget, worktree);
-			if (!remote.success) {
-				modal.warning({title: "本地分支 " + source + " 已删除，但远程分支 " + ref + " 删除失败",
-					content: <div style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{remote.message}</div>});
-			} else message.success("已删除本地分支 " + source + " 和远程分支 " + ref);
+			const remote = await deleteRemote(deleteTarget);
+			if (!remote) {
+				modal.warning({title: "本地分支 " + source + " 已删除，但远程分支 " + ref + " 未确认删除",
+					content: "请抓取后在分支菜单检查远程分支状态。"});
+			}
 		} else if (result.result.status === "conflicts") message.warning("Cherry-pick 遇到冲突，请在工作区处理并保存后继续");
 		else if (result.result.status === "paused") message.warning("Cherry-pick 已暂停。检查暂存的修改后继续，若没有改动请中止。");
 		else message.success(labels[action] + "成功");

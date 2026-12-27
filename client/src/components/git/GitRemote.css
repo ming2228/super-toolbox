@@ -14,15 +14,6 @@
 	box-shadow: none;
 }
 
-.git-remote-empty {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	margin-inline-end: 4px;
-	font-size: 13px;
-	white-space: nowrap;
-}
-
 .git-remote-count {
 	min-width: 16px;
 	padding-inline: 3px;
@@ -60,28 +51,6 @@
 	.git-remote-action {
 		display: none;
 	}
-}
-
-@container (max-width: 195px) {
-	.git-remote-add .ant-btn-icon {
-		display: none;
-	}
-}
-
-@container (max-width: 165px) {
-	.git-remote-empty {
-		display: none;
-	}
-}
-
-.git-auth-options {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-	gap: 12px;
-}
-
-.git-auth-options .ant-form-item {
-	margin-bottom: 4px;
 }
 
 .git-remote-bar .git-transfer-more {

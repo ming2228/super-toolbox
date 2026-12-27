@@ -10,6 +10,11 @@ const file = text.refine(s => !/^(?:[/\\]|[A-Za-z]:)|(?:^|[/\\])\.\.(?:[/\\]|$)/
     .describe("仓库内的相对文件路径");
 const worktree = text.optional().describe("可选，git_overview 列出的工作树路径");
 const target = {remote:text, url:text.describe("git_remotes 返回的实际远端地址")};
+// Explicit anonymous access is safe for public repositories. MCP cannot select, supply or bind identities.
+const access = {
+    selection:z.literal("anonymous").optional().describe("公开 HTTP(S) 仓库可显式选择匿名访问"),
+    insecureConfirmed:z.boolean().optional().describe("仅在确认 HTTP 明文风险后设为 true")
+};
 const branchTarget = {...target, branch:text};
 const transfer = {...branchTarget, current:text, head:hash};
 const confirm = text.describe("确认目标，格式为远端名/分支名，如 origin/main");
@@ -31,7 +36,7 @@ export function registerGitTools(tool, tools) {
     define("git_add_repo","登记服务器上已有的 Git 仓库，path 为绝对路径。",{path:text,name:text.optional()},
         "write",body=>({path:"git/repos",body}));
     define("git_clone","克隆到尚不存在的服务端绝对路径并登记。使用现有身份，地址不能包含密码或令牌。",{
-        url:text,path:text,insecureConfirmed:z.boolean().optional().describe("仅在确认 HTTP 明文风险后设为 true")
+        url:text,path:text,...access
     },"external",body=>({path:"git/clone",body}));
     for (const [name,description,fields,route] of [
         ["git_rename_repo","修改仓库在列表中的显示名称。",{name:text},"rename"],
@@ -78,7 +83,7 @@ export function registerGitTools(tool, tools) {
 
     read("remotes","查看远端地址、跟踪分支、当前提交和领先落后数量。","remote");
     function remote(name,description,action,fields,effect="external") {
-        add("git_"+name,description,fields,effect,args=>({route:"remote",body:{...args,action}}));
+        add("git_"+name,description,effect === "write" ? fields : {...fields,...access},effect,args=>({route:"remote",body:{...args,action}}));
     }
     remote("remote_add","添加远端，地址不能包含密码或令牌。","add",target,"write");
     remote("remote_test","用已有身份测试远端是否可读。","test",target);

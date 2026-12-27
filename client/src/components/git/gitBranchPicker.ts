@@ -1,5 +1,6 @@
 export type RemoteBranch = {remote: string; branch: string; hash: string};
 export type BranchSnapshot = {
+	counts?: {ahead: number; behind: number} | null;
 	repoId: string;
 	worktree?: string;
 	branches: RemoteBranch[];

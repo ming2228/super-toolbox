@@ -1,67 +1,19 @@
 import {useEffect, useState} from "react";
-import {Alert, Button, Checkbox, Flex, Form, Input, Popconfirm, Select, Tag, Typography} from "antd";
+import {Alert, Button, Checkbox, Flex, Modal, Input, Popconfirm, Select, Tag, Typography} from "antd";
 import {KeyOutlined, ReloadOutlined} from "@ant-design/icons";
 import {CredentialTest} from "./CredentialTest.tsx";
 import http from "../../http/defaultInstance.ts";
 import {apiUrl} from "../../http/apiBase.ts";
+import {accountStatus, matchesTarget, type GitAccount, type RemoteAccounts} from "./gitAccountsModel.ts";
+import {httpRisk, serviceAccounts, sshAddress, sshSummary, type Auth, type CredentialChoice} from "./gitRemoteAuth.ts";
+import {AddressInput} from "./RemoteManager.tsx";
+export type {Auth} from "./gitRemoteAuth.ts";
 
 const {Text} = Typography;
-export type Auth = {ssh: "agent" | "system" | "key"; key?: string; helper: string};
-export type Credentials = {username: string; password: string; remember: boolean; insecureConfirmed: boolean};
 type KeyInfo = {name: string; publicKey: string; fingerprint: string; loaded: boolean; remembered: boolean};
 type Inventory = {keys: KeyInfo[]; agent: boolean};
 type Host = {host: string; fingerprint: string; algorithm: string; trusted: boolean};
 export type Manage = <T = object>(action: string, input: object, notice: string) => Promise<T | undefined>;
-
-export function CredentialsForm({url, onRun, label, manage, busy, canSave, onCheckPush}: {
-	canSave: boolean;
-	onCheckPush?: (credentials?: Credentials) => void;
-	url: string; onRun: (credentials?: Credentials, insecureConfirmed?: boolean) => void; label: string; manage?: Manage; busy: string;
-}) {
-	const [username, setUsername] = useState("");
-	const [password, setPassword] = useState("");
-	const [remember, setRemember] = useState(false);
-	const [confirmed, setConfirmed] = useState(false);
-	const insecure = url.startsWith("http://");
-	const filled = Boolean(username || password);
-	const valid = Boolean(username.trim() && password && (!insecure || confirmed));
-	const take = () => {
-		if (manage) setUsername("");
-		setPassword("");
-		setConfirmed(false);
-		return {username: username.trim(), password, remember: canSave && !insecure && remember, insecureConfirmed: insecure && confirmed};
-	};
-	return <Flex vertical gap={10}>
-		<Flex gap={8} wrap>
-			<Input style={{flex: "1 1 160px"}} aria-label="用户名" placeholder="用户名" value={username}
-				autoComplete="off" onChange={e => setUsername(e.target.value)}/>
-			<Input.Password style={{flex: "1 1 220px"}} aria-label="密码或访问令牌" placeholder="密码或访问令牌"
-				value={password} autoComplete="new-password" onChange={e => setPassword(e.target.value)}/>
-		</Flex>
-		{insecure ? <Alert type="warning" showIcon title="HTTP 会明文传输凭据，建议使用 HTTPS"
-			description={<Checkbox checked={confirmed} onChange={e => setConfirmed(e.target.checked)}>我了解风险，同意仅本次通过 HTTP 连接</Checkbox>}/>
-			: canSave ? <>
-				<Checkbox checked={remember} onChange={e => setRemember(e.target.checked)}>仅记住当前仓库地址的凭据</Checkbox>
-				<Text type="secondary">跨仓库复用请在「服务端设置 → Git 凭据管理 → HTTPS 账号」设置服务默认账号。</Text>
-			</> : <Text type="secondary">凭据仅本次使用，不会保存到服务端。</Text>}
-		<Flex wrap gap={8}>
-			<Button type="primary" loading={!!busy && !busy.startsWith("credential") && !(onCheckPush && busy === "checkPush")} disabled={(filled && !valid) || (!manage && insecure && !confirmed)}
-				onClick={() => {setConfirmed(false); onRun(filled ? take() : undefined, insecure && confirmed);}}>{label}</Button>
-			{onCheckPush && <Button loading={busy === "checkPush"} disabled={filled && !valid}
-				onClick={() => onCheckPush(filled ? take() : undefined)}>预检推送</Button>}
-			{canSave && manage && !insecure && <>
-				<Button loading={busy === "credentialSave"} disabled={!valid}
-					onClick={() => void manage("credentialSave", take(), "已保存此地址的凭据")}>保存仓库凭据</Button>
-				<Popconfirm title="清除此地址的凭据？" description="移除后，自动匹配将使用服务默认账号或系统凭据管理器。"
-					okText="清除" cancelText="取消" okButtonProps={{danger: true}}
-					onConfirm={() => {setUsername(""); setPassword(""); void manage("credentialClear", {}, "已清除此地址的凭据");}}>
-					<Button danger loading={busy === "credentialClear"}>清除仓库凭据</Button>
-				</Popconfirm>
-			</>}
-		</Flex>
-		<Text type="secondary">{canSave && "留空使用现有认证方式。"}公开仓库的读取测试无法验证推送权限。{onCheckPush && "预检只模拟推送。"}</Text>
-	</Flex>;
-}
 
 function useInventory(refresh: number) {
 	const [data, setData] = useState<Inventory>();
@@ -79,13 +31,118 @@ function useInventory(refresh: number) {
 	return {data, error};
 }
 
-export function KeyPicker({value, onChange}: {value: Auth; onChange: (next: Auth) => void}) {
+export type CredentialPrompt = {
+	url: string; label: string; reason?: string; remote?: string; info?: RemoteAccounts;
+	bound?: Auth; fallback?: Auth; retry: boolean; changesRemote: boolean; head?: string;
+};
+
+function SshKeyInput({value, change}: {value?: string; change: (name: string) => void}) {
 	const {data, error} = useInventory(0);
-	return <Form.Item label="指定私钥" extra={error || "加密私钥请先在「SSH 密钥」中加载到 SSH Agent。"}>
-		<Select placeholder="选择服务端 ~/.ssh 中的密钥" loading={!data && !error} value={value.key}
-			options={data?.keys.map(k => ({value: k.name, label: k.name + (k.loaded ? " · 已加载" : "")}))}
-			onChange={key => onChange({...value, key})}/>
-	</Form.Item>;
+	return <>
+		<Select aria-label="指定私钥" placeholder="选择服务端 ~/.ssh 中的密钥" value={value}
+			loading={!data && !error} onChange={change} options={data?.keys.map(k => ({
+				value: k.name, label: k.name + (k.loaded ? " · 已加载" : "")
+			}))}/>
+		<Text type={error ? "danger" : "secondary"}>{error || "可在凭证管理中生成密钥或将加密私钥加载到 SSH Agent。"}</Text>
+	</>;
+}
+
+export function CredentialDialog({prompt, canSave, finish}: {
+	prompt: CredentialPrompt; canSave: boolean; finish: (choice?: CredentialChoice) => void;
+}) {
+	const {fallback, label, remote, retry, reason} = prompt;
+	const [draft, setDraft] = useState(prompt.url);
+	const url = draft.trim();
+	const changed = url !== prompt.url;
+	const info = changed ? undefined : prompt.info;
+	const bound = changed ? undefined : prompt.bound;
+	const ssh = sshAddress(url);
+	const [list, setList] = useState<GitAccount[]>();
+	const accounts = list && serviceAccounts(url, list);
+	const [error, setError] = useState("");
+	const [selection, select] = useState<string>();
+	const [key, setKey] = useState<string>();
+	const [username, setUsername] = useState("");
+	const [password, setPassword] = useState("");
+	const [remember, setRemember] = useState(false);
+	const [isDefault, setDefault] = useState(false);
+	useEffect(() => {
+		if (ssh || !canSave) return;
+		let active = true;
+		void http.get<GitAccount[]>(apiUrl("/git/credentials")).then(res => {
+			if (!active) return;
+			if (res.success) setList(res.result);
+			else setError(res.message || "读取凭证失败");
+		});
+		return () => {active = false;};
+	}, [ssh, canSave]);
+	const input = selection === "input";
+	const editing = canSave && (input || changed);
+	const reset = (value?: string) => {
+		select(value); setKey(undefined); setUsername(""); setPassword(""); setRemember(false); setDefault(false);
+	};
+	const options = [
+		...(ssh ? [
+			...(bound ? [{value:"bound", label:sshSummary(bound) + "（已绑定）"}] : []),
+			...(fallback ? [{value:"default", label:sshSummary(fallback) + "（仓库默认）"}] : []),
+			{value:"agent", label:"SSH Agent"}, {value:"system", label:"系统 OpenSSH"}
+		] : [
+			...(info?.legacyUser ? [{value:"legacy", label:info.legacyUser + "（仓库凭证）"}] : []),
+			...(accounts ?? []).map(a => ({value:a.id, disabled:!a.available, label:a.username +
+				(a.isDefault ? "（默认）" : "") + (a.id === info?.selection ? "（已绑定）" : "") +
+				(!a.available || a.verified === false ? "（" + accountStatus(a) + "）" : "")})),
+			{value:"anonymous", label:"匿名访问"},
+			...(canSave ? [{value:"system", label:"系统凭据管理器"}] : [])
+		]),
+		{value:"input", label:"+ 输入凭证"}
+	];
+	const duplicate = input && remember && !ssh && accounts?.some(account => account.username === username.trim());
+	const validAddress = !changed || (ssh ? matchesTarget(url) : /^https?:\/\/[A-Za-z0-9][A-Za-z0-9.-]*(?::\d{1,5})?\/[\w./~+-]+$/.test(url));
+	const valid = validAddress && !!selection && !duplicate && (!input || (ssh ? !!key : !!username.trim() && !!password));
+	const apply = (choice: CredentialChoice) => finish(changed ? {...choice, candidate:url} : choice);
+	const confirm = () => {
+		if (!valid) return;
+		if (ssh) {
+			const auth: Auth | undefined = selection === "bound" ? bound : selection === "default" ? fallback :
+				input ? {ssh:"key", key, helper:"none"} : {ssh:selection === "agent" ? "agent" : "system", helper:"none"};
+			apply({auth, bind:!input || remember, isDefault:remember && isDefault});
+		} else if (input) {
+			apply({credentials:{username:username.trim(), password, remember, isDefault:remember && isDefault}});
+		} else apply({selection});
+	};
+	return <Modal open title={retry ? "认证失败，请重新选择凭证" : "选择凭证"} width={500}
+		okText={(changed && prompt.changesRemote ? "验证并修改地址后" : "确认") + (retry ? "重试" : "") + label} cancelText="取消" onCancel={() => finish()} onOk={confirm}
+		okButtonProps={{disabled:!valid}}>
+		<Flex vertical gap={12} style={{overflowWrap:"anywhere"}}>
+			<Text>{remote && <Tag>{remote}</Tag>}{prompt.head && <Tag>{prompt.head.slice(0,10)}</Tag>}{prompt.url}</Text>
+			{reason && <Alert showIcon type={retry ? "error" : "info"} title={reason}/>}
+			{!editing && url.startsWith("http://") && <Alert type="warning" showIcon title={httpRisk}/>}
+			{error && <Alert type="error" showIcon title={error}/>}
+			<Select aria-label="选择凭证" placeholder="选择凭证" value={selection} options={options}
+				loading={!ssh && canSave && !accounts && !error} onChange={reset}/>
+			{editing && <AddressInput value={draft} change={next => {setDraft(next); reset("input");}}/>}
+			{!validAddress && <Text type="danger">请输入完整的 HTTP、HTTPS 或 SSH 仓库地址，不含密码或令牌。</Text>}
+			{changed && validAddress && <Alert type="warning" showIcon title={"请核对" + label + "目标和端口"}
+				description={prompt.changesRemote ? "确认后将验证并更新此远端地址，再执行操作。即使后续操作失败，已验证的地址也会保留。" : "确认后将使用上方新地址。"}/>}
+			{input && (ssh ? <SshKeyInput value={key} change={setKey}/> : <>
+				<Input aria-label="账号" autoComplete="off" placeholder="账号" value={username} onChange={e => setUsername(e.target.value)}/>
+				<Input.Password aria-label="密码或访问令牌" autoComplete="new-password" placeholder="密码或访问令牌"
+					value={password} onChange={e => setPassword(e.target.value)} onPressEnter={changed ? undefined : confirm}/>
+			</>)}
+			{input && canSave && <Flex wrap gap={12}>
+				<Checkbox checked={remember} onChange={e => {setRemember(e.target.checked); setDefault(false);}}>存储凭证</Checkbox>
+				{remember && <Checkbox checked={isDefault} onChange={e => setDefault(e.target.checked)}>
+					{ssh ? "设为仓库默认" : "设为此服务默认"}
+				</Checkbox>}
+			</Flex>}
+			{duplicate && <Text type="danger">此服务已有同名账号。请在凭证管理中更新，或取消勾选“存储凭证”后仅本次使用。</Text>}
+			<Text type="secondary">{input && !remember ? "输入的凭证仅用于本次操作。" : selection === "anonymous" ?
+				"匿名访问不会绑定凭证。" : ssh ? "操作成功后会将所选 SSH 身份绑定到此远端。" : input ?
+				<>{/^https:\/\/github\.com(?::443)?\//i.test(url) && "若匿名读取成功，将通过 GitHub API 核实账号和令牌。"}
+					操作成功后保存并绑定凭证。无法验证身份时标记为未验证，明确无效的凭证不会保存。</> :
+				"选择已保存的账号后，操作成功时会绑定到此远端。绑定不代表有推送权限。"}</Text>
+		</Flex>
+	</Modal>;
 }
 
 export function SshHost({manage, busy}: {manage: Manage; busy: string}) {

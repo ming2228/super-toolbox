@@ -28,6 +28,7 @@ export function gitAuth(op: "credential" | "ssh", body: unknown): unknown;
 interface GitResult<T> {
 	warning?: string;
 	credentialUsed?: boolean;
+	identityStatus?: "verified" | "invalid" | "unverified";
 	code: number;
 	stdout: T;
 	stderr: string;

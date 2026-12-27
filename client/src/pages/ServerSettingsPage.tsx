@@ -1,6 +1,4 @@
 import CaptureSettings from "../components/capture/CaptureSettings";
-import {useLocation} from "react-router-dom";
-import {GitCredentialsSettings} from "../components/git/GitRemote";
 import EnvironmentSettings from "../components/projectRunner/EnvironmentSettings";
 import {useEffect, useState} from "react";
 import {CheckOutlined} from "@ant-design/icons";
@@ -127,15 +125,10 @@ function McpSettings() {
 }
 
 export default function ServerSettingsPage({canManageRunner}: {canManageRunner: boolean}) {
-	const {hash} = useLocation();
-	useEffect(() => {
-		if (hash === "#git-credentials") document.getElementById("git-credentials")?.scrollIntoView({block: "start"});
-	}, [hash]);
 	return <Flex className="mcp-settings-page" vertical gap={16}>
 		{window.toolboxCapture && <CaptureSettings/>}
 		<Card title="Web 端"><WebSettings /></Card>
 		{canManageRunner && <EnvironmentSettings />}
-		<div id="git-credentials"><Card title="Git 凭据管理"><GitCredentialsSettings /></Card></div>
 		<McpSettings />
 	</Flex>;
 }

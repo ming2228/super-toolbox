@@ -38,7 +38,10 @@ test("Git MCP routes and authentication cannot be supplied by a client",()=>{
     assert.equal(request.method,"POST");
     assert.equal(request.path,"git/repos/"+repoId+"/remote");
     assert.equal(request.body.action,"push");
-    for (const extra of [{gitAdmin:true},{repoId:"../other"},{credentials:{}},{auth:{}},{action:"sshTrust"},{route:"credentials"},{cursor:""}]) {
+    const fetch = tools.get("git_fetch");
+    const anonymous = {repoId, remote:"origin", url:"http://example.invalid/repo", selection:"anonymous", insecureConfirmed:true};
+    assert.equal(fetch.gitRequest(fetch.info.inputSchema.parse(anonymous)).body.selection, "anonymous");
+    for (const extra of [{selection:"system"},{selection:repoId},{gitAdmin:true},{repoId:"../other"},{credentials:{}},{auth:{}},{action:"sshTrust"},{route:"credentials"},{cursor:""}]) {
         assert.equal(info.inputSchema.safeParse({...input,...extra}).success,false);
     }
     assert.ok(info.annotations.destructiveHint);

@@ -8,17 +8,17 @@ export class RemoteError extends Error {
 	constructor(message: string, readonly code = 400) { super(message); }
 }
 
-type Row = {id: string; origin: string; username: string; is_default: number; uses: number; test_url: string};
+type Row = {verified: number; id: string; origin: string; username: string; is_default: number; uses: number; test_url: string};
 type Body = Record<string, unknown>;
 
 function service(value: unknown) {
 	const origin = typeof value === "string" && httpsOrigin(value);
-	if (!origin) throw new RemoteError("请填写有效的 HTTPS 服务地址，例如 https://gitee.com");
+	if (!origin) throw new RemoteError("请填写有效的 HTTP 或 HTTPS 服务地址，例如 https://gitee.com");
 	return origin;
 }
 
 export function originOf(url: string) {
-	return httpsOrigin(url.slice(0, url.indexOf("/", "https://".length)));
+	return httpsOrigin(url.slice(0, url.indexOf("/", url.indexOf("://") + 3)));
 }
 
 function vault(action: string, url: string, fields: Body = {}) {
@@ -30,9 +30,9 @@ function accounts(originFilter?: string) {
 	const sql = "SELECT a.*, (SELECT COUNT(*) FROM git_https_choice c WHERE c.selection=a.id) AS uses " +
 		"FROM git_https_account a " + (originFilter ? "WHERE origin=? " : "") + "ORDER BY origin,is_default DESC,username";
 	const rows = getVaultDb().prepare(sql).all(...(originFilter ? [originFilter] : [])) as Row[];
-	return rows.map(({id, origin, username, is_default, uses, test_url}) => ({
+	return rows.map(({id, origin, username, is_default, uses, test_url, verified}) => ({
 		...(!originFilter && test_url ? {testUrl: test_url} : {}),
-		id, origin, username, isDefault: is_default === 1, uses,
+		id, origin, username, verified: verified === 1, isDefault: is_default === 1, uses,
 		available: vault("accountAvailable", origin, {id}) === true
 	}));
 }
@@ -54,7 +54,7 @@ export function accountForTest(id: unknown, url: string, draft?: Body) {
 	const row = id == null ? undefined : find(id);
 	const origin = originOf(url);
 	if ((row && row.origin !== origin) || (draft && service(draft.origin) !== origin))
-		throw new RemoteError("测试仓库必须与 HTTPS 账号属于同一服务");
+		throw new RemoteError("测试仓库必须与账号属于同一服务");
 	if (!draft) {
 		if (!row) throw new RemoteError("请选择账号");
 		return {selection: row.id};
@@ -65,7 +65,7 @@ export function accountForTest(id: unknown, url: string, draft?: Body) {
 	return {selection: row?.id, credentials: {username, password}};
 }
 
-function write(body: Body, legacyUrl?: string) {
+function write(body: Body, legacyUrl?: string, verified = false) {
 	const db = getVaultDb();
 	return db.transaction(() => {
 		const old = body.id == null || body.id === "" ? undefined : find(body.id);
@@ -83,6 +83,7 @@ function write(body: Body, legacyUrl?: string) {
 		}
 		if (body.action !== "save") throw new RemoteError("请选择有效的账号操作");
 		const origin = service(body.origin ?? old?.origin);
+		if (origin.startsWith("http:") && body.insecureConfirmed !== true) throw new RemoteError("HTTP 认证需要先确认明文传输风险");
 		if (old && old.origin !== origin) throw new RemoteError("编辑账号不能变更服务地址");
 		const username = accountUsername(body.username);
 		// Older clients omit testUrl. An explicit empty string clears the saved address.
@@ -90,7 +91,7 @@ function write(body: Body, legacyUrl?: string) {
 		if (typeof address !== "string") throw new RemoteError("测试仓库地址格式错误");
 		const testUrl = address.trim();
 		if (testUrl && !matchesHttpsRepository(testUrl, origin)) {
-			throw new RemoteError("请填写同一 HTTPS 服务下的仓库地址，不含登录信息或查询参数");
+			throw new RemoteError("请填写同一 HTTP 或 HTTPS 服务下的仓库地址，不含登录信息或查询参数");
 		}
 		const id = old?.id ?? randomUUID();
 		if (db.prepare("SELECT id FROM git_https_account WHERE origin=? AND username=? AND id<>?").get(origin, username, id)) {
@@ -99,9 +100,10 @@ function write(body: Body, legacyUrl?: string) {
 		if (!legacyUrl && !old && !body.password) throw new RemoteError("请填写密码或访问令牌");
 		const isDefault = body.isDefault === true || (body.isDefault === undefined && old?.is_default === 1);
 		if (isDefault) db.prepare("UPDATE git_https_account SET is_default=0 WHERE origin=?").run(origin);
-		db.prepare("INSERT INTO git_https_account(id,origin,username,is_default,test_url) VALUES(?,?,?,?,?) " +
-			"ON CONFLICT(id) DO UPDATE SET username=excluded.username,is_default=excluded.is_default,test_url=excluded.test_url")
-			.run(id, origin, username, isDefault ? 1 : 0, testUrl);
+		db.prepare("INSERT INTO git_https_account(id,origin,username,is_default,test_url,verified) VALUES(?,?,?,?,?,?) " +
+			"ON CONFLICT(id) DO UPDATE SET username=excluded.username,is_default=excluded.is_default,test_url=excluded.test_url,verified=excluded.verified")
+			.run(id, origin, username, isDefault ? 1 : 0, testUrl,
+				verified || (old?.verified && username === old.username && !body.password) ? 1 : 0);
 		// Keep secrets outside SQLite. Do the vault write last so its failure rolls back metadata.
 		vault(legacyUrl ? "accountPromote" : "accountSave", legacyUrl ?? origin, {id, username, password: body.password});
 		return {id};
@@ -119,7 +121,7 @@ export async function credentials(req: RouteRequest) {
 }
 
 // Never use a choice for another clone, another remote, or a changed URL.
-function choice(repo: string, remote: string, url: string) {
+export function choice(repo: string, remote: string, url: string) {
 	const row = getVaultDb().prepare("SELECT selection FROM git_https_choice WHERE repo=? AND remote=? AND url=?")
 		.get(repo, remote, url) as {selection: string} | undefined;
 	return row?.selection ?? "auto";
@@ -127,42 +129,64 @@ function choice(repo: string, remote: string, url: string) {
 
 export function accountDetails(repo: string, remote: string, url: string) {
 	const origin = originOf(url);
-	const legacyUser = vault("legacyUser", url);
+	const legacyUser = url.startsWith("https://") && vault("legacyUser", url);
 	return {saved: !!legacyUser, https: {origin, selection: choice(repo, remote, url), accounts: accounts(origin),
 		legacyUser: typeof legacyUser === "string" ? legacyUser : undefined}};
 }
 
 export function chooseAccount(repo: string, remote: string, url: string, body: Body) {
-	if (!url.startsWith("https://")) throw new RemoteError("仅 HTTPS 支持选择账号");
 	const origin = originOf(url);
+	if (!origin) throw new RemoteError("仅 HTTP 或 HTTPS 支持选择账号");
 	if (body.action === "promote") {
 		const username = vault("legacyUser", url);
 		if (!username) throw new RemoteError("当前地址没有已保存的凭据");
 		return write({action: "save", origin, username, isDefault: true}, url);
 	}
 	const {selection} = body;
+	if (selection !== "auto" && selection !== "system") {
+		const row = find(selection);
+		if (row.origin !== origin) throw new RemoteError("只能指定当前服务下的账号");
+		if (!vault("accountAvailable", origin, {id: row.id})) throw new RemoteError("请先补全此账号的凭据");
+	}
+	saveChoice(repo, remote, url, String(selection));
+}
+
+export function saveChoice(repo: string, remote: string, url: string, selection: string) {
 	const db = getVaultDb();
 	if (selection === "auto") {
 		db.prepare("DELETE FROM git_https_choice WHERE repo=? AND remote=?").run(repo, remote);
 		return;
 	}
-	if (selection !== "system") {
-		const row = find(selection);
-		if (row.origin !== origin) throw new RemoteError("只能指定当前 HTTPS 服务下的账号");
-		if (!vault("accountAvailable", origin, {id: row.id})) throw new RemoteError("请先补全此账号的凭据");
-	}
 	db.prepare("INSERT OR REPLACE INTO git_https_choice(repo,remote,url,selection) VALUES(?,?,?,?)")
 		.run(repo, remote, url, selection);
 }
 
-export function matchAccount(url: string, repo?: string, remote?: string) {
+export function forgetLegacyChoice(url: string) {
+	getVaultDb().prepare("DELETE FROM git_https_choice WHERE url=? AND selection='legacy'").run(url);
+}
+
+export function markVerified(id: string, url: string) {
+	getVaultDb().prepare("UPDATE git_https_account SET verified=1 WHERE id=? AND origin=? AND verified=0").run(id, originOf(url));
+}
+
+export function rememberAccount(url: string, input: Body, insecureConfirmed: boolean, verified: boolean) {
+	return write({action:"save", origin:originOf(url), username:input.username, password:input.password,
+		isDefault:input.isDefault, testUrl:url, insecureConfirmed}, undefined, verified).id;
+}
+
+export function matchAccount(url: string, requested: unknown, repo?: string, remote?: string) {
 	const origin = originOf(url);
-	const selection = repo && remote ? choice(repo, remote, url) : "auto";
-	if (selection === "system") return {selection};
-	if (selection !== "auto") {
-		if (find(selection).origin !== origin) throw new RemoteError("账号与远端不匹配，请重新选择");
-		return {selection};
+	const selection = requested != null && requested !== "auto" ? requested : repo && remote ? choice(repo, remote, url) : "auto";
+	if (selection === "system" || selection === "anonymous") return selection;
+	if (selection !== "auto" && selection !== "legacy") {
+		const account = find(selection);
+		if (account.origin !== origin) throw new RemoteError("账号与远端不匹配，请重新选择");
+		return account.id;
 	}
+	// An old exact-URL secret is an existing choice. Never fall through if it is rejected.
+	if (url.startsWith("https://") && vault("legacyUser", url)) return "legacy";
+	if (selection === "legacy") throw new RemoteError("原地址凭据已失效，请重新选择", 422);
 	const row = getVaultDb().prepare("SELECT id FROM git_https_account WHERE origin=? AND is_default=1").get(origin) as {id:string} | undefined;
-	return {selection, defaultAccount: row?.id};
+	if (!row) throw new RemoteError("请选择当前服务的认证方式", 428);
+	return row.id;
 }

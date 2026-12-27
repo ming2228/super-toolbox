@@ -10,7 +10,9 @@ import GitOperations, {type GitAction} from "../components/git/GitOperations.tsx
 import GitStash from "../components/git/GitStash.tsx";
 import {trackedLocal, type BranchSnapshot, type RemoteBranch} from "../components/git/gitBranchPicker.ts";
 import SwitchPrompt from "../components/git/SwitchPrompt.tsx";
-import GitRemote from "../components/git/GitRemote.tsx";
+import GitRemote, {type GitRemoteHandle} from "../components/git/GitRemote.tsx";
+import GitCredentialsSettings from "../components/git/GitCredentialsSettings.tsx";
+import GitTracking from "../components/git/GitTracking.tsx";
 import {saveDownload} from "../utils/saveDownload.ts";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {
@@ -389,6 +391,10 @@ export default function GitPage() {
 	const [switchPrompt, setSwitchPrompt] = useState<{target: SwitchTarget; state: Selection}>();
 	const [switching, setSwitching] = useState(false);
 	const {modal} = App.useApp();
+	const remoteHandle = useRef<GitRemoteHandle>(null);
+	const [credentialsOpen, setCredentialsOpen] = useState(false);
+	const [credentialRevision, setCredentialRevision] = useState(0);
+	const [tracking, setTracking] = useState<string>();
 	const [branchPickerOpen, setBranchPickerOpen] = useState(false);
 	const [branchSource, setBranchSource] = useState<string>();
 	const [action, setAction] = useState<GitAction | "stash/manage">();
@@ -1162,6 +1168,12 @@ export default function GitPage() {
 		setTrackRequest({remote: target.remote, branch: target.branch, hash: target.hash, url});
 		setTrackName(target.branch);
 	};
+	const submitRemote: GitRemoteHandle["submit"] = (action, body, success) =>
+		remoteHandle.current?.submit(action, body, success) ?? Promise.resolve(false);
+	const removeRemoteBranch = (target: RemoteBranch & {url: string}) => {
+		const ref = target.remote + "/" + target.branch;
+		return submitRemote("delete", {...target, confirm: ref}, "已删除远程分支 " + ref);
+	};
 	const deleteRemote = async (item: RemoteBranch, url: string) => {
 		if (!repoId || branchDisabled) return;
 		const ref = item.remote + "/" + item.branch;
@@ -1170,15 +1182,7 @@ export default function GitPage() {
 			content: <>将从 <Text code>{url}</Text> 删除此分支。本地分支会保留。</>,
 			okText: "删除远程分支", cancelText: "取消", okButtonProps: {danger:true}, autoFocusButton: "cancel"
 		})) return;
-		setSyncing(true);
-		try {
-			const result = await gitApi.deleteRemoteBranch(repoId, {...item, url}, worktreeParam);
-			if (result.success) message.success("已删除远程分支 " + ref);
-			else modal.error({title: "远程分支 " + ref + " 删除失败", content: result.message});
-		} finally {
-			setSyncing(false);
-			refresh();
-		}
+		await removeRemoteBranch({...item, url});
 	};
 	const latestCommit = latest?.hash === currentHead ? latest : commits.find(item => item.hash === currentHead);
 	const chooseTab = (value: GitMainTab) => {
@@ -1456,7 +1460,7 @@ export default function GitPage() {
 							options={worktrees.map(w => ({value:w.path, label:w.path, title:w.path}))}/>
 					</Flex>}
 					actions={[
-						{label:"添加服务端仓库", icon:<PlusOutlined/>, disabled:unavailable || adding, run:openPicker},
+						{label:"添加本地仓库", icon:<PlusOutlined/>, disabled:unavailable || adding, run:openPicker},
 						{label:"克隆仓库", icon:<CloudDownloadOutlined/>, disabled:unavailable, run:() => setCloneRequested(true)},
 						...(repo ? [
 							...(access?.local ? [{label:"打开仓库目录", icon:<FolderOpenOutlined/>, run:() => void reveal()}] : []),
@@ -1486,6 +1490,8 @@ export default function GitPage() {
 									closePicker();
 									setMergeRequest({source:item.branch, remoteSource:item, target:currentBranch, repoId, worktree:worktreeParam});
 								}},
+							{key:"track", label:"设置分支跟踪", disabled:branchDisabled || !url,
+								onClick:() => {closePicker(); setTracking(item.remote + "/" + item.branch);}},
 							{key:"delete", label:"删除远程分支", danger:true, disabled:branchDisabled || !url,
 								onClick:() => {closePicker(); if (url) void deleteRemote(item, url);}}
 						];
@@ -1508,6 +1514,7 @@ export default function GitPage() {
 					]}
 					actions={[
 						{label:"创建分支", icon:<PlusOutlined/>, run:() => setAction("branches/create")},
+						{label:"分支跟踪", icon:<BranchesOutlined/>, disabled:!remoteData?.remotes.length, run:() => setTracking("")},
 						{label:"合并到当前分支", icon:<MergeOutlined/>, disabled:listingTooLarge || !caps.merge || !currentBranch || branches.length < 2, run:() => {
 							if (repoId && currentBranch) setMergeRequest({source:"", target:currentBranch, repoId, worktree:worktreeParam});
 						}},
@@ -1516,7 +1523,8 @@ export default function GitPage() {
 						{label:"删除分支", icon:<DeleteOutlined/>, disabled:branches.length < 2, danger:true, run:() => setAction("branches/delete")}
 					]} />
 				<div className="git-sync-area">
-					{!unavailable && access && <GitRemote onBranches={setRemoteSnapshot} access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick} onRefresh={refresh}
+					{!unavailable && access && <GitRemote ref={remoteHandle} onOpenCredentials={() => setCredentialsOpen(true)} onOpenBranches={() => setTracking("")}
+						onBranches={setRemoteSnapshot} access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick + credentialRevision} onRefresh={refresh}
 						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded || !!workspaceError}
 						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>}
 					{repoId && <Tooltip title="刷新工作区">
@@ -1526,6 +1534,10 @@ export default function GitPage() {
 						disabled={busy} icon={<SettingOutlined/>} onClick={manageGit}>Git 环境</Button>
 				</div>
 			</header>
+			{credentialsOpen && <GitCredentialsSettings close={() => {setCredentialsOpen(false); setCredentialRevision(v => v + 1);}}/>}
+			{tracking !== undefined && remoteData && <GitTracking snapshot={remoteData} current={currentBranch}
+				upstream={currentBranch ? upstreams.get(currentBranch) : undefined} initial={tracking || undefined}
+				locals={branches} busy={syncing} close={() => setTracking(undefined)} submit={submitRemote}/>}
 			<GitEnvironmentManager environment={environment} onChange={refresh}/>
 			{large && !workspaceError && <Alert type="warning" showIcon
 				title={`大工作区 · ${changeFiles.length} 项变更，每批最多提交 2000 项。切换分支会检查覆盖风险并保留未跟踪文件。`}/>}
@@ -1534,7 +1546,7 @@ export default function GitPage() {
 			<div className="git-task-actions">
 				<GitOperations repoId={unavailable ? null : repoId} worktree={worktreeParam} onRefresh={refresh} requested={action === "stash/manage" ? undefined : action}
 					disabled={busy || unavailable || Boolean(mergeState || revertState) || (action === "stash/push" && !caps.stashWrite) || (!!pickHash && !caps.cherryPick)} cherryPick={cherryPickState}
-					initialSource={branchSource} remoteData={remoteData} commitHash={pickHash}
+					initialSource={branchSource} deleteRemote={removeRemoteBranch} remoteData={remoteData} commitHash={pickHash}
 					onHandled={() => {setPickHash(undefined); setAction(undefined); setBranchSource(undefined);}} />
 			</div>
 			{repoId && action === "stash/manage" && <GitStash revision={stashTick} key={JSON.stringify([repoId, worktreeParam])}
@@ -1582,9 +1594,9 @@ export default function GitPage() {
 				{reposLoading ? <Spin/> : <>
 					<FolderOpenOutlined className="git-status-mark"/>
 					<h2>打开 Git 仓库</h2>
-					<Text type="secondary">选择服务所在电脑上的仓库，或从远端克隆。</Text>
+					<Text type="secondary">从当前服务所在的电脑添加已有仓库，或从远端克隆。</Text>
 					<Flex gap={10} wrap justify="center">
-						<Button type="primary" icon={<PlusOutlined/>} loading={adding} onClick={openPicker}>添加服务端仓库</Button>
+						<Button type="primary" icon={<PlusOutlined/>} loading={adding} onClick={openPicker}>添加本地仓库</Button>
 						<Button icon={<CloudDownloadOutlined/>} onClick={() => setCloneRequested(true)}>克隆仓库</Button>
 					</Flex>
 				</>}

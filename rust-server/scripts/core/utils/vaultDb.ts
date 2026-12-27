@@ -447,6 +447,7 @@ function initSchema(database: Database): void {
 		CREATE INDEX IF NOT EXISTS git_https_selected ON git_https_choice(selection);
 	`);
 	addColumnIfMissing(database, "git_https_account", "test_url", "TEXT NOT NULL DEFAULT ''");
+	addColumnIfMissing(database, "git_https_account", "verified", "INTEGER NOT NULL DEFAULT 0");
 	migrateRedisAccountDropHasFlags(database);
 	migrateHttpRequestOpsColumns(database);
 	addColumnIfMissing(database, "mcp_key", "token_enc", "TEXT");

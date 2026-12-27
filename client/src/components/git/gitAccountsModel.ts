@@ -1,6 +1,12 @@
 export type GitAccount = {
-	id: string; origin: string; username: string; isDefault: boolean; available: boolean; uses: number; testUrl?: string;
+	id: string; origin: string; username: string; isDefault: boolean; available: boolean; uses: number; testUrl?: string; verified?: boolean;
 };
+
+export function accountStatus(account: GitAccount) {
+	if (!account.available) return "凭证缺失";
+	if (account.verified === undefined) return "可用";
+	return account.verified ? "已验证" : "未验证";
+}
 
 export type RemoteAccounts = {
 	origin: string; selection: string; accounts: GitAccount[]; legacyUser?: string;
@@ -8,23 +14,12 @@ export type RemoteAccounts = {
 
 import {httpsOrigin, matchesHttpsRepository} from "../../../../shared/gitHttpsOrigin.ts";
 
-export function accountOptions({accounts, legacyUser, origin}: RemoteAccounts) {
-	const matches = accounts.filter(account => account.origin === origin);
-	const fallback = matches.find(account => account.isDefault);
-	const selected = legacyUser ? legacyUser + " · 仓库凭据"
-		: fallback ? fallback.username + " · 服务默认" + (fallback.available ? "" : "，凭据缺失") : "系统凭据管理器";
-	return [
-		{value: "auto", label: "自动匹配（" + selected + "）"},
-		...matches.map(account => ({
-			value: account.id, disabled: !account.available,
-			label: account.username + (account.isDefault ? "（默认）" : "") + (account.available ? "" : "（凭据缺失）")
-		})),
-		{value: "system", label: "仅使用系统凭据管理器"}
-	];
-}
-
 export {httpsOrigin};
-export type Target = {repoId: string; repoName: string; remote: string; url: string; legacyUser?: string};
+export type Target = {repoId: string; repoName: string; remote: string; url: string; selection?: string; legacyUser?: string};
+
+export function assignedTargets(items: Target[], account: GitAccount) {
+	return items.filter(item => item.selection === account.id && matchesTarget(item.url, account.origin));
+}
 
 export function matchesTarget(url: string, origin?: string) {
 	if (!origin) return /^(?:ssh:\/\/(?:[\w.][\w.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*(?::\d{1,5})?\/|[\w.][\w.-]*@[A-Za-z0-9][A-Za-z0-9.-]*:)[\w./~+-]+$/.test(url);

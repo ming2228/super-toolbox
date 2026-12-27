@@ -1,14 +1,13 @@
 import {useState} from "react";
 import {Alert, Button, Checkbox, Dropdown, Flex, Modal, Popconfirm, Select, Space, Tag, Typography, theme} from "antd";
 import {ArrowDownOutlined, ArrowUpOutlined, CheckOutlined, CloudDownloadOutlined, DownOutlined} from "@ant-design/icons";
-import {CredentialsForm, type Credentials} from "./GitAuth.tsx";
 import {transferBody, transferTargets, type Target, type TransferState} from "./gitTransfer.ts";
 
 type Result = {success: boolean; message: string};
 type Props = {
 	state: TransferState; busy: string; locked: boolean; canUse: (target: Target) => boolean;
-	submit: (action: string, body: object, success: string) => Promise<void>;
-	pushMany: (targets: Target[], report: (ref: string, result: Result) => void, credentials?: Credentials) => Promise<void>;
+	submit: (action: string, body: object, success: string) => Promise<boolean>;
+	pushMany: (targets: Target[], report: (ref: string, result: Result) => void) => Promise<void>;
 	openSettings: () => void;
 };
 
@@ -106,7 +105,6 @@ export default function GitTransfer({state, busy, locked, canUse, submit, pushMa
 				{selection ? targets.map(item => {
 					const result = results.get(item.ref);
 					const checked = chosen.some(t => t.ref === item.ref);
-					const authNeeded = !result?.success && result?.message.includes("认证失败") && item.url && /^https?:\/\//.test(item.url);
 					if (submitted && !checked) return null;
 					return <div key={item.ref}>
 						<Flex align="center" gap={8}>
@@ -114,12 +112,10 @@ export default function GitTransfer({state, busy, locked, canUse, submit, pushMa
 								onChange={e => setChosen(e.target.checked ? [...chosen,item] : chosen.filter(t => t.ref !== item.ref))}>{item.ref}</Checkbox>
 							{!item.cached && <Tag>可能新建</Tag>}
 							{result && <Tag color={result.success ? "success" : "error"}>{result.success ? "成功" : "失败"}</Tag>}
-							{result && !result.success && !authNeeded && <Button size="small" disabled={locked} onClick={() => pushMany([item], report)}>重试</Button>}
+							{result && !result.success && <Button size="small" disabled={locked} onClick={() => pushMany([item], report)}>重试</Button>}
 						</Flex>
 						<Typography.Text type="secondary">{item.url || "地址不受支持"}</Typography.Text>
 						{result && !result.success && <div style={{whiteSpace:"pre-wrap", color:token.colorError}}>{result.message}</div>}
-						{authNeeded && item.url && <CredentialsForm key={item.url} url={item.url} label="重试推送" canSave={false}
-							busy={busy} onRun={credentials => pushMany([item], report, credentials)}/>}
 					</div>;
 				}) : <>
 					{mode === "default" ? <Select value={single?.name} placeholder="选择远端"
