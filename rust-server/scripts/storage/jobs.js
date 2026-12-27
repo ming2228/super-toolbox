@@ -1,3 +1,4 @@
+import {hasJsonVariables, jsonVariableKeys, replaceJsonVariableKeys} from "../../../shared/httpClientLoopValues.ts";
 import * as h from "../core/utils/httpClientStore.ts";
 import {resolveRequestInherit} from "../core/utils/httpClientInherit.ts";
 import {requireVaultUnlocked} from "../core/utils/vaultService.ts";
@@ -44,7 +45,7 @@ export async function sendHttp(input){
     }
     data.runtimeVars=runtimeVars;
     data.tempKeys=[...(runtimeTempKeys??[])];
-    data.jsonKeys=input.networkAccess?.jsonKeys??[];
+    data.jsonKeys=runtimeVars ? jsonVariableKeys(runtimeVars) : [];
     onPrepared?.();
     const output=await new Promise((resolve,reject)=>{
         const id=schedule(value=>{signal?.removeEventListener("abort",abort);resolve(value);},0,JSON.stringify({input:request,data,uploads:files}));
@@ -63,6 +64,7 @@ export async function sendHttp(input){
         loadContext.collectionWrites=output.collectionWrites;
     }
     Object.assign(runtimeVars,output.runtimeVars);
+    if(hasJsonVariables(runtimeVars) && output.jsonKeys)replaceJsonVariableKeys(runtimeVars,output.jsonKeys);
     for(const key of output.tempKeys)runtimeTempKeys.add(key);
     return output.result;
 }

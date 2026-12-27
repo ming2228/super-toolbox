@@ -1,3 +1,4 @@
+import {parseExact, stringifyExact} from "../../../../shared/precision.js";
 import Mock from "better-mock";
 import {interpolateTemplates} from "./httpClientVars.js";
 
@@ -24,9 +25,10 @@ export function applyMockJs(text: string): string {
 	const trimmed = text.trim();
 	if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
 		try {
-			const parsed: unknown = JSON.parse(text);
-			return JSON.stringify(runMock(parsed));
+			const parsed: unknown = parseExact(text);
+			return stringifyExact(runMock(parsed))!;
 		} catch (err) {
+			if (err instanceof RangeError) throw err;
 			if (err && typeof err === "object" && "statusCode" in err) throw err;
 		}
 	}

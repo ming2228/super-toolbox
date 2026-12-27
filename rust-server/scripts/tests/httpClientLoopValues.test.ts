@@ -186,3 +186,29 @@ describe("loop JSON templates", () => {
 		assert.deepEqual(listArrayPaths([{name: "editing", valueType: "json", value: "{"}]), []);
 	});
 });
+
+describe("precise HTTP variables", () => {
+	it("keeps exact numeric tokens through templates, Mock.js and nested paths", () => {
+		const vars = {data: '{"id":9007199254740993,"price":0.123456789012345678901}'};
+		markJsonVariables(vars, ["data"]);
+		assert.equal(readVariable("data.id", vars), 9007199254740993n);
+		assert.equal(interpolateTemplates("{{data.id}}/{{data.price}}", vars), "9007199254740993/0.123456789012345678901");
+		assert.equal(interpolateJsonTemplate('[{{data.id}},{{data.price}},9007199254740995,1e400,"@integer(1,1)"]', vars, applyMockJs),
+			"[9007199254740993,0.123456789012345678901,9007199254740995,1e400,1]");
+		assert.equal(formatJsonTemplate('[{{data.id}},9007199254740995,1e400]', 0), '[{{data.id}},9007199254740995,1e400]');
+		assert.throws(() => readVariable("data.price.d", vars), /路径不存在/);
+	});
+
+	it("transfers type changes across the worker boundary", () => {
+		const vars = {n:"1", old:"2"};
+		markJsonVariables(vars, ["old"]);
+		const worker = {...vars};
+		markJsonVariables(worker, loopValues.jsonVariableKeys(vars));
+		loopValues.writeVariable(worker, "n", 9007199254740993n);
+		loopValues.writeVariable(worker, "old", "text");
+		Object.assign(vars, worker);
+		loopValues.replaceJsonVariableKeys(vars, loopValues.jsonVariableKeys(worker));
+		assert.equal(readVariable("n", vars), 9007199254740993n);
+		assert.equal(readVariable("old", vars), "text");
+	});
+});

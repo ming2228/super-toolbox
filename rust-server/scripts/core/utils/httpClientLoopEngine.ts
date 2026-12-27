@@ -1,5 +1,5 @@
 import type {HttpNetworkAccess, HttpSendInput, HttpSendResult} from "./httpClientTypes.js";
-import {createRun, persistRun, readRun, readPage, readDetail} from "./httpClientLoopResults.js";
+import {boundedResult, createRun, persistRun, readRun, readPage, readDetail} from "./httpClientLoopResults.js";
 import {randomUUID} from "../../storage/native.js";
 import type {LoopConfig, LoopConditionExpr, LoopResult, LoopResultsPage, LoopRunSnapshot, LoopValue, LoopResponse} from "../../../../shared/httpClientLoop.js";
 import {markJsonVariables, readVariable} from "../../../../shared/httpClientLoopValues.js";
@@ -9,8 +9,6 @@ import {resolveMergedVars, interpolateTemplates} from "./httpClientVars.js";
 import {inputFromSaved, sendHttp} from "../../storage/jobs.js";
 import {resolveRequestInherit} from "./httpClientInherit.js";
 import {getVaultStatus, requireVaultUnlocked} from "./vaultService.js";
-
-const TEXT_CAP = 256 * 1024;
 
 type Run = {
 	snapshot: LoopRunSnapshot;
@@ -45,32 +43,9 @@ function variablesSnapshot(run: Run): Record<string, LoopValue> {
 	const values: Record<string, LoopValue> = Object.create(null);
 	for (const key of run.tempKeys) {
 		if (!Object.hasOwn(run.vars, key)) continue;
-		values[key] = structuredClone(readVariable(key, run.vars));
+		values[key] = readVariable(key, run.vars);
 	}
 	return values;
-}
-
-function boundedResult(row: LoopResult): void {
-	let remaining = TEXT_CAP;
-	const limit = (value: string): string => {
-		const size = Buffer.byteLength(value, "utf8");
-		if (size <= remaining) { remaining -= size; return value; }
-		const result = Buffer.from(value, "utf8").subarray(0, remaining).toString("utf8");
-		remaining = 0;
-		row.truncated = true;
-		return result + "\n[循环结果已截断]";
-	};
-	const response = row.response ?? row.partialResponse;
-	if (response) {
-		if (response.body != null) response.body = limit(response.body);
-		if (response.actualRequest) response.actualRequest.body = limit(response.actualRequest.body);
-		if (response.logs) response.logs = response.logs.slice(0, 1000).map(limit);
-		for (const nested of [...(response.preRequests ?? []), ...(response.postRequests ?? [])]) {
-			nested.body = limit(nested.body);
-			nested.actualRequest.body = limit(nested.actualRequest.body);
-		}
-		if (row.truncated) response.truncated = true;
-	}
 }
 
 function finish(run: Run, state: LoopRunSnapshot["state"], reason: LoopRunSnapshot["stopReason"], error: string | null = null) {

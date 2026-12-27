@@ -1,6 +1,6 @@
 import {resultRedactor} from "./httpRedact.js";
 import {addresses} from "./httpAddress.js";
-import {markJsonVariables} from "../../shared/httpClientLoopValues.ts";
+import {jsonVariableKeys, markJsonVariables} from "../../shared/httpClientLoopValues.ts";
 import {resolveMergedVars} from "./core/utils/httpClientVars.ts";
 import {runOps, runAssertions, resolveOps} from "./core/utils/httpClientOps.ts";
 import {prepareScriptBody, applyScriptBody} from "./core/utils/httpClientScriptRequest.ts";
@@ -105,7 +105,7 @@ async function execute(input, data, mask) {
     for (const k of Object.keys(env)) {
         if (!(k in collection) && !tempKeys.has(k) && initial[k] !== vars[k]) envWrites[k] = vars[k];
     }
-    return {runtimeVars:data.runtimeVars,tempKeys:[...tempKeys],cookies,result:mask.redact({...result,logs,tests,preRequests,postRequests}),envWrites,collectionWrites};
+    return {runtimeVars:data.runtimeVars,jsonKeys:data.runtimeVars ? jsonVariableKeys(vars) : undefined,tempKeys:[...tempKeys],cookies,result:mask.redact({...result,logs,tests,preRequests,postRequests}),envWrites,collectionWrites};
 }
 globalThis.execute = async raw => {
     let mask;

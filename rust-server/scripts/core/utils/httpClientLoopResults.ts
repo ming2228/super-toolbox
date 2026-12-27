@@ -1,23 +1,61 @@
+import {Decimal, parseExact, stringifyExact} from "../../../../shared/precision.js";
 import type {LoopResult, LoopResultSummary, LoopRunSnapshot} from "../../../../shared/httpClientLoop.js";
 import {vaultDecrypt, vaultEncrypt} from "../../storage/native.js";
 import {getVaultDb} from "./vaultDb.js";
 import {resolveActiveKeyMaterial} from "./vaultService.js";
 
 const FINISHED_RUN_CAP = 5;
+const TEXT_CAP = 256 * 1024;
+
+export function boundedResult(row: LoopResult): void {
+	let remaining = TEXT_CAP;
+	const limit = (value: string, bodyOwner?: {truncated?: boolean}): string => {
+		const size = Buffer.byteLength(value, "utf8");
+		if (size <= remaining) { remaining -= size; return value; }
+		const result = Buffer.from(value, "utf8").subarray(0, remaining).toString("utf8");
+		remaining = 0;
+		row.truncated = true;
+		if (bodyOwner) bodyOwner.truncated = true;
+		return result + "\n[循环结果已截断]";
+	};
+	const response = row.response ?? row.partialResponse;
+	if (response) {
+		// The body has first priority. Later request/log truncation affects only the row flag.
+		if (response.body != null) {
+			response.body = limit(response.body, response);
+			response.truncated ??= false;
+		}
+		if (response.truncated) row.truncated = true;
+		if (response.actualRequest) response.actualRequest.body = limit(response.actualRequest.body);
+		if (response.logs) {
+			if (response.logs.length > 1000) row.truncated = true;
+			response.logs = response.logs.slice(0, 1000).map(log => limit(log));
+		}
+		for (const nested of [...(response.preRequests ?? []), ...(response.postRequests ?? [])]) {
+			if (nested.truncated) row.truncated = true;
+			nested.body = limit(nested.body, nested);
+			nested.actualRequest.body = limit(nested.actualRequest.body);
+		}
+	}
+}
 
 function pack(value: unknown, key: string): string {
-	return vaultEncrypt(JSON.stringify(value), key);
+	return vaultEncrypt(stringifyExact(value)!, key);
 }
 
 function unpack<T>(value: string, key: string): T {
-	return JSON.parse(vaultDecrypt(value, key));
+	// SQLite holds numeric JSON tokens. The Rust and browser JSON transports use
+	// finite machine numbers, so expose exceptional snapshot values as exact text.
+	return parseExact(vaultDecrypt(value, key), (_key, item) =>
+		typeof item === "bigint" || item instanceof Decimal ? stringifyExact(item) : item
+	) as T;
 }
 
 // Large source arrays belong in the detail, not in every row of a page.
 function summary({response: _response, postVariables: _post, partialResponse: _partial, variables, ...row}: LoopResult): LoopResultSummary {
 	const preview: LoopResult["variables"] = Object.create(null);
 	for (const [name, value] of Object.entries(variables)) {
-		preview[name] = JSON.stringify(value).length <= 1024 ? value :
+		preview[name] = stringifyExact(value)!.length <= 1024 ? value :
 			Array.isArray(value) ? `[数组 · ${value.length} 项，详见详情]` : "[长变量，详见详情]";
 	}
 	return {...row, variables: preview};

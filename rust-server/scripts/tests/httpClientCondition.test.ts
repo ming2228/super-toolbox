@@ -102,3 +102,16 @@ describe("evalConditionExpr", () => {
 		assert.equal(evalConditionExpr({source: "var", key: "flag", op: "eq", value: "no"}, rt), false);
 	});
 });
+
+describe("precision comparisons", () => {
+	it("compares JSONPath without collapsing neighboring numbers", () => {
+		const response = {status: 200, headers: {}, durationMs: 1, body: '{"id":9007199254740993,"amount":0.12345678901234567892}'};
+		const match = (key: string, op: "gt" | "lt" | "eq", value: string) =>
+			evalConditionExpr({source: "jsonpath", key, op, value}, runtime(), response);
+		assert.equal(match("$.id", "eq", "9007199254740993"), true);
+		assert.equal(match("$.id", "gt", "9007199254740992"), true);
+		assert.equal(match("$.amount", "gt", "0.12345678901234567891"), true);
+		assert.equal(match("$.amount", "lt", "0.12345678901234567893"), true);
+		assert.equal(match("$.amount", "lt", "abc"), false);
+	});
+});

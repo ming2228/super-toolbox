@@ -14,6 +14,7 @@ const echo=createServer(async(req,res)=>{
     let body="";
     for await(const chunk of req)body+=chunk;
     res.setHeader("content-type","application/json");
+    if(req.url==="/echo/exact")return res.end(body);
     res.end(JSON.stringify({body,url:req.url,headers:req.headers}));
 });
 before(async()=>{
@@ -119,6 +120,17 @@ test("script signs the interpolated UTF-8 body and reports assertions in order",
     assert.deepEqual(result.tests,[
         "echo","status eq 200","header content-type contains json","JSONPath $.url eq","var user eq"
     ].map(name=>({name,passed:true})));
+});
+test("HTTP scripts and assertions keep decimal and integer precision across the native bridge",async()=>{
+    const result=await api("send",{url:url+"/exact",method:"POST",bodyMode:"json",
+        bodyText:'{"id":9007199254740993,"amount":1.234567890123456789}',
+        preScript:'const obj=JSON.parse(pm.request.body.raw);obj.id+=1n;obj.amount=decimal(obj.amount).plus("0.1");pm.request.body.raw=JSON.stringify(obj)',
+        postScript:'console.log(pm.response.json());pm.test("amount",()=>{if(!pm.response.json().amount.eq("1.334567890123456789"))throw Error("precision")})',
+        assertions:[{type:"jsonpath",path:"$.id",op:"gt",value:"9007199254740993"},
+            {type:"script",code:'pm.test("id",()=>{if(pm.response.json().id!==9007199254740994n)throw Error("id")})'}]});
+    assert.equal(result.body,'{"id":9007199254740994,"amount":1.334567890123456789}');
+    assert.deepEqual(result.logs, [result.body]);
+    assert.deepEqual(result.tests.map(t=>t.passed),[true,true,true]);
 });
 test("disallowed origin and missing IDs are rejected",async()=>{
     const res=await request(base+"collections",{headers:{origin:"https://example.org"}});

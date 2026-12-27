@@ -59,6 +59,29 @@ test("aborts between batches and rejects incomplete or unavailable runs", async 
 	await assert.rejects(loopWorkbook({...options,count:0}), /Excel/);
 });
 
+test("preserves numeric literals for full bodies, selected fields, merged rows and Excel", async () => {
+	const body = '{"items":[{"id":9007199254740993,"v":1e400,"amount":0.1234567890123456789}]}';
+	const read = async (i:number) => row(i, body);
+	const settings = {...options, read, pretty:false, skipFailed:false};
+	const full = await loopJson({...settings,mode:"body"});
+	assert.equal(await full.blob.text(), "[" + body + "]");
+	const paths = ["$.items.0.id"];
+	const fields = await loopJson({...settings,mode:"fields",paths});
+	assert.equal(await fields.blob.text(), "[9007199254740993]");
+	const merged = await loopJson({...settings, mode:"merge", paths:["$.items"], itemPaths:["$.id","$.v","$.id.value"]});
+	assert.equal(await merged.blob.text(), '[{"$.id":9007199254740993,"$.v":1e400,"$.id.value":null}]');
+	const xml = await sheet(await loopWorkbook({...settings,paths,includeBody:false}));
+	assert.match(xml, />9007199254740993<\/t>/);
+});
+
+test("complete bodies remain exportable when request or logs were truncated", async () => {
+	const read = async (i:number) => ({...row(i), truncated:true, partialResponse:{body:'{"id":42}',truncated:false}});
+	const result = await loopJson({...options, read, mode:"body", pretty:false, skipFailed:false});
+	assert.equal(await result.blob.text(), '[{"id":42}]');
+	const xml = await sheet(await loopWorkbook({...options, read, paths:["$.id"],includeBody:false}));
+	assert.match(xml, />是<\/t>.*>42<\/t>/);
+});
+
 const jsonOptions = {...options, pretty:true, skipFailed:true, mode:"merge" as const, paths:["$.data.items"]};
 
 test("merges paged JSON arrays in iteration order including empty pages, duplicates and nested values", async () => {

@@ -28,8 +28,7 @@ export async function http(method,parts,b,q,files,req){
     if(type==="loop"){
         if(method==="POST"&&id==="start"){
             const {config}=b;
-            const jsonKeys=[...config.variables.filter(v=>v.valueType==="json").map(v=>v.name),...config.indexRules.map(v=>v.name)];
-            return runs.startLoop(config,files,{jsonKeys});
+            return runs.startLoop(config,files);
         }
         if(method==="GET"&&id==="current")return runs.currentLoop(q.requestId,q.caseId);
         if(id==="runs"){

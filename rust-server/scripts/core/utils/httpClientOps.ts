@@ -1,3 +1,4 @@
+import {Decimal, decimal, parseExact, stringifyExact} from "../../../../shared/precision.js";
 import type {PmSendRequestFn, ScriptResult} from "./httpClientTypes.js";
 import {runHttpScript} from "../../storage/jobs.js";
 import type {ScriptBody, ScriptHeader} from "./httpClientScriptRequest.js";
@@ -43,7 +44,7 @@ export function evalJsonPath(data: unknown, path: string): unknown {
 		if (m.index !== last) throw httpError(400, `无效的 JSONPath ${path}`);
 		last = m.index + m[0].length;
 		if (m[1]) {
-			if (!cur || typeof cur !== "object" || Array.isArray(cur)) return undefined;
+			if (!cur || typeof cur !== "object" || Array.isArray(cur) || cur instanceof Decimal) return undefined;
 			cur = (cur as Record<string, unknown>)[m[1]];
 		} else {
 			if (!Array.isArray(cur)) return undefined;
@@ -96,7 +97,7 @@ function stringifyExtract(value: unknown): string {
 	if (value == null) return "";
 	if (typeof value === "string") return value;
 	if (typeof value === "number" || typeof value === "boolean") return String(value);
-	return JSON.stringify(value);
+	return stringifyExact(value)!;
 }
 
 const VALUELESS_OPS: ReadonlySet<HttpCompareOp> = new Set(["exists", "notExists", "empty", "notEmpty"]);
@@ -105,6 +106,7 @@ function isEmptyValue(got: unknown): boolean {
 	if (got === undefined || got === null) return true;
 	if (typeof got === "string") return got.trim() === "";
 	if (Array.isArray(got)) return got.length === 0;
+	if (got instanceof Decimal) return false;
 	if (typeof got === "object") return Object.keys(got as object).length === 0;
 	return false;
 }
@@ -119,13 +121,17 @@ export function compareValue(got: unknown, op: HttpCompareOp, expected: string):
 	if (op === "neq") return left !== expected;
 	if (op === "contains") return left.includes(expected);
 	if (op === "notContains") return !left.includes(expected);
-	const ln = Number(left);
-	const rn = Number(expected);
-	if (!Number.isFinite(ln) || !Number.isFinite(rn)) return false;
-	if (op === "gt") return ln > rn;
-	if (op === "gte") return ln >= rn;
-	if (op === "lt") return ln < rn;
-	if (op === "lte") return ln <= rn;
+	try {
+		const ln = decimal(left.trim() || "0");
+		const rn = decimal(expected.trim() || "0");
+		if (!ln.isFinite() || !rn.isFinite()) return false;
+		if (op === "gt") return ln.gt(rn);
+		if (op === "gte") return ln.gte(rn);
+		if (op === "lt") return ln.lt(rn);
+		if (op === "lte") return ln.lte(rn);
+	} catch {
+		return false;
+	}
 	return false;
 }
 
@@ -282,7 +288,7 @@ function applyExtract(extract: HttpExtract, runtime: OpsRuntime, response: HttpR
 		return;
 	}
 	if (hasJsonVariables(runtime.vars) && (extract.scope ?? "temp") === "temp" && extract.source === "body" && extract.expr !== "regex") {
-		const value = evalJsonPath(JSON.parse(response.body), extract.path ?? "$");
+		const value = evalJsonPath(parseExact(response.body), extract.path ?? "$");
 		if (value !== undefined) {
 			applyScopedVar(runtime, extract.varKey, stringifyExtract(value), "temp", value as LoopValue);
 			return;
@@ -408,7 +414,7 @@ function extractValue(op: HttpExtract, response: HttpResponseSnap): string {
 	if (expr === "regex") return regexExtract(response.body, path);
 	let json: unknown;
 	try {
-		json = JSON.parse(response.body);
+		json = parseExact(response.body);
 	} catch {
 		throw httpError(400, "响应不是合法 JSON，无法提取");
 	}
@@ -618,7 +624,7 @@ async function runIfBlockOp(
 
 function jsonpathValue(body: string, path: string): unknown {
 	try {
-		return evalJsonPath(JSON.parse(body), path);
+		return evalJsonPath(parseExact(body), path);
 	} catch {
 		return undefined;
 	}

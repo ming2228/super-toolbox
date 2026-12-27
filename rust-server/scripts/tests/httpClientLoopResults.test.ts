@@ -1,7 +1,8 @@
+import {decimal} from "../../../shared/precision.js";
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {useMemoryStore} from "./memoryStore.js";
-import {createRun, persistRun, readDetail, readPage, readRun} from "../core/utils/httpClientLoopResults.js";
+import {boundedResult, createRun, persistRun, readDetail, readPage, readRun} from "../core/utils/httpClientLoopResults.js";
 import {setUserKey, resetToDefaultKey} from "../core/utils/vaultService.js";
 import type {LoopRunSnapshot, LoopResult} from "../../../shared/httpClientLoop.js";
 
@@ -23,6 +24,59 @@ function complete(run: LoopRunSnapshot) {
 	};
 	persistRun({...run,state:"finished",completed:1,resultCount:1,succeeded:1,finishedAt:11,stopReason:"count"}, result);
 }
+
+test("bounds each iteration without marking a complete response body as truncated", () => {
+	const large = "x".repeat(256 * 1024 + 1);
+	for (const [body, request, log, upstream, expected] of [
+		["{}", large, "", false, false],
+		["{}", "", large, false, false],
+		[large, "", "", false, true],
+		["{}", "", "", true, true]
+	] as const) {
+		const row: LoopResult = {
+			iteration:1,startedAt:1,durationMs:10,state:"finished",status:200,assertionStatus:"none",
+			variables:{},postVariables:{},response:null,error:null,truncated:false,
+			partialResponse:{body, truncated:upstream, logs:[log], actualRequest:{body:request,method:"POST",url:"",headers:{}}}
+		};
+		boundedResult(row);
+		assert.equal(row.truncated,true);
+		assert.equal(row.partialResponse?.truncated,expected);
+		if (!expected) assert.equal(row.partialResponse?.body,body);
+	}
+});
+
+test("pre and post response truncation is tracked independently from the row and main body", () => {
+	const large = "x".repeat(256 * 1024);
+	const nested = (body: string, request = "", truncated = false) => ({
+		body, truncated, status:200, headers:{}, durationMs:1,
+		actualRequest:{body:request,method:"POST",url:"",headers:{}}
+	});
+	const preRequests = [nested("{}", "", true), nested("{}"), nested(large)];
+	const postRequests = [nested("abc"), nested("")];
+	const row: LoopResult = {
+		iteration:1,startedAt:1,durationMs:10,state:"finished",status:200,assertionStatus:"none",
+		variables:{},postVariables:{},response:null,error:null,truncated:false,
+		partialResponse:{body:"{}", preRequests, postRequests}
+	};
+	boundedResult(row);
+	assert.equal(row.truncated,true);
+	assert.equal(row.partialResponse?.truncated,false);
+	assert.deepEqual(preRequests.map(item => item.truncated), [true, false, true]);
+	assert.deepEqual(postRequests.map(item => item.truncated), [true, false]);
+	assert.match(postRequests[0].body, /循环结果已截断/);
+});
+
+test("loop snapshots keep exact digits through encrypted storage and native JSON transport", () => {
+	const run=start("precision");
+	const variables={id:9007199254740993n,amount:decimal("1.234567890123456789"),ordinary:15};
+	persistRun({...run,state:"finished",completed:1,resultCount:1,finishedAt:11}, {
+		iteration:1,startedAt:1,durationMs:10,state:"finished",status:200,assertionStatus:"none",
+		variables,postVariables:variables,response:null,error:null,truncated:false
+	});
+	const expected={id:"9007199254740993",amount:"1.234567890123456789",ordinary:15};
+	assert.deepEqual(readDetail(run.id,1)?.postVariables,expected);
+	assert.deepEqual(readPage(run.id,0,1)[0]?.variables,expected);
+});
 
 test("retention uses completion order, keeps active tasks and cascades old details", () => {
 	const slow = start("slow");

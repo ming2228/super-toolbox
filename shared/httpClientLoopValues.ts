@@ -1,3 +1,4 @@
+import {Decimal, parseExact, stringifyExact} from "./precision.js";
 import type {LoopIndexRule, LoopValue, LoopVariable} from "./httpClientLoop.js";
 
 const jsonKeys = new WeakMap<Record<string, string>, Set<string>>();
@@ -13,6 +14,16 @@ export function markJsonVariables(vars: Record<string, string>, keys: Iterable<s
 	let marked = jsonKeys.get(vars);
 	if (!marked) jsonKeys.set(vars, marked = new Set());
 	for (const key of keys) marked.add(key);
+}
+
+// The HTTP worker and the scheduler run in separate JS contexts. Keep the type
+// metadata beside the string map when crossing that boundary.
+export function jsonVariableKeys(vars: Record<string, string>): string[] {
+	return [...(jsonKeys.get(vars) ?? [])];
+}
+
+export function replaceJsonVariableKeys(vars: Record<string, string>, keys: string[]): void {
+	jsonKeys.set(vars, new Set(keys));
 }
 
 export function hasJsonVariables(vars: Record<string, string>): boolean {
@@ -32,7 +43,7 @@ export function writeVariable(vars: Record<string, string>, key: string, value: 
 		vars[key] = value;
 		jsonKeys.get(vars)?.delete(key);
 	} else {
-		vars[key] = JSON.stringify(value);
+		vars[key] = stringifyExact(value)!;
 		markJsonVariables(vars, [key]);
 	}
 }
@@ -78,7 +89,7 @@ function exactValue(key: string, vars: Record<string, string>): LoopValue {
 	const raw = vars[key] ?? "";
 	if (!jsonKeys.get(vars)?.has(key)) return raw;
 	try {
-		return JSON.parse(raw) as LoopValue;
+		return parseExact(raw) as LoopValue;
 	} catch {
 		return invalid(`变量 ${key} 的 JSON 值无效`);
 	}
@@ -104,7 +115,7 @@ export function readVariable(path: string, vars: Record<string, string>): LoopVa
 		} else if (Array.isArray(value) && part.property === "length") {
 			value = value.length;
 		} else {
-			if (value === null || typeof value !== "object" || Array.isArray(value) || !owns(value, part.property)) invalid(`变量路径不存在 ${name}`);
+			if (value === null || typeof value !== "object" || Array.isArray(value) || value instanceof Decimal || !owns(value, part.property)) invalid(`变量路径不存在 ${name}`);
 			value = value[part.property]!;
 		}
 	}
@@ -144,11 +155,11 @@ function protectTemplate(text: string): {text: string; slots: TemplateSlot[]} {
 }
 
 function parseJson(text: string): LoopValue {
-	try { return JSON.parse(text) as LoopValue; }
+	try { return parseExact(text) as LoopValue; }
 	catch (error) { return invalid(`JSON 模板格式无效：${error instanceof Error ? error.message : String(error)}`); }
 }
 
-const valueText = (value: LoopValue): string => typeof value === "string" ? value : JSON.stringify(value);
+const valueText = (value: LoopValue): string => typeof value === "string" ? value : stringifyExact(value)!;
 
 export function interpolateJsonTemplate(text: string, vars: Record<string, string>, transformText?: (text: string) => string): string {
 	const protectedTemplate = protectTemplate(text);
@@ -166,17 +177,17 @@ export function interpolateJsonTemplate(text: string, vars: Record<string, strin
 			return slot && !slot.quoted ? readVariable(slot.path, vars) : substituteString(value);
 		}
 		if (Array.isArray(value)) return value.map(substitute);
-		if (value !== null && typeof value === "object") {
+		if (value !== null && typeof value === "object" && !(value instanceof Decimal)) {
 			return Object.fromEntries(Object.entries(value).map(([key, nested]) => [substituteString(key), substitute(nested)]));
 		}
 		return value;
 	}
-	return JSON.stringify(substitute(tree));
+	return stringifyExact(substitute(tree))!;
 }
 
 export function formatJsonTemplate(text: string, indent: number): string {
 	const protectedTemplate = protectTemplate(text);
-	let formatted = JSON.stringify(parseJson(protectedTemplate.text), null, indent);
+	let formatted = stringifyExact(parseJson(protectedTemplate.text), null, indent)!;
 	for (const slot of protectedTemplate.slots) {
 		formatted = formatted.replace(slot.quoted ? slot.token : JSON.stringify(slot.token), () => slot.original);
 	}
@@ -187,7 +198,7 @@ function visitVariables(variables: LoopVariable[], visit: (path: string, value: 
 	function walk(path: string, value: LoopValue): void {
 		visit(path, value);
 		if (Array.isArray(value)) value.forEach((item, index) => walk(`${path}[${index}]`, item));
-		else if (value !== null && typeof value === "object") {
+		else if (value !== null && typeof value === "object" && !(value instanceof Decimal)) {
 			for (const [key, nested] of Object.entries(value)) {
 				if (!forbidden.has(key) && /^[\p{L}\p{N}_$-]+$/u.test(key)) walk(`${path}.${key}`, nested);
 			}
@@ -196,7 +207,7 @@ function visitVariables(variables: LoopVariable[], visit: (path: string, value: 
 	for (const variable of variables) {
 		if (!variable.name.trim()) continue;
 		if (variable.valueType === "text") { visit(variable.name, variable.value); continue; }
-		try { walk(variable.name, JSON.parse(variable.value) as LoopValue); }
+		try { walk(variable.name, parseExact(variable.value) as LoopValue); }
 		catch { /* Incomplete editor drafts should still offer other variables. */ }
 	}
 }

@@ -1,3 +1,4 @@
+import {exactJson} from "../../utils/exactJson.ts";
 import {useEffect, useRef, useState} from "react";
 import {Button, Flex, InputNumber, Segmented, Space, message} from "antd";
 import {VerticalAlignMiddleOutlined} from "@ant-design/icons";
@@ -17,7 +18,7 @@ function editorText(editor: JsonEditor | null): string {
 	try {
 		const content = editor.get();
 		if (isTextContent(content)) return content.text;
-		return JSON.stringify(content.json, null, 2) ?? "";
+		return exactJson.stringify(content.json, null, 2) ?? "";
 	} catch {
 		return "";
 	}
@@ -36,6 +37,7 @@ export function JsonReadonlyViewer({text}: {text: string}) {
 		const editor = createJSONEditor({
 			target: containerRef.current,
 			props: {
+				parser: exactJson,
 				content: {text},
 				mode: next === "text" ? Mode.text : Mode.tree,
 				readOnly: true,

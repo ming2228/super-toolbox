@@ -1,4 +1,5 @@
-export type LoopValue = null | string | number | boolean | LoopValue[] | {[key: string]: LoopValue};
+import type {Decimal} from "./precision.js";
+export type LoopValue = null | string | number | bigint | InstanceType<typeof Decimal> | boolean | LoopValue[] | {[key: string]: LoopValue};
 export type LoopVariable = {name: string; valueType: "text" | "json"; value: string};
 export type LoopIndexRule = {name: string; arrayPath: string; mode: "increment" | "random"};
 export type LoopCompareOp = "eq" | "neq" | "contains" | "notContains" | "exists" | "notExists" | "empty" | "notEmpty" | "gt" | "gte" | "lt" | "lte";
@@ -21,6 +22,7 @@ export type LoopConfig = {
 export type LoopSavedConfig = LoopConfig & {updateAt: number};
 export type LoopActualRequest = {method: string; url: string; headers: Record<string,string>; body: string};
 export type LoopNestedResult = {actualRequest: LoopActualRequest; status: number; headers: Record<string,string>; body: string; durationMs: number; truncated: boolean};
+// Response truncation refers only to its body. LoopResult.truncated covers the whole iteration.
 export type LoopResponse = {
 	status: number; durationMs: number; headers: Record<string,string>; body: string; truncated: boolean;
 	tests: {name: string; passed: boolean; error?: string}[]; logs: string[];

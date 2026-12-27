@@ -1,3 +1,5 @@
+import {isLosslessNumber} from "lossless-json";
+import {exactJson} from "../../utils/exactJson.ts";
 import {BlobReader, BlobWriter, TextReader, ZipWriter} from "@zip.js/zip.js";
 import type {LoopResult} from "../../../../shared/httpClientLoop.ts";
 import {loopAssertionLabel} from "./LoopState.ts";
@@ -27,7 +29,7 @@ function validatePaths(paths: string[]) {
 function lookup(root: unknown, path: string) {
 	let value = root;
 	for (const key of path.slice(1).match(/[\p{L}\p{N}_$-]+/gu) ?? []) {
-		if (!value || typeof value !== "object" || !Object.hasOwn(value, key)) return undefined;
+		if (!value || typeof value !== "object" || isLosslessNumber(value) || !Object.hasOwn(value, key)) return undefined;
 		value = (value as Record<string, unknown>)[key];
 	}
 	return value;
@@ -41,7 +43,7 @@ function project(item: unknown, fields: string[]) {
 
 function extract(root: unknown, path: string) {
 	const value = lookup(root, path);
-	return typeof value === "string" ? value : JSON.stringify(value) ?? "提取失败";
+	return typeof value === "string" ? value : exactJson.stringify(value) ?? "提取失败";
 }
 
 function values(row: LoopResult, paths: string[], includeBody: boolean) {
@@ -51,8 +53,8 @@ function values(row: LoopResult, paths: string[], includeBody: boolean) {
 	let warning = "";
 	if (paths.length) {
 		try {
-			parsed = JSON.parse(body);
-			if (row.truncated || response?.truncated) {
+			parsed = exactJson.parse(body);
+			if (response?.truncated ?? row.truncated) {
 				parsed = undefined;
 				warning = "响应已截断";
 			}
@@ -130,10 +132,10 @@ export async function loopJson(options: LoopExportSource & {
 			const response = row.response ?? row.partialResponse;
 			const prefix = `第 ${row.iteration} 轮`;
 			let body: unknown;
-			if (row.truncated || response?.truncated) {
+			if (response?.truncated ?? row.truncated) {
 				if (!fields.length) throw new Error(prefix + "响应已截断，无法完整导出");
 			} else {
-				try { body = JSON.parse(response?.body ?? ""); }
+				try { body = exactJson.parse(response?.body ?? ""); }
 				catch {
 					if (!fields.length) throw new Error(prefix + "响应为空或不是有效 JSON");
 				}
@@ -147,7 +149,8 @@ export async function loopJson(options: LoopExportSource & {
 			}
 			for (const item of items) {
 				const value = project(item, fields);
-				const json = JSON.stringify(value, null, pretty ? 2 : 0);
+				const json = exactJson.stringify(value, null, pretty ? 2 : 0);
+				if (json === undefined) throw new Error(prefix + "响应无法序列化");
 				lines.push((size++ ? "," : "") + (pretty ? "\n  " + json.replaceAll("\n", "\n  ") : json));
 			}
 		}

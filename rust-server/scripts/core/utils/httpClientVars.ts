@@ -1,3 +1,4 @@
+import {stringifyExact} from "../../../../shared/precision.js";
 import {
 	decryptStoredVar,
 	listEnvVarKeys,
@@ -23,7 +24,7 @@ function expandTemplates(input: string, layers: Record<string, string>[], stack:
 			if (Object.prototype.hasOwnProperty.call(layers[i], name)) {
 				from = i;
 				const value = readVariable(name, layers[i]!);
-				raw = typeof value === "string" ? value : JSON.stringify(value);
+				raw = typeof value === "string" ? value : stringifyExact(value)!;
 				break;
 			}
 		}
@@ -33,7 +34,7 @@ function expandTemplates(input: string, layers: Record<string, string>[], stack:
 				if (!Object.prototype.hasOwnProperty.call(layers[i], root)) continue;
 				const value = readVariable(name, layers[i]!);
 				from = i;
-				raw = typeof value === "string" ? value : JSON.stringify(value);
+				raw = typeof value === "string" ? value : stringifyExact(value)!;
 				break;
 			}
 		}

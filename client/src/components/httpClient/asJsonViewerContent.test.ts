@@ -26,3 +26,9 @@ describe("asJsonViewerContent", () => {
 		assert.deepEqual(asJsonViewerContent('"hi"'), {json: true, text: '"hi"'});
 	});
 });
+
+it("displays exact response numbers", () => {
+	assert.deepEqual(asJsonViewerContent('[9007199254740993,1e400,0.12345678901234567891]'), {
+		json: true, text: "[\n  9007199254740993,\n  1e400,\n  0.12345678901234567891\n]"
+	});
+});

@@ -918,7 +918,7 @@ function OpRow({
 				<TextArea
 					rows={8}
 					value={op.code}
-					placeholder={'写 JS，支持 await。例如：\npm.environment.set("token", "abc")\nconst res = await pm.sendRequest({method: "GET", url: "http://127.0.0.1/x"})\npm.console.log(res.text())'}
+					placeholder={'写 JS，支持 await。例如：\npm.environment.set("token", "abc")\nconst res = await pm.sendRequest({method: "GET", url: "http://127.0.0.1/x"})\npm.console.log(res.text())\n// 超长整数用 9007199254740993n，精确小数用字符串构造\nconst total = decimal("0.1").plus("0.2")\npm.environment.set("total", total)'}
 					onChange={(e) => onChange({...op, code: e.target.value})}
 					style={{fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace"}}
 				/>
@@ -1280,7 +1280,7 @@ function AssertionRow({
 				<TextArea
 					rows={8}
 					value={item.code}
-					placeholder={'pm.test("ok", () => { if (pm.response.code !== 200) throw new Error("fail") })'}
+					placeholder={'pm.test("ok", () => { if (pm.response.code !== 200) throw new Error("fail") })\n// JSON.parse 和 pm.response.json() 自动保留大整数及高精度小数\n// pm.test("金额", () => { if (!decimal(pm.response.json().amount).eq("0.3")) throw Error("金额不符") })'}
 					onChange={(e) => onChange({...item, code: e.target.value})}
 					style={{fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace"}}
 				/>

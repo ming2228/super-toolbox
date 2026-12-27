@@ -1,5 +1,9 @@
+import {Decimal, installPrecision, stringifyExact} from "../../shared/precision.ts";
 import {cloneScriptBody, createScriptHeaders} from "./core/utils/httpClientScriptRequest.ts";
-import {copyVariableTypes, writeVariable} from "../../shared/httpClientLoopValues.ts";
+import {copyVariableTypes, hasJsonVariables, writeVariable} from "../../shared/httpClientLoopValues.ts";
+
+// This module is bundled only in the disposable HTTP QuickJS runtime.
+installPrecision();
 
 const AsyncFunction = (async () => {}).constructor;
 const {sha1, delay, setBudget} = globalThis.host;
@@ -36,10 +40,20 @@ export async function runHttpScript(kind, code, ctx, sendRequest) {
         get body() { return body ??= ctx.resolveBody(vars); },
         set body(value) { body = value; }
     };
-    const console = {log: (...args) => logs.push(args.map(String).join(" "))};
+    const console = {log: (...args) => logs.push(args.map(value => {
+        if (value === null || typeof value !== "object") return String(value);
+        try { return stringifyExact(value) ?? String(value); }
+        catch { return String(value); }
+    }).join(" "))};
     const pm = {
         console, request, sendRequest,
-        environment: {get: k => vars[k], set: (k,v) => writeVariable(vars, String(k), String(v))},
+        environment: {
+            get: k => vars[k],
+            set: (k,v) => {
+                const numeric = typeof v === "bigint" || typeof v === "number" || v instanceof Decimal;
+                writeVariable(vars, String(k), numeric ? (hasJsonVariables(vars) ? v : stringifyExact(v)) : String(v));
+            }
+        },
         response: kind === "post" && ctx.response ? pmResponse(ctx.response) : undefined,
         test(name, fn) {
             const test = {name, passed: true};
