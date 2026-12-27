@@ -32,12 +32,34 @@ impl Default for Downloads {
     }
 }
 fn log(view: &mut Value, level: &str, message: &str) {
+    view["logCount"] = json!(view["logCount"].as_u64().unwrap_or(0) + 1);
     let logs = view["logs"].as_array_mut().unwrap();
     if logs.len() >= 500 {
         logs.remove(0);
     }
     logs.push(json!({"time":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"level":level,"message":message}));
 }
+// Polling omits pending and finished files. Terminal snapshots retain all error details.
+fn progress(data: &Value, after: u64) -> Value {
+    if !matches!(data["status"].as_str(), Some("queued" | "running")) {
+        return data.clone();
+    }
+    let mut snapshot = Value::Object(
+        data.as_object().unwrap().iter()
+            .filter(|(key, _)| key != &"files" && key != &"logs")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    );
+    let files = data["files"].as_array().unwrap();
+    snapshot["files"] = Value::Array(files.iter()
+        .filter(|file| file["status"] == "running").cloned().collect());
+    let logs = data["logs"].as_array().unwrap();
+    let count = data["logCount"].as_u64().unwrap_or(0);
+    let start = logs.len().saturating_sub(count.saturating_sub(after) as usize);
+    snapshot["logs"] = Value::Array(logs[start..].to_vec());
+    snapshot
+}
+
 pub(super) fn output_directory(
     body: &Value,
     exports: &crate::AppDownloads,
@@ -175,7 +197,7 @@ pub(super) async fn handle(
             });
             data
         }
-        ("GET", ["jobs", _]) | ("POST", ["jobs", _, "cancel"]) => {
+        ("GET", ["jobs", _, "progress", _]) | ("GET", ["jobs", _]) | ("POST", ["jobs", _, "cancel"]) => {
             let jobs = manager.jobs.lock().unwrap();
             let Some(job) = jobs
                 .iter()
@@ -198,7 +220,11 @@ pub(super) async fn handle(
                     }
                 }
             }
-            data.clone()
+            if let ["jobs", _, "progress", cursor] = parts.as_slice() {
+                progress(&data, cursor.parse().map_err(|_| "无效的日志游标")?)
+            } else {
+                data.clone()
+            }
         }
         _ => return Err("无效的下载操作".into()),
     };
@@ -299,6 +325,21 @@ async fn download(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compact_progress_and_terminal_details() {
+        let mut data = serde_json::json!({"status":"running","files":[{"status":"pending"},{"status":"running"},{"status":"failed"}],"logs":[]});
+        for _ in 0..502 {
+            super::log(&mut data, "info", "test");
+        }
+        let snapshot = super::progress(&data, 501);
+        assert_eq!(snapshot["files"], serde_json::json!([{"status":"running"}]));
+        assert_eq!(snapshot["logs"].as_array().unwrap().len(), 1);
+        assert_eq!(super::progress(&data, 0)["logs"].as_array().unwrap().len(), 500);
+        assert_eq!(super::progress(&data, 502)["logs"], serde_json::json!([]));
+        data["status"] = serde_json::json!("cancelled");
+        assert_eq!(super::progress(&data, 502), data);
+    }
+
     use super::*;
 
     #[test]

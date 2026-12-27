@@ -38,11 +38,20 @@ export default function BatchDownloadPage() {
  useEffect(() => {
   if (client || !running || !job?.id) return;
   let disposed = false, timer: ReturnType<typeof setTimeout> | undefined;
+  // Start a fresh log window when resuming a hidden tab.
+  let logs = job.logs;
+  let after = job.logCount ?? 0;
   const tick = async () => {
-   const result = await batchDownloadApi.get(job.id);
+   const result = await batchDownloadApi.progress(job.id, after);
    if (disposed) return;
    if (result.success && result.result) {
-    setJob(result.result); setError('');
+    const next = result.result;
+    if (next.status === 'running' || next.status === 'queued') {
+     if (next.logs.length) logs = logs.concat(next.logs).slice(-500);
+     after = next.logCount ?? 0;
+     setJob({...next, logs});
+    } else setJob(next);
+    setError('');
     if (result.result.status === 'completed' || result.result.status === 'cancelled') {setCancelling(false); return;}
    } else {
     setError('读取下载进度失败：' + result.message);
@@ -56,7 +65,7 @@ export default function BatchDownloadPage() {
 
  useEffect(() => {
   if (active && logArea.current) logArea.current.scrollTop = logArea.current.scrollHeight;
- }, [active, job?.logs.length]);
+ }, [active, job?.logs]);
 
  const start = async () => {
   if (startLock.current || running) return;
@@ -110,7 +119,7 @@ export default function BatchDownloadPage() {
   if (job.packaging) return '正在打包 ZIP';
   return job.status === 'queued' ? '排队等待下载' : '正在下载';
  };
- const logs = job?.logs.slice(-500) ?? [];
+ const logs = job?.logs ?? [];
 
  return <Flex vertical gap={18} className="batch-download-page">
   <div>

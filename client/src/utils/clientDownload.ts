@@ -23,7 +23,11 @@ export async function clientDownload(input:string, concurrency:number, signal:Ab
   processed:0,failed:0,succeeded:0,cancelRequested:false,speed:0,packaging:false};
  const output = new BatchOutput(job.total, "批量下载", signal);
  let next = 0, reserved = 0, transferred = 0, lastBytes = 0, lastTime = performance.now();
+ const running = new Set<DownloadFile>();
+ let visibleLogs: DownloadLog[] = [];
+ let logsChanged = false;
  function log(level:DownloadLog["level"],message:string) {
+  logsChanged = true;
   job.logs.push({time:Date.now(),level,message});
   if (job.logs.length > 500) job.logs.shift();
  }
@@ -34,7 +38,13 @@ export async function clientDownload(input:string, concurrency:number, signal:Ab
    lastBytes = transferred;
    lastTime = now;
   }
-  update({...job, files:files.map(f=>({...f})), logs:job.logs.slice()});
+  if (logsChanged) {
+   visibleLogs = job.logs.slice();
+   logsChanged = false;
+  }
+  // The progress panel only needs active transfers. Keep full terminal details for errors/cancellations.
+  const snapshot = job.status === "running" ? Array.from(running, file => ({...file})) : files;
+  update({...job, files:snapshot, logs:visibleLogs});
  }
  async function fetchFile(file: DownloadFile) {
   const ctl = new AbortController();
@@ -78,6 +88,7 @@ export async function clientDownload(input:string, concurrency:number, signal:Ab
   while (next < files.length && !signal.aborted) {
    const file = files[next++];
    file.status = "running";
+   running.add(file);
    try {
     const {name,blob} = await fetchFile(file);
     file.outputName = await output.add(name,blob);
@@ -92,6 +103,8 @@ export async function clientDownload(input:string, concurrency:number, signal:Ab
     output.fail(file.url,file.error);
     job.failed++;
     log("error", file.url + " · " + file.error);
+   } finally {
+    running.delete(file);
    }
    job.processed++;
   }

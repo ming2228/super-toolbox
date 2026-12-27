@@ -17,6 +17,7 @@ export type DownloadJob = {
  concurrency: number;
  files: DownloadFile[];
  logs: DownloadLog[];
+ logCount?: number;
  total: number;
  processed: number;
  succeeded: number;
