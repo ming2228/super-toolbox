@@ -53,7 +53,7 @@ import {
 import {buildCosUploadExportResults} from "../utils/cosUploadExport.ts";
 import {downloadJsonFile} from "../utils/jsonFile.ts";
 import StaticSiteUploadModal from "../components/tencentCos/StaticSiteUploadModal.tsx";
-
+import {ConversionPreview, CosPreviewQueue, freezeUploadBatch, originalPreview, UploadDefaults} from "../utils/cosPreview.ts";
 const ITEM_HEIGHT = 56;
 const ITEM_GAP = 10;
 
@@ -267,23 +267,29 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 	const [uploadExpireUnit, setUploadExpireUnit] = useState<"minutes" | "hours" | "days">("minutes");
 	const [previewImage, setPreviewImage] = useState<string | null>(null);
 	const [previewVideo, setPreviewVideo] = useState<string | null>(null);
-	const [convertPreviewOriginal, setConvertPreviewOriginal] = useState<string | null>(null);
+	const [convertOriginalId, setConvertOriginalId] = useState<string | null>(null);
+	const convertPreviewOriginal = originalPreview(uploadFiles, convertOriginalId);
 	const [convertPreviewUrl, setConvertPreviewUrl] = useState<string | null>(null);
 	const [convertPreviewingId, setConvertPreviewingId] = useState<string | null>(null);
 
 	const mounted = useRef(true);
-	const previews = useRef<string[]>([]);
-	useEffect(() => {
-		previews.current = [...uploadFiles.map(item => item.preview), convertPreviewUrl ?? ""].filter(Boolean);
-	}, [uploadFiles, convertPreviewUrl]);
+	const [previews] = useState(() => new CosPreviewQueue((id, preview, dimensions) => {
+		setUploadFiles(prev => prev.map(item => item.id === id ? {...item, preview, dimensions} : item));
+	}));
+	const [conversion] = useState(() => new ConversionPreview());
+	const [uploadDefaults] = useState(() => new UploadDefaults());
+	useEffect(() => () => {
+		if (convertPreviewUrl) URL.revokeObjectURL(convertPreviewUrl);
+	}, [convertPreviewUrl]);
 	useEffect(() => {
 		mounted.current = true;
 		return () => {
 			mounted.current = false;
 			browseSeq.current++;
-			previews.current.forEach(url => URL.revokeObjectURL(url));
+			uploadDefaults.close();
+			previews.clear();
 		};
-	}, []);
+	}, [previews, uploadDefaults]);
 
 	interface UploadFileItem {
 		id: string;
@@ -546,6 +552,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 	};
 
 	const applyGlobalConvert = (next: ImageConvertConfig) => {
+		if (conversion.invalidate()) closeConvertPreview();
 		setGlobalConvert(next);
 		setUploadFiles(prev => prev.map(f =>
 			f.convertCustomized || f.status === "uploading" || f.status === "success" || f.status === "error"
@@ -556,15 +563,22 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 
 	// 打开上传弹窗
 	const openUploadModal = async () => {
+		const session = uploadDefaults.open();
+		previews.clear();
+		setUploadDomains([]);
+		setUploadSelectedDomain(DomainNameMap.REST);
 		setUploadFiles([]);
 		setUploadWithSignature(false);
 		setUploadExpireValue(30);
 		setUploadExpireUnit("minutes");
 		setUploadAttempted(false);
 		setUploadModalVisible(true);
+		void loadUploadDomains(session);
+		if (!session.acceptConfig()) return;
 
 		try {
 			const cfgRes = await tencentCos.getImageConvertConfig();
+			if (!session.acceptConfig()) return;
 			if (cfgRes.success && cfgRes.result) {
 				applyGlobalConvert(cfgRes.result);
 			} else {
@@ -574,25 +588,24 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 				}
 			}
 		} catch {
-			applyGlobalConvert(DEFAULT_IMAGE_CONVERT_CONFIG);
+			if (session.acceptConfig()) applyGlobalConvert(DEFAULT_IMAGE_CONVERT_CONFIG);
 		}
+	};
 
-		// 获取域名列表
+	const loadUploadDomains = async (session: ReturnType<UploadDefaults["open"]>) => {
 		try {
 			const res = await tencentCos.getBucketDomain({
 				connectionId: activeId,
 				Bucket: currentBucket,
 				Region: currentRegion
 			});
-			if (res.result?.DomainRule) {
-				const domainList = res.result.DomainRule.filter((item: TencentCos.DomainRule) => item.Status === "ENABLED");
-				setUploadDomains(domainList);
-				const cacheDomain = userStorage.getItem(getSelectedDomainStorageKey());
-				if (cacheDomain && [...defaultDomains, ...domainList].some(item => item.Name === cacheDomain)) {
-					setUploadSelectedDomain(cacheDomain);
-				} else {
-					setUploadSelectedDomain(DomainNameMap.REST);
-				}
+			if (!session.active()) return;
+			const domainList = (res.result?.DomainRule ?? []).filter((item: TencentCos.DomainRule) => item.Status === "ENABLED");
+			setUploadDomains(domainList);
+			if (!session.acceptDomain()) return;
+			const cacheDomain = userStorage.getItem(getSelectedDomainStorageKey());
+			if (cacheDomain && [...defaultDomains, ...domainList].some(item => item.Name === cacheDomain)) {
+				setUploadSelectedDomain(cacheDomain);
 			}
 		} catch {
 			// ignore
@@ -601,7 +614,9 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 
 	// 关闭上传弹窗
 	const closeUploadModal = () => {
+		uploadDefaults.close();
 		setUploadModalVisible(false);
+		previews.clear();
 		setUploadFiles([]);
 		setUploadDomains([]);
 		setUploadAttempted(false);
@@ -609,13 +624,14 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 	};
 
 	const persistGlobalConvert = (next: ImageConvertConfig, immediate: boolean) => {
+		const finishSave = uploadDefaults.editConfig();
 		applyGlobalConvert(next);
 		const save = () => {
 			void tencentCos.saveImageConvertConfig(next).then(res => {
 				if (!res.success) {
 					notification.warning({title: "提示", description: res.message || "保存转换配置失败"});
 				}
-			});
+			}).finally(finishSave);
 		};
 		if (convertSaveTimer.current) clearTimeout(convertSaveTimer.current);
 		if (immediate) save();
@@ -623,6 +639,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 	};
 
 	const patchFileConvert = (id: string, patch: Partial<ImageConvertConfig>) => {
+		if (conversion.invalidate(id)) closeConvertPreview();
 		setUploadFiles(prev => prev.map(f => f.id !== id ? f : {
 			...f,
 			convertCustomized: true,
@@ -631,6 +648,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 	};
 
 	const resetFileConvert = (id: string) => {
+		if (conversion.invalidate(id)) closeConvertPreview();
 		setUploadFiles(prev => prev.map(f => f.id !== id ? f : {
 			...f,
 			convertCustomized: false,
@@ -639,28 +657,29 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 	};
 
 	const closeConvertPreview = () => {
-		setConvertPreviewOriginal(null);
-		if (convertPreviewUrl) {
-			URL.revokeObjectURL(convertPreviewUrl);
-			setConvertPreviewUrl(null);
-		}
+		conversion.clear();
+		setConvertPreviewingId(null);
+		setConvertOriginalId(null);
+		setConvertPreviewUrl(null);
 	};
 
 	const previewConvertedFile = async (item: UploadFileItem) => {
 		if (item.convert.format === "none") return;
 		if (fileMatchesConvertFormat(item.file, item.convert.format)) return;
+		const isCurrent = conversion.start(item);
 		setConvertPreviewingId(item.id);
 		const res = await tencentCos.previewConvert(item.file, item.convert);
-		if (!mounted.current && res.ok) return URL.revokeObjectURL(res.url);
+		if (!mounted.current || !isCurrent()) {
+			if (res.ok) URL.revokeObjectURL(res.url);
+			return;
+		}
 		setConvertPreviewingId(null);
 		if (!res.ok) {
+			conversion.clear();
 			notification.error({title: "预览失败", description: res.message});
 			return;
 		}
-		if (convertPreviewUrl) {
-			URL.revokeObjectURL(convertPreviewUrl);
-		}
-		setConvertPreviewOriginal(item.preview || null);
+		setConvertOriginalId(item.id);
 		setConvertPreviewUrl(res.url);
 	};
 
@@ -693,73 +712,27 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 		addFiles(files);
 	};
 
-	// 获取图片尺寸
-	const getImageDimensions = (file: File): Promise<string> => {
-		return new Promise((resolve) => {
-			const img = new Image();
-			img.onload = () => {
-				resolve(`${img.width}×${img.height}`);
-				URL.revokeObjectURL(img.src);
-			};
-			img.onerror = () => resolve("");
-			img.src = URL.createObjectURL(file);
-		});
-	};
-
-	// 获取视频尺寸
-	const getVideoDimensions = (file: File): Promise<string> => {
-		return new Promise((resolve) => {
-			const video = document.createElement("video");
-			video.onloadedmetadata = () => {
-				resolve(`${video.videoWidth}×${video.videoHeight}`);
-				URL.revokeObjectURL(video.src);
-			};
-			video.onerror = () => resolve("");
-			video.src = URL.createObjectURL(file);
-		});
-	};
-
-	// 添加文件到列表
-	const addFiles = async (files: File[]) => {
-		const newFiles: UploadFileItem[] = await Promise.all(files.map(async file => {
-			const isImg = isImage(file.type);
-			const isVid = isVideo(file.type);
-			const preview = (isImg || isVid) ? URL.createObjectURL(file) : "";
-			const mediaType = isImg ? "image" : isVid ? "video" : undefined;
-			let dimensions = "";
-			if (isImg) {
-				dimensions = await getImageDimensions(file);
-			} else if (isVid) {
-				dimensions = await getVideoDimensions(file);
-			}
-			return {
-				id: Date.now().toString() + Math.random().toString(36).slice(2),
-				file,
-				preview,
-				status: "pending" as const,
-				progress: 0,
-				dimensions,
-				mediaType,
-				convert: cloneConvertConfig(globalConvert),
-				convertCustomized: false
-			};
+	const addFiles = (files: File[]) => {
+		const newFiles: UploadFileItem[] = files.map(file => ({
+			id: Date.now().toString() + Math.random().toString(36).slice(2),
+			file,
+			preview: "",
+			status: "pending",
+			progress: 0,
+			mediaType: isImage(file.type) ? "image" : isVideo(file.type) ? "video" : undefined,
+			convert: cloneConvertConfig(globalConvert),
+			convertCustomized: false
 		}));
-		if (!mounted.current) {
-			newFiles.forEach(item => { if (item.preview) URL.revokeObjectURL(item.preview); });
-			return;
-		}
 		setUploadFiles(prev => [...prev, ...newFiles]);
+		for (const item of newFiles) {
+			if (item.mediaType) previews.add(item.id, item.file, item.mediaType);
+		}
 	};
 
-	// 移除文件
 	const removeFile = (id: string) => {
-		setUploadFiles(prev => {
-			const file = prev.find(f => f.id === id);
-			if (file?.preview) {
-				URL.revokeObjectURL(file.preview);
-			}
-			return prev.filter(f => f.id !== id);
-		});
+		previews.remove(id);
+		if (conversion.invalidate(id)) closeConvertPreview();
+		setUploadFiles(prev => prev.filter(f => f.id !== id));
 	};
 
 	// 计算上传URL有效期秒数
@@ -793,12 +766,18 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 	// 执行上传
 	const doUpload = async () => {
 		const pendingFiles = uploadFiles.filter(f => f.status === "pending");
-		if (pendingFiles.length === 0 || !activeId) return;
+		if (uploading || pendingFiles.length === 0 || !activeId) return;
 
+		uploadDefaults.freezeDefaults();
+		const batch = freezeUploadBatch(pendingFiles);
+		const urlConfig = buildUploadUrlConfig();
+		setUploadSelectedDomain(uploadSelectedDomain);
+		setGlobalConvert(globalConvert);
+		setUploadFiles(batch.syncSettings);
 		setUploadAttempted(true);
 		setUploading(true);
 
-		for (const item of pendingFiles) {
+		for (const item of batch.files) {
 			if (!mounted.current) return;
 			// 更新状态为上传中
 			setUploadFiles(prev => prev.map(f =>
@@ -814,7 +793,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 					files: [item.file],
 					renamePrefix: renamePrefix,
 					randomName,
-					urlConfig: buildUploadUrlConfig(),
+					urlConfig,
 					convert: item.convert
 				};
 				let res = await tencentCos.uploadFile(uploadParams);
@@ -1567,8 +1546,10 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 					<div style={{marginBottom: 12, display: "flex", alignItems: "center", gap: 8}}>
 						<Typography.Text style={{display: "block", fontWeight: 500, flexShrink: 0}}>自定义域名</Typography.Text>
 						<Select
+							disabled={uploading}
 							value={uploadSelectedDomain}
 							onChange={(value) => {
+								uploadDefaults.editDomain();
 								setUploadSelectedDomain(value);
 								userStorage.setItem(getSelectedDomainStorageKey(), value);
 							}}
@@ -1593,6 +1574,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 
 					<div style={{marginBottom: 12}}>
 						<Checkbox
+							disabled={uploading}
 							checked={uploadWithSignature}
 							onChange={(e) => setUploadWithSignature(e.target.checked)}
 						>
@@ -1605,12 +1587,14 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 							<Typography.Text style={{marginRight: 8}}>有效期</Typography.Text>
 							<Space>
 								<InputNumber
+									disabled={uploading}
 									value={uploadExpireValue}
 									onChange={(v) => setUploadExpireValue(v || 1)}
 									min={1}
 									style={{width: 100}}
 								/>
 								<Select
+									disabled={uploading}
 									value={uploadExpireUnit}
 									onChange={(v) => setUploadExpireUnit(v)}
 									style={{width: 100}}
@@ -1657,6 +1641,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 					<div style={{display: "flex", alignItems: "center", gap: 8, marginBottom: globalConvert.format === "none" || globalConvert.format === "png" ? 0 : 12}}>
 						<Typography.Text style={{flexShrink: 0}}>统一转换格式</Typography.Text>
 						<Select
+							disabled={uploading}
 							value={globalConvert.format}
 							style={{flex: 1}}
 							options={CONVERT_FORMAT_OPTIONS}
@@ -1669,12 +1654,14 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 							<InputNumber
 								min={1}
 								max={100}
+								disabled={uploading}
 								value={globalConvert.jpegQuality}
 								onChange={(v) => persistGlobalConvert({...globalConvert, jpegQuality: v || 100}, false)}
 							/>
 							<Typography.Text>透明底色</Typography.Text>
 							<ColorPicker
 								disabledAlpha
+								disabled={uploading}
 								value={globalConvert.matteColor}
 								onChange={(c) => persistGlobalConvert({...globalConvert, matteColor: matteHexFromPicker(c.toHexString())}, false)}
 							/>
@@ -1683,6 +1670,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 					{globalConvert.format === "webp" && (
 						<div style={{display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap"}}>
 							<Checkbox
+								disabled={uploading}
 								checked={globalConvert.webpLossless}
 								onChange={(e) => persistGlobalConvert({...globalConvert, webpLossless: e.target.checked}, true)}
 							>
@@ -1694,6 +1682,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 									<InputNumber
 										min={1}
 										max={100}
+										disabled={uploading}
 										value={globalConvert.webpQuality}
 										onChange={(v) => persistGlobalConvert({...globalConvert, webpQuality: v || 100}, false)}
 									/>
@@ -1767,6 +1756,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 											</>
 										) : (
 											<img
+												loading="lazy"
 												draggable={false}
 												src={item.preview}
 												alt={item.file.name}
@@ -1822,7 +1812,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 											{formatFileSize(item.file.size)}
 										</div>
 										{isConvertibleImageFile(item.file) && (
-											item.status === "pending" ? (
+											item.status === "pending" && !uploading ? (
 												<div style={{display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 8}}>
 													<Select
 														size="small"
@@ -1944,7 +1934,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 								</div>
 
 								{/* 操作按钮 */}
-								{item.status === "pending" && (
+								{item.status === "pending" && !uploading && (
 									<Button
 										type="text"
 										danger
