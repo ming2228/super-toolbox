@@ -158,6 +158,17 @@ export default function JsonEditorPage() {
 		}
 	};
 
+	const createFromScript = async (content:string) => {
+		await flushActiveEditor();
+		const names = files.map(file => file.name);
+		const name = resolveUniqueFileName((activeFile?.name ?? "JSON").replace(/\.json$/i, "") + "-转换.json", names);
+		const saved = await createFile({id:randomId(), name, content, updatedAt:Date.now()});
+		setFiles(prev => [saved, ...prev]);
+		setActiveId(saved.id);
+		try {await setActiveFileId(saved.id);}
+		catch {message.warning("文档已新建，未能保存当前文档选择");}
+	};
+
 	const handleNew = async () => {
 		try {
 			await flushActiveEditor();
@@ -349,6 +360,7 @@ export default function JsonEditorPage() {
 						initialContent={activeFile.content}
 						initialMode="text"
 						onChange={handleEditorChange}
+						onCreate={createFromScript}
 					/>
 				) : (
 					<Flex align="center" justify="center" className="flex-1">

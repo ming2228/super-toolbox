@@ -45,6 +45,7 @@ function copyDesktopBuild(): Plugin {
 // https://vite.dev/config/
 export default defineConfig({
 	plugins: [react(), copyDesktopBuild()],
+	worker: {format: "es"},
 	build: {
 		// Rust 服务按 /bundled/ 路径识别并缓存带指纹的静态资源
 		assetsDir: "bundled"

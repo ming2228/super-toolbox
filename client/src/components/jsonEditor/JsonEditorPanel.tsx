@@ -1,5 +1,5 @@
 import {copyToClipboard} from "../../utils/utils.ts";
-import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from "react";
+import {lazy, Suspense, forwardRef, useEffect, useImperativeHandle, useRef, useState} from "react";
 import {Alert, Button, Flex, InputNumber, Space, Typography, message} from "antd";
 import {CopyOutlined, DownloadOutlined, VerticalAlignMiddleOutlined} from "@ant-design/icons";
 import {
@@ -27,6 +27,8 @@ import {
 	type JsonEditorConversion
 } from "../../utils/jsonEditorContent.ts";
 
+const ScriptDialog = lazy(() => import("./ScriptDialog.tsx"));
+
 export type EditorViewMode = "tree" | "text";
 
 type JsonEditorContentErrors = NonNullable<ReturnType<JsonEditor["validate"]>>;
@@ -42,6 +44,7 @@ interface Props {
 	fileName: string;
 	initialContent: string;
 	initialMode?: EditorViewMode;
+	onCreate: (content:string) => Promise<void>;
 	onChange?: (content: string, options?: {immediate?: boolean}) => void;
 }
 
@@ -66,12 +69,14 @@ function toTextContent(text: string): Content {
 	return {text};
 }
 
-function renderMenuForContent(structured: boolean): OnRenderMenu {
-	return (items, context) => context.modal ? items : restrictJsonViewMenu(items, structured);
+function renderMenuForContent(structured: boolean, open: () => void): OnRenderMenu {
+	return (items, context) => context.modal ? items : restrictJsonViewMenu(items, structured).map(item =>
+		item.type === "button" && item.className === "jse-transform"
+			? {...item, title:"脚本转换", onClick:open} : item);
 }
 
 const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEditorPanel(
-	{fileId, fileName, initialContent, initialMode, onChange},
+	{fileId, fileName, initialContent, initialMode, onChange, onCreate},
 	ref
 ) {
 	const containerRef = useRef<HTMLDivElement>(null);
@@ -82,6 +87,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	const modeRef = useRef<Mode>(Mode.text);
 	const [contentState, setContentState] = useState(() => analyzeJsonEditorContent(initialContent));
 	const [indentSpace, setIndentSpace] = useState(2);
+	const [scriptSource, setScriptSource] = useState<string>();
 	const [validationError, setValidationError] = useState("");
 
 	const getContentFromEditor = (): string => {
@@ -92,6 +98,13 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		} catch {
 			return "";
 		}
+	};
+
+	const openScript = () => {
+		const current = getContentFromEditor();
+		try {JSON.parse(current);}
+		catch {message.error("请先修正 JSON 格式"); return;}
+		setScriptSource(current);
 	};
 
 	const setExactTextInEditor = (content: string, preferTextMode = false) => {
@@ -127,7 +140,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 				navigationBar: true,
 				statusBar: true,
 				askToFormat: false,
-				onRenderMenu: renderMenuForContent(initialState.structured),
+				onRenderMenu: renderMenuForContent(initialState.structured, openScript),
 				onChange: (content: Content, _prev: Content, status: JsonEditorChangeStatus) => {
 					const text = contentToText(content);
 					setContentState(analyzeJsonEditorContent(text));
@@ -162,7 +175,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	useEffect(() => {
 		const editor = editorRef.current;
 		if (!editor) return;
-		editor.updateProps({onRenderMenu: renderMenuForContent(contentState.structured)});
+		editor.updateProps({onRenderMenu: renderMenuForContent(contentState.structured, openScript)});
 		if (!contentState.structured && modeRef.current !== Mode.text) {
 			modeRef.current = Mode.text;
 			editor.updateProps({mode: Mode.text});
@@ -236,6 +249,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 			<Flex align="center" justify="space-between" wrap="wrap" gap="small">
 				<Typography.Text strong>{fileName}</Typography.Text>
 				<Space wrap>
+					<Button onClick={openScript}>脚本转换</Button>
 					{contentState.conversion && (
 						<Button onClick={() => applyConversion(contentState.conversion!)}>
 							{contentState.conversion === "to-json" ? "转换成 JSON" : "转换成 JSON 字符串"}
@@ -263,6 +277,20 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 					</Button>
 				</Space>
 			</Flex>
+			{scriptSource !== undefined && <Suspense fallback={<span>正在加载脚本编辑器…</span>}>
+				<ScriptDialog source={scriptSource} onClose={() => setScriptSource(undefined)}
+					onCreate={async text => {await onCreate(text); setScriptSource(undefined);}}
+					onApply={text => {
+						if (scriptSource !== getContentFromEditor()) {
+							message.warning("原文档已变化，请新建文档或重新运行");
+							return;
+						}
+						setExactTextInEditor(text, true);
+						onChangeRef.current?.(text, {immediate:true});
+						setValidationError("");
+						setScriptSource(undefined);
+					}}/>
+			</Suspense>}
 			{validationError && <Alert type="error" showIcon message={validationError} />}
 			<div ref={containerRef} className="json-editor-container jse-theme-dark flex-1" />
 		</Flex>

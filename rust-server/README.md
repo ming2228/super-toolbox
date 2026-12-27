@@ -383,7 +383,9 @@ SUPER_TOOLBOX_REMOTE=http://127.0.0.1:47864 "/Applications/Super Toolbox.app/Con
 
 ## 已接入功能与兼容范围
 
-- JSON 编辑器、脑图、字符串与代码转换、配置导入导出均由 Rust 服务提供。构建时打包 `rust-server/scripts/core/` 下的 TypeScript 业务逻辑和 `shared/` 下的共用模块，运行时由 Rust 调用 QuickJS 执行。
+- JSON 编辑器的「脚本转换」在客户端独立 Worker 运行。输入函数体，读取 `data`（PHP 使用 `$data`），同步返回 JSON 可表示的值。例如从数组提取字段可写 `return data.map(item => item.result ?? null)`。Ctrl / Cmd + Enter 运行，预览后可复制、新建文档或应用到当前文档。最近 20 条运行脚本和收藏按用户保存在本机，请勿在脚本中写入密钥。
+- JavaScript、TypeScript 和 Lua 随 Web 前端提供，执行时按语言加载。Python、PHP、Ruby 从 raw.githubusercontent.com 下载，需用户确认并校验文件后缓存于 IndexedDB。点击「已缓存」可移除。缓存按当前站点和设备保留，清理站点数据后需要重新下载。脚本不接入宿主文件、网络和系统包管理器。输入和结果分别限 16 Mi 字符，脚本限 256 Ki 字符。单次工作线程限 15 秒，JS、TS、Lua 脚本执行限 2 秒。
+- JSON 编辑器的文档存储、脑图、字符串与代码转换、配置导入导出均由 Rust 服务提供。构建时打包 `rust-server/scripts/core/` 下的 TypeScript 业务逻辑和 `shared/` 下的共用模块，运行时由 Rust 调用 QuickJS 执行。
 - MySQL 支持直连、TLS、Unix 下的 SSH、固定公钥、结构和数据浏览、SQL 工作台、事务、DDL、数据迁移及 MCP 权限检查。单表直接字段查询支持字段重排、别名和条件筛选。InnoDB 编辑按主键、唯一索引或全部基础列定位，在事务中锁定候选行，记录变化或匹配多行时回滚。联表、临时表、表达式及无法定位来源的结果保持只读。同一批次的多条 SELECT 分别保存编辑上下文。包含其他指令的混合批次仅显示只读结果。查询标签的 DDL、字段提示和跳转通过当前连接读取临时表，并检查会话有效性。
 - Redis 支持概览、扫描、详情、常见类型读写、TTL 和批量操作。快速 SQL 支持自定义 DDL 和数据库导入。MCP 支持字符串、日志、数据库、Redis 和 HTTP 工具。
 - 日志分析在网页中通过 Web Worker 按完整行并行检索，最多 6 个 Worker。App 使用本机 Rust 服务，单文件或目录均由系统选择器授权，支持 .log 和 .txt。即使登录远程服务，也仅向远端验证会话和功能权限。日志路径、内容及搜索词留在本机。桌面缓存保存在应用数据目录的 log-cache 子目录，按服务、用户及所选来源区分，网页原有目录缓存不变。
