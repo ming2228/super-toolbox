@@ -298,7 +298,15 @@ impl Connections {
         ) {
             return Err("不支持该远程请求方式");
         }
-        let mut request = self.client()?.request(parts.method.clone(), target);
+        let mut request = if parts.uri.path() == "/ai" {
+            Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy()
+                .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(1200))
+                .build().map_err(|_| "初始化 AI 连接失败")?
+                .request(parts.method.clone(), target)
+        } else {
+            self.client()?.request(parts.method.clone(), target)
+        };
         for key in [
             "x-node-tools-account",
             "x-node-tools-database",
@@ -390,6 +398,7 @@ pub(super) fn remote_api(path: &str) -> bool {
         "healthz"
             | "accounts"
             | "serverSettings"
+            | "ai"
             | "iconfont"
             | "httpClient"
             | "vault"

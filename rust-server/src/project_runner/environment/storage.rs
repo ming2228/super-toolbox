@@ -1,4 +1,7 @@
 //! One download root for all tools. A change of preference never moves files implicitly.
+mod ai;
+pub(super) use ai::AiDirectory;
+pub(crate) use ai::{ai_storage, AiStorage};
 mod files;
 mod migration;
 #[cfg(test)]
@@ -43,6 +46,7 @@ fn target(raw: &str) -> Result<PathBuf, String> {
         }
     };
     validate(&root)?;
+    validate(&root.join(".ai"))?;
     for subdir in SUBDIRS {
         validate(&root.join(subdir))?;
     }
@@ -151,6 +155,14 @@ impl Registry {
                     Some(t.ownership.as_str()),
                 )
             }))
+            .chain(self.ai.iter().map(|ai| {
+                (
+                    "ai",
+                    ai.marker.as_str(),
+                    ai.directory.as_path(),
+                    Some(ai.marker.as_str()),
+                )
+            }))
     }
 
     fn plan(&self, target: PathBuf) -> Result<Plan, String> {
@@ -161,11 +173,16 @@ impl Registry {
                 return Err("保存目录不能位于已登记的工具目录内".into());
             }
             let Some(marker) = marker else { continue };
-            let base = target.join(format!(".{kind}s"));
-            if directory.parent() == Some(&base) || !owns(directory, marker) {
+            let destination = if kind == "ai" {
+                target.join(".ai")
+            } else {
+                target
+                    .join(format!(".{kind}s"))
+                    .join(directory.file_name().ok_or(CHANGED)?)
+            };
+            if directory == destination || !owns(directory, marker) {
                 continue;
             }
-            let destination = base.join(directory.file_name().ok_or(CHANGED)?);
             let (bytes, issue) = match files::measure(directory) {
                 Ok(bytes) => (bytes, None),
                 Err(reason) => (0, Some(reason)),
@@ -196,7 +213,7 @@ impl Registry {
     fn check_conflicts(&self, items: &[Item]) -> Result<(), String> {
         let mut destinations = BTreeSet::new();
         for item in items {
-            if item.kind != "git" {
+            if item.kind != "git" && item.kind != "ai" {
                 let tool = self.get(&item.id)?;
                 if !tool.home.starts_with(&item.directory) {
                     return Err(CHANGED.into());
@@ -221,7 +238,13 @@ impl Registry {
     }
 
     fn relocate(&mut self, item: &Item) -> Result<(), String> {
-        if item.kind == "git" {
+        if item.kind == "ai" {
+            let ai = self.ai.as_mut().ok_or(CHANGED)?;
+            if ai.directory != item.directory || ai.marker != item.marker {
+                return Err(CHANGED.into());
+            }
+            ai.directory = item.destination.clone();
+        } else if item.kind == "git" {
             let git = self
                 .git
                 .installs
@@ -316,9 +339,16 @@ impl Store {
             .inspecting
             .try_lock()
             .map_err(|_| "正在检查工具占用，请稍后重试")?;
-        let gate = git::GATE
+        let ai_gate = self
+            .runtime
+            .ai
+            .clone()
+            .try_write_owned()
+            .map_err(|_| "AI 正在使用，请停止下载并卸载模型后重试")?;
+        let git_gate = git::GATE
             .try_write()
             .map_err(|_| "Git 正在使用或下载中，请稍后重试")?;
+        let gate = (git_gate, ai_gate);
         if let Some(pending) = pending {
             if preview {
                 return Err("上次迁移意外中断，请重新打开依赖目录设置以恢复".into());

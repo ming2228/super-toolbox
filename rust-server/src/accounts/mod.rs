@@ -68,8 +68,8 @@ pub(crate) enum Channel {
 impl Channel {
     fn root_features(self) -> &'static [&'static str] {
         match self {
-            Self::Desktop => &["lan-share", "server-settings", "git"],
-            Self::Web => &["server-settings", "git"],
+            Self::Desktop => &["lan-share", "server-settings", "git", "ai"],
+            Self::Web => &["server-settings", "git", "ai"],
         }
     }
 }
@@ -840,6 +840,14 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
     let Ok(login) = state.authenticate(channel, token) else {
         return crate::error(401, "会话已失效，请重新登录").into_response();
     };
+    if path == "/ai" {
+        if login.id != "root" {
+            return crate::error(403, "仅 root 可使用 AI 集成").into_response();
+        }
+        drop(state);
+        req.extensions_mut().insert(crate::ai::Root);
+        return next.run(req).await;
+    }
     if path.starts_with("/projectRunner/") {
         let actor = runner::Actor {
             id: login.id.clone(),

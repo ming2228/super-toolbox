@@ -150,6 +150,56 @@ fn links_are_never_followed_and_interrupted_copy_is_cancellable() {
 }
 
 #[tokio::test]
+async fn ai_recreates_missing_directory_only_when_installing() {
+    let (temp, store, mut registry) = fixture();
+    registry.storage_root = Some(scan::normalize(temp.path()).join(NAME));
+    store.save(&registry).unwrap();
+    let first = store.ai_storage().unwrap();
+    first.prepare().await.unwrap();
+    let previous = temp.path().join("previous");
+    fs::rename(&first.root, &previous).unwrap();
+    let second = store.ai_storage().unwrap();
+    assert!(!second.root.exists());
+    second.prepare().await.unwrap();
+    assert_ne!(
+        fs::read(second.root.join(MARKER)).unwrap(),
+        fs::read(previous.join(MARKER)).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn ai_never_claims_foreign_directories_or_reuses_replaced_markers() {
+    let (temp, store, mut registry) = fixture();
+    let base = scan::normalize(temp.path());
+    registry.storage_root = Some(base.join(NAME));
+    store.save(&registry).unwrap();
+    let ai = store.ai_storage().unwrap();
+    fs::create_dir_all(&ai.root).unwrap();
+    let foreign = ai.root.join("foreign");
+    fs::write(&foreign, "keep").unwrap();
+    assert!(ai.prepare().await.is_err());
+    assert!(store.ai_storage().is_err());
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "keep");
+    assert!(store.load().unwrap().ai.is_none());
+    drop(ai);
+
+    registry.storage_root = Some(base.join("clean").join(NAME));
+    store.save(&registry).unwrap();
+    let ai = store.ai_storage().unwrap();
+    ai.prepare().await.unwrap();
+    ai.prepare().await.unwrap();
+    fs::write(ai.root.join(MARKER), "replaced").unwrap();
+    assert!(ai.prepare().await.is_err());
+    assert!(store.ai_storage().is_err());
+    let plan = store
+        .load()
+        .unwrap()
+        .plan(base.join("new").join(NAME))
+        .unwrap();
+    assert!(!plan.items.iter().any(|item| item.kind == "ai"));
+}
+
+#[tokio::test]
 async fn preference_and_migration_preserve_bindings_and_reject_stale_or_busy_saves() {
     let (temp, store, _) = fixture();
     let base = scan::normalize(temp.path());
@@ -163,6 +213,17 @@ async fn preference_and_migration_preserve_bindings_and_reject_stale_or_busy_sav
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(base.join("manual"), base.join("java/external")).unwrap();
+    let mut reg = store.load().unwrap();
+    reg.storage_root = Some(base.join("old").join(NAME));
+    store.save(&reg).unwrap();
+    let ai = store.ai_storage().unwrap();
+    let old_ai = ai.root.clone();
+    assert!(!old_ai.exists());
+    ai.prepare().await.unwrap();
+    for subdir in ["models", "runtimes"] {
+        fs::create_dir(old_ai.join(subdir)).unwrap();
+        fs::write(old_ai.join(subdir).join("test"), subdir).unwrap();
+    }
     let projects = Projects::default();
     let access = access();
     let save = |revision: String, migrate| Request {
@@ -186,9 +247,19 @@ async fn preference_and_migration_preserve_bindings_and_reject_stale_or_busy_sav
         .unwrap();
     let initial = preview["revision"].as_str().unwrap();
     assert!(store
-        .storage(save("stale".into(), false), &access, &projects)
+        .storage(save(initial.into(), true), &access, &projects)
         .await
-        .is_err());
+        .unwrap_err()
+        .contains("AI"));
+    drop(ai);
+    assert_eq!(
+        store
+            .storage(save("stale".into(), false), &access, &projects)
+            .await
+            .unwrap_err(),
+        CHANGED
+    );
+
     let reader = git::GATE.read().await;
     assert!(store
         .storage(save(initial.into(), false), &access, &projects)
@@ -208,8 +279,9 @@ async fn preference_and_migration_preserve_bindings_and_reject_stale_or_busy_sav
     assert_eq!(changed["root"], json!(destination));
     assert_eq!(
         changed["items"].as_array().unwrap().len(),
-        if cfg!(windows) { 2 } else { 3 }
+        if cfg!(windows) { 3 } else { 4 }
     );
+    assert_eq!(store.ai_storage().unwrap().root, old_ai);
     assert!(base.join("java").exists());
     #[cfg(unix)]
     let changed = {
@@ -288,6 +360,15 @@ async fn preference_and_migration_preserve_bindings_and_reject_stale_or_busy_sav
             3 + GIT_PROXY.len() as u64
         );
         assert!(!base.join("git").exists());
+    }
+    let ai = store.ai_storage().unwrap();
+    assert_eq!(ai.root, destination.join(".ai"));
+    assert!(!old_ai.exists());
+    for subdir in ["models", "runtimes"] {
+        assert_eq!(
+            fs::read_to_string(ai.root.join(subdir).join("test")).unwrap(),
+            subdir
+        );
     }
     let saved = json!(reg);
     assert_eq!(saved["defaults"]["jdk"], "java");

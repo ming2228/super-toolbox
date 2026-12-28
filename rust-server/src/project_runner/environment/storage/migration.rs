@@ -143,7 +143,10 @@ impl Store {
         &self,
         access: &Access,
         plan: Plan,
-        gate: tokio::sync::RwLockWriteGuard<'static, ()>,
+        gate: (
+            tokio::sync::RwLockWriteGuard<'static, ()>,
+            tokio::sync::OwnedRwLockWriteGuard<()>,
+        ),
         recovery: Option<Journal>,
     ) -> Result<Value, String> {
         let mut view = plan.view(None)?;

@@ -72,6 +72,8 @@ pub(super) struct Registry {
     pub(super) storage_root: Option<PathBuf>,
     #[serde(default)]
     pub(super) git: super::git::Inventory,
+    #[serde(default)]
+    pub(super) ai: Option<super::storage::AiDirectory>,
     pub(super) roots: BTreeSet<PathBuf>,
     pub(super) tools: Vec<Record>,
     excluded: BTreeSet<(Kind, PathBuf)>,

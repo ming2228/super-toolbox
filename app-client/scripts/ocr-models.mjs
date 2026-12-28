@@ -5,11 +5,7 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 
 const revision = "664a945953e46186b37203fa4902a20d60a32809";
-export const models = {
-    "PP-OCRv6_medium_det.mnn": "a174009ef81dd84f29034047cd56e50b73ef624a3a409226418be63ffc46ca60",
-    "PP-OCRv6_medium_rec.mnn": "11bbedb5af3a33cb7fee505de19223243d85b82c7b507af51e345ea1b4e68e72",
-    "ppocr_keys_v6_medium.txt": "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"
-};
+export const models = JSON.parse(readFileSync(new URL("../../rust-server/src/ai/ppocr-v6.json", import.meta.url), "utf8"));
 const matches = (bytes, hash) => createHash("sha256").update(bytes).digest("hex") === hash;
 
 export async function prepareOcr(desktop) {

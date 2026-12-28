@@ -1080,6 +1080,8 @@ async fn app_browser_sessions_are_isolated_but_account_changes_are_shared() {
     assert_ne!(token, desktop_token);
     let features = browser["features"].as_array().unwrap();
     assert!(features.contains(&json!("server-settings")));
+    assert!(features.contains(&json!("ai")));
+    success(&web,token,"/ai",json!({"action":"status"})).await;
     assert!(features.contains(&json!("git")));
     assert!(!features.contains(&json!("lan-share")));
     assert!(service.read().await.is_root_session(token, true));
@@ -1115,6 +1117,8 @@ async fn app_browser_sessions_are_isolated_but_account_changes_are_shared() {
 
     let child_web = success(&web, "", login, child).await;
     let child_token = child_web["token"].as_str().unwrap();
+    assert_eq!(call(&web,child_token,"/ai",json!({"action":"download"})).await["code"],403);
+    assert!(!child_web["features"].as_array().unwrap().contains(&json!("ai")));
     assert_eq!(
         call(&web, child_token, settings, Value::Null).await["code"],
         403
@@ -1340,7 +1344,7 @@ async fn persisted_web_sessions_renew_and_logout_independently() {
 }
 
 #[tokio::test]
-async fn remote_root_can_manage_runner_but_not_shared_storage_or_desktop() {
+async fn remote_root_can_manage_runner_and_storage_but_not_desktop_or_git_installations() {
     let dir = tempfile::tempdir().unwrap();
     let (service, _) = Accounts::open(dir.path(), true, || unreachable!()).unwrap();
     let desktop = crate::project_runner::routes(dir.path(), Key::new([7; 32]), true)
@@ -1378,16 +1382,18 @@ async fn remote_root_can_manage_runner_but_not_shared_storage_or_desktop() {
         json!({"revision":dirs["revision"],"root":root}),
     )
     .await;
-    for action in ["storage", "reveal"] {
-        let result = call(
-            &web,
-            token,
-            "/projectRunner/environment",
-            json!({"action":action}),
-        )
-        .await;
-        assert_eq!(result["code"], 403);
-    }
+    let env = "/projectRunner/environment";
+    let storage = success(&web, token, env, json!({"action":"storage"})).await;
+    let preview = success(&web, token, env, json!({"action":"previewStorage","path":dir.path()})).await;
+    assert_eq!(preview["root"], storage["root"]);
+    let saved = success(&web, token, env, json!({
+        "action":"saveStorage","path":dir.path(),"revision":preview["revision"],"migrate":false
+    })).await;
+    assert_eq!(saved["root"], preview["target"]);
+    assert_eq!(success(&web, token, env, json!({"action":"storage"})).await["root"], saved["root"]);
+    assert_eq!(call(&web, token, env, json!({"action":"cancelStorage","id":"missing"})).await["code"], 400);
+    assert_eq!(call(&web, token, env, json!({"action":"reveal"})).await["code"], 403);
+    assert_eq!(call(&web, token, "/projectRunner/gitEnvironment", json!({"action":"add"})).await["code"], 403);
 }
 
 #[tokio::test]

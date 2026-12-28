@@ -6,6 +6,7 @@ mod jobs;
 mod registry;
 mod scan;
 mod storage;
+pub(crate) use storage::{ai_storage, AiStorage};
 mod usage;
 
 use super::{vault, Key, Manager, Projects, Snapshot};
@@ -30,6 +31,7 @@ pub(super) struct Runtime {
     job: Mutex<Option<Job>>,
     storage_view: Mutex<Option<Value>>,
     writes: Mutex<()>,
+    ai: Arc<tokio::sync::RwLock<()>>,
     inspecting: tokio::sync::Mutex<()>,
 }
 

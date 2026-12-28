@@ -1,4 +1,5 @@
 mod accounts;
+mod ai;
 mod app_downloads;
 mod background;
 use app_downloads::AppDownloads;
@@ -238,6 +239,10 @@ fn build_with_web(
         service.clone(),
     )?);
     app = app
+        .merge(ai::routes(
+            data.clone(),
+            desktop.as_ref().and_then(|_| web.parent()).map(|p| p.join("ocr")),
+        ))
         .route(
             "/serverSettings",
             get(web_access::settings).put(web_access::settings),

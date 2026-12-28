@@ -55,16 +55,15 @@ fn allowed(g: Grant, action: &str, debug_action: &str) -> bool {
             })
 }
 
-// Only local interactive root can manage storage or open folders on the server desktop.
+// Interactive root manages storage. Opening a folder on the server desktop stays local.
 fn environment_allowed(grant: Option<Grant>, local_admin: bool, action: &str) -> bool {
     match action {
         "list" | "check" | "versions" | "download" | "cancel" => true,
         "scan" | "forgetRoot" | "add" | "default" | "remove" | "delete" | "bind" => {
             grant != Some(Grant::Query)
         }
-        "storage" | "previewStorage" | "saveStorage" | "cancelStorage" | "reveal" => {
-            local_admin && grant.is_none()
-        }
+        "storage" | "previewStorage" | "saveStorage" | "cancelStorage" => grant.is_none(),
+        "reveal" => local_admin && grant.is_none(),
         _ => false,
     }
 }
@@ -431,7 +430,8 @@ mod tests {
             "reveal",
         ] {
             assert!(!environment_allowed(Some(Grant::Full), false, action));
-            assert!(!environment_allowed(None, false, action));
+            assert!(!environment_allowed(Some(Grant::Query), true, action));
+            assert_eq!(environment_allowed(None, false, action), action != "reveal");
             assert!(environment_allowed(None, true, action));
         }
         assert!(!environment_allowed(None, true, "alias"));

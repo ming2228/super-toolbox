@@ -9,7 +9,7 @@ use windows_sys::Win32::System::JobObjects::{
 };
 
 /// Keep the only job handle in the server so Windows cleans up even on a crash.
-pub(super) fn attach(child: &Child) -> io::Result<impl Send> {
+pub(crate) fn attach(child: &Child) -> io::Result<impl Send> {
     let process = child
         .raw_handle()
         .ok_or_else(|| io::Error::other("子进程已退出"))?;

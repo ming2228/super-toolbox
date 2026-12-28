@@ -3,6 +3,9 @@ name = "super-toolbox-server"
 version = "0.3.15"
 edition = "2021"
 
+[features]
+debug-channel = []
+
 [lib]
 name = "node_tools_server"
 

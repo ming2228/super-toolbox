@@ -10,7 +10,7 @@ mod jdwp;
 mod directories;
 mod discovery;
 mod environment;
-pub(crate) use environment::git as git_environment;
+pub(crate) use environment::{ai_storage, git as git_environment, AiStorage};
 mod files;
 mod idea;
 mod journal;
@@ -21,7 +21,7 @@ mod shorten;
 mod sync;
 mod vault;
 #[cfg(windows)]
-mod windows_job;
+pub(crate) mod windows_job;
 use crate::accounts::{Browser, Key};
 use axum::{
     extract::{DefaultBodyLimit, FromRequest, Request, State},
