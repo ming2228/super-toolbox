@@ -37,6 +37,7 @@ function pnpm(cwd, ...args) {
 process.once("exit",lockBuild(target));
 delete process.env.SUPER_TOOLBOX_DEBUG_BUILD;
 delete process.env.SUPER_TOOLBOX_DISPLAY_VERSION;
+delete process.env.SUPER_TOOLBOX_PRODUCT_NAME;
 run(root, "cargo", "build", "--manifest-path", "rust-server/Cargo.toml", "--bin", "super-toolbox-server", "--release", "--locked");
 pnpm(root, "run", "build");
 mkdirSync(output, {recursive:true});
@@ -58,6 +59,7 @@ if (!process.argv.includes("--server")) {
     const config = bundleConfig(channel);
     console.log("Desktop:", channel.productName, channel.displayVersion);
     process.env.SUPER_TOOLBOX_DISPLAY_VERSION = channel.displayVersion;
+    process.env.SUPER_TOOLBOX_PRODUCT_NAME = channel.productName;
     if (debug) {
         process.env.SUPER_TOOLBOX_DEBUG_BUILD = String(channel.build);
         process.env.CARGO_PROFILE_RELEASE_STRIP = "none";

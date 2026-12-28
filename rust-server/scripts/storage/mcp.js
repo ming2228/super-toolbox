@@ -1,80 +1,82 @@
-import {registerProjectTools,effectiveScopes} from "./projectTools.js";
-import {registerGitTools,executeGitTool,gitFailure} from "./gitTools.js";
-import {registerLogTools} from "../core/mcp/logTools.ts";
-import {registerHttpTools} from "../core/mcp/httpTools.ts";
-import {z} from "zod";
-import {registerDatabaseTools} from "../core/mcp/databaseTools.ts";
-import {workbench} from "./workbench.js";
 import {mcpKeyFromAuthorization} from "../core/utils/mcpSettingsStore.ts";
-import {registerStringTools} from "../core/mcp/stringTools.ts";
-import {registerDataTools} from "./dataTools.js";
-import {toolRegistrar} from "../core/mcp/tools.ts";
-import {registerRedisTools} from "../core/mcp/redisTools.ts";
+import {effectiveScopes} from "./projectTools.js";
+import {listTools,callTool} from "./mcpTools.js";
 
-function registry(scopes,keyId){
-    const tools=new Map();
-    const tool=toolRegistrar({
-        registerTool(name,info,call){tools.set(name,{info,call});}
-    },scopes);
-    registerStringTools(tool);
-    registerLogTools(tool);
-    registerHttpTools(tool,scopes,"allow-loopback");
-    registerRedisTools(tool,scopes,keyId);
-    registerDatabaseTools(tool,scopes,keyId,workbench);
-    registerDataTools(tools,scopes,keyId,workbench);
-    registerProjectTools(tool,tools,scopes);
-    if(scopes.includes("git"))registerGitTools(tool,tools);
-    return tools;
+const legacy=["2025-11-25","2025-06-18","2025-03-26"];
+const current="2026-07-28";
+const supported=[current,...legacy];
+const capabilities={tools:{}};
+const versionKey="io.modelcontextprotocol/protocolVersion";
+const capabilitiesKey="io.modelcontextprotocol/clientCapabilities";
+
+// Legacy HTTP clients can omit the version header. Never downgrade a modern
+// request with missing metadata to legacy semantics.
+function protocol(body,headers,error){
+    const {method,params}=body;
+    const meta=params?._meta;
+    const version=meta?.[versionKey];
+    const modern=version!==undefined || meta?.[capabilitiesKey]!==undefined ||
+        method==="server/discover" || (headers.version!==undefined && !legacy.includes(headers.version));
+    const nameField=method==="resources/read"?"uri":
+        (method==="tools/call" || method==="prompts/get"?"name":null);
+    if(headers.invalid || (headers.method!==undefined && headers.method!==method) ||
+        (headers.name!==undefined && (!nameField || headers.name!==params?.[nameField])) ||
+        (modern && (headers.version===undefined || headers.method===undefined ||
+            (nameField && headers.name===undefined) || (version!==undefined && version!==headers.version)))){
+        return error(-32020,"Header mismatch",400);
+    }
+    if(!modern)return false;
+    if(!legacy.includes(headers.version) && headers.version!==current){
+        return error(-32022,"Unsupported protocol version",400,{supported,requested:headers.version});
+    }
+    const caps=meta?.[capabilitiesKey];
+    if(version!==current || !caps || typeof caps!=="object" || Array.isArray(caps)){
+        return error(-32602,"Invalid request metadata",400);
+    }
+    return true;
 }
 
-export async function mcp(body,authorization,allowedPermissions,git){
-    const key=mcpKeyFromAuthorization(authorization);
+export async function mcp(req,git){
+    const key=mcpKeyFromAuthorization(req.authorization);
     if(!key)throw Object.assign(Error("无效的 MCP 密钥"),{statusCode:401});
-    key.permissions=effectiveScopes(key.permissions,allowedPermissions);
+    key.permissions=effectiveScopes(key.permissions,req.allowedPermissions);
+    const {body}=req;
     const {method,id,params}=body??{};
     const validId=typeof id==="string"||Number.isSafeInteger(id);
-    const reply={jsonrpc:"2.0",id:validId?id:null};
-    const error=(code,message)=>({...reply,error:{code,message}});
-    if(body?.jsonrpc!=="2.0"||typeof method!=="string")return error(-32600,"Invalid Request");
-    if(id===undefined)return null;
-    if(!validId)return error(-32600,"Invalid Request");
-    const versions=["2025-11-25","2025-06-18","2025-03-26"];
-    switch(method){
-        case "initialize":return {...reply,result:{
-            protocolVersion:versions.includes(params?.protocolVersion)?params.protocolVersion:versions[0],
-            capabilities:{tools:{}},serverInfo:{name:"node-tools",version:__SERVER_VERSION__}
-        }};
-        case "ping":return {...reply,result:{}};
-        case "tools/list":{
-            const tools=Array.from(registry(key.permissions,key.id),([name,{info}])=>({
-                name,description:info.description,annotations:info.annotations,
-                inputSchema:z.toJSONSchema(info.inputSchema,{io:"input"})
-            }));
-            return {...reply,result:{tools}};
-        }
-        case "tools/call":{
-            const tool=registry(key.permissions,key.id).get(params?.name);
-            if(!tool)return error(-32602,"Unknown tool");
-            const parsed=tool.info.inputSchema.safeParse(params.arguments??{});
-            if(!parsed.success)return error(-32602,"Invalid arguments");
-            if(tool.dataRequest){
-                try { return {...reply,dataRequest:tool.dataRequest(parsed.data)}; }
-                catch(e) { return {...reply,result:{isError:true,content:[{type:"text",text:e.message}]}}; }
-            }
-            if(tool.projectRequest)return {...reply,projectRequest:tool.projectRequest(parsed.data)};
-            if(tool.gitRequest){
-                let input;
-                try {input=tool.gitRequest(parsed.data);}
-                catch(error){return {...reply,result:gitFailure(error.message)};}
-                if(!git)return {...reply,gitRequest:{method:input.method,path:input.path}};
-                return {...reply,result:await executeGitTool(git,input)};
-            }
-            const result=await tool.call(parsed.data,{mcpReq:{}});
-            if(result.scanText && (params.name==="redis_scan_keys"||params.name==="redis_scan_dbs")){
-                return {...reply,dataRequest:{name:"redis_scan_store",owner:key.id,text:result.scanText}};
-            }
-            return {...reply,result};
-        }
-        default:return error(-32601,"Method not found");
+    const reply={jsonrpc:"2.0",...(validId?{id}:{})};
+    const error=(code,message,httpStatus,data)=>({...reply,error:{code,message,data},httpStatus});
+    if(body?.jsonrpc!=="2.0"||typeof method!=="string"||(id!==undefined&&!validId)){
+        return error(-32600,"Invalid Request",400);
     }
+    const modern=protocol(body,req.mcpHeaders??{},error);
+    if(typeof modern!=="boolean")return modern;
+    if(id===undefined)return null;
+
+    // Rust completes deferred data, project and Git calls before adding result metadata.
+    const success=payload=>modern?{...reply,...payload,modernServerInfo:__MCP_SERVER_INFO__}:{...reply,...payload};
+    const result=value=>success({result:value});
+    switch(method){
+        case "initialize":
+            if(modern)break;
+            return result({
+                protocolVersion:legacy.includes(params?.protocolVersion)?params.protocolVersion:legacy[0],
+                capabilities,serverInfo:__MCP_SERVER_INFO__
+            });
+        case "server/discover":return result({supportedVersions:supported,capabilities});
+        case "ping":return result({});
+        case "tools/list":return result(listTools(key));
+        case "tools/call":{
+            const args=params?.arguments;
+            if(modern && (typeof params?.name!=="string" ||
+                (args!==undefined && (!args || typeof args!=="object" || Array.isArray(args))))){
+                return error(-32602,"Invalid arguments");
+            }
+            const output=await callTool(key,params,git);
+            if(modern && output.validation){
+                return result({isError:true,content:[{type:"text",text:output.invalid}]});
+            }
+            return output.invalid?error(-32602,output.invalid):success(output);
+        }
+    }
+    return error(-32601,"Method not found",modern?404:undefined);
 }

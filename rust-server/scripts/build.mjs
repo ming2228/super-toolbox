@@ -16,10 +16,16 @@ await build({
     }]
 });
 
+const app = JSON.parse(await readFile(file("../../app-client/src-tauri/tauri.conf.json"), "utf8"));
+const serverInfo = {
+    name: process.env.SUPER_TOOLBOX_PRODUCT_NAME || app.productName,
+    version: process.env.SUPER_TOOLBOX_DISPLAY_VERSION || app.version
+};
+
 // Storage is a separate, trusted runtime. It never evaluates request scripts.
 await build({
     entryPoints: [file("storage/main.js")],
-    define: {__SERVER_VERSION__: JSON.stringify((await readFile(file("../Cargo.toml"), "utf8")).match(/^version\s*=\s*"([^"]+)"/m)[1])},
+    define: {__MCP_SERVER_INFO__: JSON.stringify(serverInfo)},
     outfile: process.argv[2].replace(/http\.js$/, "storage.js"),
     bundle: true, format: "iife", platform:"neutral", target:"es2022",
     mainFields:["main"], conditions:["import"]

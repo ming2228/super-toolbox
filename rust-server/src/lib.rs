@@ -385,7 +385,9 @@ fn transport(
                     );
                 }
             }
+            // MCP uses a JSON-RPC 404 for unknown methods.
             if web_enabled
+                && !mcp
                 && matches!(
                     res.status(),
                     StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED

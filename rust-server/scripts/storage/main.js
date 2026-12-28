@@ -137,12 +137,12 @@ async function dispatch(req){
             waiting.set(id,value);
             while(waiting.size>32)waiting.delete(waiting.keys().next().value);
         };
-        mcp(body,req.authorization,req.allowedPermissions).then(result=>done({result}),e=>done({status:e.statusCode??400}));
+        mcp(req).then(result=>done({result}),e=>done({status:e.statusCode??400}));
         return ok({pending:id});
     }
     if(req.op==="mcp"){
         const git = req.gitReady ? input => dispatch({...input,gitAdmin:req.gitAdmin,localRoot:false,headers:{}}) : undefined;
-        return ok(await mcp(body,req.authorization,req.allowedPermissions,git));
+        return ok(await mcp(req,git));
     }
     if(req.op==="credentials"){
         const cfg=credentials(req);

@@ -1,5 +1,14 @@
 # Super Toolbox Rust 服务和桌面端
 
+## MCP 协议兼容
+
+同一 `POST /mcp` 入口支持四个协议版本，均使用原有 Bearer 密钥、账号权限和工作区。
+
+- `2025-03-26`、`2025-06-18`、`2025-11-25` 使用 `initialize` 协商。旧客户端请求未知版本时返回 `2025-11-25`。
+- [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/server/discover) 可先调用 `server/discover`，也可直接调用 `tools/list` 或 `tools/call`。每次请求在 `params._meta` 中传入 `io.modelcontextprotocol/protocolVersion` 和 `io.modelcontextprotocol/clientCapabilities`。按 [Streamable HTTP 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) 设置 `MCP-Protocol-Version`、`Mcp-Method`，调用工具时还需设置 `Mcp-Name`。响应采用 JSON，当前只声明 tools 能力。
+- `src/http/mcp_protocol.rs` 处理 HTTP 头和最终响应，`scripts/storage/mcp.js` 处理版本协商、元数据校验与 RPC 路由。新增普通工具时在 `scripts/storage/mcpTools.js` 调用的对应业务模块中注册一次。工具清单和调用共用权限过滤后的注册表。
+- 从仓库根目录编译独立 Debug 服务后，运行 `node --test rust-server/tests/mcp-protocol.mjs rust-server/tests/server-version.mjs` 验证兼容性。
+
 ## MCP 数据处理
 
 - MySQL 用 `mysql_execute_sql` 传 `async: true`，保留 connectionId、sessionId、taskId，调用 `mysql_query_status`、`mysql_stop_query` 或 `mysql_query_result`。执行期间请持续轮询，10 分钟无轮询会请求停止。同步调用保留原超时。
@@ -8,7 +17,7 @@
 - `json_script_run` 和 MySQL 导出脚本需单独授予 `json.script`。服务进程 PATH 需要 Node.js 18+。JavaScript、TypeScript、Lua 随包提供，Python、PHP、Ruby 首次使用下载并校验，缓存位置可用 `SUPER_TOOLBOX_WASI_DIR` 指定。source 传 JSON 原文，大结果用 `json_script_read` 分段读取。
 - 字符串工具权限包含 `string_json_format` 和 `string_decimal`。前者保留数字字面量，后者用字符串传入十进制数并返回字符串，运算精度为 80 位有效数字。
 
-使用 `./super-toolbox-server --version` 查看独立服务端版本，无需启动服务或解锁钥匙串。启动日志和 MCP 初始化响应也会显示服务端版本。
+使用 `./super-toolbox-server --version` 查看独立服务端版本，无需启动服务或解锁钥匙串。启动日志显示独立服务端版本。MCP 的 serverInfo 使用桌面应用名称与显示版本，独立服务默认使用正式版应用信息。
 
 正式版桌面应用名称为 Super Toolbox，独立服务程序为 `super-toolbox-server`。原仓库、桌面应用标识 `local.nodetools.rust`、数据路径、钥匙串标识、MCP 地址和认证方式保持不变。服务端优先读取 `SUPER_TOOLBOX_*`，未设置时回退到对应的 `NODE_TOOLS_*`。保留已配置的 MCP 客户端名称和令牌变量即可。迁移时沿用原数据目录，勿同时启动两份服务写入同一目录。macOS 可能要求重新授权钥匙串，应用路径更改后请重新勾选开机启动。
 

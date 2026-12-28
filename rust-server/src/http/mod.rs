@@ -8,6 +8,7 @@ mod downloads;
 pub(crate) mod engine;
 mod fonts;
 mod images;
+mod mcp_protocol;
 mod mcp_runtime;
 #[cfg(test)]
 mod mask_tests;
@@ -370,10 +371,14 @@ async fn mcp(
     if !allowed() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if !desktop && !mcp_protocol::same_origin(req.headers()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if req.method() != "POST" {
-        return (StatusCode::BAD_REQUEST, "Only POST is supported").into_response();
+        return (StatusCode::METHOD_NOT_ALLOWED, [("allow", "POST")]).into_response();
     }
     let direct = !lan && debug_mcp::direct(&req, desktop);
+    let headers = mcp_protocol::headers(req.headers());
     let authorization = req
         .headers()
         .get("authorization")
@@ -401,7 +406,7 @@ async fn mcp(
         permissions.extend(["project.query", "project.full"]);
     }
     let mut request = serde_json::json!({
-        "op":"mcp","allowedPermissions":permissions,"authorization":authorization,"body":body
+        "op":"mcp","mcpHeaders":headers,"allowedPermissions":permissions,"authorization":authorization,"body":body
     });
     let Ok(mut packet) = store.call(request.clone()).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -430,11 +435,12 @@ async fn mcp(
             let session = match git_environment::session(&state.dir, path).await {
                 Ok(session) => session,
                 Err(message) => {
-                    return Json(serde_json::json!({
-                        "jsonrpc":"2.0","id":body["id"],
-                        "result":{"isError":true,"content":[{"type":"text","text":message}]}
-                    }))
-                    .into_response()
+                    let mut reply = packet["response"]["result"].take();
+                    reply.as_object_mut().unwrap().remove("gitRequest");
+                    reply["result"] = serde_json::json!({
+                        "isError":true,"content":[{"type":"text","text":message}]
+                    });
+                    return mcp_protocol::respond(reply);
                 }
             };
             if !allowed() || !accounts.read().await.still_authorized(&policy) {
@@ -519,7 +525,7 @@ async fn mcp(
             return StatusCode::FORBIDDEN.into_response();
         }
     }
-    Json(reply.take()).into_response()
+    mcp_protocol::respond(reply.take())
 }
 
 async fn dispatch(

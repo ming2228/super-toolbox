@@ -7,7 +7,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {startStandalone} from "./standalone.mjs";
 
-test("standalone version and MCP match Cargo while keeping the MCP identity", async t => {
+test("standalone CLI uses Cargo version and MCP advertises the desktop app", async t => {
     const manifest = await readFile(new URL("../Cargo.toml", import.meta.url), "utf8");
     const version = manifest.match(/^version\s*=\s*"([^"]+)"/m)[1];
     const dir = await mkdtemp(join(tmpdir(), "super-toolbox-version-"));
@@ -26,11 +26,14 @@ test("standalone version and MCP match Cargo while keeping the MCP identity", as
         body:JSON.stringify({name:"fixture",permissions:["strings"]})
     });
     const {token} = (await key.json()).result;
-    const rpc = await fetch(base+"/mcp", {
-        method:"POST", headers:{"content-type":"application/json", authorization:"Bearer "+token},
-        body:JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{}})
-    });
-    const {serverInfo} = (await rpc.json()).result;
-    assert.equal(serverInfo.name, "node-tools");
-    assert.equal(serverInfo.version, version);
+    const app = JSON.parse(await readFile(new URL("../../app-client/src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+    for (const requested of ["2025-11-25", "2025-06-18", "2025-03-26", "unknown"]) {
+        const rpc = await fetch(base+"/mcp", {
+            method:"POST", headers:{"content-type":"application/json", authorization:"Bearer "+token},
+            body:JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:requested}})
+        });
+        const {result} = await rpc.json();
+        assert.deepEqual(result.serverInfo, {name:app.productName, version:app.version});
+        assert.equal(result.protocolVersion, requested === "unknown" ? "2025-11-25" : requested);
+    }
 });

@@ -75,8 +75,10 @@ test("portable imports, account workspace edits, password change, restart and ex
         body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})
     });
     assert.equal((await rpc("initialize",{},"bad")).status,401);
-    assert.equal((await (await rpc("initialize")).json()).result.serverInfo.name,"node-tools");
-    assert.equal((await (await rpc("tools/list")).json()).result.tools.length,5);
+    assert.equal((await (await rpc("initialize")).json()).result.serverInfo.name,"Super Toolbox");
+    const strings=(await (await rpc("tools/list")).json()).result.tools;
+    assert.ok(strings.some(tool=>tool.name==="string_base64"));
+    assert.ok(strings.every(tool=>tool.name.startsWith("string_")));
     const result=await (await rpc("tools/call",{name:"string_base64",arguments:{input:"中文",operation:"encode"}})).json();
     assert.equal(result.result.structuredContent.text,Buffer.from("中文").toString("base64"));
     assert.equal((await (await rpc("tools/call",{name:"mysql_list_connections"})).json()).error.code,-32602);

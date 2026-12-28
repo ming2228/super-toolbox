@@ -26,7 +26,14 @@ fn main() {
         return;
     }
     build_mcp(&out, None);
-    for path in ["scripts", "../shared", "../pnpm-lock.yaml"] {
+    println!("cargo:rerun-if-env-changed=SUPER_TOOLBOX_PRODUCT_NAME");
+    println!("cargo:rerun-if-env-changed=SUPER_TOOLBOX_DISPLAY_VERSION");
+    for path in [
+        "scripts",
+        "../shared",
+        "../pnpm-lock.yaml",
+        "../app-client/src-tauri/tauri.conf.json",
+    ] {
         println!("cargo:rerun-if-changed={path}");
     }
     assert!(
