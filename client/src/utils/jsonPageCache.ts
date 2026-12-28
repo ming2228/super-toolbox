@@ -1,0 +1,57 @@
+import type {LargeJson, PageIndex} from "./jsonPages.ts";
+
+type Cache = {
+	source?: {blob: Blob; ranges: PageIndex["ranges"]};
+	pages: Map<number, Blob>;
+	loading: Map<number, Promise<string>>;
+};
+
+// Lifetime follows the account's document metadata. An import already has all the bytes.
+const caches = new WeakMap<LargeJson, Cache>();
+
+export function rememberSource(meta: LargeJson, blob: Blob, ranges: PageIndex["ranges"]) {
+	caches.set(meta,{source:{blob,ranges},pages:new Map(),loading:new Map()});
+}
+
+export function transferCache(from: LargeJson, to: LargeJson) {
+	const cache = caches.get(from);
+	if (cache && from.revision === to.revision) caches.set(to,cache);
+}
+
+export function rememberChange(from: LargeJson, to: LargeJson, page: number, text: string) {
+	const cache = caches.get(from);
+	const pages = new Map(cache?.pages);
+	pages.set(page,new Blob([text]));
+	caches.set(to,{pages,source:cache?.source,loading:new Map()});
+}
+
+export async function readCachedPage(meta: LargeJson, page: number,
+	fetch: () => Promise<{revision:number; text:string}>) {
+	let cache = caches.get(meta);
+	if (!cache) {
+		cache = {pages:new Map(),loading:new Map()};
+		caches.set(meta,cache);
+	}
+	const active = cache.loading.get(page);
+	if (active) return active;
+	const load = async () => {
+		const saved = cache.pages.get(page);
+		const source = cache.source;
+		if (saved || source) {
+			try {
+				const part = saved ?? source!.blob.slice(...source!.ranges[page]);
+				return new TextDecoder("utf-8",{ignoreBOM:true}).decode(await part.arrayBuffer());
+			} catch {
+				// A File may disappear after the user moves it. Fall back to the persisted copy.
+				cache.source = undefined;
+			}
+		}
+		const part = await fetch();
+		if (part.revision !== meta.revision) throw new Error("文件已变更，请重新打开");
+		cache.pages.set(page,new Blob([part.text]));
+		return part.text;
+	};
+	const pending = load().finally(() => cache.loading.delete(page));
+	cache.loading.set(page,pending);
+	return pending;
+}

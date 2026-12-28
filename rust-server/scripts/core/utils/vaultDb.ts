@@ -141,6 +141,22 @@ function initSchema(database: Database): void {
 			json_text TEXT NOT NULL
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_json_edit_name ON json_edit(name);
+		CREATE TABLE IF NOT EXISTS json_edit_upload (
+			id TEXT PRIMARY KEY NOT NULL,
+			touched INTEGER NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS json_edit_chunk (
+			file_id TEXT NOT NULL,
+			part INTEGER NOT NULL CHECK (part >= 0),
+			bytes INTEGER NOT NULL,
+			kind TEXT NOT NULL,
+			content TEXT NOT NULL,
+			PRIMARY KEY (file_id, part)
+		);
+		CREATE TRIGGER IF NOT EXISTS json_edit_delete_chunks AFTER DELETE ON json_edit
+		BEGIN
+			DELETE FROM json_edit_chunk WHERE file_id = OLD.id;
+		END;
 		CREATE TABLE IF NOT EXISTS mind_map (
 			id TEXT PRIMARY KEY NOT NULL,
 			name TEXT NOT NULL,
@@ -446,6 +462,8 @@ function initSchema(database: Database): void {
 		);
 		CREATE INDEX IF NOT EXISTS git_https_selected ON git_https_choice(selection);
 	`);
+	addColumnIfMissing(database, "json_edit", "large", "TEXT");
+	addColumnIfMissing(database, "git_repo", "remote_digest", "TEXT");
 	addColumnIfMissing(database, "git_https_account", "test_url", "TEXT NOT NULL DEFAULT ''");
 	addColumnIfMissing(database, "git_https_account", "verified", "INTEGER NOT NULL DEFAULT 0");
 	migrateRedisAccountDropHasFlags(database);

@@ -1,4 +1,9 @@
 import {EditorWrites} from "../utils/editorWrites.ts";
+import {useJsonAutosave} from "../components/jsonEditor/useJsonAutosave.tsx";
+import {InvalidDraft} from "../utils/jsonAutosave.ts";
+import {validateLargeText} from "../utils/jsonCompute.ts";
+import {JSON_PREVIEW_INLINE_LIMIT} from "../utils/jsonFormatAsync.ts";
+import {useJsonExportTarget} from "../utils/useJsonExportImport.ts";
 import {guardDraft} from "../utils/draftGuard.ts";
 import {randomId} from "../utils/randomId.ts";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
@@ -6,6 +11,10 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import {showImportDraft} from "../utils/showImportDraft.tsx";
 import {Flex, Spin, Typography, message} from "antd";
 import FileListPanel from "../components/jsonEditor/FileListPanel.tsx";
+import LargeJsonPanel, {type LargeJsonHandle} from "../components/jsonEditor/LargeJsonPanel.tsx";
+import {exportLargeJson, importLargeJson} from "../utils/largeJson.tsx";
+import {MiB, pageThreshold} from "../utils/jsonPages.ts";
+import {transferCache} from "../utils/jsonPageCache.ts";
 import JsonEditorPanel, {type JsonEditorPanelHandle} from "../components/jsonEditor/JsonEditorPanel.tsx";
 import {
 	createNewFile,
@@ -18,6 +27,7 @@ import {
 	clearAll,
 	createFile,
 	deleteFile,
+	displayFile,
 	fetchFile,
 	loadEditorState,
 	listEditorFiles,
@@ -25,26 +35,10 @@ import {
 	updateFile
 } from "../utils/jsonEditorStorage.ts";
 
-function useDebouncedCallback(fn: (file: JsonEditorFile) => void, ms: number) {
-	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const fnRef = useRef(fn);
-	fnRef.current = fn;
-	const cancel = useCallback(() => {
-		if (timer.current) clearTimeout(timer.current);
-	}, []);
-	useEffect(() => cancel, [cancel]);
-	const schedule = useCallback(
-		(file: JsonEditorFile) => {
-			if (timer.current) clearTimeout(timer.current);
-			timer.current = setTimeout(() => fnRef.current(file), ms);
-		},
-		[ms]
-	);
-	return [schedule, cancel] as const;
-}
 
 export default function JsonEditorPage() {
 	const editorRef = useRef<JsonEditorPanelHandle>(null);
+	const largeRef = useRef<LargeJsonHandle>(null);
 	const [loading, setLoading] = useState(true);
 	const [files, setFiles] = useState<JsonEditorFile[]>([]);
 	const [activeFileId, setActiveId] = useState<string | null>(null);
@@ -58,34 +52,43 @@ export default function JsonEditorPage() {
 	const loadSeq = useRef(0);
 	const writes = useRef(new EditorWrites());
 	const setActiveFileId = (id: string | null) => writes.current.run("selection", () => storeActiveId(id));
-	const saves = useRef(new Map<string, JsonEditorFile>());
-	const persistFile = useCallback((file: JsonEditorFile) => writes.current.run("file:" + file.id, async () => {
-		if (saves.current.get(file.id) !== file) return;
+	const saves = useRef(new Map<string,{content:string; baseline:string}>());
+	const {queue,status} = useJsonAutosave(activeFile?.large ? undefined : activeFile?.id,async () => {
+		if (!activeFile) return;
+		const {id} = activeFile;
+		const draft = saves.current.get(id);
+		if (!draft) return;
 		try {
-			const saved = await updateFile(file.id, {content: file.content});
-			if (saves.current.get(file.id) !== file) return;
-			saves.current.delete(file.id);
-			setFiles((prev) => prev.map((f) => (f.id === saved.id ? {...f, ...saved} : f)));
-			setDirtyIds((prev) => {
-				const next = new Set(prev);
-				next.delete(file.id);
-				return next;
-			});
+			if (draft.content.length > JSON_PREVIEW_INLINE_LIMIT) await validateLargeText(draft.content);
+			else JSON.parse(draft.content);
 		} catch (e) {
-			message.error(e instanceof Error ? e.message : "保存失败");
-			throw e;
+			throw new InvalidDraft(e instanceof Error ? e.message : "JSON 格式错误");
 		}
-	}), []);
+		if (saves.current.get(id) !== draft) return;
+		if (draft.content !== draft.baseline) {
+			const saved = await updateFile(id,{content:draft.content});
+			const current = saves.current.get(id);
+			if (!current) return;
+			current.baseline = saved.content;
+			// Preserve concurrent renames. Keep the committed content as our undo baseline.
+			setFiles(prev => prev.map(f => f.id === id ? {...f,content:saved.content,updatedAt:saved.updatedAt,bytes:saved.bytes} : f));
+		}
+		if (saves.current.get(id) !== draft) return;
+		saves.current.delete(id);
+		setDirtyIds(prev => {
+			const next = new Set(prev);
+			next.delete(id);
+			return next;
+		});
+	},() => editorRef.current?.flushInput());
 
-	const [debouncedPersist, cancelPersist] = useDebouncedCallback((file: JsonEditorFile) => {
-		void persistFile(file).catch(() => {});
-	}, 300);
-
-	const restoreEditor = useCallback(async (preferredId?: string) => {
+	const restoreEditor = useCallback(async (preferredId?: string, imported?: JsonEditorFile) => {
 		const seq = ++loadSeq.current;
 		try {
 			const state = await loadEditorState(preferredId);
 			if (seq !== loadSeq.current) return;
+			const large = state.files.find(f => f.id === imported?.id)?.large;
+			if (large && imported?.large) transferCache(imported.large,large);
 			setFiles(state.files);
 			setActiveId(state.activeFileId);
 		} catch (e) {
@@ -95,11 +98,9 @@ export default function JsonEditorPage() {
 		}
 	}, []);
 
-	useEffect(() => { void restoreEditor(); }, [restoreEditor]);
-
 	useDataImportSuccess("json", ({overwritten}) => {
 		if (activeFile && overwritten.json?.includes(activeFile.name)) {
-			cancelPersist();
+			queue.reset();
 			saves.current.delete(activeFile.id);
 			if (dirtyIds.has(activeFile.id)) {
 				showImportDraft(activeFile.name, editorRef.current?.getContent() ?? activeFile.content);
@@ -127,22 +128,54 @@ export default function JsonEditorPage() {
 	});
 
 	const flushActiveEditor = useCallback(async () => {
-		if (!activeFile) return;
-		// onChange records the latest draft synchronously, before the debounce.
-		let draft;
-		while ((draft = saves.current.get(activeFile.id))) {
-			cancelPersist();
-			await persistFile(draft);
+		if (largeRef.current) await largeRef.current.flush();
+		else await queue.flush();
+	},[queue]);
+	const latestFlush = useRef(flushActiveEditor);
+	latestFlush.current = flushActiveEditor;
+
+	// A new document can take several seconds to create. Keep edits made during that request.
+	const selectCreated = async (id: string, seq: number) => {
+		// A later file selection wins, even when its GET is still pending.
+		if (seq !== loadSeq.current) return;
+		try {
+			await latestFlush.current();
+		} catch {
+			message.warning("新文件已加入列表，当前页未保存，暂不切换");
+			return;
 		}
-	}, [activeFile, persistFile, cancelPersist]);
+		if (seq !== loadSeq.current) return;
+		setActiveId(id);
+		await setActiveFileId(id).catch(() => message.warning("文件已创建，未能保存当前文件选择"));
+	};
+
+	const initial = useJsonExportTarget({
+		flush: async () => {
+			if (loading || importing) throw new Error("JSON 编辑器正在加载文件，请稍后重试");
+			await flushActiveEditor();
+		},
+		open: async (saved, existing) => {
+			// 创建请求期间用户可能刚打开编辑器。接管尚未完成的初次加载。
+			const seq = ++loadSeq.current;
+			setFiles(prev => [saved, ...(loading ? existing : prev).filter(file => file.id !== saved.id)]);
+			setLoading(false);
+			await selectCreated(saved.id,seq);
+		}
+	});
+	useEffect(() => {
+		const file = initial.current;
+		void restoreEditor(file?.id,file).finally(() => { initial.current = undefined; });
+	}, [restoreEditor, initial]);
 
 	const activateFile = async (id: string) => {
 		const seq = ++loadSeq.current;
 		if (id === activeFileId) return;
 		try {
-			const full = await fetchFile(id);
+			const full = await displayFile(await fetchFile(id));
+			const previous = files.find(f => f.id === id)?.large;
+			if (previous && full.large) transferCache(previous,full.large);
 			if (seq !== loadSeq.current) return;
-			await flushActiveEditor();
+			await latestFlush.current();
 			if (seq !== loadSeq.current) return;
 			setFiles(prev => prev.map(f => f.id === id ? full : f));
 			setActiveId(id);
@@ -155,19 +188,17 @@ export default function JsonEditorPage() {
 	};
 
 	const createFromScript = async (content:string) => {
-		++loadSeq.current;
+		const seq = ++loadSeq.current;
 		await flushActiveEditor();
 		const names = files.map(file => file.name);
 		const name = resolveUniqueFileName((activeFile?.name ?? "JSON").replace(/\.json$/i, "") + "-转换.json", names);
 		const saved = await createFile({id:randomId(), name, content, updatedAt:Date.now()});
 		setFiles(prev => [saved, ...prev]);
-		setActiveId(saved.id);
-		try {await setActiveFileId(saved.id);}
-		catch {message.warning("文档已新建，未能保存当前文档选择");}
+		await selectCreated(saved.id,seq);
 	};
 
 	const handleNew = async () => {
-		++loadSeq.current;
+		const seq = ++loadSeq.current;
 		try {
 			await flushActiveEditor();
 		} catch {
@@ -177,16 +208,15 @@ export default function JsonEditorPage() {
 		const file = createNewFile(names);
 		try {
 			const saved = await createFile(file);
-			await setActiveFileId(saved.id);
 			setFiles((prev) => [saved, ...prev]);
-			setActiveId(saved.id);
+			await selectCreated(saved.id,seq);
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "新建失败");
 		}
 	};
 
 	const handleImportFiles = async (fileList: FileList | File[]) => {
-		++loadSeq.current;
+		const seq = ++loadSeq.current;
 		const arr = Array.from(fileList);
 		if (arr.length === 0) return;
 		setImporting(true);
@@ -202,47 +232,34 @@ export default function JsonEditorPage() {
 		for (const file of arr) {
 			setImportLabel(`正在解析 ${file.name}…`);
 			try {
-				const raw = await file.text();
-				const content = await parseImportJson(raw);
 				const name = resolveUniqueFileName(file.name, names);
+				const saved = file.size > pageThreshold ? await importLargeJson(file,name) :
+					await createFile({id:randomId(), name, content:await parseImportJson(await file.text()), updatedAt:Date.now()});
 				names = [...names, name];
-				const item: JsonEditorFile = {
-					id: randomId(),
-					name,
-					content,
-					updatedAt: Date.now()
-				};
-				const saved = await createFile(item);
 				lastImportedId = saved.id;
 				setFiles((prev) => [saved, ...prev]);
-			} catch {
-				message.error(`无效的 JSON 文件：${file.name}`);
-			}
-		}
-		if (lastImportedId) {
-			setActiveId(lastImportedId);
-			try {
-				await setActiveFileId(lastImportedId);
 			} catch (error) {
-				message.error(error instanceof Error ? error.message : "保存当前文件选择失败");
+				if (error instanceof Error && error.message === "已取消导入") break;
+				message.error(`${file.name}：${error instanceof Error ? error.message : "导入失败"}`);
 			}
 		}
+		if (lastImportedId) await selectCreated(lastImportedId,seq);
 		setImporting(false);
 		setImportLabel("");
 	};
 
 	const handleEditorChange = (content: string, options?: {immediate?: boolean}) => {
 		if (!activeFile) return;
-		const updated: JsonEditorFile = {...activeFile, content, updatedAt: Date.now()};
-		setFiles((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
-		saves.current.set(updated.id, updated);
-		setDirtyIds((prev) => new Set(prev).add(updated.id));
-		if (options?.immediate) {
-			cancelPersist();
-			void persistFile(updated).catch(() => {});
-		} else {
-			debouncedPersist(updated);
-		}
+		const {id} = activeFile;
+		const baseline = saves.current.get(id)?.baseline ?? activeFile.content;
+		saves.current.set(id,{content,baseline});
+		setDirtyIds(prev => prev.has(id) ? prev : new Set(prev).add(id));
+		// UTF-8 needs at most three bytes per UTF-16 code unit. Only measure
+		// when a multi-byte character could change the ordinary file's delay.
+		const bytes = content.length * 3 <= MiB || (content.length > MiB && content.length * 3 <= pageThreshold)
+			? content.length : new Blob([content]).size;
+		queue.edit(bytes);
+		if (options?.immediate) void queue.flush().catch(()=>{});
 	};
 
 	const handleRename = async (id: string, name: string) => {
@@ -266,17 +283,17 @@ export default function JsonEditorPage() {
 		++loadSeq.current;
 		try {
 			await deleteFile(id);
-			if (activeFileId === id) cancelPersist();
+			if (activeFileId === id) queue.reset();
 			saves.current.delete(id);
 			setDirtyIds(prev => { const next = new Set(prev); next.delete(id); return next; });
 			const next = files.filter((f) => f.id !== id);
-			setFiles(next);
+			setFiles(prev => prev.filter(f => f.id !== id));
 			if (activeFileId === id) {
 				const nextId = next[0]?.id ?? null;
 				if (nextId) {
 					try {
 						await setActiveFileId(nextId);
-						const full = await fetchFile(nextId);
+						const full = await displayFile(await fetchFile(nextId));
 						setFiles((prev) => prev.map((f) => (f.id === nextId ? full : f)));
 						setActiveId(nextId);
 					} catch (e) {
@@ -302,6 +319,11 @@ export default function JsonEditorPage() {
 		try {
 			let file = files.find((f) => f.id === id);
 			if (!file) return;
+			if (file.large) {
+				const meta = id === activeFileId ? await largeRef.current?.flush() : undefined;
+				await exportLargeJson(id,file.name,meta ?? file.large);
+				return;
+			}
 			if (id === activeFileId && editorRef.current) {
 				file = {...file, content: editorRef.current.getContent()};
 			} else {
@@ -317,7 +339,7 @@ export default function JsonEditorPage() {
 		++loadSeq.current;
 		try {
 			await clearAll();
-			cancelPersist();
+			queue.reset();
 			saves.current.clear();
 			setFiles([]);
 			setActiveId(null);
@@ -352,12 +374,26 @@ export default function JsonEditorPage() {
 					onExport={(id) => void handleExport(id)}
 					onClearAll={() => void handleClearAll()}
 				/>
-				{activeFile ? (
+				{activeFile?.large ? (
+					<LargeJsonPanel key={activeFile.id} ref={largeRef} id={activeFile.id} name={activeFile.name}
+						meta={activeFile.large} onCreate={createFromScript} onExport={() => void handleExport(activeFile.id)}
+						onChange={(dirty,large) => {
+							if (large) setFiles(prev => prev.map(f => f.id === activeFile.id ? {...f,large,updatedAt:Date.now()} : f));
+							setDirtyIds(prev => {
+								if (prev.has(activeFile.id) === dirty) return prev;
+								const next = new Set(prev);
+								if (dirty) next.add(activeFile.id);
+								else next.delete(activeFile.id);
+								return next;
+							});
+						}}/>
+				) : activeFile ? (
 					<JsonEditorPanel
 						ref={editorRef}
 						key={activeFile.id}
 						fileId={activeFile.id}
 						fileName={activeFile.name}
+						saveStatus={status}
 						initialContent={activeFile.content}
 						initialMode="text"
 						onChange={handleEditorChange}

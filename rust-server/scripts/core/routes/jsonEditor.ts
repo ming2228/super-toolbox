@@ -7,14 +7,53 @@ function wrap(err: unknown) {
 	return Result.error(e.statusCode || 500, e.message || "failed");
 }
 
+function metaDto(f: store.JsonEditMeta) {
+	return {id: f.id, name: f.name, update_at: f.updateAt, bytes: f.bytes, large: f.large};
+}
+
+function fileDto(f: store.JsonEditFile) {
+	return {...metaDto(f), json_text: f.jsonText};
+}
+
+type ChunkParams = {id: string; index: string};
+
 export async function jsonEditorRoutes(router: Router) {
+	router.get<{Params: ChunkParams}>("/large/:id/chunks/:index", async ({params}) => {
+		try {
+			return Result.ok(store.readJsonChunk(params.id, params.index));
+		} catch (e) {
+			return wrap(e);
+		}
+	});
+
+	router.put<{Params: ChunkParams; Body: {text: string; revision?: number}}>("/large/:id/chunks/:index", async ({params, body}) => {
+		try {
+			return Result.ok(store.writeJsonChunk(params.id, params.index, body));
+		} catch (e) {
+			return wrap(e);
+		}
+	});
+
+	router.post<{Params: {id: string}; Body: store.JsonUpload}>("/large/:id/finish", async ({params, body}) => {
+		try {
+			return Result.ok(fileDto(store.finishJsonUpload(params.id, body)));
+		} catch (e) {
+			return wrap(e);
+		}
+	});
+
+	router.delete<{Params: {id: string}}>("/large/:id", async ({params}) => {
+		try {
+			store.cancelJsonUpload(params.id);
+			return Result.ok({ok: true});
+		} catch (e) {
+			return wrap(e);
+		}
+	});
+
 	router.get("/files", async () => {
 		try {
-			const files = store.listJsonEditFiles().map((f) => ({
-				id: f.id,
-				name: f.name,
-				update_at: f.updateAt
-			}));
+			const files = store.listJsonEditFiles().map(metaDto);
 			return Result.ok(files);
 		} catch (e) {
 			return wrap(e);
@@ -24,12 +63,7 @@ export async function jsonEditorRoutes(router: Router) {
 	router.get<{Params: {id: string}}>("/files/:id", async (request) => {
 		try {
 			const f = store.getJsonEditFile(request.params.id);
-			return Result.ok({
-				id: f.id,
-				name: f.name,
-				update_at: f.updateAt,
-				json_text: f.jsonText
-			});
+			return Result.ok(fileDto(f));
 		} catch (e) {
 			return wrap(e);
 		}
@@ -43,12 +77,7 @@ export async function jsonEditorRoutes(router: Router) {
 				name: body.name ?? "",
 				jsonText: body.json_text as string
 			});
-			return Result.ok({
-				id: f.id,
-				name: f.name,
-				update_at: f.updateAt,
-				json_text: f.jsonText
-			});
+			return Result.ok(fileDto(f));
 		} catch (e) {
 			return wrap(e);
 		}
@@ -61,12 +90,7 @@ export async function jsonEditorRoutes(router: Router) {
 				name: body.name,
 				jsonText: body.json_text
 			});
-			return Result.ok({
-				id: f.id,
-				name: f.name,
-				update_at: f.updateAt,
-				json_text: f.jsonText
-			});
+			return Result.ok(fileDto(f));
 		} catch (e) {
 			return wrap(e);
 		}

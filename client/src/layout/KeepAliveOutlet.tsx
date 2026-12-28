@@ -1,5 +1,6 @@
 import {useEffect, useRef} from "react";
 import {KeepAlivePane} from "./KeepAlivePane";
+import {JsonExportProvider} from "../utils/useJsonExportImport.ts";
 import {KEEP_ALIVE_PAGES} from "./keepAlivePages";
 import {writeLastRoute, type KeepAlivePath} from "./keepAlivePaths";
 
@@ -15,7 +16,7 @@ export function KeepAliveOutlet({matched, allowed}: {matched: KeepAlivePath | nu
 	}, [matched, allowed]);
 
 	return (
-		<>
+		<JsonExportProvider allowed={allowed.has("/json-editor")}>
 			{[...visitedRef.current].map((path) => {
 				if (!allowed.has(path)) return null;
 				const Page = KEEP_ALIVE_PAGES[path];
@@ -25,6 +26,6 @@ export function KeepAliveOutlet({matched, allowed}: {matched: KeepAlivePath | nu
 					</KeepAlivePane>
 				);
 			})}
-		</>
+		</JsonExportProvider>
 	);
 }

@@ -1,5 +1,6 @@
-import jsonEditorApi from "../http/jsonEditor.ts";
+import jsonEditorApi, {type JsonEditFileDto, type JsonEditMetaDto} from "../http/jsonEditor.ts";
 import type {JsonEditorFile} from "./jsonFile.ts";
+import {parseImportJson} from "./jsonFile.ts";
 
 function unwrap<T>(res: AppClient.Result<T>, fallbackMsg: string): T {
 	if (!res.success || res.result === null || res.result === undefined) {
@@ -8,12 +9,19 @@ function unwrap<T>(res: AppClient.Result<T>, fallbackMsg: string): T {
 	return res.result;
 }
 
-function fromMeta(m: {id: string; name: string; update_at: number}, content = ""): JsonEditorFile {
-	return {id: m.id, name: m.name, content, updatedAt: m.update_at * 1000};
+function fromMeta(m: JsonEditMetaDto, content = ""): JsonEditorFile {
+	return {id: m.id, name: m.name, content, updatedAt: m.update_at * 1000, bytes: m.bytes, large: m.large};
 }
 
-function fromFull(f: {id: string; name: string; update_at: number; json_text: string}): JsonEditorFile {
+function fromFull(f: JsonEditFileDto): JsonEditorFile {
 	return fromMeta(f, f.json_text);
+}
+
+// Format the initial view without rewriting the saved text or invalid drafts.
+export async function displayFile(file: JsonEditorFile) {
+	if (file.large || !file.content || file.content.includes("\n")) return file;
+	try { return {...file,content:await parseImportJson(file.content)}; }
+	catch { return file; }
 }
 
 export async function listEditorFiles(): Promise<JsonEditorFile[]> {
@@ -35,7 +43,7 @@ export async function loadEditorState(preferredId?: string): Promise<{
 		const fullRes = await jsonEditorApi.getFile(activeFileId);
 		const full = fromFull(unwrap(fullRes, "加载文件内容失败"));
 		const idx = files.findIndex((f) => f.id === activeFileId);
-		if (idx >= 0) files[idx] = full;
+		if (idx >= 0) files[idx] = await displayFile(full);
 	}
 	return {files, activeFileId};
 }

@@ -3,7 +3,13 @@ import {apiUrl} from "./apiBase.ts";
 
 const BASE = apiUrl("/jsonEditor");
 
-export type JsonEditMetaDto = {id: string; name: string; update_at: number};
+export type JsonEditMetaDto = {
+	id: string;
+	name: string;
+	update_at: number;
+	bytes?: number;
+	large?: import("../utils/jsonPages.ts").LargeJson;
+};
 export type JsonEditFileDto = JsonEditMetaDto & {json_text: string};
 
 function listFiles() {

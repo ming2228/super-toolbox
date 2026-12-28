@@ -415,8 +415,12 @@ pub(super) fn remote_api(path: &str) -> bool {
 
 fn destination(base: &str, uri: &Uri) -> Option<Url> {
     let path = uri.path();
-    // The desktop client never proxies batch inputs to another service.
-    if !remote_api(path) || path.starts_with("/batchDownload/") || path.starts_with("/imageTools/") {
+    // Never proxy local batch inputs or JSON computation to another service.
+    if !remote_api(path)
+        || path.starts_with("/batchDownload/")
+        || path.starts_with("/imageTools/")
+        || path.starts_with("/jsonEditor/compute/")
+    {
         return None;
     }
     for segment in path.split('/') {
@@ -473,6 +477,8 @@ mod tests {
         for path in [
             "/mcp",
             "/appDownloads/file",
+            "/jsonEditor/compute/index",
+            "/jsonEditor/compute/text",
             "/serviceConnections",
             "//other.com",
             "/accounts/%2E./mcp",

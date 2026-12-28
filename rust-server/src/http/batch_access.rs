@@ -15,6 +15,10 @@ pub(super) fn allowed(req: &Request, desktop: bool) -> bool {
     if desktop {
         return !child && super::debug_mcp::direct(req, true);
     }
+    direct_web(req)
+}
+
+pub(super) fn direct_web(req: &Request) -> bool {
     let headers = req.headers();
     let local = |name: &str| matches!(name, "127.0.0.1" | "[::1]" | "localhost");
     req.extensions()

@@ -21,6 +21,7 @@ import {
 	validateJson
 } from "../../utils/jsonFile.ts";
 import {JSON_PREVIEW_INLINE_LIMIT, parseJsonImportAsync} from "../../utils/jsonFormatAsync.ts";
+import {validateLargeText} from "../../utils/jsonCompute.ts";
 import {
 	analyzeJsonEditorContent,
 	convertJsonEditorContent,
@@ -36,11 +37,16 @@ type JsonEditorContentErrors = NonNullable<ReturnType<JsonEditor["validate"]>>;
 type JsonEditorChangeStatus = {contentErrors?: JsonEditorContentErrors};
 
 export interface JsonEditorPanelHandle {
+	flushInput: () => void;
 	getContent: () => string;
 	setContent: (content: string) => void;
 }
 
 interface Props {
+	saveStatus?: React.ReactNode;
+	paged?: boolean;
+	pageIndent?: number;
+	onPageFormat?: (space: number) => void;
 	fileId: string;
 	fileName: string;
 	initialContent: string;
@@ -77,7 +83,7 @@ function renderMenuForContent(structured: boolean, open: () => void): OnRenderMe
 }
 
 const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEditorPanel(
-	{fileId, fileName, initialContent, initialMode, onChange, onCreate},
+	{fileId, fileName, initialContent, initialMode, onChange, onCreate, paged, pageIndent, onPageFormat,saveStatus},
 	ref
 ) {
 	const containerRef = useRef<HTMLDivElement>(null);
@@ -87,7 +93,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 
 	const modeRef = useRef<Mode>(Mode.text);
 	const [contentState, setContentState] = useState(() => analyzeJsonEditorContent(initialContent));
-	const [indentSpace, setIndentSpace] = useState(2);
+	const [indentSpace, setIndentSpace] = useState(pageIndent ?? 2);
 	const [scriptSource, setScriptSource] = useState<string>();
 	const [validationError, setValidationError] = useState("");
 
@@ -121,6 +127,8 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	};
 
 	useImperativeHandle(ref, () => ({
+		// TextMode buffers onChange for 300 ms. validate drains it synchronously.
+		flushInput: () => { editorRef.current?.validate(); },
 		getContent: getContentFromEditor,
 		setContent: (content: string) => setExactTextInEditor(content)
 	}));
@@ -145,7 +153,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 				onRenderMenu: renderMenuForContent(initialState.structured, openScript),
 				onChange: (content: Content, _prev: Content, status: JsonEditorChangeStatus) => {
 					const text = contentToText(content);
-					setContentState(analyzeJsonEditorContent(text));
+					if (!paged) setContentState(analyzeJsonEditorContent(text));
 					setValidationError("");
 					const errors = status.contentErrors;
 					if (errors) {
@@ -186,9 +194,10 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 
 	const runValidate = async () => {
 		const content = getContentFromEditor();
-		if (content.length > JSON_PREVIEW_INLINE_LIMIT) {
+		if (paged || content.length > JSON_PREVIEW_INLINE_LIMIT) {
 			try {
-				await parseJsonImportAsync(content);
+				if (paged) await validateLargeText(content);
+				else await parseJsonImportAsync(content);
 				setValidationError("");
 				message.success("JSON 合法");
 			} catch (e) {
@@ -209,6 +218,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	};
 
 	const applyFormat = () => {
+		if (onPageFormat) return onPageFormat(indentSpace);
 		try {
 			const next = formatJson(getContentFromEditor(), indentSpace);
 			setExactTextInEditor(next, true);
@@ -249,10 +259,13 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	return (
 		<Flex vertical className="json-editor-panel flex-1" gap="small">
 			<Flex align="center" justify="space-between" wrap="wrap" gap="small">
-				<Typography.Text strong>{fileName}</Typography.Text>
+				<Flex gap="small" align="center" wrap>
+					<Typography.Text strong>{fileName}</Typography.Text>
+					{saveStatus}
+				</Flex>
 				<Space wrap>
 					<Button onClick={openScript}>脚本转换</Button>
-					{contentState.conversion && (
+					{!paged && contentState.conversion && (
 						<Button onClick={() => applyConversion(contentState.conversion!)}>
 							{contentState.conversion === "to-json" ? "转换成 JSON" : "转换成 JSON 字符串"}
 						</Button>
@@ -274,9 +287,9 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 					<Button icon={<CopyOutlined />} onClick={() => void handleCopy()}>
 						复制
 					</Button>
-					<Button icon={<DownloadOutlined />} onClick={handleExport}>
+					{!paged && <Button icon={<DownloadOutlined />} onClick={handleExport}>
 						导出
-					</Button>
+					</Button>}
 				</Space>
 			</Flex>
 			{scriptSource !== undefined && <Suspense fallback={<span>正在加载脚本编辑器…</span>}>

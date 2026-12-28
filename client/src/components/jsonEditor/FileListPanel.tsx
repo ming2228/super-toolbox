@@ -20,6 +20,32 @@ import {
 } from "@ant-design/icons";
 import type {JsonEditorFile} from "../../utils/jsonFile.ts";
 
+function fileBytes(file: JsonEditorFile) {
+	return file.large?.bytes ?? file.bytes;
+}
+
+function totalBytes(files: JsonEditorFile[]) {
+	let total = 0;
+	for (const file of files) {
+		const bytes = fileBytes(file);
+		if (bytes === undefined) return undefined;
+		total += bytes;
+	}
+	return total;
+}
+
+function contentSize(bytes: number | undefined) {
+	if (bytes === undefined) return "—";
+	const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+	let size = bytes;
+	let index = 0;
+	while (size >= 1024 && index < units.length - 1) {
+		size /= 1024;
+		index++;
+	}
+	return `${Number(size.toFixed(2))} ${units[index]}`;
+}
+
 interface Props {
 	files: JsonEditorFile[];
 	activeFileId: string | null;
@@ -145,6 +171,9 @@ export default function FileListPanel({
 				>
 					清空全部
 				</Button>
+				<Typography.Text type="secondary" title="仅统计已保存的文件内容，不含数据库及索引等额外磁盘开销">
+					{files.length} 个文件 · 已存内容 {contentSize(totalBytes(files))}
+				</Typography.Text>
 			</Space>
 			<List
 				className="json-editor-file-list flex-1"
@@ -154,15 +183,16 @@ export default function FileListPanel({
 						className={file.id === activeFileId ? "json-editor-file-item active" : "json-editor-file-item"}
 						onClick={() => onSelect(file.id)}
 					>
-						<Flex align="center" justify="space-between" style={{width: "100%"}}>
-							<Space size="small">
-								{dirtyIds.has(file.id) && (
-									<span className="json-editor-dirty-dot" title="未保存" />
-								)}
-								<Typography.Text ellipsis style={{maxWidth: 180}}>
-									{file.name}
-								</Typography.Text>
-							</Space>
+						<Flex align="center" gap="small" style={{width: "100%", minWidth: 0}}>
+							{dirtyIds.has(file.id) && (
+								<span className="json-editor-dirty-dot" title="未保存" />
+							)}
+							<Typography.Text ellipsis title={file.name} style={{flex: 1, minWidth: 0}}>
+								{file.name}
+							</Typography.Text>
+							<Typography.Text type="secondary" style={{fontSize: 12, whiteSpace: "nowrap"}}>
+								{contentSize(fileBytes(file))}
+							</Typography.Text>
 							<Dropdown menu={{items: menuFor(file)}} trigger={["click"]}>
 								<Button type="text" size="small" onClick={(e) => e.stopPropagation()}>
 									⋯

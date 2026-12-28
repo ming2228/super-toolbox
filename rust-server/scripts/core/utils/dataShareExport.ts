@@ -26,7 +26,11 @@ function assertCategories(categories: ShareCategory[]): void {
 }
 
 function exportJsonEdit(): ShareInner["jsonEdit"] {
-	return listJsonEditFiles().map((meta) => {
+	const files = listJsonEditFiles();
+	if (files.some(file => file.large)) {
+		throw validationError("JSON 编辑器包含分块文件，无法打包分享。请单独导出文件，或取消勾选 JSON 编辑器。");
+	}
+	return files.map((meta) => {
 		const file = getJsonEditFile(meta.id);
 		return {id: file.id, name: file.name, jsonText: file.jsonText};
 	});

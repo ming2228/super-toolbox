@@ -8,6 +8,7 @@ mod downloads;
 pub(crate) mod engine;
 mod fonts;
 mod images;
+mod json_compute;
 mod mcp_protocol;
 mod mcp_runtime;
 #[cfg(test)]
@@ -224,6 +225,9 @@ async fn handle(
     req: Request,
 ) -> Response {
     let browser = req.extensions().get::<crate::accounts::Browser>().is_some();
+    if req.uri().path().starts_with("/jsonEditor/compute/") {
+        return json_compute::handle(req, state.desktop && !browser).await;
+    }
     if req.uri().path() == "/localFiles/fs/pick" {
         if !state.desktop
             || req.method() != "POST"
