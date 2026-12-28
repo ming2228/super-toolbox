@@ -58,6 +58,7 @@
 .git-picker-menu {width: min(332px, calc(100vw - 48px)); max-height: 76vh; overflow: auto}
 .git-picker-menu .ant-btn {justify-content: flex-start}
 .git-picker-options {max-height: min(32vh, 290px); overflow: auto; margin-top: 8px}
+.git-picker-shortcuts {margin-bottom: 12px}
 .git-picker-options .ant-btn {height: auto; min-height: 34px; padding: 6px 10px}
 .git-picker-options .ant-btn[aria-disabled=true] {color: var(--ant-color-text-disabled); cursor: not-allowed}
 .git-picker-options .ant-btn[aria-pressed=true] {color: var(--ant-color-primary, #1677ff)}
@@ -91,7 +92,9 @@
 	gap: 8px;
 	border-bottom: 1px solid var(--git-line);
 }
-.git-pane-tabs [role=tablist] {display: flex; flex: 1; height: 100%; gap: 8px}
+.git-pane-tabs [role=tablist] {display: flex; height: 100%; gap: 8px; white-space: nowrap}
+.git-pane-tabs > :last-child {margin-left: auto}
+.git-pane-tabs > .ant-btn {flex-shrink: 0}
 .git-pane-tabs button[role=tab] {
 	display: inline-flex;
 	align-items: center;
@@ -106,6 +109,8 @@
 .git-pane-tabs button[role=tab]:hover {color:var(--git-text)}
 .git-count {border-radius: 10px; background: var(--git-hover); padding: 0 6px; font-size: 12px; line-height: 18px}
 .git-file-list {flex:1; min-height: 64px; overflow: auto}
+.git-sidebar[data-clean], .git-file-list * {-webkit-user-select: none; user-select: none}
+.git-sidebar[data-clean] :is(input, textarea) {-webkit-user-select: text; user-select: text}
 .git-file-hint {
 	color: var(--git-subtle);
 	display: flex;
@@ -186,6 +191,10 @@
 	.git-sidebar {flex-basis:290px}
 	.git-pane-tabs button[role=tab] {padding-inline:4px; font-size:13px}
 	.git-detail {padding:10px}
+}
+@container (max-width: 1350px) {
+	.git-pane-tabs, .git-pane-tabs [role=tablist] {gap: 4px}
+	.git-pane-tabs button[role=tab] {padding-inline: 4px; gap: 4px}
 }
 @container (max-width: 630px) {
 	.git-split {flex-direction:column}

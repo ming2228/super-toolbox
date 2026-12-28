@@ -25,7 +25,7 @@ export default function DatabaseGrid<Row extends DatabaseRow>({memory, columns, 
 	rowActions?: DatabaseRowActions;
 	page: number;
 	pager?: ReactNode;
-	resultCount?: {label: "共" | "已返回"; total: number};
+	resultCount?: number;
 	loadCellText: LoadDatabaseCellText;
 	editing?: DatabaseGridEditing;
 	draftHistory?: GridDraftHistoryControl;
@@ -60,8 +60,11 @@ export default function DatabaseGrid<Row extends DatabaseRow>({memory, columns, 
 	const pageCount = dataSource?.length ?? 0;
 	const filteredRows = scripts.rows;
 	const visibleCount = filteredRows?.length ?? 0;
-	const countLabel = resultCount && (!showFilterCounts || resultCount.total !== pageCount)
-		? `${resultCount.label} ${resultCount.total.toLocaleString()} 行` : undefined;
+	const counts = [
+		...(resultCount === undefined ? [] : [`共 ${resultCount.toLocaleString()} 行`]),
+		`本页 ${pageCount.toLocaleString()} 行`,
+		...(showFilterCounts ? [`显示 ${visibleCount.toLocaleString()} 行`, `已过滤 ${(pageCount - visibleCount).toLocaleString()} 行`] : []),
+	];
 	// The SQL preview references its exact draft object. Keep column permissions
 	// stable when the containing workspace re-renders while the preview loads.
 	const deniedKey = [...(updateDeniedColumns ?? []), ...scripts.transformed].join(",");
@@ -74,14 +77,19 @@ export default function DatabaseGrid<Row extends DatabaseRow>({memory, columns, 
 
 	const {column: actionColumn, editor} = useDatabaseRowActions<Row>(rowSource, rowActions, isBusy || Boolean(editGrid.draft), denied);
 	const schema = rowSource?.schema;
-	const sizedColumns = useMemo(() => {
+	const maxRowNumber = dataSource?.length ? String(databaseRowNumber(page, dataSource.length - 1)) : "";
+	const {sizedColumns, numberWidth} = useMemo(() => {
 		const context = document.createElement("canvas").getContext("2d");
 		const bodyFont = `${fontSize}px ${fontFamily}`;
 		const headerFont = `${fontWeightStrong} ${bodyFont}`;
 		const measure = (text: string) => context?.measureText(text).width ?? text.length * fontSize;
 		const rows = scripts.rows ?? [];
 		const sampleStep = Math.max(1, Math.ceil(rows.length / columnSampleSize));
-		return columns.map((column, index) => {
+		if (context) context.font = headerFont;
+		const numberHeader = measure("行号");
+		if (context) context.font = bodyFont;
+		const numberWidth = Math.ceil(Math.max(numberHeader, measure(maxRowNumber)) + 18);
+		const sizedColumns = columns.map((column, index) => {
 			if (typeof column.width === "number") return {...column, width: column.width};
 
 			const heading = column.filterName ?? (typeof column.title === "string" ? column.title : String(column.key ?? ""));
@@ -102,7 +110,8 @@ export default function DatabaseGrid<Row extends DatabaseRow>({memory, columns, 
 			return {...column, width, title: primaryKey && typeof column.title !== "function"
 				? <span><small className="database-pk">PK</small>{column.title}</span> : column.title};
 		});
-	}, [columns, schema, scripts.rows, scripts.value, scripts.filtered, scripts.transformed, fontFamily, fontSize, fontWeightStrong]);
+		return {sizedColumns, numberWidth};
+	}, [maxRowNumber, columns, schema, scripts.rows, scripts.value, scripts.filtered, scripts.transformed, fontFamily, fontSize, fontWeightStrong]);
 	const filterColumns = useMemo(() => sizedColumns.map<TableColumnType<Row>>((column, index) => {
 		const {filterName, mysqlType: _mysqlType, ...definition} = column;
 		const getCellProps: NonNullable<typeof column.onCell> = (row, rowIndex) => ({
@@ -182,14 +191,26 @@ export default function DatabaseGrid<Row extends DatabaseRow>({memory, columns, 
 	}), [sizedColumns, dataSource, filters, filterState.signature, expanded, loadCellText, editGrid, isBusy, denied, scripts]);
 	// Keep the display-only column outside the data indexes used for drafts and filters.
 	const numbers = useMemo(() => new Map(dataSource?.map((row,i) => [row,databaseRowNumber(page,i)])),[dataSource,page]);
-	const numberWidth = Math.max(60, String(databaseRowNumber(page, numbers.size)).length * 9 + 22);
 	const numberColumn: TableColumnType<Row> = {
 		key:-1, title:"行号", fixed:"left", width:numberWidth, align:"right",
 		className:"database-row-number", render:(_,row) => numbers.get(row)
 	};
-	const tableColumns = [numberColumn, ...filterColumns, ...(actionColumn ? [actionColumn] : [])];
-	const tableWidth = Math.max(viewport.width, sizedColumns.reduce((width, column) => width + column.width, numberWidth + Number(actionColumn?.width ?? 0)), 1);
-	const hasHorizontalScroll = tableWidth > viewport.width;
+	// Ant's virtual table otherwise stretches fixed columns along with the data.
+	const fixedWidth = numberWidth + Number(actionColumn?.width ?? 0);
+	const dataWidth = sizedColumns.reduce((sum, column) => sum + column.width, 0);
+	const available = viewport.width - fixedWidth;
+	const hasHorizontalScroll = dataWidth > available;
+	const tableWidth = Math.max(viewport.width, fixedWidth + dataWidth);
+	let edge = 0;
+	let used = 0;
+	const fields = dataWidth && dataWidth < available ? filterColumns.map((column, index) => {
+		edge += sizedColumns[index].width;
+		const right = Math.round(edge * available / dataWidth);
+		const width = right - used;
+		used = right;
+		return {...column, width};
+	}) : filterColumns;
+	const tableColumns = [numberColumn, ...fields, ...(actionColumn ? [actionColumn] : [])];
 	const bodyHeight = Math.max(1, viewport.height - viewport.header - (hasHorizontalScroll ? horizontalScrollbarHeight : 0));
 
 	useLayoutEffect(() => {
@@ -292,10 +313,7 @@ export default function DatabaseGrid<Row extends DatabaseRow>({memory, columns, 
 		</div>
 		<Flex className="database-table-footer database-query-pagination" align="center" justify="space-between" gap={8} wrap>
 			<Typography.Text type="secondary" role="status">
-				{countLabel}
-				{showFilterCounts && countLabel && " · "}
-				{(!countLabel || showFilterCounts) && `本页 ${pageCount.toLocaleString()} 行`}
-				{showFilterCounts && ` · 显示 ${visibleCount} 行 · 已过滤 ${pageCount - visibleCount} 行`}
+				{counts.map((text, index) => <span key={index} style={{whiteSpace:"nowrap"}}>{index > 0 && " · "}{text}</span>)}
 			</Typography.Text>
 			{pager}
 		</Flex>

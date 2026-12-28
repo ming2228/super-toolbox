@@ -233,7 +233,7 @@ export const workbench={
             await s.conn.query("USE "+mysql.escapeId(database,true));
         }
         const plan=await guard.prepare(s.conn);
-        if(s.cfg.settings?.readOnly)for(const item of plan)assertReadOnlySql(item.sql);
+        if(s.cfg.settings?.readOnly)plan.forEach((item,index)=>assertReadOnlySql(item.sql,index+1));
         s.rows=[];s.metadata=[];s.batch=host.uuid().replaceAll("-","");
         const results=[];
         let cacheBytes=4*1024*1024;

@@ -1,7 +1,8 @@
+import {checkoutParentVersion, submoduleNavigation} from "../utils/git/submoduleNavigation.js";
 import {switchBranch, type SwitchInput} from "../utils/git/switch.js";
 import {registerGitOperations} from "../utils/git/operations.js";
 import {registerGitRemote, remoteName} from "../utils/git/remote.js";
-import {browseSelection, prepareSelection, commitSelection, discardFile, readRevision, readSelection, readSelectionDiff} from "../utils/git/selection.js";
+import {browseSelection, prepareSelection, commitSelection, discardFiles, readRevision, readSelection, readSelectionDiff} from "../utils/git/selection.js";
 import type {Router} from "../router.js";
 import {Result} from "../entity/Result.js";
 import fs, {revealWorktree} from "../../storage/git.js";
@@ -58,6 +59,19 @@ export async function gitRoutes(router: Router) {
 	registerGitOperations(router);
 	registerGitRemote(router);
 
+	router.get("/repos/:id/submodules", async ({params, query}) => {
+		try {
+			return Result.ok(await submoduleNavigation(getGitRepo(params.id).path, query.worktree));
+		} catch (err) {return handleError(err);}
+	});
+
+	router.post("/repos/:id/submodules/checkout", async ({params, query, body}) => {
+		try {
+			await checkoutParentVersion(getGitRepo(params.id).path, query.worktree, body as Parameters<typeof checkoutParentVersion>[2]);
+			return Result.ok(null);
+		} catch (err) {return handleError(err);}
+	});
+
 	router.post("/repos/:id/reveal", async ({localRoot, params, query}) => {
 		if (localRoot !== true) return Result.error(403, "仅限本机 root 打开仓库目录");
 		try {
@@ -104,9 +118,10 @@ export async function gitRoutes(router: Router) {
 	});
 	router.post("/repos/:id/discard", async ({params, query, body}) => {
 		try {
-			const input = body as {path: string; version: string};
-			if (!input?.path || !input.version) throw fail(400, "缺少文件或工作区版本");
-			await discardFile(getGitRepo(params.id).path, input, query.worktree);
+			const input = body as {path?: string; paths?: string[]; version: string};
+			if (!input?.version || (input.path !== undefined && input.paths !== undefined)) throw fail(400, "请指定文件和工作区版本");
+			const paths = input.paths === undefined ? [input.path ?? ""] : input.paths;
+			await discardFiles(getGitRepo(params.id).path, {paths, version:input.version}, query.worktree);
 			return Result.ok();
 		} catch (e) {return handleError(e);}
 	});

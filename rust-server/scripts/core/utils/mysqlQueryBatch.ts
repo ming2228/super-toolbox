@@ -5,6 +5,7 @@ export const automaticQueryLimit = databaseQueryPageSize;
 type Token = {text: string; keyword: string; start: number; end: number; depth: number};
 export type MysqlTableChange = {kind: "create" | "drop"; tables: {database?: string; table: string}[]};
 type Statement = DatabaseSqlRange & {sql: string; originalSql: string; command: string; transactionContinues?: boolean; start: number; summary: string; autoLimit?: number;
+	manualWindow?: {prefix:string; suffix:string; offset:number; limit:number};
 	sqlAtOffset?: (offset: number, size?: number) => string; tableChange?: MysqlTableChange};
 type BatchOptions = {limitResults?: boolean; rejectExecutableComments?: boolean};
 const word = /[a-zA-Z0-9_$\u0080-\uffff]/;
@@ -174,6 +175,23 @@ function prepare(script: string, start: number, end: number, tokens: Token[], li
 	const summary = table && (table.text[0] === '`' || /^[\w$\u0080-\uffff]+$/.test(table.text))
 		? (outer[from + 2]?.keyword === "." ? outer[from + 3]?.text ?? table.text : table.text).replace(/^\x60|\x60$/g, "")
 		: prefix;
+	// Preserve the original statement for replay validation, counting and export.
+	const limitIndex = outer.findIndex(token => token.keyword === "LIMIT");
+	if (command === "SELECT" && limitIndex >= 0 && !tokens.some(t => t.keyword === "EXECUTABLE_COMMENT") &&
+		!outer.some(t => t.keyword === "INTO")) {
+		const args = outer.slice(limitIndex + 1).map(t => t.text.toUpperCase());
+		const comma = args[1] === ",";
+		if ((args.length === 1 || (args.length === 3 && (comma || args[1] === "OFFSET"))) &&
+			/^\d+$/.test(args[0]!) && (args.length === 1 || /^\d+$/.test(args[2]!))) {
+			const limit = Number(args[comma ? 2 : 0]);
+			const offset = Number(comma ? args[0] : args[2] ?? 0);
+			if (Number.isSafeInteger(limit + offset)) {
+				return {sql, ...location, summary, manualWindow: {
+					prefix: script.slice(start,outer[limitIndex]!.start), suffix: script.slice(outer.at(-1)!.end,end), offset, limit
+				}};
+			}
+		}
+	}
 	if (outer.some(({keyword}) => keyword === "LIMIT" || keyword === "INTO") ||
 		tokens.some(({keyword}) => keyword === "EXECUTABLE_COMMENT")) return {sql, ...location, summary};
 

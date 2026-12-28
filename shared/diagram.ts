@@ -43,20 +43,24 @@ export function diagramFile(document: DiagramDocument) {
 	};
 }
 
-let workerId: bigint | undefined;
-let lastMillis = 0;
-let sequence = 0;
+// Keep each browser tab and server runtime in its own 64-bit worker ID space.
+export function createDiagramIdGenerator(randomWorkerId: () => bigint) {
+	let workerId: bigint | undefined;
+	let lastMillis = 0;
+	let sequence = 0;
 
-export function newDiagramId(): string {
-	// A 64-bit random worker ID keeps independent browser tabs and the server in separate ID spaces.
-	workerId ??= crypto.getRandomValues(new BigUint64Array(1))[0]!;
-	const now = Date.now();
-	if (now > lastMillis) {
-		lastMillis = now;
-		sequence = 0;
-	} else if (++sequence === 4096) {
-		lastMillis++;
-		sequence = 0;
-	}
-	return ((BigInt(lastMillis) << 76n) | (workerId << 12n) | BigInt(sequence)).toString();
+	return (): string => {
+		workerId ??= randomWorkerId();
+		const now = Date.now();
+		if (now > lastMillis) {
+			lastMillis = now;
+			sequence = 0;
+		} else if (++sequence === 4096) {
+			lastMillis++;
+			sequence = 0;
+		}
+		return ((BigInt(lastMillis) << 76n) | (workerId << 12n) | BigInt(sequence)).toString();
+	};
 }
+
+export const newDiagramId = createDiagramIdGenerator(() => crypto.getRandomValues(new BigUint64Array(1))[0]!);

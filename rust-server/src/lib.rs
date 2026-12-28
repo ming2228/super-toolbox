@@ -343,6 +343,7 @@ fn transport(
                             .get("x-node-tools-desktop")
                             .is_some_and(|v| v == d.token.as_str()))
             });
+        let asset = req.uri().path().starts_with("/bundled/");
         let immutable = !html && fingerprinted.is_match(req.uri().path());
         let mut index = index.clone();
         async move {
@@ -384,6 +385,10 @@ fn transport(
                         HeaderValue::from_static("public, max-age=31536000, immutable"),
                     );
                 }
+            }
+            if asset && res.status() == StatusCode::NOT_FOUND {
+                res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return res;
             }
             // MCP uses a JSON-RPC 404 for unknown methods.
             if web_enabled
@@ -492,6 +497,14 @@ mod tests {
                 (name != "plain.js").then_some("public, max-age=31536000, immutable")
             );
         }
+        let req = Request::builder()
+            .uri("/bundled/MindMapPage-Old12345.js")
+            .header("host", "127.0.0.1:1234")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
         let _ = std::fs::remove_dir_all(root);
     }
 }

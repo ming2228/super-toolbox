@@ -1,3 +1,4 @@
+import {submoduleBlock, type SubmoduleNavigation} from "../../../shared/gitSubmodule.ts";
 import {VirtualChanges} from "../components/git/VirtualChanges";
 import {pickServerDirectory} from "../utils/serverPathPicker.ts";
 import GitEnvironmentManager, {useGitEnvironment} from "../components/git/GitEnvironmentManager";
@@ -30,6 +31,7 @@ import {
 	Radio,
 	Select,
 	Spin,
+	Switch,
 	Segmented,
 	Tooltip,
 	Tag,
@@ -74,12 +76,14 @@ import localFiles, {type HostFsBrowseResult} from "../http/localFiles.ts";
 import {
 	branchLabel,
 	nextSkip,
+	commitLaneLayout,
 	parseSideBySideDiff,
 	showWorktreeSelect,
 	type GitMainTab,
 	type SideBySideRow
 } from "../components/git/gitLogModel.ts";
 import {highlightDiffSides} from "../components/git/diffHighlightLoader.ts";
+import {userStorage} from "../utils/userStorage.ts";
 import {copyToClipboard} from "../utils/utils.ts";
 import GitConflictEditor, {type ConflictDraft} from "../components/git/GitConflictEditor.tsx";
 import type {HighlightLine} from "../components/git/diffHighlight.ts";
@@ -89,6 +93,7 @@ import "../components/git/gitWorkspace.css";
 
 const {Text} = Typography;
 
+const graphPreference = "git.showCommitGraph";
 const LANE_COLORS = ["#1677ff", "#52c41a", "#fa8c16", "#eb2f96", "#722ed1", "#13c2c2", "#faad14", "#f5222d"];
 const DIFF_BEFORE_BG = "rgba(180, 60, 70, 0.22)";
 const DIFF_AFTER_BG = "rgba(40, 130, 70, 0.22)";
@@ -313,6 +318,26 @@ function DiffView({text, loading, added}: {text: string; loading: boolean; added
 	);
 }
 
+function CommitLane({row, lanes}: {
+	row: ReturnType<typeof layoutCommitGraph>[number];
+	lanes: ReturnType<typeof commitLaneLayout>;
+}) {
+	return (
+		<span className="git-commit-lane" style={{width: lanes.width}} aria-hidden>
+			<svg width={lanes.width} height="100%" fill="none" strokeWidth={lanes.stroke}>
+				{row.through.map(lane => <line key={lane} opacity={lanes.throughOpacity} x1={lanes.x(lane)} x2={lanes.x(lane)}
+					y1="0" y2="100%" stroke={LANE_COLORS[lane % LANE_COLORS.length]}/>)}
+				{row.incoming && <line x1={lanes.x(row.lane)} x2={lanes.x(row.lane)} y1="0" y2={22} stroke={LANE_COLORS[row.lane % LANE_COLORS.length]} />}
+				{row.parentLanes.map((lane, index) => <g key={index} stroke={LANE_COLORS[lane % LANE_COLORS.length]}>
+					<path d={`M${lanes.x(row.lane)} 22 C${lanes.x(row.lane)} 36 ${lanes.x(lane)} 30 ${lanes.x(lane)} 44`}/>
+					<line x1={lanes.x(lane)} x2={lanes.x(lane)} y1={44} y2="100%"/>
+				</g>)}
+				<circle cx={lanes.x(row.lane)} cy={22} r={lanes.radius} fill={LANE_COLORS[row.lane % LANE_COLORS.length]} />
+			</svg>
+		</span>
+	);
+}
+
 function shortHash(hash: string): string {
 	return hash.slice(0, 7);
 }
@@ -368,6 +393,15 @@ export default function GitPage() {
 		return () => {active = false;};
 	}, [reloadTick]);
 
+	const [showGraph, setShowGraph] = useState(() => {
+		try { return userStorage.getItem(graphPreference) === "true"; }
+		catch { return false; }
+	});
+	const toggleGraph = (enabled: boolean) => {
+		setShowGraph(enabled);
+		try { userStorage.setItem(graphPreference, String(enabled)); }
+		catch { /* Keep the session preference if storage is unavailable. */ }
+	};
 	const [allBranches, setAllBranches] = useState(false);
 	const [commits, setCommits] = useState<GitCommit[]>([]);
 	const [skip, setSkip] = useState(0);
@@ -426,6 +460,7 @@ export default function GitPage() {
 	const [comparison, setComparison] = useState<GitCommit>();
 	const [changesLoading, setChangesLoading] = useState(false);
 	const [selectedChangePath, setSelectedChangePath] = useState<string | null>(null);
+	const [childRepo, setChildRepo] = useState<{path:string; root:string; version:string}>();
 	const [changeDiff, setChangeDiff] = useState("");
 	const [changeDiffLoading, setChangeDiffLoading] = useState(false);
 	const [commitTitle, setCommitTitle] = useState("");
@@ -448,11 +483,8 @@ export default function GitPage() {
 	const previews = useRef(new Map<string,string>());
 
 	// Recompute over the loaded pages so edges do not jump at page boundaries.
-	const graph = useMemo(() => layoutCommitGraph(commits.map(c => search ? {...c, parents: []} : c)), [commits, search]);
-	const laneWidth = useMemo(
-		() => (graph.reduce((m, c) => Math.max(m, c.lane, ...c.parentLanes), 0) + 1) * 16,
-		[graph]
-	);
+	const graph = useMemo(() => showGraph && !search ? layoutCommitGraph(commits) : [], [commits, search, showGraph]);
+	const lanes = useMemo(() => commitLaneLayout(graph), [graph]);
 	const worktreeCount = worktrees.length;
 	const activeWorktree = useMemo(
 		() => worktrees.find((w) => w.path === worktreePath) ?? worktrees[0] ?? null,
@@ -460,13 +492,29 @@ export default function GitPage() {
 	);
 	// Only pass ?worktree= when the user can actually pick one.
 	const worktreeParam = showWorktreeSelect(worktreeCount) ? (worktreePath ?? undefined) : undefined;
+	const [workspaceTick, setWorkspaceTick] = useState(0);
+	const [modules, setModules] = useState<SubmoduleNavigation & {repoId:string; worktree?:string}>();
+	const navigation = modules && modules.repoId === repoId && modules.worktree === worktreeParam ? modules : undefined;
+	const parent = navigation?.parent;
+	const pinned = parent?.target;
+	const atPinned = !!pinned && !currentBranch && currentHead === pinned;
+	useEffect(() => {
+		if (!repoId || overviewRepoId !== repoId || degraded) return;
+		let active = true;
+		void gitApi.submodules(repoId,worktreeParam).then(res => {
+			if (!active) return;
+			setModules(res.success && res.result ? {...res.result,repoId,worktree:worktreeParam} : undefined);
+			if (!res.success) message.warning(res.message || "读取子模块失败");
+		});
+		return () => {active = false;};
+	}, [repoId, overviewRepoId, worktreeParam, degraded, workspaceTick]);
 	const version = snapshot && snapshot.repoId === repoId && snapshot.worktree === worktreeParam
 		? snapshot.version : "";
 	const conflicts = mergeState?.conflicts ?? revertState?.conflicts ?? cherryPickState?.conflicts ?? [];
 	const operationActive = Boolean(mergeState || revertState || cherryPickState);
 	const busy = committing || merging || switching || resolvingConflict || changesLoading || syncing;
 	const large = version.startsWith("list:");
-	const stagedFiles = useMemo(() => changeFiles.filter(f => f.staged).map(f => f.path), [changeFiles]);
+	const stagedFiles = useMemo(() => changeFiles.filter(f => f.staged && !submoduleBlock(f.submodule)).map(f => f.path), [changeFiles]);
 	const selectedChangeFile = useMemo(() => changeFiles.find(f => f.path === selectedChangePath), [changeFiles, selectedChangePath]);
 	const refresh = () => setReloadTick(n => n + 1);
 	useEffect(() => {
@@ -622,7 +670,6 @@ export default function GitPage() {
 		void fetchLog(0);
 	}, [repoId, overviewRepoId, worktreeParam, allBranches, fetchLog, resetLog, unavailable]);
 
-	const [workspaceTick, setWorkspaceTick] = useState(0);
 	const [refsTick, setRefsTick] = useState(0);
 	const [stashTick, setStashTick] = useState(0);
 	// Stop outstanding polls while a context menu is open so a late refresh cannot dismiss it.
@@ -678,12 +725,13 @@ export default function GitPage() {
 					setWorkspaceError("");
 					setSnapshot({repoId, worktree: worktreeParam, version, revision:changeRes.result.revision});
 					const light = version.startsWith("list:");
-					const staged = files.filter(file => file.staged);
+					const eligible = files.filter(file => !submoduleBlock(file.submodule));
+					const staged = eligible.filter(file => file.staged);
 					const onlyIndex = Boolean(branchRes.result.merge) || (staged.length > 0 && !branchRes.result.revert &&
 						!branchRes.result.cherryPick && (preserve ? stagedOnly : true));
 					setStagedOnly(onlyIndex);
 					setChecked(previous => preserve
-						? retainChecked(files, onlyIndex, previous)
+						? retainChecked(eligible, onlyIndex, previous)
 						: staged.map(file => file.path));
 					setChangeFiles(files);
 					setSelectedChangePath((prev) =>
@@ -706,6 +754,7 @@ export default function GitPage() {
 	const previousDiff = useRef("");
 	useEffect(() => {
 		const seq = ++changeDiffSeq.current;
+		setChildRepo(undefined);
 		const key = JSON.stringify([repoId, worktreeParam, selectedChangePath, stagedOnly]);
 		if (!repoId || !selectedChangePath || degraded || !version || conflicts.includes(selectedChangePath)) {
 			previousDiff.current = "";
@@ -722,11 +771,12 @@ export default function GitPage() {
 		const controller = new AbortController();
 		const timer = window.setTimeout(async () => {
 			try {
-				const res = await gitApi.selectionDiff(repoId, path, stagedOnly, worktreeParam, selectedChangeFile?.oldPath, large, controller.signal);
+				const res = await gitApi.selectionDiff(repoId, path, stagedOnly, worktreeParam, selectedChangeFile?.oldPath, large || !!selectedChangeFile?.submodule, controller.signal);
 				if (seq !== changeDiffSeq.current || controller.signal.aborted) return;
 				if (res.code === 200) {
 					if (res.result && typeof res.result !== "string") {
-						previews.current.set(path, res.result.fingerprint);
+						if (res.result.submodulePath) setChildRepo({path, root:res.result.submodulePath, version});
+						if (large) previews.current.set(path, res.result.fingerprint);
 						setChangeDiff(res.result.text);
 					} else setChangeDiff(res.result || "");
 				} else { setChangeDiff(""); message.error(res.message || "读取未提交差异失败"); }
@@ -1012,24 +1062,44 @@ export default function GitPage() {
 		}
 	};
 
-	const discard = async (file: WorkspaceFile) => {
-		if (!caps.restore || !repoId || !version || operationActive || busy) return;
+	const discard = async (files: WorkspaceFile[]) => {
+		if (!caps.restore || !repoId || !version || operationActive || busy || !files.length) return;
+		if (files.length > 2000) { message.warning("单次最多放弃 2000 项修改，请分批勾选"); return; }
+		const paths = files.map(file => file.path);
+		const modules = files.filter(file => file.submodule);
+		const single = files.length === 1 ? files[0] : undefined;
+		const added = files.filter(file => !file.submodule && file.status === "A").length;
 		setCommitting(true);
 		try {
 			let guard = version;
 			if (large) {
-				const prepared = await gitApi.prepareSelection(repoId, [file.path], version, worktreeParam, previews.current);
+				const prepared = await gitApi.prepareSelection(repoId, paths, version, worktreeParam, previews.current);
 				if (!prepared.success || !prepared.result) {message.error(prepared.message); return;}
 				guard = prepared.result.version;
-				if (!await modal.confirm({title:"放弃当前磁盘上的修改？", content:file.path + (file.status === "A" ? " 将从磁盘删除，无法撤销。" : " 的暂存区和工作区修改均会丢失，无法撤销。"),
-					okText:"确认放弃", okButtonProps:{danger:true}, cancelText:"取消", autoFocusButton:"cancel"})) return;
 			}
-			const result = await gitApi.discard(repoId, file.path, guard, worktreeParam);
-			if (result.code === 200) message.success("已放弃该文件的修改");
+			const confirmed = await modal.confirm({
+				title:single ? single.submodule ? "放弃子模块的版本变更？" : "放弃此项修改？" : `放弃选中的 ${files.length} 项修改？`,
+				content:<Flex vertical gap={8}>
+					<div style={{maxHeight:180, overflow:"auto", overflowWrap:"anywhere"}}>
+						{files.map(file => <div key={file.path}>{file.oldPath && file.oldPath+" → "}{file.path}</div>)}
+					</div>
+					{added > 0 && <Text type="danger">{added} 个新增文件将从磁盘删除，无法撤销。</Text>}
+					{files.length > modules.length + added && <Text>所列文件的暂存和工作区修改都会丢失，无法撤销。</Text>}
+					{modules.length > 0 && <>
+						<Text>子模块将使用父仓库指定的版本{single?.submodule && <Text code>{single.submodule.head.slice(0,12)}</Text>}。</Text>
+						{modules.some(file => file.staged) && <Text>已暂存的子模块版本变更也会一并取消。</Text>}
+						<Text strong>不会删除任何提交，也不会改动已有分支。</Text>
+					</>}
+				</Flex>,
+				okText:"确认放弃", okButtonProps:{danger:true}, cancelText:"取消", autoFocusButton:"cancel"
+			});
+			if (!confirmed) return;
+			const result = await gitApi.discard(repoId, paths, guard, worktreeParam);
+			if (result.code === 200) message.success(single?.submodule ? "已放弃子模块的版本变更" : `已放弃 ${files.length} 项修改`);
 			else message.error(result.message || "放弃修改失败");
+			refresh();
 		} finally {
 			setCommitting(false);
-			refresh();
 		}
 	};
 
@@ -1084,14 +1154,40 @@ export default function GitPage() {
 	};
 
 	const selectedCommit = commits.find((c) => c.hash === selectedHash) ?? null;
-	const branch = currentBranch || (activeWorktree ? branchLabel(activeWorktree) : "") || "未选择分支";
+	const branch = currentBranch || (currentHead
+		? (atPinned ? "父仓库指定版本 · " : "分离 HEAD · ") + currentHead.slice(0,7)
+		: (activeWorktree ? branchLabel(activeWorktree) : "") || "未选择分支");
+	const openRepository = (root: string) => {
+		const existing = repos.find(item => item.path === root);
+		if (existing) setRepoId(existing.id);
+		else void confirmAdd(root);
+	};
+	const returnToVersion = async () => {
+		if (!repoId || !pinned || !currentHead || atPinned || branchDisabled || !caps.switch) return;
+		setSwitching(true);
+		try {
+			const confirmed = await modal.confirm({
+				title:"返回父仓库指定版本？",
+				content:<Flex vertical gap={8}>
+					<Text>将 {repo?.name} 从 {branch} 切换到 <Text code>{pinned.slice(0,12)}</Text>，退出当前分支，进入分离 HEAD 状态。</Text>
+					<Text>分支指向和父仓库暂存区保持不变。有未提交的修改时会停止切换。</Text>
+					{!currentBranch && <Text type="warning">如果当前提交尚未保存在分支上，建议先创建分支，方便日后找回。</Text>}
+				</Flex>, okText:"返回指定版本", cancelText:"取消"
+			});
+			if (!confirmed) return;
+			const res = await gitApi.checkoutParentVersion(repoId,{head:currentHead,branch:currentBranch,target:pinned},worktreeParam);
+			if (res.success) message.success("已返回父仓库指定版本");
+			else message.error(res.message || "切换失败");
+			refresh();
+		} finally {setSwitching(false);}
+	};
 	const reveal = async () => {
 		if (!access?.local || !repoId) return;
 		const res = await gitApi.reveal(repoId, worktreeParam);
 		if (!res.success) message.error(res.message || "无法打开仓库目录");
 	};
 	const noChanges = !changeFiles.length && !operationActive;
-	const scopeBusy = busy || reposLoading;
+	const scopeBusy = busy || reposLoading || adding;
 	const workspaceReady = Boolean(repoId && overviewRepoId === repoId && version && !workspaceError);
 	const oversized = large || listingTooLarge;
 	const branchDisabled = (!workspaceReady && !listingTooLarge) || scopeBusy || unavailable || operationActive;
@@ -1226,6 +1322,16 @@ export default function GitPage() {
 			<button type="button" role="tab" aria-selected={tab === "log"} disabled={resolvingConflict}
 				onClick={() => chooseTab("log")}><HistoryOutlined/>提交历史</button>
 		</div>
+		<Tooltip title="刷新工作区">
+			<Button size="small" type="text" aria-label="刷新工作区" disabled={busy}
+				icon={<ReloadOutlined spin={changesLoading || logLoading}/>} onClick={refresh}/>
+		</Tooltip>
+		{tab === "log" && <Tooltip title={search ? "搜索时暂时隐藏分支图，清空搜索后可查看" : "显示提交之间的分叉与合并关系"}>
+			<Flex align="center" gap={6} style={{flexShrink:0}}>
+				<Text type="secondary" style={{fontSize:12}}>分支图</Text>
+				<Switch size="small" aria-label="分支图" checked={showGraph} onChange={toggleGraph}/>
+			</Flex>
+		</Tooltip>}
 		{tab === "changes" && <Dropdown trigger={["click"]} disabled={!workspaceReady || busy} menu={{
 			items: [
 				{key:"stash/push", label:"保存到 Stash", disabled:!caps.stashWrite || noChanges || operationActive, icon:<InboxOutlined/>},
@@ -1250,10 +1356,10 @@ export default function GitPage() {
 					<Text type="secondary" style={{fontSize: 12}}>已加载 {commits.length} 条</Text>
 				</Flex>
 				{pushNotice && <Text type="secondary" style={{fontSize: 12, padding: "0 12px 8px"}}>{pushNotice}</Text>}
-				<Flex gap={6} style={{padding:"0 12px 10px"}}>
+				<Flex align="center" gap={6} style={{padding:"0 12px 10px"}}>
 					<Select size="small" value={byAuthor ? "author" : "message"} onChange={value => setByAuthor(value === "author")}
 						options={[{label:"说明", value:"message"}, {label:"作者", value:"author"}]} />
-					<Input.Search size="small" defaultValue={search} placeholder={byAuthor ? "搜索提交作者" : "搜索标题或描述"} allowClear
+					<Input.Search style={{minWidth:0,flex:1}} size="small" defaultValue={search} placeholder={byAuthor ? "搜索提交作者" : "搜索标题或描述"} allowClear
 						onSearch={value => setSearch(value.trim())} />
 				</Flex>
 				{baseCommit && <Flex align="center" gap={4} style={{padding:"0 8px 8px"}}>
@@ -1266,7 +1372,7 @@ export default function GitPage() {
 					{commits.length === 0 && !logLoading ? (
 						<Empty style={{marginTop: 48}} description={repoId ? "没有提交记录" : "请先添加仓库"} />
 					) : (
-						graph.map((c) => (
+						commits.map((c,index) => (
 							<button
 								type="button"
 								key={c.hash}
@@ -1276,18 +1382,7 @@ export default function GitPage() {
 								aria-pressed={c.hash === selectedHash}
 								title={c.subject}
 							>
-								<span className="git-commit-lane" style={{width: laneWidth}} aria-hidden>
-									<svg width={laneWidth} height="100%" fill="none" strokeWidth={2}>
-										{c.through.map(lane => <line key={lane} x1={lane * 16 + 8} x2={lane * 16 + 8}
-											y1="0" y2="100%" stroke={LANE_COLORS[lane % LANE_COLORS.length]}/>)}
-										{c.incoming && <line x1={c.lane * 16 + 8} x2={c.lane * 16 + 8} y1="0" y2={22} stroke={LANE_COLORS[c.lane % LANE_COLORS.length]} />}
-										{c.parentLanes.map((lane, index) => <g key={index} stroke={LANE_COLORS[lane % LANE_COLORS.length]}>
-											<path d={`M${c.lane * 16 + 8} 22 C${c.lane * 16 + 8} 36 ${lane * 16 + 8} 30 ${lane * 16 + 8} 44`}/>
-											<line x1={lane * 16 + 8} x2={lane * 16 + 8} y1={44} y2="100%"/>
-										</g>)}
-										<circle cx={c.lane * 16 + 8} cy={22} r={5} fill={LANE_COLORS[c.lane % LANE_COLORS.length]} />
-									</svg>
-								</span>
+								{graph[index] && <CommitLane row={graph[index]} lanes={lanes}/>}
 								<span className="git-commit-content">
 									<span className="git-commit-title">
 										<span className="git-commit-subject">{c.subject}</span>
@@ -1371,7 +1466,7 @@ export default function GitPage() {
 					}} stagedOnly={stagedOnly} operationActive={operationActive} conflicts={conflicts}
 					showChecks={!revertState && !cherryPickState && !conflicts.length}
 					commitDisabled={!caps.commit || busy || !version} discardDisabled={!caps.restore || busy || !version}
-					onDiscard={discard} preflight={large} workspaceReady={workspaceReady}/>
+					onDiscard={discard} workspaceReady={workspaceReady}/>
 				{!noChanges && !revertState && !cherryPickState && !conflicts.length && <Flex vertical gap={8} className="git-compose">
 					<Input
 						value={commitTitle}
@@ -1437,8 +1532,23 @@ export default function GitPage() {
 					<FileTextOutlined/><Text strong ellipsis title={selectedChangePath}>{selectedChangePath}</Text>
 					<Tag>{stagedOnly ? "已暂存版本" : "工作区版本"}</Tag>
 				</Flex>
-				<DiffView key={selectedChangePath} text={changeDiff} loading={changeDiffLoading}
-					added={selectedChangeFile?.status === "A"}/>
+				{selectedChangeFile?.submodule ? <Flex vertical gap={12} style={{overflow:"auto"}}>
+					<Flex align="center" gap={8} wrap>
+						<Tag color="blue">子模块</Tag>
+						{childRepo?.path === selectedChangePath && childRepo?.version === version &&
+							<Button size="small" icon={<FolderOpenOutlined/>} loading={adding} disabled={scopeBusy}
+								title="已登记的子模块会直接切换，否则会添加到仓库列表"
+								onClick={() => openRepository(childRepo.root)}>打开子模块</Button>}
+					</Flex>
+					{submoduleBlock(selectedChangeFile.submodule) && <Alert type="warning" showIcon
+						title={submoduleBlock(selectedChangeFile.submodule)}/>}
+					{changeDiffLoading ? <Spin/> : <>
+						<Text strong>{changeDiff.split("\n",1)[0] || "无法读取子模块，请刷新工作区"}</Text>
+						{changeDiff.includes("\n") && <pre style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere",
+							fontSize:13, lineHeight:1.8, margin:0}}>{changeDiff.slice(changeDiff.indexOf("\n")+1)}</pre>}
+					</>}
+				</Flex> : <DiffView key={selectedChangePath} text={changeDiff} loading={changeDiffLoading}
+					added={selectedChangeFile?.status === "A"}/>}
 			</> : <div className="git-landing"><Text type="secondary">{large ? "点击文件查看差异" : "没有待预览的差异"}</Text></div>}
 			</Flex>
 		</Flex>
@@ -1468,6 +1578,17 @@ export default function GitPage() {
 			</Modal>
 			<header className="git-main-bar">
 				<GitScopePicker label="当前仓库" value={repo?.name || "选择仓库"} icon={<FolderOutlined/>}
+					badge={parent ? "子模块" : undefined}
+					shortcuts={[
+						...(parent ? [{title:"父仓库",items:[{
+							name:"返回父仓库 · " + (repos.find(item => item.path === parent.root)?.name || parent.root.split(/[\\/]/).pop()),
+							detail:"只切换仓库视图，保留当前版本",run:() => openRepository(parent.root)
+						}]}] : []),
+						...(navigation?.children.length ? [{title:"子模块", items:navigation.children.map(child => ({
+							name:child.name, disabled:!child.root, detail:child.root ? "打开子模块" : "未初始化或目录不可用",
+							run:() => {if (child.root) openRepository(child.root);}
+						}))}] : [])
+					]}
 					options={repos.map(item => ({key:item.id, name:item.name, detail:item.path}))}
 					selected={repoId} disabled={scopeBusy} onSelect={setRepoId}
 					contextItems={({name, detail}) => [
@@ -1492,6 +1613,11 @@ export default function GitPage() {
 						] : [])
 					]} />
 				<GitScopePicker label="当前分支" value={repoId ? branch : "未选择分支"} icon={<BranchesOutlined/>}
+					shortcuts={parent ? [{title:"父仓库指定版本", items:[{
+						name:pinned ? pinned.slice(0,12) : "父仓库尚未提交该子模块",
+						detail:atPinned ? "正在查看该版本" : pinned ? "返回指定版本" : undefined,
+						disabled:!pinned || atPinned || !caps.switch || !currentHead, run:() => void returnToVersion()
+					}]}] : undefined}
 					options={branches.map(name => ({key:name, name, upstream:upstreams.get(name)}))}
 					onOpenChange={setBranchPickerOpen} remoteBranches={remoteData?.branches ?? []} onRemoteSelect={selectRemote}
 					selectionDisabled={!caps.switch} disabled={branchDisabled} selected={currentBranch}
@@ -1547,9 +1673,6 @@ export default function GitPage() {
 						snapshot={remoteData} onBranches={setRemoteSnapshot} access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick + credentialRevision} onRefresh={refresh}
 						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded || !!workspaceError}
 						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>}
-					{repoId && <Tooltip title="刷新工作区">
-						<Button type="text" aria-label="刷新工作区" disabled={busy} icon={<ReloadOutlined spin={changesLoading}/>} onClick={refresh}/>
-					</Tooltip>}
 					<Button type="text" aria-label="Git 环境" title={environment.tool ? "Git " + environment.tool.version + " · 管理环境" : "Git 环境"}
 						disabled={busy} icon={<SettingOutlined/>} onClick={manageGit}>Git 环境</Button>
 				</div>

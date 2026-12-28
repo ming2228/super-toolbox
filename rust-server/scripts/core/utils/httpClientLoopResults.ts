@@ -52,10 +52,10 @@ function unpack<T>(value: string, key: string): T {
 }
 
 // Large source arrays belong in the detail, not in every row of a page.
-function summary({response: _response, postVariables: _post, partialResponse: _partial, variables, ...row}: LoopResult): LoopResultSummary {
+function summary({response: _response, postVariables: _post, partialResponse: _partial, variables, ...row}: LoopResult, shared: LoopResult["variables"]): LoopResultSummary {
 	const preview: LoopResult["variables"] = Object.create(null);
 	for (const [name, value] of Object.entries(variables)) {
-		preview[name] = stringifyExact(value)!.length <= 1024 ? value :
+		preview[name] = shared[name] !== value && stringifyExact(value)!.length <= 1024 ? value :
 			Array.isArray(value) ? `[数组 · ${value.length} 项，详见详情]` : "[长变量，详见详情]";
 	}
 	return {...row, variables: preview};
@@ -68,23 +68,45 @@ function prune() {
 	)`).run(FINISHED_RUN_CAP);
 }
 
-export function createRun(snapshot: LoopRunSnapshot) {
-	getVaultDb().prepare(`INSERT INTO loop_data.loop_run(id,request_id,case_id,snapshot_enc)
-		VALUES(?,?,?,?)`).run(snapshot.id, snapshot.requestId, snapshot.caseId, pack(snapshot, resolveActiveKeyMaterial()));
+type Variables = LoopResult["variables"];
+type StoredDetail = LoopResult & {beforeRefs?: string[]; afterRefs?: string[]};
+
+export function createRun(snapshot: LoopRunSnapshot, shared: Variables = {}) {
+	const db = getVaultDb();
+	const key = resolveActiveKeyMaterial();
+	db.transaction(() => {
+		db.prepare(`INSERT INTO loop_data.loop_run(id,request_id,case_id,snapshot_enc)
+			VALUES(?,?,?,?)`).run(snapshot.id, snapshot.requestId, snapshot.caseId, pack(snapshot, key));
+		if (Object.keys(shared).length) db.prepare("INSERT INTO loop_data.loop_input(run_id,variables_enc) VALUES(?,?)")
+			.run(snapshot.id, pack(shared, key));
+	})();
 }
 
-export function persistRun(snapshot: LoopRunSnapshot, row?: LoopResult) {
+function compact(row: LoopResult, shared: Variables): StoredDetail {
+	const beforeRefs: string[] = [], afterRefs: string[] = [];
+	const omitShared = (values: Variables, refs: string[]) => Object.fromEntries(
+		Object.entries(values).filter(([name, value]) => {
+			if (!Object.hasOwn(shared, name) || shared[name] !== value) return true;
+			refs.push(name);
+			return false;
+		})
+	);
+	return {...row, variables: omitShared(row.variables, beforeRefs),
+		postVariables: omitShared(row.postVariables, afterRefs), beforeRefs, afterRefs};
+}
+
+export function persistRun(snapshot: LoopRunSnapshot, row?: LoopResult, shared: Variables = {}) {
 	const db = getVaultDb();
 	const key = resolveActiveKeyMaterial();
 	db.transaction(() => {
 		if (row) {
 			db.prepare(`INSERT INTO loop_data.loop_result(run_id,iteration,summary_enc,detail_enc)
-				VALUES(?,?,?,?)`).run(snapshot.id, row.iteration, pack(summary(row), key), pack(row, key));
+				VALUES(?,?,?,?)`).run(snapshot.id, row.iteration, pack(summary(row, shared), key), pack(compact(row, shared), key));
 		}
 		const active = snapshot.state === "running" || snapshot.state === "stopping";
 		db.prepare(`UPDATE loop_data.loop_run SET snapshot_enc=?,
 			finished_order=CASE WHEN ? THEN NULL ELSE (SELECT coalesce(max(finished_order),0)+1 FROM loop_data.loop_run) END
-			WHERE id=?`).run(pack(snapshot, key), active, snapshot.id);
+			WHERE id=?`).run(pack(snapshot, key), Number(active), snapshot.id);
 		if (!active) prune();
 	})();
 }
@@ -95,7 +117,7 @@ export function readRun(id?: string, requestId?: string, caseId?: string | null)
 		? db.prepare("SELECT snapshot_enc FROM loop_data.loop_run WHERE id=?").get(id)
 		: db.prepare(`SELECT snapshot_enc FROM loop_data.loop_run
 			WHERE (? IS NULL OR request_id=?) AND (? OR case_id IS ?) ORDER BY rowid DESC LIMIT 1`)
-			.get(requestId || null, requestId || null, caseId === undefined, caseId || null)
+			.get(requestId || null, requestId || null, Number(caseId === undefined), caseId || null)
 	) as {snapshot_enc: string} | undefined;
 	if (!record) return null;
 	const snapshot = unpack<LoopRunSnapshot>(record.snapshot_enc, resolveActiveKeyMaterial());
@@ -111,14 +133,25 @@ export function readRun(id?: string, requestId?: string, caseId?: string | null)
 export function readPage(id: string, offset: number, limit: number): LoopResultSummary[] {
 	const key = resolveActiveKeyMaterial();
 	const records = getVaultDb().prepare(`SELECT summary_enc FROM loop_data.loop_result
-		WHERE run_id=? AND iteration>? ORDER BY iteration LIMIT ?`).all(id, offset, limit) as {summary_enc:string}[];
+		WHERE run_id=? ORDER BY iteration LIMIT ? OFFSET ?`).all(id, limit, offset) as {summary_enc:string}[];
 	return records.map(row => unpack<LoopResultSummary>(row.summary_enc, key));
 }
 
 export function readDetail(id: string, iteration: number): LoopResult | null {
 	const record = getVaultDb().prepare("SELECT detail_enc FROM loop_data.loop_result WHERE run_id=? AND iteration=?")
 		.get(id, iteration) as {detail_enc:string} | undefined;
-	return record ? unpack<LoopResult>(record.detail_enc, resolveActiveKeyMaterial()) : null;
+	if (!record) return null;
+	const key = resolveActiveKeyMaterial();
+	const {beforeRefs = [], afterRefs = [], ...row} = unpack<StoredDetail>(record.detail_enc, key);
+	if (beforeRefs.length || afterRefs.length) {
+		const input = getVaultDb().prepare("SELECT variables_enc FROM loop_data.loop_input WHERE run_id=?").get(id) as {variables_enc:string};
+		const shared = unpack<Variables>(input.variables_enc, key);
+		const restore = (names: string[], values: Variables) =>
+			({...Object.fromEntries(names.map(name => [name, shared[name]])), ...values});
+		row.variables = restore(beforeRefs, row.variables);
+		row.postVariables = restore(afterRefs, row.postVariables);
+	}
+	return row;
 }
 
 // Key changes run inside the vault transaction. Process only one detail at a time.
@@ -131,6 +164,8 @@ export function reencryptLoopResults(from: string, to: string) {
 	const update = db.prepare("UPDATE loop_data.loop_result SET summary_enc=?,detail_enc=? WHERE run_id=? AND iteration=?");
 	for (const run of runs) {
 		db.prepare("UPDATE loop_data.loop_run SET snapshot_enc=? WHERE id=?").run(rotate(run.snapshot_enc), run.id);
+		const input = db.prepare("SELECT variables_enc FROM loop_data.loop_input WHERE run_id=?").get(run.id) as {variables_enc:string} | undefined;
+		if (input) db.prepare("UPDATE loop_data.loop_input SET variables_enc=? WHERE run_id=?").run(rotate(input.variables_enc), run.id);
 		let cursor = 0;
 		for (;;) {
 			const row = next.get(run.id, cursor) as {iteration:number; summary_enc:string; detail_enc:string} | undefined;

@@ -96,12 +96,16 @@ export default {
 			{...input, runId, ...managedQueryOptions()}, queryControl),
 	session: (id: string, session: string, action: "commit" | "rollback" | "close") =>
 		request.post<null>(`${connection(id)}/session`, {session, action}, changes),
-	rows: (target: DatabaseTarget, query: DatabaseQuery, session?: string, previewSession?: string) => request.get<DatabasePage>(`${connection(target.connectionId)}/rows`, {
-		...tableParams(target), page: query.page, size: query.size,
-		...(session ? {session} : {}),
-		...(previewSession ? {previewSession} : {}),
-		...(query.filterColumn && query.filter ? {filterColumn: query.filterColumn, filter: query.filter} : {})
-	}),
+	rows: (target: DatabaseTarget, query: DatabaseQuery, session?: string, previewSession?: string) => query.where
+		? request.post<DatabasePage>(rowUrl(target, "/search", session) + "&" + new URLSearchParams({
+			page: String(query.page), size: String(query.size), ...(previewSession ? {previewSession} : {})
+		}), {where: query.where}, changes)
+		: request.get<DatabasePage>(`${connection(target.connectionId)}/rows`, {
+			...tableParams(target), page: query.page, size: query.size,
+			...(session ? {session} : {}),
+			...(previewSession ? {previewSession} : {}),
+			...(query.filterColumn && query.filter ? {filterColumn: query.filterColumn, filter: query.filter} : {})
+		}),
 	insert: (target: DatabaseTarget, values: DatabaseFieldValue[], session?: string) => request.post<null>(rowUrl(target, "", session), {values}, changes),
 	edit: (target: DatabaseTarget, key: string[], values: DatabaseFieldValue[], session: string, editId?: string) =>
 		request.patch<null>(rowUrl(target, "", session), {key, values, editId}, changes),

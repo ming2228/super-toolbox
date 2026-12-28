@@ -1,9 +1,11 @@
+import {parseSubmodule, submoduleBlock, type Submodule} from "../../../../../shared/gitSubmodule.js";
+import {childState, checkChild, restoreSubmodules, submoduleDiff} from "./submodule.js";
 import fs, {workspaceStatus, Buffer, createHash, type Stats} from "../../../storage/git.js";
 import type {GitFileChange} from "./parse.js";
 import {assertRepoFilePath} from "./paths.js";
 import {commitMessage, gitIn, gitOut, readWorkingDiff, resolveWorktree} from "./read.js";
 
-type FileChange = GitFileChange & {staged: boolean; unstaged: boolean};
+type FileChange = GitFileChange & {staged: boolean; unstaged: boolean; submodule?: Submodule};
 export type CommitSelection = {title: string; description?: string; version: string; paths: string[]; stagedOnly: boolean};
 
 function fail(statusCode: number, message: string) {
@@ -84,9 +86,11 @@ async function status(root: string, supplied?: string, scoped = false) {
 		const path = fields.slice(kind === "1" ? 8 : kind === "2" ? 9 : 10).join(" ");
 		const source = kind === "2" ? entries[++i] : undefined;
 		if (kind === "u") conflicts = true;
-		if (fields[2].startsWith("S") || fields.slice(3, 6).includes("160000")) submodules.add(path);
+		const link = parseSubmodule(fields);
+		if (link) submodules.add(path);
 		const status = xy.includes("R") ? "R" : /[AC]/.test(xy) ? "A" : xy.includes("D") ? "D" : "M";
 		const file: FileChange = {path, status, staged: xy[0] !== ".", unstaged: xy[1] !== "."};
+		if (link) file.submodule = link;
 		if (status === "R") file.oldPath = source;
 		changes.set(path, file);
 	}
@@ -114,6 +118,12 @@ export async function readRevision(repoPath: string, worktreePath?: string, larg
 		const stat = fileStat(root, file.path.replace(/\/$/, ""));
 		return stat && [stat.size, stat.mtime, stat.executable];
 	});
+	for (const file of state.files) {
+		if (file.submodule?.head && fileStat(root,file.path)?.isDirectory()) {
+			const child = await childState(root,file.path);
+			metadata.push(child && [child.current]);
+		}
+	}
 	const records = state.raw.replace(/^(?:# [^\0]*\0)+/, "");
 	const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 	return {
@@ -139,7 +149,7 @@ async function snapshot(root: string, scope?: string[], expected?: string, initi
 	// large binaries into QuickJS. Keep argument batches below the Windows limit.
 	// Check the entire byte budget before reading any file content. Include staged
 	// files because Git filters can hide raw changes from the index.
-	const pending: {name: string; stat?: Stats}[] = [];
+	const pending: {name: string; stat?: Stats; link?: Submodule}[] = [];
 	let bytes = 0;
 	for (const file of state.files) {
 		if (selected && !selected.has(file.path)) continue;
@@ -148,7 +158,7 @@ async function snapshot(root: string, scope?: string[], expected?: string, initi
 			const stat = fileStat(root, name);
 			if (stat?.isFile()) bytes += stat.size;
 			if (bytes > maxBytes) throw fail(413, "工作区过大，待检查的文件超过 256 MiB，请检查 .gitignore 或分批处理");
-			pending.push({name, stat});
+			pending.push({name, stat, link:file.submodule});
 		}
 	}
 	function checkPreview(name: string, value: string) {
@@ -168,8 +178,13 @@ async function snapshot(root: string, scope?: string[], expected?: string, initi
 		batch = [];
 		length = 0;
 	}
-	for (const {name, stat} of pending) {
-		if (stat?.isFile()) {
+	for (const {name, stat, link} of pending) {
+		if (link?.head && stat?.isDirectory() && !stat.isSymbolicLink()) {
+			// Porcelain only records that the child moved, not its current commit.
+			link.current = (await childState(root,name))?.current ?? null;
+			checkPreview(name, link.current ?? "-");
+			hash.update(JSON.stringify([name,link.current]));
+		} else if (stat?.isFile()) {
 			if (length + name.length > 12000) await flush();
 			batch.push(name);
 			length += name.length + 3;
@@ -244,7 +259,11 @@ function validatePaths(root: string, files: FileChange[], selected: FileChange[]
 		}
 	}
 	for (const file of selected) {
-		if (submodules.has(file.path)) throw fail(400, "暂不支持操作子模块");
+		if (submodules.has(file.path)) {
+			if (!file.submodule || file.oldPath || sources.has(file.path) || !fileStat(root,file.path)?.isDirectory())
+				throw fail(400, "子模块路径已变化，无法安全操作");
+			continue;
+		}
 		if (sources.has(file.path)) throw fail(400, "该路径也是重命名的源文件，请先处理重命名");
 		for (const name of names(file)) {
 			const stat = fileStat(root, name);
@@ -259,11 +278,13 @@ export async function readSelectionDiff(repoPath: string, path: string, stagedOn
 	const paths = oldPath ? [assertRepoFilePath(oldPath), assertRepoFilePath(path)] : [assertRepoFilePath(path)];
 	// Restrict status to the literal path(s), including both sides of a rename.
 	const raw = await gitOut(["--no-optional-locks", "--literal-pathspecs", "-C", root, "status", "--porcelain=v2",
-		"--renames", "--untracked-files=all", "-z", "--", ...paths]);
+		"--renames", "--ignore-submodules=none", "--untracked-files=all", "-z", "--", ...paths]);
 	const {files, untracked, submodules} = await status(root, raw, true);
 	const file = files.find(item => item.path === path);
 	if (!file) throw fail(409, "文件状态已变化，请刷新后重试");
+	if (file.submodule && !file.submodule.head) return submoduleBlock(file.submodule);
 	validatePaths(root, files, [file], submodules);
+	if (file.submodule) return submoduleDiff(root,path,file.submodule,stagedOnly,preview);
 	const stat = fileStat(root, path);
 	if (!stagedOnly && (stat?.size ?? 0) > 2 * 1024 * 1024) return "文件超过 2 MiB，已跳过差异预览";
 	async function fingerprint() {
@@ -353,6 +374,12 @@ export async function commitSelection(repoPath: string, body: CommitSelection, w
 	if (merge && !body.stagedOnly) throw fail(400, "合并提交只能使用已暂存的解决结果");
 	if (merge && excluded.length) throw fail(400, "合并提交必须包含所有已暂存文件");
 	validatePaths(root, files, selected, submodules);
+	for (const file of selected) {
+		if (!file.submodule) continue;
+		await checkChild(root,file.path,file.submodule);
+		if ((body.stagedOnly ? file.submodule.index : file.submodule.current) === file.submodule.head)
+			throw fail(400, "子模块所选版本与父仓库记录相同");
+	}
 
 	// Keep two private indexes. One is the user's next index, the other only
 	// contains the selected changes and is passed to git commit (including hooks).
@@ -403,23 +430,66 @@ export async function commitSelection(repoPath: string, body: CommitSelection, w
 	}
 }
 
-export async function discardFile(repoPath: string, body: {path: string; version: string}, worktreePath?: string) {
-	if (typeof body?.path !== "string") throw fail(400, "请选择一个文件");
-	const root = await rootOf(repoPath, worktreePath);
-	const {value: {files}, untracked, merge, submodules} = await guarded(root, body.version, [body.path]);
-	if (merge) throw fail(400, "请先完成或中止合并");
-	const file = files.find(item => item.path === body.path);
-	if (!file) throw fail(400, "只能放弃文件列表中的单个文件");
-	validatePaths(root, files, [file], submodules);
-	const paths = names(file);
-	const ignored = await gitOut(["-C", root, "check-ignore", "--no-index", "--", ...paths.map(name => "./" + name)], {okExit1: true});
-	if (ignored) throw fail(400, "不能放弃被 Git 忽略的文件");
-	const args = ["--literal-pathspecs", "-C", root];
-	if (file.status === "A") {
-		if (untracked.has(file.path)) await gitOut([...args, "clean", "-f", "--", file.path]);
-		else await gitOut([...args, "rm", "-f", "--", file.path]);
-	} else {
-		await gitOut([...args, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...paths]);
+// Keep literal arguments below the Windows command line limit, including quoted paths.
+function* pathBatches(paths: string[]) {
+	let batch: string[] = [];
+	let size = 0;
+	for (const path of paths) {
+		if (batch.length && size + path.length > 12000) {
+			yield batch;
+			batch = [];
+			size = 0;
+		}
+		batch.push(path);
+		size += path.length + 5;
 	}
-	return {path: file.path};
+	if (batch.length) yield batch;
+}
+
+export async function discardFiles(repoPath: string, body: {paths: string[]; version: string}, worktreePath?: string) {
+	const {paths,version} = body;
+	if (!Array.isArray(paths) || !paths.length || paths.some(path => typeof path !== "string" || !path) ||
+		new Set(paths).size !== paths.length) throw fail(400, "请选择有效且不重复的文件");
+	if (paths.length > maxChanges) throw fail(413, "单次最多放弃 2000 项修改");
+	const root = await rootOf(repoPath,worktreePath);
+	const recheck = () => guarded(root,version,paths);
+	const {value:{files},gitDir,untracked,merge,submodules} = await recheck();
+	if (merge) throw fail(400, "请先完成或中止合并");
+	if (fs.existsSync(fs.join(gitDir,"index.lock"))) throw fail(409, "暂存区已锁定，请稍后重试");
+	const requested = new Set(paths);
+	const selected = files.filter(file => requested.has(file.path));
+	if (selected.length !== paths.length) throw fail(400, "只能放弃当前修改列表中的项目");
+	validatePaths(root, files, selected, submodules);
+
+	// One snapshot for the whole selection. Reject unsafe paths before changing any item.
+	const links = new Map<string,Submodule>();
+	const clean: string[] = [], remove: string[] = [], restore: string[] = [];
+	for (const file of selected) {
+		if (file.submodule) {
+			await checkChild(root,file.path,file.submodule);
+			links.set(file.path,file.submodule);
+		} else if (file.status === "A") {
+			(untracked.has(file.path) ? clean : remove).push(file.path);
+		} else restore.push(...names(file));
+	}
+	for (const batch of pathBatches([...clean,...remove,...restore])) {
+		const ignored = await gitOut(["-C",root,"check-ignore","--no-index","--",...batch.map(name => "./"+name)],{okExit1:true});
+		if (ignored) throw fail(400, "不能放弃被 Git 忽略的文件");
+	}
+	if (!links.size && paths.length > 1) await recheck();
+	const args = ["--literal-pathspecs","-C",root];
+	try {
+		if (links.size) await restoreSubmodules(root,gitDir,links,recheck);
+		for (const batch of pathBatches(clean)) await gitOut([...args,"clean","-f","--",...batch]);
+		for (const batch of pathBatches(remove)) await gitOut([...args,"rm","-f","--",...batch]);
+		if (restore.length) {
+			const cmd = [...args,"restore","--source=HEAD","--staged","--worktree"];
+			if (restore.length <= 2) await gitOut([...cmd,"--",...restore]);
+			else await gitIn([...cmd,"--pathspec-from-file=-","--pathspec-file-nul"],restore.join("\0")+"\0");
+		}
+	} catch (error) {
+		if (paths.length === 1) throw error;
+		throw fail((error as {statusCode?:number}).statusCode ?? 400,
+			"批量放弃已中止，部分项目可能已处理，请核对刷新后的列表。"+(error as Error).message);
+	}
 }

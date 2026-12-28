@@ -39,6 +39,25 @@ fn query_column_types_match_table_data_types() {
     }
 }
 
+const PAGE_SIZE: usize = 500;
+
+fn window_sql(stmt: &Value, page: usize) -> Option<String> {
+    let window = &stmt["manualWindow"];
+    let limit = window["limit"].as_u64()?;
+    if limit <= PAGE_SIZE as u64 {
+        return None;
+    }
+    let skipped = ((page - 1) * PAGE_SIZE) as u64;
+    let size = limit.saturating_sub(skipped).min(PAGE_SIZE as u64);
+    let offset = window["offset"].as_u64()? + skipped.min(limit);
+    Some(format!("{} LIMIT {size} OFFSET {offset} {}", window["prefix"].as_str()?, window["suffix"].as_str()?))
+}
+
+fn has_next(stmt: &Value, page: usize, rows: usize) -> bool {
+    rows == PAGE_SIZE && stmt["manualWindow"]["limit"].as_u64()
+        .is_none_or(|limit| limit > (page * PAGE_SIZE) as u64)
+}
+
 // Use positional metadata, not a name map. Aliases can repeat across joins.
 #[derive(Default)]
 struct QueryColumns {
@@ -508,15 +527,28 @@ impl Session {
         let i = body["index"].as_u64().ok_or("结果不存在")? as usize;
         let mut page = body["page"].as_u64().unwrap_or(1).clamp(1, 1000000) as usize;
         let start = Instant::now();
+        let manual = stmt["manualWindow"]["limit"].as_u64().is_some_and(|n| n > PAGE_SIZE as u64);
+        let paging = stmt["paging"].as_array();
+        if body["countOnly"] == true {
+            if refresh || (!stmt["manualWindow"].is_object() && paging.is_none()) {
+                return Err("该结果不支持统计行数".into());
+            }
+            let original = stmt["originalSql"].as_str().ok_or("缺少原始查询")?;
+            // Newlines keep trailing line comments inside the derived table.
+            let sql = format!("SELECT COUNT(*) FROM (\n{original}\n) AS _toolbox_count");
+            let (rows, columns, _) = self.read_page(sql, job).await?;
+            let total = rows.first().and_then(|row| row[0].as_str())
+                .ok_or("无法读取统计结果")?.parse::<u64>()?;
+            return Ok(json!({"totalRows":total,"columns":columns.names,"rows":rows,
+                "hasNext":false,"truncated":false,"readOnly":true,"pendingTransaction":self.pending}));
+        }
         let (rows, columns, count, automatic, truncated) =
-            if let Some(paging) = stmt["paging"].as_array() {
+            if manual || paging.is_some() {
                 let sql = |p: usize| {
-                    format!(
-                        "{}{}{}",
-                        paging[0].as_str().unwrap(),
-                        (p - 1) * 500,
-                        paging[1].as_str().unwrap()
-                    )
+                    window_sql(stmt, p).unwrap_or_else(|| {
+                        let parts = paging.unwrap();
+                        format!("{}{}{}", parts[0].as_str().unwrap(), (p - 1) * PAGE_SIZE, parts[1].as_str().unwrap())
+                    })
                 };
                 let (mut rows, mut columns, mut truncated) = self.read_page(sql(page), job).await?;
                 if refresh && page > 1 && rows.is_empty() {
@@ -559,8 +591,10 @@ impl Session {
             };
         let mut output = json!({"columns":columns.names,"columnTypes":columns.types,"rows":rows,"rowCount":count,"truncated":truncated,"readOnly":true,"pendingTransaction":self.pending});
         if automatic {
-            output["autoLimit"] = json!(500);
-            output["hasNext"] = json!(count == 500);
+            if !manual {
+                output["autoLimit"] = json!(PAGE_SIZE);
+            }
+            output["hasNext"] = json!(has_next(stmt, page, count));
         }
         // A failed probe for the next page leaves the current page visible.
         if refresh || count > 0 {
@@ -573,6 +607,7 @@ impl Session {
             output["summary"] = stmt["summary"].clone();
             output["sql"] = stmt["originalSql"].clone();
             output["refreshable"] = json!(true);
+            output["countable"] = json!(paging.is_some() || stmt["manualWindow"].is_object());
             output["replayToken"] = body["replayToken"].clone();
             return Ok(
                 json!({"result":output,"page":page,"elapsedMs":start.elapsed().as_millis(),"pendingTransaction":self.pending}),
@@ -660,7 +695,14 @@ impl Session {
             } else {
                 None
             };
-            let sql = stmt["sql"].as_str().ok_or("无效 SQL")?;
+            // A later non-replayable statement invalidates earlier page tokens.
+            let window = if stmt["manualWindow"].is_object() && context.is_some() && statements.as_array().unwrap()[i+1..]
+                .iter().all(|next| next["replayable"] == true) {
+                window_sql(stmt, 1)
+            } else {
+                None
+            };
+            let sql = window.as_deref().or_else(|| stmt["sql"].as_str()).ok_or("无效 SQL")?;
             if job.is_some_and(jobs::Job::stopped) {
                 break;
             }
@@ -702,15 +744,18 @@ impl Session {
                 result["rowCount"] = json!(rows.len());
                 result["rows"] = json!(&rows[..rows.len().min(500)]);
             }
-            if stmt["paging"].is_array() {
-                result["autoLimit"] = json!(500);
+            if stmt["paging"].is_array() || window.is_some() {
+                if window.is_none() {
+                    result["autoLimit"] = json!(PAGE_SIZE);
+                }
                 if context.is_some() {
-                    result["hasNext"] = json!(rows.len() >= 500);
+                    result["hasNext"] = json!(has_next(stmt, 1, rows.len()));
                 }
             }
             if let Some(context) = context.filter(|_| result["error"].is_null()) {
                 result["exportLayout"] = stmt["exportLayout"].clone();
                 result["refreshable"] = json!(true);
+                result["countable"] = json!(stmt["paging"].is_array() || stmt["manualWindow"].is_object());
                 if rows.is_empty() {
                     result["columns"] = json!([]);
                     result["columnTypes"] = json!([]);

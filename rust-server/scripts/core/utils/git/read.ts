@@ -211,6 +211,15 @@ async function systemOverview(repoPath: string): Promise<GitOverview> {
 	const list = parseWorktreeList(await gitOut(["-C", repoPath, "worktree", "list", "--porcelain"]));
 	const worktrees: GitOverview["worktrees"] = [];
 	const registeredPath = fs.realpathSync.native(repoPath);
+	// Git may list the primary worktree of an absorbed submodule as
+	// .git/modules/<name>. Map only its verified gitdir, never a linked worktree.
+	const primary = list[0];
+	if (primary && fs.existsSync(primary.path) && fs.realpathSync.native(primary.path) !== registeredPath) {
+		const [top, gitDir, parent] = (await gitOut(["-C",repoPath,"rev-parse","--show-toplevel",
+			"--absolute-git-dir","--show-superproject-working-tree"])).trimEnd().split(/\r?\n/);
+		if (parent && fs.realpathSync.native(top) === registeredPath &&
+			fs.realpathSync.native(gitDir) === fs.realpathSync.native(primary.path)) primary.path = repoPath;
+	}
 	let registeredDescribed = false;
 	for (const item of list) {
 		const isRegistered = fs.existsSync(item.path) && fs.realpathSync.native(item.path) === registeredPath;

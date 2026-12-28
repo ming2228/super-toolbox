@@ -1,9 +1,10 @@
 import {useCallback, useEffect, useMemo, useState} from "react";
-import {PlusOutlined, SearchOutlined} from "@ant-design/icons";
-import {Alert, App, Button, Flex, Input, Select, Space, Spin, Tag, Typography} from "antd";
+import {PlusOutlined} from "@ant-design/icons";
+import {Alert, App, Button, Flex, Spin, Tag, Typography} from "antd";
 import {databaseQueryPageSize, type DatabaseCell, type DatabaseFieldValue, type DatabasePage,
 	type DatabaseQuery, type DatabaseRow, type DatabaseTableSchema, type DatabaseTarget, type MysqlProfile} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
+import DatabaseTableFilters from "./DatabaseTableFilters.tsx";
 import DatabaseGrid from "./DatabaseGrid.tsx";
 import DatabaseRowEditor from "./DatabaseRowEditor.tsx";
 import DatabaseFieldDdl from "./DatabaseFieldDdl.tsx";
@@ -11,7 +12,7 @@ import DatabasePagination from "./DatabasePagination.tsx";
 import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
 
 type TableQuery = DatabaseQuery & {fallbackPage?: number};
-type LoadedPage = {page: number; confirmedPages: number; result: DatabasePage; filter: Pick<DatabaseQuery, "filterColumn" | "filter">};
+type LoadedPage = {page: number; confirmedPages: number; result: DatabasePage; where?: DatabaseQuery["where"]};
 
 function display(value: DatabaseCell) {
 	if (value === null) return <Typography.Text type="secondary">NULL</Typography.Text>;
@@ -34,8 +35,6 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 	const [schema, setSchema] = useState<DatabaseTableSchema>();
 	const [schemaError, setSchemaError] = useState("");
 	const [query, setQuery] = useState<TableQuery>({page: 1, size: databaseQueryPageSize});
-	const [filter, setFilter] = useState("");
-	const [column, setColumn] = useState<string>();
 	const [loaded, setLoaded] = useState<LoadedPage>();
 	const [rowsError, setRowsError] = useState("");
 	const [loading, setLoading] = useState(true);
@@ -82,7 +81,7 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 				const result = response.result;
 				setLoaded((previous) => ({
 					page: query.page, result,
-					filter: query.filterColumn && query.filter ? {filterColumn: query.filterColumn, filter: query.filter} : {},
+					where: query.where,
 					confirmedPages: result.hasNext ? Math.max(previous?.confirmedPages ?? 1, query.page) : query.page,
 				}));
 			}
@@ -135,11 +134,10 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 		refresh();
 	};
 
-	const applyFilter = () => {
+	const applyFilter = (where?: DatabaseQuery["where"]) => {
 		setLoading(true);
 		setLoaded(undefined);
-		setQuery((current) => ({...current, page: 1, fallbackPage: undefined, filter: filter.trim(),
-			filterColumn: column ?? schema?.columns.find(({writable}) => writable)?.name ?? schema?.columns[0]?.name}));
+		setQuery({page: 1, size: databaseQueryPageSize, where});
 	};
 	const goToPage = (page: number, fetchNext = false) => {
 		if (busy || page < 1 || page === currentPage) return;
@@ -172,13 +170,7 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 							<Button disabled={!pending || busy} onClick={() => void finish("commit")}>提交</Button>
 							<Button disabled={!pending || busy} onClick={() => void finish("rollback")}>回滚</Button>
 						</>}
-						<Space.Compact className="database-filter">
-							<Select aria-label="筛选字段" value={column ?? schema.columns.find(({writable}) => writable)?.name ?? schema.columns[0]?.name}
-								options={schema.columns.map(({name}) => ({value: name, label: name}))} onChange={setColumn} />
-							<Input aria-label="筛选值" disabled={busy} placeholder="包含…" allowClear value={filter} maxLength={1000}
-								onChange={(event) => setFilter(event.target.value)} onPressEnter={applyFilter} />
-							<Button icon={<SearchOutlined />} disabled={busy} onClick={applyFilter} aria-label="筛选" />
-						</Space.Compact>
+						<DatabaseTableFilters columns={schema.columns} busy={busy} applied={query.where} onApply={applyFilter} />
 						{!readOnly && canUpdate && schema.type === "table" && !schema.primaryKey.length && <Typography.Text type="secondary">此表没有主键，双击单元格可修改能唯一定位的记录</Typography.Text>}
 					</Flex>
 					{rowsError && <Alert type="error" showIcon title={rowsError} />}
@@ -191,7 +183,7 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 						rowKey={(row) => row.key ? JSON.stringify(row.key) : `page-${currentPage}-${row.index}`}
 						columns={tableColumns} loading={busy} dataSource={rows} updateDeniedColumns={deniedIndexes}
 						exportTarget={loaded && {connectionId, name: table,
-							input: {source: "table", session, database, table, ...loaded.filter}}}
+							input: {source: "table", session, database, table, where: loaded.where}}}
 						editing={readOnly || !canUpdate || schema.type !== "table" ? undefined : {
 							connectionId, session, column: (index) => schema.columns[index]?.writable ? schema.columns[index] : undefined,
 							onBusyChange: setEditingCell,

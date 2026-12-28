@@ -1,4 +1,4 @@
-import {useCallback, useLayoutEffect, useMemo, useState} from "react";
+import {useCallback, useEffect, useRef, useLayoutEffect, useMemo, useState} from "react";
 import {Alert, App, Flex, Tabs, Tag, Tooltip, Typography} from "antd";
 import {databaseQueryPageSize, type DatabaseAutomaticQueryPage, type DatabaseCell, type DatabaseCellEditsResult, type DatabaseQueryRefresh, type DatabaseQueryReplay, type DatabaseQueryResult, type DatabaseResultSet} from "../../../shared/databaseManager.ts";
 import manager from "../http/databaseManager.ts";
@@ -10,7 +10,7 @@ import DatabaseFieldDdl from "./DatabaseFieldDdl.tsx";
 import type {DatabaseGridEditing, DatabaseGridRefresh} from "./DatabaseGridToolbar.tsx";
 import type {DatabaseExportTarget} from "../http/databaseExport.ts";
 import type {LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
-import DatabasePagination from "./DatabasePagination.tsx";
+import DatabasePagination, {type RowCountControl} from "./DatabasePagination.tsx";
 import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
 import {pageColumnTypes, resultMemories, savedRows, type AppliedEdits, type QueryRow, type ResultMemory} from "./databaseResultMemory.ts";
 import type {GridDraftHistoryControl} from "./useDatabaseGridEdits.ts";
@@ -22,7 +22,8 @@ type DiscoveredPages = {count: number; hasNext: boolean};
 type ChangePage = (page: number, fetchNext?: boolean) => void;
 const emptyDraftHistory = createGridDraftHistory();
 
-function QueryRows({memory, item, connectionId, connectionName, session, current, confirmedPages, canFetchNext, busy, onPage, loadCellText, editing, applied, draftHistory, refresh, rowActions, exportTarget}: {
+function QueryRows({count, memory, item, connectionId, connectionName, session, current, confirmedPages, canFetchNext, busy, onPage, loadCellText, editing, applied, draftHistory, refresh, rowActions, exportTarget}: {
+	count?: RowCountControl;
 	memory: ResultMemory; item: DatabaseResultSet; current?: Page; confirmedPages: number; canFetchNext: boolean;
 	connectionId: string; connectionName: string; session: string;
 	busy: boolean; onPage: ChangePage;
@@ -71,16 +72,17 @@ function QueryRows({memory, item, connectionId, connectionName, session, current
 
 	return <>
 		{(current?.truncated ?? item.truncated) && <Alert type="info" title="结果读取中断或超出缓存上限，当前显示已保存的部分" />}
-		<DatabaseGrid<QueryRow> memory={memory} rowSource={rowSource} rowActions={rowActions} page={page} rowKey="index" loading={busy && !refresh.loading} dataSource={rows} columns={columns} loadCellText={loadCellText}
+		<DatabaseGrid<QueryRow> memory={memory} rowSource={rowSource} rowActions={rowActions} page={page} rowKey="index" loading={busy && !refresh.loading && !count?.task} dataSource={rows} columns={columns} loadCellText={loadCellText}
 			editing={editing} draftHistory={draftHistory} updateDeniedColumns={current ? current.updateDeniedColumns : item.updateDeniedColumns}
 			exportTarget={exportTarget} refresh={refresh}
-			resultCount={automatic || item.restoredPage ? undefined : {label: item.autoLimit === undefined ? "共" : "已返回", total}}
-			pager={item.restoredPage ? <Typography.Text type="secondary">第 {page} 页</Typography.Text> : <DatabasePagination page={page} confirmedPages={confirmedPages}
-				canFetchNext={automatic ? canFetchNext : undefined} busy={busy} onPage={onPage} />} />
+			resultCount={count?.total ?? (automatic || item.restoredPage || item.autoLimit !== undefined || item.truncated ? undefined : total)}
+			pager={item.restoredPage ? <Typography.Text type="secondary">第 {page} 页</Typography.Text> : <DatabasePagination count={count} page={page} confirmedPages={confirmedPages}
+				canFetchNext={automatic && count?.total === undefined ? canFetchNext : undefined} busy={busy} onPage={onPage} />} />
 	</>;
 }
 
-export default function DatabaseConsoleResults({result, connectionId, connectionName, session, busy, onBusyChange, onPendingChange, onRefreshed, onReplay}: {
+export default function DatabaseConsoleResults({countTask, result, connectionId, connectionName, session, busy, onBusyChange, onPendingChange, onRefreshed, onReplay}: {
+	countTask?: RowCountControl["task"];
 	result: DatabaseQueryResult; connectionId: string; connectionName: string; session: string; busy: boolean;
 	onRefreshed: () => void;
 	onReplay: <K extends "page" | "refresh">(kind: K, input: DatabaseQueryReplay, statement: number) =>
@@ -97,6 +99,9 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 	const [pages, setPages] = useState<Partial<Record<number, Page>>>({});
 	const [histories, setHistories] = useState<Partial<Record<number, GridDraftHistory>>>({});
 	const [discoveries, setDiscoveries] = useState<Partial<Record<number, DiscoveredPages>>>({});
+	const [totals, setTotals] = useState<Partial<Record<number, number>>>({});
+	const attempted = useRef(new Set<number>());
+	const total = totals[activeIndex];
 	const noticeKey = `query-result-${result.batchId}-${activeIndex}`;
 	const showError = (title: string, description: string) =>
 		notification.error({key: noticeKey, placement: "topRight", title, description});
@@ -104,14 +109,19 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 		manager.cellText(connectionId, id, session, signal), [connectionId, session]);
 	const activeRefresh = refreshed[activeIndex];
 	const item = activeRefresh?.result ?? result.results[activeIndex];
+	// Count a manual window once when first displayed. Recounts are always explicit.
+	useEffect(() => {
+		if (!busy && item?.countable && item.hasNext !== undefined && item.autoLimit === undefined &&
+			item.refreshable && !attempted.current.has(activeIndex)) void countRows();
+	});
 	if (!item) return <Typography.Text className="database-console-timing" type="secondary">没有可执行的 SQL</Typography.Text>;
 	const current = pages[activeIndex];
 	const currentPage = current?.page ?? 1;
 	const automatic = item.hasNext !== undefined;
 	const discovered = discoveries[activeIndex] ?? {count: 1, hasNext: item.hasNext ?? false};
-	const confirmedPages = automatic ? discovered.count
+	const confirmedPages = total !== undefined ? Math.max(1, Math.ceil(total / databaseQueryPageSize)) : automatic ? discovered.count
 		: Math.max(1, Math.ceil((item.rowCount ?? item.rows?.length ?? 0) / databaseQueryPageSize));
-	const canFetchNext = automatic && discovered.hasNext && currentPage === confirmedPages;
+	const canFetchNext = total === undefined && automatic && discovered.hasNext && currentPage === confirmedPages;
 	const draftHistory: GridDraftHistoryControl = {
 		value: histories[activeIndex] ?? emptyDraftHistory,
 		update: (action) => setHistories((previous) => {
@@ -145,6 +155,14 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 	// Replay the selected result, even if the editor or selected database has since changed.
 	const replay = item.refreshable && item.sql && item.replayToken
 		? {session, index: activeIndex, sql: item.sql, replayToken: item.replayToken} : undefined;
+	async function countRows() {
+		if (!replay || busy || !item.countable) return;
+		attempted.current.add(activeIndex);
+		const data = await onReplay("page", {...replay, page:currentPage, countOnly:true}, item.statement);
+		if (data?.totalRows === undefined) return;
+		setTotals(previous => ({...previous,[activeIndex]:data.totalRows}));
+		onPendingChange(data.pendingTransaction);
+	}
 	const refreshResult = async (targetPage = currentPage) => {
 		if (busy || !replay) return;
 		onBusyChange(true);
@@ -154,6 +172,8 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 			if (!response) return;
 			notification.destroy(noticeKey);
 			const {result: data, page} = response;
+			attempted.current.delete(activeIndex);
+			setTotals(previous => ({...previous,[activeIndex]:undefined}));
 			setRefreshed((previous) => ({...previous, [activeIndex]: response}));
 			setResultPage({page, rowSource: data.rowSource, rows: data.rows ?? [], editIds: data.editIds, readOnly: data.readOnly,
 				truncated: data.truncated, columnTypes: data.columnTypes, editColumnTypes: data.editColumnTypes, updateDeniedColumns: data.updateDeniedColumns});
@@ -212,7 +232,7 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 	const loadPage = async (page: number, fetchNext = false) => {
 		if (busy || !Number.isInteger(page) || page < 1 || page === currentPage) return;
 		if (page > confirmedPages && !(fetchNext && canFetchNext && page === confirmedPages + 1)) return;
-		// A manual LIMIT applies to the whole query. Let the server slice that result.
+		// Non-paged results still use the original refresh endpoint.
 		if (replay && !automatic) return refreshResult(page);
 		if (!replay && page === 1 && !activeRefresh) {
 			setResultPage();
@@ -280,6 +300,7 @@ export default function DatabaseConsoleResults({result, connectionId, connection
 		<section className="database-result-set" aria-label={`语句 ${item.statement} 的结果`}>
 			{item.error ? <Alert type="error" showIcon title={`第 ${item.statement} 条语句执行失败`} description={item.error} />
 				: item.columns ? <QueryRows key={activeIndex} memory={memories[activeIndex]} item={item} connectionId={connectionId} connectionName={connectionName}
+					count={replay && item.countable ? {total, start:countRows, task:countTask?.index === activeIndex ? countTask : undefined} : undefined}
 					session={session} current={current} busy={busy} loadCellText={loadCellText}
 					exportTarget={replay && {connectionId, exportLayout:item.exportLayout, name: `查询结果-${item.statement}`,
 						manualLimit: item.autoLimit === undefined, input: {source: "query", batchId: result.batchId, ...replay}}}

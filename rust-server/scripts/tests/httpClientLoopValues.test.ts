@@ -26,6 +26,20 @@ function badRequest(fn: () => unknown, pattern: RegExp) {
 }
 
 describe("loop variable values", () => {
+	it("reuses large immutable input only while its type and value still match", () => {
+		const original = {ids:JSON.stringify(Array.from({length:1948}, (_,i)=>String(i)))};
+		markJsonVariables(original, ["ids"]);
+		const shared = loopValues.cacheLoopInputs(original, ["ids"]);
+		const fork = {...original};
+		loopValues.copyVariableTypes(original, fork);
+		assert.equal(readVariable("ids", fork), shared.ids);
+		loopValues.writeVariable(fork, "ids", ["changed"]);
+		assert.equal(readVariable("ids[0]", fork), "changed");
+		loopValues.writeVariable(fork, "ids", original.ids);
+		assert.equal(readVariable("ids", fork), original.ids);
+		assert.equal(readVariable("ids.length", original), 1948);
+	});
+
 	it("clears a JSON key's old type when replacing its object with text", () => {
 		const vars = {value: '{"old":true}', other: "[1,2]"};
 		markJsonVariables(vars, ["value", "other"]);

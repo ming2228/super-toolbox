@@ -16,7 +16,7 @@ export type LoopRequestParams = {
 export type LoopConfig = {
 	requestId: string; caseId: string | null; environmentId: string | null;
 	variables: LoopVariable[]; indexRules: LoopIndexRule[];
-	execution: {mode: "count" | "condition"; count: number; stopCondition: LoopConditionExpr; intervalMs: number; onError: "stop" | "continue"};
+	execution: {mode: "count" | "condition"; count: number; stopCondition: LoopConditionExpr; intervalMs: number; concurrency?: number; onError: "stop" | "continue"};
 	requestParams: LoopRequestParams;
 };
 export type LoopSavedConfig = LoopConfig & {updateAt: number};

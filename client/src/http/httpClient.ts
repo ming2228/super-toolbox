@@ -863,6 +863,7 @@ function deleteLoadtestReport(id: string, reportId: string) {
 	);
 }
 
+function getLoopLimits() { return defaultInstance.get<{maxConcurrency:number}>(BASE + "/loop/limits"); }
 function getLoopConfig() { return defaultInstance.get<LoopSavedConfig | null>(BASE + "/loop/config"); }
 function saveLoopConfig(config: LoopConfig) { return defaultInstance.put<LoopSavedConfig>(BASE + "/loop/config", config); }
 function startLoop(config: LoopConfig, files?: {id: string; file: File}[]) {
@@ -887,7 +888,7 @@ function getLoopResults(id: string, page = 1, pageSize = 20) {
 
 export default {
 	collab,
- getLoopConfig, saveLoopConfig, startLoop, currentLoop, getLoopRun, stopLoop, getLoopResult, getLoopResults,
+ getLoopLimits, getLoopConfig, saveLoopConfig, startLoop, currentLoop, getLoopRun, stopLoop, getLoopResult, getLoopResults,
 	listCollections,
 	createCollection,
 	patchCollection,

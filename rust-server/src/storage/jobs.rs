@@ -4,6 +4,10 @@ use serde_json::{json, Value};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 use tokio::sync::{mpsc::WeakSender, oneshot};
 
+pub(super) fn max_loop_concurrency() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1))
+}
+
 pub(super) struct Jobs {
     sender: WeakSender<Job>,
     client: reqwest::Client,
@@ -24,7 +28,7 @@ impl Jobs {
             running.remove(&id);
             return true;
         }
-        if running.len() >= 32 {
+        if running.len() >= 32.max(max_loop_concurrency() + 1) {
             return false;
         }
         let (tx, mut rx) = oneshot::channel();

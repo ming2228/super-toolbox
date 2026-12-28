@@ -22,6 +22,7 @@ function unwrap<T>(result:AppClient.Result<T>):T { if(!result.success) throw new
 
 export function LoopExecutionModal({open,source,environments,environmentId,onClose,beforeStart,onRunningChange,inheritedAssertions=[],inheritedPreOps=[],inheritedPostOps=[],requests=[],varNames=[],sending=false}:Props) {
  const [config,setConfig]=useState<LoopConfig>(()=>initializeLoopConfig(source,environmentId).config);
+ const [maxConcurrency,setMaxConcurrency]=useState(1);
  const [mismatched,setMismatched]=useState(false);
  const [loading,setLoading]=useState(false);
  const [busy,setBusy]=useState(false);
@@ -60,6 +61,10 @@ export function LoopExecutionModal({open,source,environments,environmentId,onClo
  refreshResultsRef.current=()=>{
   const current=resultsRef.current;
   if(!mounted.current||!current.runId||current.pending)return;
+  // Completed rows are immutable. An out-of-order page still needs refreshing until all gaps close.
+  const offset=(current.page-1)*current.pageSize;
+  if(current.loaded&&!current.error&&current.rows.length===current.pageSize&&
+     current.rows.every((row,i)=>row.iteration===offset+i+1&&row.state!=="running"))return;
   const request={id:++pageRequestId.current,runId:current.runId,page:current.page,pageSize:current.pageSize};
   changeResults({type:"loading",request});
   void httpClient.getLoopResults(request.runId,request.page,request.pageSize).then(result=>{
@@ -101,10 +106,13 @@ export function LoopExecutionModal({open,source,environments,environmentId,onClo
  useEffect(()=>{
   if(!open || initialized.current) return;
   let cancelled=false;setLoading(true);
-  httpClient.getLoopConfig().then(result=>{
+  Promise.all([httpClient.getLoopConfig(),httpClient.getLoopLimits()]).then(([result,limits])=>{
    if(cancelled)return;
    const saved=unwrap(result);const restored=initializeLoopConfig(sourceRef.current,envRef.current,saved);
-   setConfig(restored.config);setMismatched(restored.mismatched);initialized.current=true;
+   const max=unwrap(limits).maxConcurrency;
+   setMaxConcurrency(max);
+   const {execution}=restored.config;
+   setConfig({...restored.config,execution:{...execution,concurrency:Math.min(max,execution.concurrency??1)}});setMismatched(restored.mismatched);initialized.current=true;
   }).catch(e=>{if(!cancelled)message.error(errorText(e));}).finally(()=>{if(!cancelled)setLoading(false);});
   return()=>{cancelled=true;};
  },[open,source.id,source.caseId]);
@@ -164,7 +172,7 @@ export function LoopExecutionModal({open,source,environments,environmentId,onClo
   <div className="http-loop-layout" ref={layoutRef}>
    <div className="http-loop-config" style={{height:`${configHeight}%`}}>
     <Tabs items={[
-     {key:"settings",label:"运行设置",children:<ConfigProvider componentDisabled={running||busy||loading}><LoopRunSettings config={config} onChange={setConfig} hints={hints}/></ConfigProvider>},
+     {key:"settings",label:"运行设置",children:<ConfigProvider componentDisabled={running||busy||loading}><LoopRunSettings maxConcurrency={maxConcurrency} config={config} onChange={setConfig} hints={hints}/></ConfigProvider>},
      {key:"request",label:"请求参数",children:<ConfigProvider componentDisabled={running||busy||loading}><LoopRequestEditor disabled={running||busy||loading} params={config.requestParams} onChange={requestParams=>setConfig({...config,requestParams})} hints={hints} files={files} onPickFile={pickFile}/></ConfigProvider>}
     ]}/>
    </div>

@@ -1,3 +1,4 @@
+import {parseSubmodule} from "../../../../shared/gitSubmodule.ts";
 import type {WorkspaceFile} from "../../http/git";
 
 // Match only metadata. Everything after the final separator belongs to the path.
@@ -66,6 +67,9 @@ export function parseWorkspace(raw: string) {
 		if (kind === "u") conflicts = true;
 		const status = xy.includes("R") ? "R" : /[AC]/.test(xy) ? "A" : xy.includes("D") ? "D" : "M";
 		const file: WorkspaceFile = {path, status, staged: xy[0] !== ".", unstaged: xy[1] !== "."};
+		if (prefix[0].includes(" 160000 ") || prefix[0][5] === "S") {
+			file.submodule = parseSubmodule(prefix[0].split(" "));
+		}
 		if (status === "R") file.oldPath = source;
 		changes.set(path, file);
 	}

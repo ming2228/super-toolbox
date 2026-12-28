@@ -1,7 +1,7 @@
 import type {LoopConfig, LoopSavedConfig} from "../../../../shared/httpClientLoop.js";
 import {formatJsonTemplate} from "../../../../shared/httpClientLoopValues.js";
 import {getVaultDb, unixNow} from "./vaultDb.js";
-import {vaultDecrypt, vaultEncrypt} from "../../storage/native.js";
+import {maxLoopConcurrency, vaultDecrypt, vaultEncrypt} from "../../storage/native.js";
 import {requireVaultUnlocked, resolveActiveKeyMaterial} from "./vaultService.js";
 
 function invalid(message: string): never {
@@ -91,9 +91,10 @@ function validateShape(input: unknown): LoopConfig {
 		// Sources can come from environment variables or preceding operations;
 		// the runtime resolves the current value before selecting an index.
 	}
-	const execution = object(config.execution, ["mode", "count", "stopCondition", "intervalMs", "onError"], "执行设置");
+	const execution = object(config.execution, ["mode", "count", "stopCondition", "intervalMs", "onError", "concurrency"], "执行设置");
 	choice(execution.mode, ["count", "condition"], "结束方式");
 	if (!Number.isSafeInteger(execution.count) || (execution.count as number) <= 0) invalid("执行次数必须是正整数");
+	if (execution.concurrency !== undefined && (typeof execution.concurrency !== "number" || !Number.isSafeInteger(execution.concurrency) || execution.concurrency < 1)) invalid("并发线程数必须是正整数");
 	if (typeof execution.intervalMs !== "number" || !Number.isFinite(execution.intervalMs) || execution.intervalMs < 0) invalid("间隔必须是非负数");
 	choice(execution.onError, ["stop", "continue"], "遇错处理");
 	condition(execution.stopCondition, execution.mode === "condition");
@@ -127,6 +128,7 @@ function validateShape(input: unknown): LoopConfig {
 /** Validate both the wire structure and the current source references before saving/running. */
 export function validateLoopConfig(input: unknown): LoopConfig {
 	const config = validateShape(input);
+	if ((config.execution.concurrency ?? 1) > maxLoopConcurrency()) invalid(`并发线程数不能超过 ${maxLoopConcurrency()}`);
 	const database = getVaultDb();
 	if (!database.prepare("SELECT id FROM http_request WHERE id = ?").get(config.requestId)) invalid("源接口已失效");
 	if (config.caseId !== null) {

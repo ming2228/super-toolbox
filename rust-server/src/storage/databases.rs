@@ -142,19 +142,7 @@ async fn query_mysql(
     let description = conn.describe(sql).await?;
     // Preserve positional values for duplicate labels while keeping named
     // access for existing metadata and authorization queries.
-    let mut used = std::collections::HashSet::new();
-    let fields = description.columns().iter().enumerate()
-        .map(|(i, c)| {
-            let mut key = c.name().to_owned();
-            if !used.insert(key.clone()) {
-                key = format!("\0column{i}");
-                while description.columns().iter().any(|other| other.name() == key) {
-                    key.push('_');
-                }
-            }
-            json!({"name":c.name(),"key":key,"type":crate::http::workbench::query_data_type(c.type_info().name())})
-        })
-        .collect::<Vec<_>>();
+    let mut fields = mysql_fields(description.columns());
     let mut rows = vec![];
     // Drain the wire stream for session reuse, but bound what the MCP VM
     // receives. Authorization and metadata queries must never see partial rows.
@@ -167,6 +155,11 @@ async fn query_mysql(
             continue;
         }
         let mut cells = Vec::with_capacity(row.columns().len());
+        // SHOW CREATE TABLE may describe a different column set before MySQL
+        // resolves whether the object is a table or a view.
+        if metadata_text && command == "SHOW" && rows.is_empty() {
+            fields = mysql_fields(row.columns());
+        }
         if row.columns().len() != fields.len() {
             return Err("结果字段发生变化".into());
         }
@@ -220,4 +213,21 @@ async fn query_mysql(
         }
     }
     Ok(Value::Array(vec![Value::Array(rows), Value::Array(fields), Value::Bool(truncated), json!(remaining)]))
+}
+
+
+fn mysql_fields(columns: &[sqlx::mysql::MySqlColumn]) -> Vec<Value> {
+    let mut used = std::collections::HashSet::new();
+    columns.iter().enumerate()
+        .map(|(i, c)| {
+            let mut key = c.name().to_owned();
+            if !used.insert(key.clone()) {
+                key = format!("\0column{i}");
+                while columns.iter().any(|other| other.name() == key) {
+                    key.push('_');
+                }
+            }
+            json!({"name":c.name(),"key":key,"type":crate::http::workbench::query_data_type(c.type_info().name())})
+        })
+        .collect()
 }

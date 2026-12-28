@@ -1,10 +1,18 @@
 import {useState} from "react";
-import {Button, Flex, Input, Pagination} from "antd";
+import {LoadingOutlined} from "@ant-design/icons";
+import {Button, Flex, Input, Pagination, Popconfirm} from "antd";
 
 // The default numbered control shows the first, last, current and up to four neighboring pages.
 const unfoldedPageCount = 7;
 
-export default function DatabasePagination({page, confirmedPages, canFetchNext, busy, onPage}: {
+export type RowCountControl = {
+	total?: number;
+	start: () => void;
+	task?: {index:number; id:string; stopping:boolean; stop:()=>void};
+};
+
+export default function DatabasePagination({count, page, confirmedPages, canFetchNext, busy, onPage}: {
+	count?: RowCountControl;
 	page: number; confirmedPages: number; canFetchNext?: boolean; busy: boolean;
 	onPage: (page: number, fetchNext?: boolean) => void;
 }) {
@@ -31,5 +39,11 @@ export default function DatabasePagination({page, confirmedPages, canFetchNext, 
 				onChange={(event) => setJump(event.target.value)} onPressEnter={submit} />
 			<Button size="small" disabled={busy || !valid} onClick={submit}>跳转</Button>
 		</Flex>}
+		{count?.task ? <Popconfirm key={count.task.id} title="确定停止统计行数吗？" description="保留当前页和上次统计结果。"
+			okText="确定" cancelText="取消" okButtonProps={{danger:true}} onConfirm={count.task.stop} disabled={count.task.stopping}>
+			<Button size="small" danger icon={<LoadingOutlined spin />} disabled={count.task.stopping}>
+				{count.task.stopping ? "正在停止" : "停止统计"}
+			</Button>
+		</Popconfirm> : count && <Button size="small" disabled={busy} onClick={count.start}>统计行数</Button>}
 	</Flex>;
 }

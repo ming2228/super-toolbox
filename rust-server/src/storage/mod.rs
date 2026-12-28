@@ -68,6 +68,7 @@ fn attach(
         Func::from(move |op: String, args: String| wrap(databases.call(&op, &args))),
     )?;
     host.set("logs", Func::from(|raw: String| wrap(logs::run(&raw))))?;
+    host.set("maxLoopConcurrency", jobs::max_loop_concurrency() as u32)?;
     host.set("separator", std::path::MAIN_SEPARATOR_STR)?;
     host.set(
         "git",

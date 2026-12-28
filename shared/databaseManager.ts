@@ -34,7 +34,14 @@ export type DatabaseCellEditsResult = {
 	rows: {editId: string; changes: {column: number; cell: DatabaseCell}[]}[];
 	pendingTransaction: boolean;
 };
-export type DatabaseQuery = {page: number; size: number; filterColumn?: string; filter?: string};
+export type TableCondition = {
+	column: string;
+	op: "contains" | "excludes" | "starts" | "ends" | "eq" | "ne" | "gt" | "gte" | "lt" | "lte"
+		| "between" | "null" | "notNull" | "empty" | "notEmpty";
+	values: string[];
+};
+export type TableFilter = {mode: "all" | "any"; conditions: TableCondition[]};
+export type DatabaseQuery = {page: number; size: number; where?: TableFilter; filterColumn?: string; filter?: string};
 export type DatabaseFieldValue = {column: string; value: string | null};
 export type DatabaseTarget = {connectionId: string; database: string; table: string};
 export type DatabaseTableTab = DatabaseTarget & {id: number};
@@ -92,6 +99,7 @@ export type DatabaseResultSet = {
 	sql?: string;
 	autoLimit?: number;
 	hasNext?: boolean;
+	countable?: boolean;
 	refreshable?: boolean;
 	replayToken?: string;
 	readOnly?: boolean;
@@ -119,7 +127,7 @@ export type DatabaseStatementProgress = DatabaseSqlRange & {
 };
 export type DatabaseQueryResult = {batchId: string; results: DatabaseResultSet[]; elapsedMs: number; pendingTransaction: boolean;
 	readOnly?: boolean; statementProgress?: DatabaseStatementProgress};
-export type DatabaseQueryReplay = {session: string; index: number; page: number; sql: string; replayToken: string};
+export type DatabaseQueryReplay = {countOnly?: boolean; session: string; index: number; page: number; sql: string; replayToken: string};
 export type DatabaseQueryAction = "status" | "stop" | "ack" | "close";
 export type DatabaseQueryRegistration = {state: "running"; retained?: boolean} | {state: "done"; stopped: true};
 export type DatabaseQueryStatus<T> = {
@@ -135,7 +143,7 @@ export type DatabaseQueryStatus<T> = {
 };
 export type DatabaseQueryRefresh = {result: DatabaseResultSet; page: number; elapsedMs: number; pendingTransaction: boolean};
 export type DatabaseQueryPage = {columnTypes?: string[]; rows: DatabaseCell[][]; total: number; readOnly?: boolean; editIds?: (string | null)[]; updateDeniedColumns?: number[]};
-export type DatabaseAutomaticQueryPage = {rowSource?: DatabaseRowSource; columns: string[]; columnTypes?: string[]; rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean; readOnly?: boolean; editIds?: (string | null)[]; editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};
+export type DatabaseAutomaticQueryPage = {totalRows?: number; rowSource?: DatabaseRowSource; columns: string[]; columnTypes?: string[]; rows: DatabaseCell[][]; hasNext: boolean; truncated: boolean; pendingTransaction: boolean; readOnly?: boolean; editIds?: (string | null)[]; editColumnTypes?: DatabaseResultSet["editColumnTypes"]; updateDeniedColumns?: number[]};
 export type DatabaseCollation = {charset: string; collation: string};
 export type DatabaseDdlChange =
 	| {kind: "database"; collation: string}

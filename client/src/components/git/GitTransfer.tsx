@@ -1,5 +1,5 @@
 import {useState} from "react";
-import {Alert, Button, Checkbox, Dropdown, Flex, Modal, Popconfirm, Select, Space, Tag, Typography, theme} from "antd";
+import {Alert, Button, Checkbox, Dropdown, Flex, Modal, Popconfirm, Select, Space, Tag, Typography, Tooltip, theme} from "antd";
 import {ArrowDownOutlined, ArrowUpOutlined, CheckOutlined, CloudDownloadOutlined, DownOutlined} from "@ant-design/icons";
 import {transferBody, transferTargets, type Target, type TransferState} from "./gitTransfer.ts";
 
@@ -72,6 +72,13 @@ export default function GitTransfer({state, busy, locked, canUse, submit, pushMa
 		...targets.filter(t => t.name === single.name).map(t => t.branch),
 		...state.branches.filter(b => b.remote === single.name).map(b => b.branch)
 	])) : [];
+	if (head && !current) return <>
+		<Button icon={<CloudDownloadOutlined/>} aria-label="抓取" title="更新远端信息，保持当前检出的版本"
+			disabled={locked} loading={busy === "fetchAll"} onClick={fetchAll}>抓取</Button>
+		<Tooltip title="当前查看的是一次提交，切换到本地分支后才能推送">
+			<span><Button disabled aria-label="推送" icon={<ArrowUpOutlined/>}>推送</Button></span>
+		</Tooltip>
+	</>;
 	return <>
 		<Space.Compact>
 			<Button className="git-remote-pull" icon={<ArrowDownOutlined/>} title={pullHint} aria-label="拉取" aria-description={pullHint}

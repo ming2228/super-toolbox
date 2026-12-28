@@ -32,6 +32,9 @@ export function hasJsonVariables(vars: Record<string, string>): boolean {
 
 /** Preserve loop typing when scripts use a transactional copy of the variable map. */
 export function copyVariableTypes(source: Record<string, string>, target: Record<string, string>): void {
+	const cache = cachedInputs.get(source);
+	if (cache) cachedInputs.set(target, cache);
+	else cachedInputs.delete(target);
 	const marked = jsonKeys.get(source);
 	if (marked) jsonKeys.set(target, new Set(marked));
 	else jsonKeys.delete(target);
@@ -85,9 +88,27 @@ function parsePath(path: string): PathPart[] {
 	return parts;
 }
 
+// Only the scheduler opts in. Script contexts still parse their own mutable values.
+const cachedInputs = new WeakMap<Record<string,string>, Map<string,{raw:string; value:LoopValue}>>();
+export function cacheLoopInputs(vars: Record<string,string>, keys: Iterable<string>) {
+	const cache = new Map<string,{raw:string; value:LoopValue}>();
+	const shared: Record<string,LoopValue> = Object.create(null);
+	for (const key of keys) {
+		const raw = vars[key];
+		if (!raw || raw.length <= 1024) continue;
+		const value = exactValue(key, vars);
+		cache.set(key, {raw, value});
+		shared[key] = value;
+	}
+	cachedInputs.set(vars, cache);
+	return shared;
+}
+
 function exactValue(key: string, vars: Record<string, string>): LoopValue {
 	const raw = vars[key] ?? "";
 	if (!jsonKeys.get(vars)?.has(key)) return raw;
+	const cached = cachedInputs.get(vars)?.get(key);
+	if (cached && cached.raw === raw) return cached.value;
 	try {
 		return parseExact(raw) as LoopValue;
 	} catch {

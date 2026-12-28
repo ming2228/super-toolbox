@@ -1,3 +1,4 @@
+import {filterSummary} from "./databaseTableFilter.ts";
 import {useContext, useRef, useState} from "react";
 import {Checkbox, Flex, Form, Input, InputNumber, Modal, Radio, Select, Typography, theme} from "antd";
 import type {DatabaseExportTarget, ExportOptions, ExportPlan} from "../http/databaseExport.ts";
@@ -16,6 +17,7 @@ const extension = /\.(?:xlsx|csv|json)$/i;
 
 export default function DatabaseExportModal({target, onClose}: {target: DatabaseExportTarget; onClose: () => void}) {
 	const {input, manualLimit, grid} = target;
+	const filter = input.source === "table" && filterSummary(input);
 	const queue = useContext(DatabaseExportContext);
 	const {token} = theme.useToken();
 	const [format, setFormat] = useState<ExportOptions["format"]>("xlsx");
@@ -51,7 +53,7 @@ export default function DatabaseExportModal({target, onClose}: {target: Database
 				<Typography.Text strong>{input.source === "query" ? "重新执行以下查询" : "重新读取以下表数据"}</Typography.Text>
 				<pre className="database-edit-sql" style={{maxHeight: "10vh", padding: 10, background: token.colorFillQuaternary,
 					borderRadius: token.borderRadius}}>{input.source === "query" ? input.sql :
-					`${input.database}.${input.table}${input.filterColumn && input.filter ? `\n筛选条件  ${input.filterColumn} 包含「${input.filter}」` : ""}`}</pre>
+					`${input.database}.${input.table}${filter ? `\n筛选条件  ${filter}` : ""}`}</pre>
 				<Typography.Text type="secondary">从第一行开始，按下方配置执行脚本，忽略表头原始值筛选和未提交的网格草稿。{manualLimit && "原 SQL 的 LIMIT 仍然生效。"}</Typography.Text>
 				{plan?.columns.some(c => c.filter || c.transform) && <Typography.Text type="warning">
 					本次筛选或转换需要在本地运行，导出期间请保持页面打开。

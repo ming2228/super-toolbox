@@ -1,6 +1,25 @@
-import {useCallback, useRef, type ReactNode} from "react";
-import {ConfigProvider} from "antd";
+import {Component, useCallback, useRef, type ReactNode} from "react";
+import {Button, ConfigProvider, Result} from "antd";
 import {KeepAliveActiveContext} from "./keepAliveActive";
+
+// A rejected lazy import stays rejected for the lifetime of the current document.
+class ToolErrorBoundary extends Component<{children: ReactNode}, {failed: boolean; resource: boolean}> {
+	state = {failed: false, resource: false};
+
+	static getDerivedStateFromError(error: unknown) {
+		const resource = /dynamically imported module|module script|importing a module|preload CSS|ChunkLoadError/i.test(String(error));
+		return {failed: true, resource};
+	}
+
+	render() {
+		if (!this.state.failed) return this.props.children;
+		return <Result status="warning" title={this.state.resource ? "功能资源加载失败" : "当前功能显示异常"}
+			subTitle={this.state.resource
+				? "网页可能已更新，或网络连接中断。请先保存其他页面的工作，再刷新网页。"
+				: "你可以继续使用其他功能。请先保存工作，再刷新网页重试。"}
+			extra={<Button type="primary" onClick={() => window.location.reload()}>刷新网页</Button>} />;
+	}
+}
 
 export function KeepAlivePane({
 	active,
@@ -29,7 +48,9 @@ export function KeepAlivePane({
 			}}
 		>
 			<KeepAliveActiveContext.Provider value={active}>
-				<ConfigProvider getPopupContainer={getPopupContainer}>{children}</ConfigProvider>
+				<ConfigProvider getPopupContainer={getPopupContainer}>
+					<ToolErrorBoundary>{children}</ToolErrorBoundary>
+				</ConfigProvider>
 			</KeepAliveActiveContext.Provider>
 		</div>
 	);

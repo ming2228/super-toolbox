@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {CaretRightOutlined, ReloadOutlined, StopOutlined} from "@ant-design/icons";
 import {Alert, App, Button, Empty, Flex, Popconfirm, Select, Splitter, Tag} from "antd";
+import {mysqlWriteRisks} from "./quickSql/mysqlWriteRisk.ts";
 import {mysqlCompletionSource} from "./quickSql/mysqlCompletion.ts";
 import type {DatabaseAutomaticQueryPage, DatabaseConsole, DatabaseConsoleDraft, DatabaseDdlDefinition, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseSqlDiagnostic,
 	DatabaseStatementProgress, MysqlProfile} from "../../../shared/databaseManager.ts";
@@ -29,7 +30,7 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 	onDraftChange: (draft: DatabaseConsoleDraft) => void; draftError?: string; onRetryDraft: () => void;
 	onDdl: (definition: DatabaseDdlDefinition) => void;
 }) {
-	const {message, notification} = App.useApp();
+	const {message, notification, modal} = App.useApp();
 	const [database, setDatabase] = useState(initialDatabase);
 	const [databases, setDatabases] = useState<string[]>([]);
 	const [sql, setSql] = useState(initialSql ?? "");
@@ -44,6 +45,8 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 	const [watch, setWatch] = useState<QueryView>();
 	const [stopped, setStopped] = useState(false);
 	const activeRequest = useRef(false);
+	const checkVersion = useRef(0);
+	const writePrompt = useRef<ReturnType<typeof modal.confirm> | null>(null);
 	const queryStarted = useRef(false);
 	const reportedDisconnection = useRef(false);
 	const ddlRequest = useRef(0);
@@ -199,12 +202,56 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 		return () => {
 			window.removeEventListener("pageshow", show);
 			window.removeEventListener("pagehide", hide);
+			checkVersion.current++;
+			writePrompt.current?.destroy();
+			writePrompt.current = null;
 			queries.get(session)?.detach();
 		};
 	}, [session]);
 
 	const run = async (text: string, from: number, source: string) => {
-		if (!text.trim() || activeRequest.current) return;
+		if (!text.trim() || activeRequest.current || writePrompt.current) return;
+		const version = ++checkVersion.current;
+		const currentDatabase = mode === "disabled" ? undefined : database;
+		let risks;
+		updateBusy(true);
+		try {
+			risks = await mysqlWriteRisks(text, currentDatabase, async (db, table) => {
+				const response = await manager.schema({connectionId: profile.id, database: db, table});
+				return response.success ? response.result : undefined;
+			});
+		} catch {
+			void message.error("SQL 风险检查失败，已取消执行");
+			return;
+		} finally {
+			if (version === checkVersion.current) updateBusy(false);
+		}
+		if (version !== checkVersion.current) return;
+		if (risks.length) {
+			const prompt = modal.confirm({
+				title: "检测到高风险 SQL，是否继续执行？",
+				width: 560, autoFocusButton: "cancel", cancelText: "取消",
+				okText: "继续执行", okButtonProps: {danger: true},
+				content: <Flex vertical gap={12}>
+					<div>数据源 <strong>{profile.name}</strong>
+						{mode !== "disabled" && database && <> · 当前数据库 <strong>{database}</strong></>}
+					</div>
+					<Flex vertical gap={12} style={{maxHeight: "40vh", overflow: "auto"}}>
+						{risks.map(risk => <div key={risk.statement}>
+							<strong>第 {risk.statement} 条语句</strong> · {risk.reason}
+							<pre style={{margin: "6px 0 0", padding: 10, borderRadius: 6, background: "rgba(128,128,128,.12)",
+								whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{risk.sql}</pre>
+						</div>)}
+					</Flex>
+					<div>继续将执行本次提交的全部 SQL。请先核对目标库、表和影响范围。</div>
+				</Flex>
+			});
+			writePrompt.current = prompt;
+			const confirmed = await prompt;
+			if (writePrompt.current !== prompt) return;
+			writePrompt.current = null;
+			if (!confirmed || activeRequest.current) return;
+		}
 		setResult(undefined);
 		await execute({session, runId: queryId(), kind: "query", from}, source,
 			runId => manager.query(profile.id, session, text, mode === "disabled" ? undefined : database, runId));
@@ -246,12 +293,13 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 	};
 
 	const activeQuery = watch && queries.get(session);
+	const countIndex = activeQuery && activeQuery.run.kind !== "query" ? activeQuery.run.countIndex : undefined;
 	return <div className="database-query-console">
 		<Flex className="database-console-toolbar" justify="space-between" gap={8} align="center" wrap>
 			<Flex gap={6} align="center" wrap>
 				<Button type="primary" size="small" icon={<CaretRightOutlined />} disabled={!sql.trim()} loading={busy}
 					onClick={() => editorRef.current?.execute()}>执行</Button>
-				{watch && activeQuery && <Popconfirm key={activeQuery.run.runId} placement="bottomLeft"
+				{watch && activeQuery && countIndex === undefined && <Popconfirm key={activeQuery.run.runId} placement="bottomLeft"
 					title="确定停止当前查询吗？" description="已完成的查询结果将保留，剩余语句不再执行。"
 					okText="确认停止" cancelText="取消" okButtonProps={{danger: true}} disabled={watch.stopping}
 					onConfirm={() => { if (queries.get(session) === activeQuery) void activeQuery.stop(); }}>
@@ -309,8 +357,12 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 					{error && <Alert type="error" showIcon title={error} />}
 					{result ? <DatabaseConsoleResults key={result.batchId} result={result} connectionId={profile.id} connectionName={profile.name} session={session}
 						busy={busy} onBusyChange={updateBusy} onPendingChange={updatePending}
+						countTask={activeQuery && countIndex !== undefined ? {
+							index: countIndex, id: activeQuery.run.runId, stopping: !!watch?.stopping,
+							stop: () => {if (queries.get(session) === activeQuery) void activeQuery.stop();}
+						} : undefined}
 						onReplay={(kind, input, statement) => follow<typeof kind extends "page" ? DatabaseAutomaticQueryPage : DatabaseQueryRefresh>(
-							{kind, session, statement, page: input.page, runId: queryId()}, sql,
+							{kind, session, statement, countIndex: input.countOnly ? input.index : undefined, page: input.page, runId: queryId()}, sql,
 							runId => manager.replayQuery(profile.id, result.batchId, input, runId, kind))}
 						onRefreshed={() => {reportedDisconnection.current = false;}} />
 						: !error && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={busy ? "正在执行查询…" : "查询结果"} />}

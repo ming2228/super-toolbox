@@ -8,12 +8,12 @@ import type {LoopRunSnapshot, LoopResult} from "../../../shared/httpClientLoop.j
 
 const database = useMemoryStore();
 
-function start(id: string): LoopRunSnapshot {
+function start(id: string, shared?: LoopResult["variables"]): LoopRunSnapshot {
 	const snapshot: LoopRunSnapshot = {
 		id,requestId:id,caseId:null,state:"running",stopReason:null,startedAt:1,finishedAt:null,
 		completed:0,succeeded:0,failed:0,total:1,error:null,rows:[],resultCount:0
 	};
-	createRun(snapshot);
+	createRun(snapshot, shared);
 	return snapshot;
 }
 
@@ -89,6 +89,26 @@ test("retention uses completion order, keeps active tasks and cascades old detai
 	assert.equal(readRun(active.id)?.id,active.id);
 	assert.equal(readRun(undefined,"slow",null)?.resultCount,1);
 	assert.equal(database().prepare("SELECT count(*) AS n FROM loop_data.loop_result").get()?.n,5);
+});
+
+test("out-of-order rows share immutable inputs and preserve changed variables across key rotation", () => {
+	const shared = {list:Array.from({length:1948}, (_,i) => String(i))};
+	const run = start("shared", shared);
+	for (const iteration of [3,2]) {
+		persistRun(run, {
+			iteration,startedAt:1,durationMs:10,state:"finished",status:200,assertionStatus:"none",
+			variables:shared,postVariables:iteration === 3 ? {list:["changed"]} : shared,
+			response:null,error:null,truncated:false
+		}, shared);
+	}
+	assert.equal(readPage(run.id,1,1)[0].iteration,3);
+	assert.match(String(readPage(run.id,0,1)[0].variables.list),/1948/);
+	setUserKey({key:"secret1",confirmKey:"secret1",idleTimeout:30,idleUnit:"minutes"});
+	assert.deepEqual(readDetail(run.id,3)?.variables,shared);
+	assert.deepEqual(readDetail(run.id,3)?.postVariables,{list:["changed"]});
+	assert.deepEqual(readDetail(run.id,2)?.postVariables,shared);
+	resetToDefaultKey({oldKey:"secret1"});
+	assert.equal(database().prepare("SELECT count(*) AS n FROM loop_data.loop_input").get()?.n,0);
 });
 
 test("vault rotation and reset cover loop metadata, summaries and details", () => {

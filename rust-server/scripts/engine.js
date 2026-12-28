@@ -105,7 +105,11 @@ async function execute(input, data, mask) {
     for (const k of Object.keys(env)) {
         if (!(k in collection) && !tempKeys.has(k) && initial[k] !== vars[k]) envWrites[k] = vars[k];
     }
-    return {runtimeVars:data.runtimeVars,jsonKeys:data.runtimeVars ? jsonVariableKeys(vars) : undefined,tempKeys:[...tempKeys],cookies,result:mask.redact({...result,logs,tests,preRequests,postRequests}),envWrites,collectionWrites};
+    // The scheduler already owns the input strings. Only send back mutations.
+    const runtimeVars = data.runtimeVars
+        ? Object.fromEntries(Object.entries(vars).filter(([key,value])=>initial[key]!==value))
+        : undefined;
+    return {runtimeVars,jsonKeys:data.runtimeVars ? jsonVariableKeys(vars) : undefined,tempKeys:[...tempKeys],cookies,result:mask.redact({...result,logs,tests,preRequests,postRequests}),envWrites,collectionWrites};
 }
 globalThis.execute = async raw => {
     let mask;

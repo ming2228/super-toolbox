@@ -292,3 +292,69 @@ test("loadtest reuses setup variables and VU cookies without saving them to the 
     assert.equal((await api("environments/"+env.id+"/vars")).find(x=>x.key==="testScope").value,"original");
     assert.deepEqual((await api("environments/"+env.id+"/cookies")).cookies,[]);
 });
+
+test("loop enforces CPU limit, assigns independent indexes and stops parallel work",async t=>{
+    const {maxConcurrency}=await api("loop/limits");
+    assert.ok(Number.isSafeInteger(maxConcurrency)&&maxConcurrency>=1);
+    let active=0, peak=0, fail=false;
+    const received=[];
+    const target=createServer(async(req,res)=>{
+        let body="";
+        for await(const chunk of req)body+=chunk;
+        received.push(body);
+        peak=Math.max(peak,++active);
+        await new Promise(resolve=>setTimeout(resolve,body==="a"?250:50));
+        active--;
+        res.statusCode=fail?500:200;
+        res.end(body);
+    });
+    target.listen(0,"127.0.0.1");
+    await once(target,"listening");
+    t.after(()=>target.close());
+    const col=await api("collections",{name:"parallel"});
+    const req=await api("requests",{name:"parallel",collectionId:col.id,method:"POST",url:"http://127.0.0.1:"+target.address().port});
+    const config={requestId:req.id,caseId:null,environmentId:null,
+        variables:[{name:"items",valueType:"json",value:'["a","b","c","d"]'}],
+        indexRules:[{name:"i",arrayPath:"items",mode:"increment"}],
+        execution:{mode:"condition",count:4,intervalMs:0,onError:"stop",stopCondition:{join:"and",items:[{source:"var",key:"i",op:"gte",value:"{{items.length}}"}]}},
+        requestParams:{path:[],query:[],headers:[],bodyMode:"raw",bodyText:"{{items[i]}}",formItems:[],authMode:"none",auth:{}}};
+    for(const concurrency of [0,1.5,maxConcurrency+1]){
+        config.execution.concurrency=concurrency;
+        assert.notEqual((await call("loop/start",{config})).code,200);
+    }
+    const limit=config.execution.concurrency=Math.min(2,maxConcurrency);
+    if(limit>1){
+        const dependent=structuredClone(config);
+        dependent.execution.stopCondition.items[0].key="previousResponse";
+        assert.notEqual((await call("loop/start",{config:dependent})).code,200);
+    }
+    const start=async()=>"loop/runs/"+(await api("loop/start",{config})).id;
+    async function wait(path){
+        for(let n=0;n<100;n++){
+            await new Promise(resolve=>setTimeout(resolve,40));
+            const status=await api(path);
+            if(!["running","stopping"].includes(status.state))return status;
+        }
+        assert.fail("loop timeout");
+    }
+    const path=await start();
+    const status=await wait(path);
+    assert.equal(status.succeeded,4,JSON.stringify(status));
+    assert.equal(peak,limit);
+    assert.deepEqual(received.sort(),["a","b","c","d"]);
+    assert.equal((await api("loop/config")).execution.concurrency,limit);
+    assert.deepEqual((await api(path+"/results")).rows.map(r=>r.variables.i),[0,1,2,3]);
+    assert.equal((await api(path+"/results/1")).response.body,"a");
+    fail=true;
+    config.execution.mode="count";
+    config.execution.intervalMs=10000;
+    const interrupted=await wait(await start());
+    assert.equal(interrupted.failed,1);
+    config.execution.intervalMs=0;
+    const failed=await wait(await start());
+    assert.equal(failed.state,"error");
+    assert.equal(failed.failed,limit);
+    const stopped=await start();
+    await api(stopped+"/stop",{});
+    assert.equal((await wait(stopped)).state,"stopped");
+});

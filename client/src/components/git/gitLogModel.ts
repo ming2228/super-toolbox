@@ -1,3 +1,17 @@
+// Use one scale for every row so edges still meet across page boundaries.
+export function commitLaneLayout(rows: {lane: number; parentLanes: number[]}[]) {
+	const last = rows.reduce((max, row) => Math.max(max, row.lane, ...row.parentLanes), 0);
+	const width = Math.min(80, (last + 1) * 16);
+	const step = last ? (width - 16) / last : 16;
+	return {
+		width,
+		x: (lane: number) => 8 + lane * step,
+		stroke: Math.min(2, Math.max(1, step / 3)),
+		radius: Math.min(5, Math.max(3, step / 2)),
+		throughOpacity: Math.min(1, step / 8)
+	};
+}
+
 export type GitMainTab = "changes" | "log";
 
 export type DiffLineKind = "add" | "del" | "hunk" | "meta" | "context";

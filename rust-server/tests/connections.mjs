@@ -429,6 +429,8 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     const limited=await api(conn+"query/results/"+manual.batchId+"/refresh",replay(manual,0));
     assert.deepEqual(limited.result.rows,[["2",null]]);
     assert.equal(limited.result.hasNext,undefined);
+    assert.equal(limited.result.countable,true);
+    assert.equal((await api(conn+"query/results/"+manual.batchId,{...replay(manual,0),countOnly:true})).totalRows,1);
     assert.equal(limited.result.sql,manual.results[0].sql);
     const exportUrl=conn+"export";
     const exportInput=(result,index=0)=>({source:"query",batchId:result.batchId,...replay(result,index),format:"json",threads:6});
@@ -476,6 +478,24 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
         const table={source:"table",database:"fixture",table:"export_rows",session,format:"json"};
         assert.deepEqual(JSON.parse(await exportFile(table,601)).at(-1),{id:"601",payload:"0x00FF"});
         assert.deepEqual(JSON.parse(await exportFile({...table,limit:503},503)).at(-1),{id:"503",payload:"0x00FF"});
+        for(const [suffix,count] of [["",601],[" LIMIT 10, 550",550],[" LIMIT 700 OFFSET 10",591]]){
+            const run=await query("SELECT id FROM export_rows ORDER BY id"+suffix+" -- test");
+            const url=conn+"query/results/"+run.batchId;
+            assert.equal(run.results[0].rows.length,500);
+            assert.equal(run.results[0].rows[0][0],suffix?"11":"1");
+            assert.equal(run.results[0].totalRows,undefined);
+            assert.equal((await api(url,{...replay(run,0),countOnly:true})).totalRows,count);
+            const last=await api(url,replay(run,0,2));
+            assert.equal(last.rows.length,count-500);
+            assert.equal(last.hasNext,false);
+            assert.equal(last.rows[0][0],suffix?"511":"501");
+        }
+        const changing=await query("SELECT id FROM export_rows ORDER BY id");
+        const recount=()=>api(conn+"query/results/"+changing.batchId,{...replay(changing,0),countOnly:true});
+        assert.equal((await recount()).totalRows,601);
+        await api(conn+"query",{session:writer,database:"fixture",sql:"DELETE FROM export_rows WHERE id=601"});
+        await api(conn+"session",{session:writer,action:"close"});
+        assert.equal((await recount()).totalRows,600);
         await query("DROP TABLE export_rows");
         await api(exportUrl,{...input,threads:7},"POST",400);
         await api(exportUrl,{...input,limit:0},"POST",400);
@@ -522,7 +542,11 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     const second=await api(conn+"query/results/"+large.batchId+"/refresh",replay(large,0,2));
     assert.equal(second.page,2);
     assert.equal(second.result.rows.length,500);
-    assert.equal(second.result.truncated,true);
+    assert.equal(second.result.truncated,false);
+    assert.equal(second.result.autoLimit,undefined);
+    const largeUrl=conn+"query/results/"+large.batchId;
+    assert.equal((await api(largeUrl,{...replay(large,0),countOnly:true})).totalRows,10001);
+    assert.equal((await api(largeUrl,replay(large,0,21))).rows.length,1);
     const changed=await query("SELECT * FROM items; SET @flag=1; SELECT * FROM items");
     assert.equal(changed.results[0].refreshable,undefined);
     assert.equal(changed.results[0].editIds,undefined);

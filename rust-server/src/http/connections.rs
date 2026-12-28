@@ -12,6 +12,7 @@ pub fn action<'a>(method: &str, path: &'a str) -> Option<(&'a str, &'a str, &'a 
     }
     let (id, op) = rest.split_once('/')?;
     match (area, method, op) {
+        ("databaseManager", "POST", "rows/search") => Some((area, id, "rows")),
         ("databaseManager", "POST", "rows") => Some((area, id, "insert")),
         ("databaseManager", "PATCH", "rows") => Some((area, id, "update")),
         ("databaseManager", "POST", "rows/delete") => Some((area, id, "delete")),

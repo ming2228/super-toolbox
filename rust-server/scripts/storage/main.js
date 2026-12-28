@@ -154,10 +154,11 @@ async function dispatch(req){
             const statements=[];
             for(let stmt;(stmt=batch.next());){
                 if(statements.length>=200)fail("一次最多执行 200 条语句");
-                if(cfg.settings?.readOnly)assertReadOnlySql(stmt.sql);
                 // Resolve direct column references with the same MySQL grammar and
                 // read-only expression policy as the original workbench.
-                const ast=readOnlyStatement(stmt.sql);
+                const ast=cfg.settings?.readOnly
+                    ? assertReadOnlySql(stmt.sql,statements.length+1,stmt.originalSql)
+                    : readOnlyStatement(stmt.sql);
                 stmt.replayable=ast?.type==="select";
                 if(stmt.replayable)stmt.exportLayout=exportLayout(ast);
                 stmt.localOnly=usesSessionVariables(ast);

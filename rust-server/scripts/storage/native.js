@@ -1,3 +1,5 @@
+export function maxLoopConcurrency() { return globalThis.host?.maxLoopConcurrency ?? 1; }
+
 // The host accepts SQL only from bundled store code in this VM.
 function unwrap(raw) {
     const r=JSON.parse(raw);

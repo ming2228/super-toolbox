@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {filterChanges, toggleMatches} from "./VirtualChanges.tsx";
+import {checkRange, filterChanges, toggleMatches} from "./VirtualChanges.tsx";
 import type {WorkspaceFile} from "../../http/git";
 
 test("search and toggle a subset of 100,000 changes without affecting hidden selections", () => {
@@ -16,4 +16,13 @@ test("search and toggle a subset of 100,000 changes without affecting hidden sel
 	assert.deepEqual(toggleMatches(next, matches, false), ["src/42.ts"]);
 	assert.deepEqual(toggleMatches(next, [], false), next);
 	assert.equal(toggleMatches([], files, true).length, files.length);
+});
+
+test("range selection includes both ends, preserves other checks and follows filtered order", () => {
+	const files: WorkspaceFile[] = ["a","b","c","d","e"].map(path => ({path,status:"M",staged:false,unstaged:true}));
+	assert.deepEqual(checkRange([],files,"b","d"),["b","c","d"]);
+	assert.deepEqual(checkRange(["e","b"],files,"d","b"),["e","b","c","d"]);
+	assert.deepEqual(checkRange([],files.filter(f=>f.path!=="c"),"b","d"),["b","d"]);
+	assert.deepEqual(checkRange([],files,"gone","c"),["c"]);
+	assert.deepEqual(checkRange(["d"],files,undefined,"d"),["d"]);
 });

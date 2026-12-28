@@ -1,8 +1,19 @@
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
-import {branchLabel, diffLineKind, hunkSource, nextSkip, parseSideBySideDiff, showWorktreeSelect} from "./gitLogModel.ts";
+import {branchLabel, commitLaneLayout, diffLineKind, hunkSource, nextSkip, parseSideBySideDiff, showWorktreeSelect} from "./gitLogModel.ts";
 
 describe("gitLogModel", () => {
+	it("keeps ordinary lane spacing and fits even distant merge parents in the graph column", () => {
+		const simple = commitLaneLayout([{lane:0, parentLanes:[0,1]}]);
+		assert.deepEqual([simple.width,simple.x(0),simple.x(1)], [32,8,24]);
+		for (const last of [5,24,199]) {
+			const layout = commitLaneLayout([{lane:1,parentLanes:[1,last]}, {lane:0,parentLanes:[]}]);
+			assert.ok(layout.width <= 80);
+			assert.ok(layout.x(last) + layout.radius <= layout.width);
+			assert.ok(layout.x(last-1) < layout.x(last));
+		}
+	});
+
 	it("hides the worktree select unless there are several", () => {
 		assert.equal(showWorktreeSelect(0), false);
 		assert.equal(showWorktreeSelect(1), false);

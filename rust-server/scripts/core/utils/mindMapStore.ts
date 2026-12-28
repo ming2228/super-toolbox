@@ -1,12 +1,18 @@
-import {createHash} from "../../storage/native.js";
+import {createHash, randomUUID} from "../../storage/native.js";
 import {
 	MIND_MAP_NAME_LIMIT, newMindMap, upgradeMindMapTopic, type MindMapTopic
 } from "../../../../shared/mindMap.js";
 import {
-	DIAGRAM_LABEL, flowConnectionKey, flowNodePairKey, newDiagramId, newFlowGraph,
+	DIAGRAM_LABEL, flowConnectionKey, flowNodePairKey, createDiagramIdGenerator, newFlowGraph,
 	type DiagramCreate, type DiagramDocument, type DiagramKind, type DiagramPatch, type DiagramSummary, type FlowEdge, type FlowGraph
 } from "../../../../shared/diagram.js";
 import {getVaultDb} from "./vaultDb.js";
+
+// QuickJS has no Web Crypto. The first and last UUID v4 groups contain only random bits.
+export const newDiagramId = createDiagramIdGenerator(() => {
+	const uuid = randomUUID();
+	return BigInt("0x" + uuid.slice(0, 8) + uuid.slice(-8));
+});
 
 type SummaryRow = {id: string; name: string; kind: DiagramKind; revision: number; updated_at: number};
 type DocumentRow = SummaryRow & {topics_json: string; flow_json: string | null};

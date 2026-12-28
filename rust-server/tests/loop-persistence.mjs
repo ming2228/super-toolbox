@@ -95,6 +95,9 @@ test("HTTP loop keeps paginated results and typed variables across restart",asyn
             const stored=db.prepare("SELECT summary_enc,detail_enc FROM loop_result WHERE run_id=? AND iteration=1").get(run.id);
             assert.ok(!stored.detail_enc.includes("item-1") && !stored.summary_enc.includes("item-1"));
             assert.ok(stored.summary_enc.length<stored.detail_enc.length);
+            const input=db.prepare("SELECT variables_enc FROM loop_input WHERE run_id=?").get(run.id);
+            assert.ok(input && !input.variables_enc.includes("item-1"));
+            assert.ok(stored.detail_enc.length < 105000, "detail must not duplicate the input array");
         }finally{db.close();}
         server=await startStandalone(dir,{password,restart:true});
         await checkResults();

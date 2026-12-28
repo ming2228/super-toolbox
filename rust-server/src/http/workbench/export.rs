@@ -101,7 +101,7 @@ fn export_transport_failure_is_not_completion() {
 }
 
 impl Stats {
-    async fn count(&self, conn: &mut MySqlConnection, source: &str, filter: Option<&str>, control: &jobs::Job) -> Result<(), Error> {
+    async fn count(&self, conn: &mut MySqlConnection, source: &str, params: &[String], control: &jobs::Job) -> Result<(), Error> {
         // Keep trailing line comments inside the derived table. Some otherwise valid
         // SELECTs (e.g. duplicate column names) cannot be used there. Counting is optional.
         let sql = format!(
@@ -109,7 +109,7 @@ impl Stats {
         );
         let sql = jobs::statement(Some(control), &sql);
         let mut count = sqlx::query_scalar::<_, u64>(&sql).persistent(false);
-        if let Some(value) = filter {
+        for value in params {
             count = count.bind(value);
         }
         match count.fetch_one(conn).await {
@@ -587,7 +587,7 @@ enum Source {
         context: replay::Context,
         statement: Value,
     },
-    Table(HashMap<String, String>),
+    Table(HashMap<String, String>, Value),
 }
 impl Source {
     fn verify(
@@ -637,7 +637,11 @@ impl Source {
                     q.insert("filterColumn".into(), col.to_owned());
                     q.insert("filter".into(), value.to_owned());
                 }
-                Ok(Self::Table(q))
+                let filter = match body.get("where") {
+                    Some(group) => json!({"where":group}),
+                    None => Value::Null,
+                };
+                Ok(Self::Table(q, filter))
             }
             _ => Err("导出来源无效".into()),
         }
@@ -661,7 +665,7 @@ impl Source {
         let mut types = Vec::new();
         let mut binary = Vec::new();
         control.begin(&mut s.conn, cfg).await?;
-        let (sql, table_count, filter) = match self {
+        let (sql, table_count, params) = match self {
             Self::Query {
                 batch,
                 context,
@@ -674,10 +678,10 @@ impl Source {
                     .or_else(|| statement["originalSql"].as_str())
                     .ok_or("缺少查询")?
                     .to_owned();
-                (sql, None, None)
+                (sql, None, Vec::<String>::new())
             }
-            Self::Table(mut q) => {
-                let mut plan = mysql::run(&mut s.conn, cfg, "export", &q, &Value::Null).await?;
+            Self::Table(q, filter) => {
+                let mut plan = mysql::run(&mut s.conn, cfg, "export", &q, &filter).await?;
                 let mut text = plan["sql"].as_str().ok_or("缺少表查询")?.to_owned();
                 let mut count = plan["countSource"]
                     .as_str()
@@ -691,7 +695,7 @@ impl Source {
                 columns = serde_json::from_value(plan["columns"].take())?;
                 types = serde_json::from_value(plan["types"].take())?;
                 binary = serde_json::from_value(plan["binary"].take())?;
-                (text, Some(count), q.remove("filter"))
+                (text, Some(count), serde_json::from_value(plan["params"].take())?)
             }
         };
         let sql = stats.sql.get_or_init(|| sql).as_str();
@@ -703,7 +707,7 @@ impl Source {
             .count(
                 &mut s.conn,
                 table_count.as_deref().unwrap_or(sql),
-                filter.as_deref(),
+                &params,
                 control,
             )
             .await?;
@@ -714,7 +718,7 @@ impl Source {
         let sql = tagged.as_ref();
         let mut stream = if table_count.is_some() {
             let mut query = sqlx::query(sql).persistent(false);
-            if let Some(value) = filter {
+            for value in params {
                 query = query.bind(value);
             }
             query.fetch(&mut s.conn)

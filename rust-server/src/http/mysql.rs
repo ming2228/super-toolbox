@@ -1,6 +1,7 @@
 // User values are bound, SQL identifiers are quoted separately.
 #[cfg(unix)]
 mod transport;
+mod table_filter;
 
 use futures_util::TryStreamExt;
 use serde_json::{json, Value};
@@ -362,11 +363,8 @@ pub(crate) async fn run(
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(1)
         .clamp(1, 10000);
-    let mut source = format!("FROM {target}");
-    let filter = q.get("filterColumn").zip(q.get("filter"));
-    if let Some((col, _)) = filter {
-        source.push_str(&format!(" WHERE LOCATE(?,CAST({} AS CHAR))>0", ident(col)?))
-    }
+    let (predicate, params) = table_filter::build(&columns, q, body)?;
+    let source = format!("FROM {target}{predicate}");
     let mut sql = format!("SELECT {} {source}", fields.join(","));
     if !keys.is_empty() {
         sql.push_str(&format!(
@@ -383,12 +381,12 @@ pub(crate) async fn run(
         let types: Vec<_> = columns.iter().map(|c| &c["dataType"]).collect();
         // The count needs the same filter but no projected casts or primary-key sort.
         return Ok(
-            json!({"sql":sql,"countSource":format!("SELECT 1 {source}"),"columns":names,"types":types,"binary":binary}),
+            json!({"sql":sql,"params":params,"countSource":format!("SELECT 1 {source}"),"columns":names,"types":types,"binary":binary}),
         );
     }
     sql.push_str(&format!(" LIMIT {} OFFSET {}", size + 1, (page - 1) * size));
     let mut query = sqlx::query(&sql);
-    if let Some((_, value)) = filter {
+    for value in params {
         query = query.bind(value)
     }
     let rows = query.fetch_all(&mut *conn).await?;

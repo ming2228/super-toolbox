@@ -1,3 +1,4 @@
+import type {Submodule, SubmoduleNavigation} from "../../../shared/gitSubmodule.ts";
 import type {Revision} from "../components/git/gitRefresh";
 import type {AuthResult} from "../components/git/gitRemoteAuth.ts";
 import {parseWorkspace} from "../components/git/parseWorkspace";
@@ -125,7 +126,7 @@ function getChangeDiff(id: string, path: string, worktree?: string) {
 	return defaultInstance.get<string>(repoUrl(id, `/changes/diff?${q.toString()}`));
 }
 
-export type WorkspaceFile = GitFileChange & {staged: boolean; unstaged: boolean};
+export type WorkspaceFile = GitFileChange & {submodule?: Submodule; staged: boolean; unstaged: boolean};
 export type Selection = {revision?: Revision; branch: string | null; head: string; version: string; files: WorkspaceFile[]; untrackedCount: number; conflicts: boolean};
 
 function selection(id: string, worktree?: string) {
@@ -152,10 +153,10 @@ function selectionDiff(id: string, path: string, stagedOnly: boolean, worktree: 
 	const q = new URLSearchParams({path, stagedOnly: stagedOnly ? "1" : "0"});
 	if (oldPath) q.set("oldPath", oldPath);
 	if (large) q.set("preview", "1");
-	return defaultInstance.get<string | {text:string; fingerprint:string}>(withWorktree(repoUrl(id, "/selection/diff?" + q), worktree), undefined, {signal});
+	return defaultInstance.get<string | {text:string; fingerprint:string; submodulePath?:string}>(withWorktree(repoUrl(id, "/selection/diff?" + q), worktree), undefined, {signal});
 }
-function discard(id: string, path: string, version: string, worktree?: string) {
-	return defaultInstance.post<null>(withWorktree(repoUrl(id, "/discard"), worktree), {path, version});
+function discard(id: string, paths: string[], version: string, worktree?: string) {
+	return defaultInstance.post<null>(withWorktree(repoUrl(id, "/discard"), worktree), paths.length === 1 ? {path:paths[0],version} : {paths,version});
 }
 function compare(id: string, from: string, to: string, worktree?: string, path?: string) {
 	const q = new URLSearchParams({from, to});
@@ -256,6 +257,10 @@ export default {
 	renameRepo,
 	deleteRepo,
 	getOverview,
+	submodules: (id: string, worktree?: string) =>
+		defaultInstance.get<SubmoduleNavigation>(withWorktree(repoUrl(id, "/submodules"), worktree), undefined, workspaceRead),
+	checkoutParentVersion: (id: string, guard: {target:string; head:string; branch:string | null}, worktree?: string) =>
+		defaultInstance.post<null>(withWorktree(repoUrl(id, "/submodules/checkout"), worktree), guard),
 	revision: (id: string, worktree: string | undefined, signal: AbortSignal, large = false) =>
 		defaultInstance.get<{refs: string; worktree: string; stash: string}>(
 			withWorktree(repoUrl(id, large ? "/revision?large=1" : "/revision"), worktree), undefined, {signal}),

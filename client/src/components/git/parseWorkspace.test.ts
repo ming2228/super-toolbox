@@ -60,3 +60,16 @@ test("keeps all 100,000 untracked files", () => {
 	assert.equal(result.untrackedCount, records.length);
 	assert.equal(result.files.at(-1)?.path, "dir/99999");
 });
+
+test("distinguishes a changed gitlink from internal changes and unsupported transitions", () => {
+	const link = "160000 160000 160000 " + oid + " " + oid;
+	const {files} = parseWorkspace(headers +
+		`1 .M SC.. ${link} nested/child one\0` +
+		`1 .M S.MU ${link} dirty\0` +
+		`1 D. S... 160000 000000 000000 ${oid} ${"0".repeat(40)} deleted\0`);
+	assert.deepEqual(files[0].submodule, {head:oid, index:oid, modified:false, untracked:false});
+	assert.equal(files[0].path, "nested/child one");
+	assert.equal(files[1].submodule?.modified, true);
+	assert.equal(files[1].submodule?.untracked, true);
+	assert.equal(files[2].submodule?.head, "");
+});

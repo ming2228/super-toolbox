@@ -42,7 +42,7 @@ export function registerGitLocalTools(add) {
         // A merge resolved entirely to HEAD can have no staged paths.
         if (!paths.length && !stagedOnly) throw Error("请选择要提交的文件");
     });
-    post("git_discard", "discard", "放弃单个文件的暂存及工作区修改。新增文件会从磁盘删除。", {path, version}, "destructive");
+    post("git_discard", "discard", "放弃单个文件的暂存及工作区修改。新增文件会从磁盘删除。已初始化且干净的子模块恢复到父仓库 HEAD 记录的提交，需要切换时将分离 HEAD。", {path, version}, "destructive");
     post("git_switch", "switch", "仅在工作区和暂存区干净时切换到已存在的本地分支。", {
         branch, ignoreConfirmed: z.boolean().optional().describe("仅在提示忽略规则将变化且用户明确确认后设置为 true")
     }, "write");

@@ -3,7 +3,7 @@ import {userStorageKey} from "./userStorage.ts";
 import {isDesktopApp} from "../http/apiBase.ts";
 
 export type QueryRun = {session: string; runId: string; stopping?: boolean} & (
-	{kind: "query"; from: number} | {kind: "page" | "refresh"; page: number; statement: number}
+	{kind: "query"; from: number} | {kind: "page" | "refresh"; countIndex?: number; page: number; statement: number}
 );
 export type QueryView = {stopping: boolean; reconnecting: boolean; retained?: boolean; progress?: DatabaseStatementProgress;
 	phase?: DatabaseQueryStatus<unknown>["phase"] | "submitting" | "confirming"};

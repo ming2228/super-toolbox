@@ -1,3 +1,4 @@
+import {filterSummary} from "./databaseTableFilter.ts";
 import {createContext} from "react";
 import {ExportCancelError, runDatabaseExport, type DatabaseExportTarget, type ExportOptions} from "../http/databaseExport.ts";
 import type {saveDownload} from "../utils/saveDownload.ts";
@@ -109,8 +110,7 @@ export class DatabaseExportQueue {
 		const {signal} = controller;
 		const {input} = target;
 		const sql = input.source === "query" ? input.sql : `SELECT * FROM ${quote(input.database)}.${quote(input.table)}`;
-		const filter = input.source === "table" && input.filterColumn && input.filter
-			? `${input.filterColumn} 包含「${input.filter}」` : undefined;
+		const filter = input.source === "table" ? filterSummary(input) : undefined;
 		const task: ExportTask = {id, filename, sql, filter, rows: 0, stage: "running"};
 		this.publish([task, ...this.tasks]);
 		const update = (patch: Partial<ExportTask>) => {

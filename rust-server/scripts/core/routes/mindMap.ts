@@ -5,7 +5,7 @@ import {
 	parseMindMap, upgradeMindMapTopic
 } from "../../../../shared/mindMap.js";
 import {
-	DIAGRAM_FILE_LIMIT, DIAGRAM_FORMAT, DIAGRAM_VERSION, FLOW_HANDLES, FLOW_MAX_EDGES, flowConnectionKey, newDiagramId
+	DIAGRAM_FILE_LIMIT, DIAGRAM_FORMAT, DIAGRAM_VERSION, FLOW_HANDLES, FLOW_MAX_EDGES, flowConnectionKey
 } from "../../../../shared/diagram.js";
 import {Result} from "../entity/Result.js";
 import * as store from "../utils/mindMapStore.js";
@@ -85,8 +85,8 @@ function fillMissingIds<T extends {id?: string}>(items: T[]): (T & {id: string})
 	const reserved = new Set(items.map(({id}) => id));
 	return items.map((item) => {
 		if (item.id !== undefined) return {...item, id: item.id};
-		let id = newDiagramId();
-		while (reserved.has(id)) id = newDiagramId();
+		let id = store.newDiagramId();
+		while (reserved.has(id)) id = store.newDiagramId();
 		reserved.add(id);
 		return {...item, id};
 	});

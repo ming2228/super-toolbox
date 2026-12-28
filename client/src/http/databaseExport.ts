@@ -9,7 +9,7 @@ import raw from "./rawInstance.ts";
 
 type ExportSource =
 	| ({source: "query"; batchId: string} & Omit<DatabaseQueryReplay, "page">)
-	| ({source: "table"; session: string; database: string; table: string} & Pick<DatabaseQuery, "filterColumn" | "filter">);
+	| ({source: "table"; session: string; database: string; table: string} & Pick<DatabaseQuery, "filterColumn" | "filter" | "where">);
 
 export type ExportColumn = {
 	index:number; alias:string; selected:boolean; filter?:Rule; transform?:Rule;

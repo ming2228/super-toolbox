@@ -7,7 +7,7 @@ import {join} from "node:path";
 import {test} from "node:test";
 import {startStandalone} from "./standalone.mjs";
 
-test("Git selection protects the index, validates snapshots and limits discard to one file", async t => {
+test("Git selection protects the index, validates snapshots and limits discard to the requested paths", async t => {
     const dir = await mkdtemp(join(tmpdir(), "toolbox-selection-"));
     const repo = join(dir, "repo");
     await mkdir(repo);
@@ -137,6 +137,31 @@ test("Git selection protects the index, validates snapshots and limits discard t
     await write("a", "uncommitted\n");
     await discard((await selection()).version, "a");
     assert.equal(await read("a"), "changed\n");
+
+    // A single confirmed snapshot covers edits, an index rename, new files and literal pathspecs.
+    git("mv",special,"batch-rename");
+    await write("a","pending");
+    await write("staged-new","new");
+    git("add","staged-new","a");
+    await write("a","working");
+    await write("extra[1]","delete");
+    await write("extra1","keep");
+    const paths=["a","batch-rename","extra[1]","staged-new"];
+    const version=(await selection()).version;
+    for (const bad of [[],["a","a"],["a","../outside"],["extra[1]","missing"]]) {
+        await api("/discard",{version,paths:bad},400);
+    }
+    assert.equal(await read("extra[1]"),"delete");
+    assert.equal(await read("a"),"working");
+    await write("a","late edit");
+    await api("/discard",{version,paths},409);
+    assert.equal(await read("extra[1]"),"delete");
+    await api("/discard",{version:(await selection()).version,paths});
+    assert.equal(await read("a"),"changed\n");
+    assert.equal(await read(special),"new\n");
+    assert.equal(await read("extra1"),"keep");
+    for (const name of paths.slice(1)) await assert.rejects(read(name),{code:"ENOENT"});
+    await rm(join(repo,"extra1"));
 
     await write(".gitignore", "secret\n");
     await write("secret", "keep\n");

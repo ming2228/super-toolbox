@@ -7,6 +7,10 @@ CREATE TABLE IF NOT EXISTS loop_data.loop_run (
     snapshot_enc TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS loop_data.by_request ON loop_run(request_id, case_id);
+CREATE TABLE IF NOT EXISTS loop_data.loop_input (
+    run_id TEXT PRIMARY KEY NOT NULL REFERENCES loop_run(id) ON DELETE CASCADE,
+    variables_enc TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS loop_data.loop_result (
     run_id TEXT NOT NULL REFERENCES loop_run(id) ON DELETE CASCADE,
     iteration INTEGER NOT NULL,

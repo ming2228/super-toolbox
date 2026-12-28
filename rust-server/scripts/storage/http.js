@@ -1,3 +1,4 @@
+import {maxLoopConcurrency} from "./native.js";
 import {storage,addresses,blocked} from "./httpVersions.js";
 import {prepareShared,shared,checkSend} from "./httpCollab.js";
 import * as runs from "../core/utils/httpClientLoopEngine.ts";
@@ -85,6 +86,7 @@ export async function http(method,parts,b,q,files,req){
         case "DELETE collections/:id/vars/:key":h.deleteCollectionVar(id,key);return collectionVars(id,[key]);
         case "GET logs":return h.listSendLogs();
         case "GET logs/latest":return h.getLatestSendResponse(q.requestId,q.caseId??null);
+        case "GET loop/limits":return {maxConcurrency:maxLoopConcurrency()};
         case "GET loop/config":return loop.getLoopConfig();
         case "PUT loop/config":return loop.saveLoopConfig(loop.validateLoopConfig(b));
         default:fail("此 HTTP 操作尚未迁移",501);

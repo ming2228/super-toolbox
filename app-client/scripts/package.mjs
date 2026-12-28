@@ -1,10 +1,11 @@
 import {execFileSync} from "node:child_process";
-import {cpSync, existsSync, mkdirSync, readFileSync, rmSync} from "node:fs";
+import {cpSync, existsSync, mkdirSync, readFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import path from "node:path";
 import {cleanBuild, defaultBundles, publishMac, snapshotMac} from "./artifacts.mjs";
 import {buildChannel, bundleConfig, debugIcon, lockBuild, recordBuild} from "./channel.mjs";
 import {buildWindowsInstaller} from "./windows.mjs";
+import {publishWeb} from "./publish-web.mjs";
 import {prepareOcr} from "./ocr-models.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -44,8 +45,7 @@ mkdirSync(output, {recursive:true});
 run(root, process.execPath, "rust-server/scripts/build.mjs", path.join(output, "http.js"));
 run(root, process.execPath, "rust-server/scripts/build-mcp.mjs", path.join(output, "mcp-runtime.cjs"));
 cpSync(path.join(root,"rust-server","target","release",exe), path.join(output,exe));
-rmSync(path.join(output,"web"), {recursive:true,force:true});
-cpSync(path.join(desktop,"dist"),path.join(output,"web"),{recursive:true});
+publishWeb(path.join(desktop,"dist"), path.join(output,"web"));
 console.log("Server:",output);
 if (!process.argv.includes("--server")) {
     // Cargo links the same service library into the CEF executable.

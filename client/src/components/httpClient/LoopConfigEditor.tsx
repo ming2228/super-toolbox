@@ -1,3 +1,4 @@
+import {useMemo} from "react";
 import {AutoComplete, Button, Flex, Input, InputNumber, Radio, Select, Space, Typography} from "antd";
 import type {LoopConfig, LoopConditionExpr, LoopCompareOp, LoopRequestParams} from "../../../../shared/httpClientLoop.ts";
 import {loopArrayOptions} from "./LoopState.ts";
@@ -26,9 +27,9 @@ function ConditionEditor({value,onChange,hints}: {value:LoopConditionExpr;onChan
   {!unary&&<VarHintInput value={value.value??""} varNames={hints} placeholder="比较值，支持 {{data.users.length}}" onChange={v=>onChange({...value,value:v})} style={{flex:1,minWidth:170}}/>}
  </Flex>;
 }
-export function LoopRunSettings({config,onChange,hints}: {config:LoopConfig;onChange:(c:LoopConfig)=>void;hints:string[]}) {
+export function LoopRunSettings({config,onChange,hints,maxConcurrency}: {maxConcurrency:number;config:LoopConfig;onChange:(c:LoopConfig)=>void;hints:string[]}) {
  const execution=config.execution;
- const arrayOptions=loopArrayOptions(config);
+ const arrayOptions=useMemo(()=>loopArrayOptions(config),[config.variables]);
  return <div className="http-loop-settings">
  <div><Typography.Title level={5}>初始化变量</Typography.Title>
   {config.variables.map((variable,i)=><div key={i} className="http-loop-variable">
@@ -48,7 +49,13 @@ export function LoopRunSettings({config,onChange,hints}: {config:LoopConfig;onCh
  <div><Typography.Title level={5}>结束方式</Typography.Title>
   <Radio.Group value={execution.mode} onChange={e=>onChange({...config,execution:{...execution,mode:e.target.value}})} options={[{value:"count",label:"固定次数"},{value:"condition",label:"条件判断"}]}/>
   <div style={{margin:"12px 0"}}>{execution.mode==="count"?<Space>执行次数<InputNumber aria-label="执行次数" min={1} precision={0} value={execution.count} onChange={count=>onChange({...config,execution:{...execution,count:count??1}})}/></Space>:<><Typography.Paragraph type="secondary">满足以下条件时停止（每轮发送前判断）</Typography.Paragraph><ConditionEditor value={execution.stopCondition} hints={hints} onChange={stopCondition=>onChange({...config,execution:{...execution,stopCondition}})}/></>}</div>
-  <Space wrap><span>请求间隔（毫秒）</span><InputNumber aria-label="请求间隔" min={0} precision={0} value={execution.intervalMs} onChange={intervalMs=>onChange({...config,execution:{...execution,intervalMs:intervalMs??0}})}/></Space>
+  <Flex wrap gap="12px 24px" align="center">
+   <Space wrap><span>最大并发线程数</span><Select aria-label="最大并发线程数" style={{width:110}} value={execution.concurrency??1}
+    options={Array.from({length:maxConcurrency},(_,i)=>({value:i+1,label:i===0?"1（串行）":String(i+1)}))}
+    onChange={concurrency=>onChange({...config,execution:{...execution,concurrency}})}/>
+   </Space>
+   <Space wrap><span>请求间隔（毫秒）</span><InputNumber aria-label="请求间隔" min={0} precision={0} value={execution.intervalMs} onChange={intervalMs=>onChange({...config,execution:{...execution,intervalMs:intervalMs??0}})}/></Space>
+  </Flex>
   <div style={{marginTop:12}}><Space>遇错处理<Select value={execution.onError} style={{width:150}} options={[{value:"stop",label:"停止执行"},{value:"continue",label:"继续执行"}]} onChange={onError=>onChange({...config,execution:{...execution,onError}})}/></Space></div>
  </div></div>;
 }

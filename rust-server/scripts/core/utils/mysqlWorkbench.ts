@@ -75,7 +75,7 @@ function queryNodesAreReadOnly(value: unknown): boolean {
 
 const executableComment = /\/\*[!]|\/\*M!/i;
 
-function readOnlyStatement(sql: string) {
+function readOnlyStatement(sql: string, onParseError?: (error: unknown) => never) {
 	if (executableComment.test(sql)) return undefined;
 	try {
 		const ast = parser.astify(sql, {database: "MySQL"});
@@ -85,15 +85,27 @@ function readOnlyStatement(sql: string) {
 			const explain = statement as unknown as {type: string; expr?: {type: string}; analyze?: unknown};
 			if (explain.type !== "explain" || (!explain.analyze && explain.expr?.type === "select")) return statement;
 		}
-	} catch {
-		// Fail closed for grammar the parser cannot verify.
+	} catch (error) {
+		// Metadata probes can decline replay without blocking writable sessions.
+		onParseError?.(error);
 	}
 	return undefined;
 }
 
-export function assertReadOnlySql(sql: string): void {
+export function assertReadOnlySql(sql: string, statement = 1, originalSql = sql) {
 	if (executableComment.test(sql)) databaseError(403, "只读连接不允许使用可执行 SQL 注释");
-	if (!readOnlyStatement(sql)) databaseError(403, "只读连接仅允许可验证的查询和元数据查看");
+	const ast = readOnlyStatement(sql, error => {
+		const start = (error as {location?: {start?: {offset: number; line: number; column: number}}})?.location?.start;
+		const position = start && start.offset < originalSql.length && originalSql.startsWith(sql.slice(0, start.offset + 1))
+			? start : undefined;
+		const where = `第 ${statement} 条语句` + (position ? `（第 ${position.line} 行，第 ${position.column} 列）` : "");
+		if (position && sql[position.offset] === ")" && /\bIN\s*\(\s*$/i.test(sql.slice(0, position.offset))) {
+			databaseError(400, where + "存在 SQL 语法错误，IN () 的括号内不能为空，请填写值列表或子查询。");
+		}
+		databaseError(400, where + "无法解析，请检查 SQL 语法。只读连接无法执行解析器不支持的语法。");
+	});
+	if (!ast) databaseError(403, `第 ${statement} 条语句未通过只读检查，只允许执行可验证的查询和元数据查看。`);
+	return ast;
 }
 
 function usesSessionVariables(value: unknown): boolean {
