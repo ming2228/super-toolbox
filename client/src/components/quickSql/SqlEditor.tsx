@@ -99,6 +99,7 @@ export type SqlEditorProps = {
 	readOnly?: boolean;
 	completionSource?: CompletionSource;
 	onExecute?: ExecuteSql;
+	onSelectionChange?: () => void;
 	onFormat?: FormatSql;
 	executeDisabled?: boolean;
 	onTableReference?: (sql: string, position: number) => void;
@@ -115,7 +116,7 @@ export type SqlEditorHandle = {
 
 /** 挂载 CodeMirror；schema/dialect 变化时通过 Compartment 换语言扩展，不重建整个 editor。 */
 const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor(
-	{dialect, schema, value, onChange, readOnly, completionSource, onExecute, onFormat, executeDisabled,
+	{dialect, schema, value, onChange, readOnly, completionSource, onExecute, onSelectionChange, onFormat, executeDisabled,
 		onTableReference, onHoverReference, middleButtonSelection, annotations},
 	ref
 ) {
@@ -125,6 +126,7 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 	const editableCompartment = useRef(new Compartment()).current;
 	const onChangeRef = useRef(onChange);
 	const onExecuteRef = useRef(onExecute);
+	const onSelectionChangeRef = useRef(onSelectionChange);
 	const onFormatRef = useRef(onFormat);
 	const onTableReferenceRef = useRef(onTableReference);
 	const onHoverReferenceRef = useRef(onHoverReference);
@@ -133,6 +135,7 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 	const [menuState, setMenuState] = useState({hasSql: false, hasSelection: false, hasPrimarySelection: false});
 	onChangeRef.current = onChange;
 	onExecuteRef.current = onExecute;
+	onSelectionChangeRef.current = onSelectionChange;
 	onFormatRef.current = onFormat;
 	onTableReferenceRef.current = onTableReference;
 	onHoverReferenceRef.current = onHoverReference;
@@ -202,6 +205,7 @@ const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditor
 				}}),
 				editableCompartment.of(EditorView.editable.of(!readOnly)),
 				EditorView.updateListener.of((update) => {
+					if (update.selectionSet && !update.startState.selection.eq(update.state.selection)) onSelectionChangeRef.current?.();
 					if (!update.docChanged) return;
 					hoverRequest.current?.abort();
 					const next = update.state.doc.toString();

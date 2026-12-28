@@ -1,0 +1,199 @@
+//! Console write approvals live only in this account's workbench. No SQL or sample
+//! rows are persisted. Re-parsing at submission decides whether a ticket is needed.
+use super::*;
+use ring::digest::{digest, SHA256};
+
+type Key = (String, String);
+const VALID_FOR: Duration = Duration::from_secs(120);
+const BUDGET: Duration = Duration::from_secs(6);
+
+struct Ticket {
+    issued: Instant,
+    id: String,
+    binding: Vec<u8>,
+    confirmations: Vec<String>,
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Tickets(Arc<Mutex<HashMap<Key, Ticket>>>);
+
+fn binding(body: &Value, session: Option<&Session>, fingerprint: &[u8]) -> Vec<u8> {
+    let state = session.map(|s| (&s.source, &s.batch));
+    let input = json!([fingerprint, body["database"], body["sql"], state]);
+    digest(&SHA256, input.to_string().as_bytes()).as_ref().to_vec()
+}
+
+fn level(count: Option<u64>, forced: bool) -> &'static str {
+    match count {
+        Some(0..=10) if !forced => "low",
+        Some(11..=1000) if !forced => "medium",
+        _ => "high",
+    }
+}
+
+impl Tickets {
+    pub(super) fn clear(&self, id: Option<&str>) {
+        self.0.lock().unwrap().retain(|(key,_),_| id.is_some_and(|v| key != v));
+    }
+
+    pub(super) fn remove(&self, key: &Key) {
+        self.0.lock().unwrap().remove(key);
+    }
+
+    pub(super) async fn inspect(&self, key: Key, cfg: &Value, body: &Value, statements: &Value,
+        session: Option<&Session>, fingerprint: &[u8]) -> Result<Value, Error> {
+        self.remove(&key);
+        let batch = statements.as_array().ok_or("缺少语句")?;
+        if session.is_some_and(|s| s.fingerprint != fingerprint) {
+            return Err("连接设置已变更，请重新打开会话".into());
+        }
+        let context = binding(body,session,fingerprint);
+        let mut uncertain = session.is_some_and(|s| s.pending || s.custom_context);
+        let mut risks = vec![];
+        let mut confirmations = vec![];
+        let deadline = tokio::time::Instant::now() + BUDGET;
+        for (index,stmt) in batch.iter().enumerate() {
+            let plan = &stmt["writePlan"];
+            if plan.is_object() {
+                let mut risk = json!({"statement":index+1, "sql":stmt["originalSql"],
+                    "action":plan["action"], "reason":plan["reason"]});
+                if plan["table"].is_string() {risk["table"] = plan["table"].clone();}
+                let mut count = None;
+                if plan["countSql"].is_string() {
+                    if uncertain {
+                        risk["reason"] = json!("前序语句、事务或会话设置可能改变匹配范围，无法可靠统计");
+                    } else if let Ok(Ok((n, sample))) = tokio::time::timeout_at(deadline, measure(cfg,body,plan)).await {
+                        risk["count"] = json!(n);
+                        count = Some(n);
+                        if let Some(data) = sample {risk["preview"] = data;}
+                    } else {
+                        risk["reason"] = json!("统计超时或无法可靠读取匹配范围，请手动核对条件");
+                    }
+                }
+                let severity = level(count,plan["forceHigh"] == true);
+                risk["level"] = json!(severity);
+                if severity == "high" {
+                    let word = plan["confirmation"].as_str().filter(|s| !s.trim().is_empty())
+                        .ok_or("缺少风险确认内容")?;
+                    risk["confirmation"] = json!(word);
+                    confirmations.push(word.to_owned());
+                }
+                risks.push(risk);
+            }
+            uncertain |= stmt["replayable"] != true || plan.is_object();
+        }
+        let mut id = String::new();
+        if !risks.is_empty() {
+            id = uuid::Uuid::new_v4().simple().to_string();
+            let mut map = self.0.lock().unwrap();
+            map.retain(|_,v| v.issued.elapsed() < VALID_FOR);
+            if map.len() >= 64 {return Err("待确认的 SQL 过多，请稍后重试".into());}
+            map.insert(key, Ticket {issued:Instant::now(),id:id.clone(),binding:context,confirmations});
+        }
+        Ok(json!({"ticket":id,"risks":risks,"statementCount":batch.len()}))
+    }
+
+    pub(super) fn verify(&self, key: &Key, body: &Value, statements: &Value,
+        session: Option<&Session>, fingerprint: &[u8]) -> Result<(), Error> {
+        let ticket = self.0.lock().unwrap().remove(key);
+        let required = statements.as_array().ok_or("缺少语句")?.iter().any(|s| s["writePlan"].is_object());
+        if !required && body["riskTicket"].as_str().unwrap_or("").is_empty() {return Ok(());}
+        let Some(t) = ticket else {return Err("请先检查并确认 SQL 风险".into());};
+        if !required || t.issued.elapsed() >= VALID_FOR || body["riskTicket"] != t.id
+            || t.binding != binding(body,session,fingerprint) || body["confirmations"] != json!(t.confirmations) {
+            return Err("SQL 风险确认不匹配或已过期，请重新执行检查".into());
+        }
+        Ok(())
+    }
+}
+
+// Use a disposable, read-only connection so a timeout can never roll back a
+// console transaction. Only static plans generated by the server reach here.
+async fn measure(cfg: &Value, body: &Value, plan: &Value) -> Result<(u64,Option<Value>),Error> {
+    let db = plan["database"].as_str().or_else(|| body["database"].as_str()).ok_or("未指定数据库")?;
+    let table = plan["table"].as_str().ok_or("未指定表")?;
+    if cfg["settings"]["databases"].as_array().is_some_and(|ds| !ds.iter().any(|d| d==db)) {
+        return Err("未选择该数据库".into());
+    }
+    let mut conn = mysql::connect(cfg).await?;
+    conn.execute("SET SESSION TRANSACTION READ ONLY").await?;
+    conn.execute(format!("USE {}", ident(db)?).as_str()).await?;
+    let kind: Option<String> = sqlx::query_scalar(
+        "SELECT CAST(TABLE_TYPE AS CHAR CHARACTER SET utf8mb4) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?"
+    )
+    .bind(db)
+    .bind(table)
+    .fetch_optional(&mut conn)
+    .await?;
+    if kind.as_deref() != Some("BASE TABLE") {return Err("不是普通表".into());}
+    let sql = plan["countSql"].as_str().ok_or("缺少统计语句")?;
+    let bounded = sql.replacen("SELECT ", "SELECT /*+ MAX_EXECUTION_TIME(4000) */ ", 1);
+    let row = conn.fetch_one(bounded.as_str()).await?;
+    let n = row.try_get_unchecked::<String,_>(0)?.parse::<u64>()?;
+    let mut sample = None;
+    if n > 10 || (n > 0 && plan["forceHigh"] == true) {
+        if let Some(sql) = plan["previewSql"].as_str() {
+            sample = preview(&mut conn,sql).await.ok();
+        }
+    }
+    Ok((n,sample))
+}
+
+async fn preview(conn: &mut MySqlConnection, sql: &str) -> Result<Value, Error> {
+    let mut rows = vec![];
+    let mut columns = vec![];
+    let bounded = sql.replacen("SELECT ", "SELECT /*+ MAX_EXECUTION_TIME(1000) */ ", 1);
+    let mut stream = conn.fetch(bounded.as_str());
+    while let Some(row) = stream.try_next().await? {
+        if columns.is_empty() {
+            columns.extend(row.columns().iter().take(12).map(|c| c.name().to_owned()));
+        }
+        let mut values = vec![];
+        for i in 0..columns.len() {
+            values.push(row.try_get_unchecked::<Option<Vec<u8>>,_>(i)?.map(|bytes| {
+                let Ok(text) = std::str::from_utf8(&bytes) else {return "[二进制]".to_string();};
+                let mut chars = text.chars();
+                let mut short: String = chars.by_ref().take(120).collect();
+                if chars.next().is_some() {short.push('…');}
+                short
+            }));
+        }
+        rows.push(values);
+        if rows.len()==5 {break;}
+    }
+    Ok(json!({"columns":columns,"rows":rows}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_never_override_forced_or_unknown_risk() {
+        for (n, expected) in [(0, "low"), (10, "low"), (11, "medium"), (1000, "medium"), (1001, "high")] {
+            assert_eq!(level(Some(n), false), expected);
+            assert_eq!(level(Some(n), true), "high");
+        }
+        assert_eq!(level(None, false), "high");
+    }
+
+    #[tokio::test]
+    async fn confirmation_expires_and_is_bound_to_connection_settings() {
+        let tickets = Tickets::default();
+        let key = ("connection".to_owned(), "session".to_owned());
+        let mut body = json!({"sql":"DROP TABLE t", "database":"fixture", "confirmations":["t"]});
+        let statements = json!([{"originalSql":"DROP TABLE t", "writePlan":{
+            "action":"DROP", "table":"t", "reason":"删除表", "confirmation":"t"
+        }}]);
+        for attempt in 0..3 {
+            let check = tickets.inspect(key.clone(), &Value::Null, &body, &statements, None, &[1]).await.unwrap();
+            body["riskTicket"] = check["ticket"].clone();
+            if attempt == 0 {
+                tickets.0.lock().unwrap().get_mut(&key).unwrap().issued -= VALID_FOR;
+            }
+            let settings = if attempt == 1 { &[2] } else { &[1] };
+            assert_eq!(tickets.verify(&key, &body, &statements, None, settings).is_ok(), attempt == 2);
+            assert!(tickets.verify(&key, &body, &statements, None, &[1]).is_err());
+        }
+    }
+}

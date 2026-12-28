@@ -24,6 +24,7 @@ import {resume,installJobGlobals} from "./jobs.js";
 import {releaseRedis} from "./redis.js";
 import {redisRoutes} from "../core/routes/redis.ts";
 import {MysqlQueryBatch} from "../core/utils/mysqlQueryBatch.ts";
+import {mysqlWritePlan} from "../core/utils/mysqlWritePlan.ts";
 import {mcp} from "./mcp.js";
 import {parseRedisOverview,parseDatabasesConfig} from "../core/utils/redisInfoParse.ts";
 import {ensureVaultDb} from "../core/utils/vaultDb.ts";
@@ -148,9 +149,10 @@ async function dispatch(req){
         const cfg=credentials(req);
         const exporting=req.action==="export" && body?.source==="query";
         const replay=exporting || (req.action?.startsWith("query/results/") && body!=null);
-        if(req.area==="databaseManager" && (req.action==="query" || replay)){
+        const preflight=req.action==="query/preflight";
+        if(req.area==="databaseManager" && (req.action==="query" || preflight || replay)){
             if(typeof body.sql!=="string"||body.sql.length>300000)fail("SQL 长度无效");
-            const batch=new MysqlQueryBatch(body.sql,{limitResults:true});
+            const batch=new MysqlQueryBatch(body.sql,{limitResults:true,includeTokens:!replay});
             const statements=[];
             for(let stmt;(stmt=batch.next());){
                 if(statements.length>=200)fail("一次最多执行 200 条语句");
@@ -160,6 +162,10 @@ async function dispatch(req){
                     ? assertReadOnlySql(stmt.sql,statements.length+1,stmt.originalSql)
                     : readOnlyStatement(stmt.sql);
                 stmt.replayable=ast?.type==="select";
+                if(!replay){
+                    stmt.writePlan=mysqlWritePlan(stmt.originalSql,stmt.command,stmt.tokens,stmt.start);
+                    delete stmt.tokens;
+                }
                 if(stmt.replayable)stmt.exportLayout=exportLayout(ast);
                 stmt.localOnly=usesSessionVariables(ast);
                 if(/^\s*SELECT\b/i.test(stmt.sql)){
@@ -186,7 +192,7 @@ async function dispatch(req){
             if(!statements.length)fail("请输入 SQL");
             // An intervening USE, CALL or DDL can change the meaning of an unqualified table.
             if(statements.some(s=>s.command!=="SELECT" || !s.replayable))for(const s of statements)delete s.rowSource;
-            if(statements.some(s=>["CREATE","DROP","ALTER","RENAME","TRUNCATE"].includes(s.command)))invalidateDdl(req.id);
+            if(!preflight && statements.some(s=>["CREATE","DROP","ALTER","RENAME","TRUNCATE"].includes(s.command)))invalidateDdl(req.id);
             return ok({...cfg,statements});
         }
         return ok(cfg);

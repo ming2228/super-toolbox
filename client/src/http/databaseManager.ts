@@ -14,6 +14,13 @@ export type LoginInput = {
 	settings?: MysqlSettings; sshSecret?: string;
 };
 export type ConnectionInput = LoginInput & {name: string};
+export type DatabaseQueryRisk = {
+	statement: number; sql: string; action: string; table?: string; reason: string;
+	level: "low" | "medium" | "high"; count?: number; confirmation?: string;
+	preview?: {columns: string[]; rows: (string | null)[][]};
+};
+export type DatabaseQueryPreflight = {ticket: string; risks: DatabaseQueryRisk[]; statementCount: number};
+export type DatabaseQueryApproval = {riskTicket: string; confirmations: string[]};
 
 const root = apiUrl("/databaseManager/connections");
 const consoles = apiUrl("/databaseManager/query-consoles");
@@ -81,8 +88,10 @@ export default {
 		request.post<{sql: string}>(`${connection(id)}/ddl`, {database, table, change, apply}, changes),
 	completion: (id: string, database?: string) =>
 		request.get<[string, string, string][]>(`${connection(id)}/completion`, database ? {database} : undefined),
-	query: (id: string, session: string, sql: string, database: string | undefined, runId: string) =>
-		request.post<DatabaseQueryRegistration>(`${connection(id)}/query`, {session, sql, database, runId, ...managedQueryOptions()}, queryControl),
+	queryPreflight: (id: string, session: string, sql: string, database: string | undefined, signal: AbortSignal) =>
+		request.post<DatabaseQueryPreflight>(`${connection(id)}/query/preflight`, {session, sql, database}, {...changes, signal}),
+	query: (id: string, session: string, sql: string, database: string | undefined, runId: string, approval: DatabaseQueryApproval) =>
+		request.post<DatabaseQueryRegistration>(`${connection(id)}/query`, {session, sql, database, runId, ...approval, ...managedQueryOptions()}, queryControl),
 	queryControl: <T>(id: string, session: string, runId: string, action: DatabaseQueryAction, attach = false, signal?: AbortSignal, timeout = queryControl.timeout) =>
 		request.post<DatabaseQueryStatus<T>>(`${connection(id)}/query/control`, {session, runId, action, attach}, {...queryControl, signal, timeout}),
 	queryDiagnostics: (sql: string, signal: AbortSignal) =>

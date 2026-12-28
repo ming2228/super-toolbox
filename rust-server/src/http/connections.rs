@@ -18,7 +18,7 @@ pub fn action<'a>(method: &str, path: &'a str) -> Option<(&'a str, &'a str, &'a 
         ("databaseManager", "POST", "rows/delete") => Some((area, id, "delete")),
         ("databaseManager", "GET", "ddl/column")
         | ("databaseManager", "POST", "ddl/reference" | "query/hover") => Some((area, id, op)),
-        ("databaseManager", "POST", "query" | "query/control" | "session") => Some((area, id, op)),
+        ("databaseManager", "POST", "query" | "query/preflight" | "query/control" | "session") => Some((area, id, op)),
         ("databaseManager", "GET" | "POST", v) if v.starts_with("query/results/") => {
             Some((area, id, op))
         }

@@ -1,7 +1,8 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {CaretRightOutlined, ReloadOutlined, StopOutlined} from "@ant-design/icons";
 import {Alert, App, Button, Empty, Flex, Popconfirm, Select, Splitter, Tag} from "antd";
-import {mysqlWriteRisks} from "./quickSql/mysqlWriteRisk.ts";
+import {reviewQuery} from "./databaseQueryRisk.ts";
+import {confirmQueryRisk} from "./DatabaseQueryRiskPrompt.tsx";
 import {mysqlCompletionSource} from "./quickSql/mysqlCompletion.ts";
 import type {DatabaseAutomaticQueryPage, DatabaseConsole, DatabaseConsoleDraft, DatabaseDdlDefinition, DatabaseQueryRefresh, DatabaseQueryResult, DatabaseSqlDiagnostic,
 	DatabaseStatementProgress, MysqlProfile} from "../../../shared/databaseManager.ts";
@@ -45,8 +46,7 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 	const [watch, setWatch] = useState<QueryView>();
 	const [stopped, setStopped] = useState(false);
 	const activeRequest = useRef(false);
-	const checkVersion = useRef(0);
-	const writePrompt = useRef<ReturnType<typeof modal.confirm> | null>(null);
+	const checking = useRef<AbortController | null>(null);
 	const queryStarted = useRef(false);
 	const reportedDisconnection = useRef(false);
 	const ddlRequest = useRef(0);
@@ -202,59 +202,55 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 		return () => {
 			window.removeEventListener("pageshow", show);
 			window.removeEventListener("pagehide", hide);
-			checkVersion.current++;
-			writePrompt.current?.destroy();
-			writePrompt.current = null;
 			queries.get(session)?.detach();
 		};
 	}, [session]);
 
+	const cancelCheck = () => {
+		if (!checking.current) return;
+		checking.current.abort();
+		checking.current = null;
+		updateBusy(false);
+	};
+	useLayoutEffect(() => {
+		window.addEventListener("pagehide", cancelCheck);
+		return () => {
+			window.removeEventListener("pagehide", cancelCheck);
+			cancelCheck();
+		};
+	}, [session, profile.id, profile.updateAt, database, mode]);
+
 	const run = async (text: string, from: number, source: string) => {
-		if (!text.trim() || activeRequest.current || writePrompt.current) return;
-		const version = ++checkVersion.current;
+		if (!text.trim() || activeRequest.current) return;
 		const currentDatabase = mode === "disabled" ? undefined : database;
-		let risks;
+		const controller = new AbortController();
+		const {signal} = controller;
+		checking.current = controller;
 		updateBusy(true);
+		let approval;
 		try {
-			risks = await mysqlWriteRisks(text, currentDatabase, async (db, table) => {
-				const response = await manager.schema({connectionId: profile.id, database: db, table});
-				return response.success ? response.result : undefined;
-			});
-		} catch {
-			void message.error("SQL 风险检查失败，已取消执行");
+			const response = await manager.queryPreflight(profile.id, session, text, currentDatabase, signal);
+			if (signal.aborted) return;
+			if (!response.success) throw new Error(response.message);
+			const check = response.result;
+			const {empty, skip, prompt} = reviewQuery(check);
+			if (empty.length) void message.info(skip ? "预计匹配 0 行，未执行 SQL" : `第 ${empty.join("、")} 条语句预计匹配 0 行`);
+			if (skip) return;
+			const confirmations = prompt ? await confirmQueryRisk(modal, check, profile.name, currentDatabase, signal) : [];
+			if (signal.aborted || !confirmations) return;
+			approval = {riskTicket: check.ticket, confirmations};
+		} catch (error) {
+			if (!signal.aborted) void message.error("SQL 风险检查失败，已取消执行" + (error instanceof Error ? "：" + error.message : ""));
 			return;
 		} finally {
-			if (version === checkVersion.current) updateBusy(false);
-		}
-		if (version !== checkVersion.current) return;
-		if (risks.length) {
-			const prompt = modal.confirm({
-				title: "检测到高风险 SQL，是否继续执行？",
-				width: 560, autoFocusButton: "cancel", cancelText: "取消",
-				okText: "继续执行", okButtonProps: {danger: true},
-				content: <Flex vertical gap={12}>
-					<div>数据源 <strong>{profile.name}</strong>
-						{mode !== "disabled" && database && <> · 当前数据库 <strong>{database}</strong></>}
-					</div>
-					<Flex vertical gap={12} style={{maxHeight: "40vh", overflow: "auto"}}>
-						{risks.map(risk => <div key={risk.statement}>
-							<strong>第 {risk.statement} 条语句</strong> · {risk.reason}
-							<pre style={{margin: "6px 0 0", padding: 10, borderRadius: 6, background: "rgba(128,128,128,.12)",
-								whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{risk.sql}</pre>
-						</div>)}
-					</Flex>
-					<div>继续将执行本次提交的全部 SQL。请先核对目标库、表和影响范围。</div>
-				</Flex>
-			});
-			writePrompt.current = prompt;
-			const confirmed = await prompt;
-			if (writePrompt.current !== prompt) return;
-			writePrompt.current = null;
-			if (!confirmed || activeRequest.current) return;
+			if (checking.current === controller) {
+				checking.current = null;
+				updateBusy(false);
+			}
 		}
 		setResult(undefined);
 		await execute({session, runId: queryId(), kind: "query", from}, source,
-			runId => manager.query(profile.id, session, text, mode === "disabled" ? undefined : database, runId));
+			runId => manager.query(profile.id, session, text, currentDatabase, runId, approval));
 	};
 
 	const openTableReference = async (text: string, position: number) => {
@@ -337,7 +333,8 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 			action={<Button size="small" onClick={onRetryDraft}>重试保存</Button>} />}
 		<Splitter layout="vertical" className="database-console-splitter">
 			<Splitter.Panel defaultSize="43%" min={100}>
-				<SqlEditor ref={editorRef} dialect="mysql" value={sql} annotations={annotations} onChange={(value) => {
+				<SqlEditor ref={editorRef} dialect="mysql" value={sql} annotations={annotations} onSelectionChange={cancelCheck} onChange={(value) => {
+					cancelCheck();
 					setSql(value);
 					onDraftChange({sql: value, database: database ?? null});
 				}}

@@ -16,6 +16,7 @@ pub(super) mod mcp_data;
 mod jobs;
 pub(crate) use jobs::kill_orphan;
 mod replay;
+mod write_guard;
 use sqlx::Connection;
 mod metadata;
 type Runs = Arc<Mutex<HashMap<(String, String, String), (Instant, Value)>>>;
@@ -120,6 +121,7 @@ impl Progress {
     }
 }
 struct Session {
+    custom_context: bool,
     source: String,
     edits: edits::Edits,
     result_edits: HashMap<usize, edits::Edits>,
@@ -153,6 +155,7 @@ pub struct Workbench(
     MetadataSlots,
     Arc<Semaphore>,
     jobs::Registry,
+    write_guard::Tickets,
 );
 
 impl Workbench {
@@ -163,6 +166,7 @@ impl Workbench {
             Default::default(),
             Default::default(),
             Arc::new(Semaphore::new(SEARCH_CONCURRENCY)),
+            Default::default(),
             Default::default(),
         );
         let weak = Arc::downgrade(&state.0);
@@ -196,6 +200,7 @@ impl Workbench {
     }
     pub fn clear(&self, id: Option<&str>) {
         self.cancel_jobs(id, None);
+        self.6.clear(id);
         self.3
             .lock()
             .unwrap()
@@ -317,6 +322,7 @@ impl Workbench {
         // A background export may still hold this session for a transaction or temporary table.
         // Detach it now so the connection closes when the export releases its last reference.
         if op == "session" && body["action"] == "close" {
+            self.6.remove(&key);
             self.cancel_jobs(Some(&key.0), Some(&key.1));
             self.0.lock().unwrap().remove(&key);
             return Ok(Value::Null);
@@ -343,6 +349,16 @@ impl Workbench {
             .as_ref()
             .to_vec();
         let manual = cfg["settings"]["transaction"] == "manual";
+        if op == "query/preflight" {
+            return self.6.inspect(key, &cfg, body, statements.as_ref().ok_or("缺少语句")?,
+                guard.as_ref(), &fingerprint).await;
+        }
+        if op == "query" {
+            self.6.verify(&key, body, statements.as_ref().ok_or("缺少语句")?,
+                guard.as_ref(), &fingerprint)?;
+        } else if matches!(op, "session" | "cell-edit" | "cell-edits" | "delete" | "update" | "query/delete-row") {
+            self.6.remove(&key);
+        }
         let replay = if let Some(id) = op
             .strip_prefix("query/results/")
             .filter(|_| body.is_object())
@@ -467,6 +483,7 @@ impl Session {
             conn.execute("SET autocommit=0").await?;
         }
         Ok(Self {
+            custom_context: false,
             source: uuid::Uuid::new_v4().simple().to_string(),
             edits: Default::default(),
             result_edits: Default::default(),
@@ -681,6 +698,11 @@ impl Session {
             }
             self.metadata.push(json!({"rowSource":stmt["rowSource"]}));
             if stmt["replayable"] != true {
+                if matches!(stmt["command"].as_str(), Some("SET" | "CALL" | "EXECUTE" | "EXECUTABLE_COMMENT"))
+                    || stmt["tableChange"]["kind"] == "create"
+                {
+                    self.custom_context = true;
+                }
                 self.pinned = true;
                 for prior in &mut results {
                     if let Some(object) = prior.as_object_mut() {

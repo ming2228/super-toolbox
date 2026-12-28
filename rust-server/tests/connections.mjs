@@ -401,7 +401,12 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
         await call("mysql_close_session",{sessionId});
     });
     const session=randomUUID().replaceAll("-","");
-    const query=sql=>api(conn+"query",{session,database:"fixture",sql});
+    const query=async(sql,tab=session)=>{
+        const input={session:tab,database:"fixture",sql};
+        const {ticket,risks}=await api(conn+"query/preflight",input);
+        const confirmations=risks.filter(r=>r.level==="high").map(r=>r.confirmation);
+        return api(conn+"query",risks.length?{...input,riskTicket:ticket,confirmations}:input);
+    };
     const run=await query("SELECT 'a;b' AS x; SELECT * FROM items ORDER BY id");
     assert.deepEqual(run.results.map(v=>v.rows),[[["a;b"]],[["1","sample"],["2",null]]]);
     const page=await api(conn+"query/results/"+run.batchId+"?index=1&page=2&size=1&session="+session);
@@ -493,7 +498,7 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
         const changing=await query("SELECT id FROM export_rows ORDER BY id");
         const recount=()=>api(conn+"query/results/"+changing.batchId,{...replay(changing,0),countOnly:true});
         assert.equal((await recount()).totalRows,601);
-        await api(conn+"query",{session:writer,database:"fixture",sql:"DELETE FROM export_rows WHERE id=601"});
+        await query("DELETE FROM export_rows WHERE id=601",writer);
         await api(conn+"session",{session:writer,action:"close"});
         assert.equal((await recount()).totalRows,600);
         await query("DROP TABLE export_rows");

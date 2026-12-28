@@ -2,12 +2,13 @@ import {databaseQueryPageSize, type DatabaseSqlRange} from "../../../../shared/d
 
 export const automaticQueryLimit = databaseQueryPageSize;
 
-type Token = {text: string; keyword: string; start: number; end: number; depth: number};
+export type Token = {text: string; keyword: string; start: number; end: number; depth: number};
 export type MysqlTableChange = {kind: "create" | "drop"; tables: {database?: string; table: string}[]};
 type Statement = DatabaseSqlRange & {sql: string; originalSql: string; command: string; transactionContinues?: boolean; start: number; summary: string; autoLimit?: number;
 	manualWindow?: {prefix:string; suffix:string; offset:number; limit:number};
+	tokens?: Token[];
 	sqlAtOffset?: (offset: number, size?: number) => string; tableChange?: MysqlTableChange};
-type BatchOptions = {limitResults?: boolean; rejectExecutableComments?: boolean};
+type BatchOptions = {limitResults?: boolean; rejectExecutableComments?: boolean; includeTokens?: boolean};
 const word = /[a-zA-Z0-9_$\u0080-\uffff]/;
 const queryKeywords = new Set(["SELECT", "TABLE", "VALUES"]);
 const cteKeywords = new Set([...queryKeywords, "UPDATE", "INSERT", "DELETE", "REPLACE"]);
@@ -59,7 +60,7 @@ export class MysqlQueryBatch {
 			}
 			if (this.script.startsWith(this.delimiter, position)) {
 				this.offset += this.delimiter.length;
-				if (tokens.length) return prepare(this.script, start, position, tokens, this.options.limitResults !== false, ansiQuotes);
+				if (tokens.length) return prepare(this.script, start, position, tokens, this.options, ansiQuotes);
 				start = this.offset;
 				continue;
 			}
@@ -99,7 +100,7 @@ export class MysqlQueryBatch {
 			tokens.push({text: this.script.slice(position, this.offset), keyword, start: position, end: this.offset, depth});
 			if (character === "(") depth++;
 		}
-		return tokens.length ? prepare(this.script, start, this.offset, tokens, this.options.limitResults !== false, ansiQuotes) : undefined;
+		return tokens.length ? prepare(this.script, start, this.offset, tokens, this.options, ansiQuotes) : undefined;
 	}
 
 	private endOfQuote(start: number, quote: string, allowBackslashEscapes: boolean): number {
@@ -139,7 +140,7 @@ function tableChange(tokens: Token[], ansiQuotes: boolean): MysqlTableChange | u
 	return {kind: command === "CREATE" ? "create" : "drop", tables};
 }
 
-function prepare(script: string, start: number, end: number, tokens: Token[], limitResults: boolean, ansiQuotes: boolean): Statement {
+function prepare(script: string, start: number, end: number, tokens: Token[], options: BatchOptions, ansiQuotes: boolean): Statement {
 	const source = script.slice(start, end);
 	const sql = source.trim();
 	const statementStart = start + source.length - source.trimStart().length;
@@ -148,9 +149,10 @@ function prepare(script: string, start: number, end: number, tokens: Token[], li
 	const transactionContinues = (statementCommand === "ROLLBACK" && tokens[optionIndex]?.keyword === "TO")
 		|| ((statementCommand === "ROLLBACK" || statementCommand === "COMMIT") && tokens[optionIndex]?.keyword === "AND" && tokens[optionIndex + 1]?.keyword === "CHAIN");
 	const location = {start: statementStart, from: tokens[0]!.start, to: tokens.at(-1)!.end,
+		...(options.includeTokens ? {tokens} : {}),
 		originalSql: sql, command: statementCommand, ...(transactionContinues ? {transactionContinues: true} : {})};
 	const prefix = sql.replace(/\s+/g, " ").slice(0, 85);
-	if (!limitResults) return {sql, ...location, summary: prefix};
+	if (options.limitResults === false) return {sql, ...location, summary: prefix};
 	const allTokens = tokens.filter(({keyword}) => keyword !== "EXECUTABLE_COMMENT");
 	const depthCounts = new Map<number, number>();
 	for (const {depth} of allTokens) depthCounts.set(depth, (depthCounts.get(depth) ?? 0) + 1);
