@@ -88,6 +88,16 @@ function addRepo(body: {path: string; name?: string}) {
 	return defaultInstance.post<GitRepo>(BASE + "/repos", body);
 }
 
+export type RelocationPreview = {path: string; name: string; existingId?: string; remoteChanged: boolean};
+
+function previewRelocation(repo: GitRepo, path: string) {
+	return defaultInstance.post<RelocationPreview>(repoUrl(repo.id, "/relocate"), {path, expectedPath:repo.path, preview:true});
+}
+
+function relocateRepo(repo: GitRepo, path: string, syncName: boolean) {
+	return defaultInstance.post<GitRepo>(repoUrl(repo.id, "/relocate"), {path, expectedPath:repo.path, preview:false, syncName});
+}
+
 function renameRepo(id: string, name: string) {
 	return defaultInstance.post<GitRepo>(repoUrl(id, "/rename"), {name});
 }
@@ -254,6 +264,8 @@ export default {
 	access: () => defaultInstance.get<GitAccess>(BASE + "/access"),
 	listRepos,
 	addRepo,
+	previewRelocation,
+	relocateRepo,
 	renameRepo,
 	deleteRepo,
 	getOverview,

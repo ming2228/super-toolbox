@@ -13,6 +13,8 @@ import {
 	deleteGitRepo,
 	getGitRepo,
 	listGitRepos,
+	relocateGitRepo,
+	rememberRemotes,
 	renameGitRepo
 } from "../utils/git/repoStore.js";
 import {
@@ -45,6 +47,23 @@ function handleError(err: unknown) {
 	if (e.statusCode === 413) return Result.error(413, e.message);
 	if (e.statusCode === 409) return Result.error(409, e.message);
 	return Result.errorMsg(e.message || "操作失败");
+}
+
+function workspaceError(path: string, err: unknown) {
+	const detail = (err as Error).message;
+	let code: string | undefined;
+	try {
+		if (!fs.statSync(path).isDirectory()) code = "ENOTDIR";
+	} catch (e) {
+		code = (e as {code?: string}).code;
+	}
+	if (code === "ENOENT" || code === "ENOTDIR") {
+		return Result.error(404, detail || "登记的仓库目录不存在", {reason: "GIT_REPO_MISSING"});
+	}
+	if (code === "EACCES" || code === "EPERM" || /permission denied|access is denied|operation not permitted|dubious ownership|safe\.directory|没有权限/i.test((err as Error).message)) {
+		return Result.error(403, detail || "服务端无法访问仓库，请检查目录权限和 Git 信任设置", {reason: "GIT_REPO_PERMISSION"});
+	}
+	return handleError(err);
 }
 
 function fail(statusCode: number, message: string): Error {
@@ -98,8 +117,11 @@ export async function gitRoutes(router: Router) {
 	});
 
 	router.get("/repos/:id/revision", async ({params, query}) => {
-		try {return Result.ok(await readRevision(getGitRepo(params.id).path, query.worktree, query.large === "1"));}
-		catch (e) {return handleError(e);}
+		let path: string | undefined;
+		try {
+			path = getGitRepo(params.id).path;
+			return Result.ok(await readRevision(path, query.worktree, query.large === "1"));
+		} catch (e) {return path ? workspaceError(path, e) : handleError(e);}
 	});
 	router.get("/repos/:id/selection", async ({params, query}) => {
 		try {return Result.ok(await (query.browse === "1" ? browseSelection : readSelection)(getGitRepo(params.id).path, query.worktree));}
@@ -147,6 +169,12 @@ export async function gitRoutes(router: Router) {
 		} catch (e) {
 			return handleError(e);
 		}
+	});
+
+	router.post("/repos/:id/relocate", async ({params, body}) => {
+		try {
+			return Result.ok(await relocateGitRepo(params.id, body as Parameters<typeof relocateGitRepo>[1]));
+		} catch (e) {return handleError(e);}
 	});
 
 	router.post("/repos/:id/rename", async (request) => {
@@ -282,14 +310,15 @@ export async function gitRoutes(router: Router) {
 		}
 	});
 
-	router.get("/repos/:id/overview", async (request) => {
+	router.get("/repos/:id/overview", async ({params}) => {
+		let path: string | undefined;
 		try {
-			const {id} = request.params as {id: string};
-			const repo = getGitRepo(id);
-			return Result.ok(await readOverview(repo.path));
-		} catch (e) {
-			return handleError(e);
-		}
+			const repo = getGitRepo(params.id);
+			path = repo.path;
+			const overview = await readOverview(path);
+			await rememberRemotes(repo);
+			return Result.ok(overview);
+		} catch (e) {return path ? workspaceError(path, e) : handleError(e);}
 	});
 
 	router.get("/repos/:id/log", async (request) => {

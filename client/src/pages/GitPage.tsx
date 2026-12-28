@@ -4,6 +4,7 @@ import {pickServerDirectory} from "../utils/serverPathPicker.ts";
 import GitEnvironmentManager, {useGitEnvironment} from "../components/git/GitEnvironmentManager";
 import {gitCapabilities, unsupportedActions} from "../components/git/gitCapabilities";
 import {useGitWatch} from "../components/git/useGitWatch.ts";
+import {displayPath, locationIssue, repoLocation} from "../components/git/gitLocation.ts";
 import {pendingTarget, retainChecked} from "../components/git/gitRefresh.ts";
 import {layoutCommitGraph} from "../../../shared/gitGraph.ts";
 import GitScopePicker from "../components/git/GitScopePicker.tsx";
@@ -66,6 +67,7 @@ import gitApi, {
 	type GitFileChange,
 	type WorkspaceFile,
 	type GitRepo,
+	type RelocationPreview,
 	type GitWorktree,
 	type GitBranchList,
 	type RevertGuard,
@@ -436,6 +438,10 @@ export default function GitPage() {
 	const [syncing, setSyncing] = useState(false);
 	const [listingTooLarge, setListingTooLarge] = useState(false);
 	const [workspaceError, setWorkspaceError] = useState("");
+	const [pathIssue, setPathIssue] = useState<ReturnType<typeof locationIssue>>();
+	const [relocating, setRelocating] = useState<GitRepo>();
+	const [preview, setPreview] = useState<RelocationPreview>();
+	const [syncName, setSyncName] = useState(false);
 	const [latest, setLatest] = useState<GitCommit>();
 	const [contextMenu, setContextMenu] = useState<GitContextMenu | null>(null);
 	const [mergeState, setMergeState] = useState<{conflicts: string[]} | undefined>();
@@ -475,6 +481,7 @@ export default function GitPage() {
 
 	// Monotonic tokens: a slower, older response must never overwrite a newer one.
 	const overviewSeq = useRef(0);
+	const browseSeq = useRef(0);
 	const logSeq = useRef(0);
 	const filesSeq = useRef(0);
 	const diffSeq = useRef(0);
@@ -545,7 +552,10 @@ export default function GitPage() {
 		setRevertRequest(null);
 		setResetRequest(null);
 		setCurrentHead("");
-	}, [repoId, worktreeParam]);
+		setCurrentBranch(null);
+		setBranches([]);
+		setModules(undefined);
+	}, [repoId, worktreeParam, repo?.path]);
 
 	const loadRepos = useCallback(async (preferId?: string) => {
 		setReposLoading(true);
@@ -590,6 +600,7 @@ export default function GitPage() {
 	// Overview: worktrees + degraded flag, per repository.
 	useEffect(() => {
 		const seq = ++overviewSeq.current;
+		setPathIssue(undefined);
 		setWorkspaceError("");
 		setOverviewRepoId(null);
 		resetLog();
@@ -614,10 +625,21 @@ export default function GitPage() {
 				setWorktrees([]);
 				setWorktree(null);
 				setDegraded(false);
+				const issue = locationIssue(res.result);
+				setPathIssue(issue);
+				if (issue) {
+					setModules(undefined);
+					setSnapshot(undefined);
+					setRemoteSnapshot(undefined);
+					setMergeState(undefined);
+					setRevertState(undefined);
+					setCherryPickState(undefined);
+					setAction(undefined);
+				}
 				setWorkspaceError(res.message || "读取仓库信息失败");
 			}
 		})();
-	}, [repoId, reloadTick, resetLog, caps.basic, environment.tool?.id]);
+	}, [repoId, repo?.path, reloadTick, resetLog, caps.basic, environment.tool?.id]);
 
 	const fetchLog = useCallback(
 		async (fromSkip: number, through = fromSkip) => {
@@ -678,7 +700,7 @@ export default function GitPage() {
 		if (changes.refs) setRefsTick(n => n + 1);
 		if (changes.refs || (changes.stash && allBranches)) void fetchLog(0, skip);
 		setStashTick(n => n + 1);
-	}, large ? snapshot?.revision : undefined);
+	}, refresh, large ? snapshot?.revision : undefined);
 
 	useEffect(() => {
 		const seq = ++workspaceSeq.current;
@@ -1020,10 +1042,13 @@ export default function GitPage() {
 		} finally {setMerging(false);}
 	};
 
-	const loadBrowse = useCallback(async (dirPath?: string) => {
+	const loadBrowse = useCallback(async (dirPath?: string, fallback = false) => {
+		const seq = ++browseSeq.current;
 		setPickerLoading(true);
 		try {
-			const res = await localFiles.browseHostFs(dirPath);
+			let res = await localFiles.browseHostFs(dirPath);
+			if (fallback && !res.success) res = await localFiles.browseHostFs();
+			if (seq !== browseSeq.current) return;
 			if (res.code === 200 && res.result) {
 				setBrowse(res.result);
 				setDirectory(res.result.path);
@@ -1031,24 +1056,73 @@ export default function GitPage() {
 				message.error(res.message || "无法浏览目录");
 			}
 		} finally {
-			setPickerLoading(false);
+			if (seq === browseSeq.current) setPickerLoading(false);
 		}
 	}, []);
 
-	const openPicker = () => pickServerDirectory(confirmAdd, () => {
+	const openPicker = () => pickServerDirectory(confirmDirectory, () => {
+		setRelocating(undefined);
 		setBrowse(null);
 		setDirectory("");
 		setPickerOpen(true);
 		void loadBrowse();
 	});
 
-	const confirmAdd = async (path?: string) => {
+	const openRelocation = () => {
+		if (!repo) return;
+		setRelocating(repo);
+		setBrowse(null);
+		setDirectory("");
+		setPickerOpen(true);
+		void loadBrowse(repoLocation(repo.path).parent, true);
+	};
+
+	const confirmRelocation = async () => {
+		if (!relocating || !preview || adding) return;
+		setAdding(true);
+		try {
+			if (preview.existingId) {
+				await loadRepos(preview.existingId);
+			} else {
+				const res = await gitApi.relocateRepo(relocating, preview.path, syncName);
+				if (!res.success || !res.result) {
+					message.error(res.message || "更新仓库目录失败");
+					setPreview(undefined);
+					setPickerOpen(true);
+					return;
+				}
+				const updated = res.result;
+				setWorktree(null);
+				setOverviewRepoId(null);
+				setRepos(list => list.map(item => item.id === updated.id ? updated : item));
+				refresh();
+				message.success("仓库目录已更新");
+			}
+			setPreview(undefined);
+			setRelocating(undefined);
+		} finally {
+			setAdding(false);
+		}
+	};
+
+	const confirmDirectory = async (path?: string) => {
 		if (!path) {
 			message.warning("请进入具体目录后再选择（不能选盘符根列表）");
 			return;
 		}
 		setAdding(true);
 		try {
+			if (relocating) {
+				const res = await gitApi.previewRelocation(relocating, path);
+				if (!res.success || !res.result) {
+					message.error(res.message || "无法验证仓库目录");
+					return;
+				}
+				setSyncName(relocating.name === repoLocation(relocating.path).name);
+				setPreview(res.result);
+				setPickerOpen(false);
+				return;
+			}
 			const res = await gitApi.addRepo({path});
 			if (res.code === 200 && res.result) {
 				setPickerOpen(false);
@@ -1153,6 +1227,10 @@ export default function GitPage() {
 		}
 	};
 
+	const confirmRemoval = () => modal.confirm({
+		title:`从列表移除 ${repo?.name}？`, content:"磁盘上的仓库及文件会保留。", okText:"移除",
+		okButtonProps:{danger:true}, cancelText:"取消", onOk:removeRepo
+	});
 	const selectedCommit = commits.find((c) => c.hash === selectedHash) ?? null;
 	const branch = currentBranch || (currentHead
 		? (atPinned ? "父仓库指定版本 · " : "分离 HEAD · ") + currentHead.slice(0,7)
@@ -1160,7 +1238,7 @@ export default function GitPage() {
 	const openRepository = (root: string) => {
 		const existing = repos.find(item => item.path === root);
 		if (existing) setRepoId(existing.id);
-		else void confirmAdd(root);
+		else void confirmDirectory(root);
 	};
 	const returnToVersion = async () => {
 		if (!repoId || !pinned || !currentHead || atPinned || branchDisabled || !caps.switch) return;
@@ -1604,15 +1682,13 @@ export default function GitPage() {
 						{label:"添加本地仓库", icon:<PlusOutlined/>, disabled:unavailable || adding, run:openPicker},
 						{label:"克隆仓库", icon:<CloudDownloadOutlined/>, disabled:unavailable, run:() => setCloneRequested(true)},
 						...(repo ? [
-							...(access?.local ? [{label:"打开仓库目录", icon:<FolderOpenOutlined/>, run:() => void reveal()}] : []),
+							...(access?.local ? [{label:"打开仓库目录", icon:<FolderOpenOutlined/>, disabled:!!pathIssue, run:() => void reveal()}] : []),
 							{label:"复制仓库地址", icon:<CopyOutlined/>, run:() => void copyMenuText(repo.path)},
-							{label:"从列表移除", icon:<DeleteOutlined/>, danger:true, run:() => modal.confirm({
-								title:`从列表移除 ${repo.name}？`, content:"磁盘上的仓库及文件会保留。", okText:"移除",
-								okButtonProps:{danger:true}, cancelText:"取消", onOk:removeRepo
-							})}
+							{label:"重新定位仓库", icon:<FolderOpenOutlined/>, disabled:!caps.basic, run:openRelocation},
+							{label:"从列表移除", icon:<DeleteOutlined/>, danger:true, run:confirmRemoval}
 						] : [])
 					]} />
-				<GitScopePicker label="当前分支" value={repoId ? branch : "未选择分支"} icon={<BranchesOutlined/>}
+				<GitScopePicker label="当前分支" value={repoId && !pathIssue ? branch : "未选择分支"} icon={<BranchesOutlined/>}
 					shortcuts={parent ? [{title:"父仓库指定版本", items:[{
 						name:pinned ? pinned.slice(0,12) : "父仓库尚未提交该子模块",
 						detail:atPinned ? "正在查看该版本" : pinned ? "返回指定版本" : undefined,
@@ -1670,8 +1746,8 @@ export default function GitPage() {
 					]} />
 				<div className="git-sync-area">
 					{!unavailable && access && <GitRemote ref={remoteHandle} onOpenCredentials={() => setCredentialsOpen(true)} onOpenBranches={() => setTracking("")}
-						snapshot={remoteData} onBranches={setRemoteSnapshot} access={access} repoId={repoId} worktree={worktreeParam} revision={reloadTick + refsTick + credentialRevision} onRefresh={refresh}
-						onCloned={id => void loadRepos(id)} disabled={busy || operationActive || degraded || !!workspaceError}
+						snapshot={pathIssue ? undefined : remoteData} onBranches={setRemoteSnapshot} access={access} repoId={pathIssue ? null : repoId} worktree={worktreeParam} revision={reloadTick + refsTick + credentialRevision} onRefresh={refresh}
+						onCloned={id => void loadRepos(id)} disabled={busy || (!pathIssue && (operationActive || degraded || !!workspaceError))}
 						cloneRequested={cloneRequested} onCloneHandled={() => setCloneRequested(false)} onBusyChange={setSyncing}/>}
 					<Button type="text" aria-label="Git 环境" title={environment.tool ? "Git " + environment.tool.version + " · 管理环境" : "Git 环境"}
 						disabled={busy} icon={<SettingOutlined/>} onClick={manageGit}>Git 环境</Button>
@@ -1743,6 +1819,19 @@ export default function GitPage() {
 						<Button icon={<CloudDownloadOutlined/>} onClick={() => setCloneRequested(true)}>克隆仓库</Button>
 					</Flex>
 				</>}
+			</div> : pathIssue && repo ? <div className="git-landing git-location-error">
+				<FolderOpenOutlined style={{fontSize:42, color:token.colorTextSecondary}}/>
+				<h2>{pathIssue === "missing" ? "找不到仓库目录" : "没有权限访问仓库目录"}</h2>
+				<Text type="secondary">{pathIssue === "missing"
+					? "目录可能已改名、移动或删除。如果仓库在外接磁盘上，请连接后重试。"
+					: "请检查 Git 服务对该目录的访问权限，恢复权限后重试。"}</Text>
+				<Text code copyable>{displayPath(repo.path)}</Text>
+				<Flex gap={10} wrap justify="center">
+					<Button type="primary" disabled={scopeBusy} onClick={openRelocation}>重新定位仓库</Button>
+					<Button disabled={scopeBusy} onClick={refresh}>重试</Button>
+				</Flex>
+				<Button type="text" disabled={scopeBusy} onClick={confirmRemoval}>从列表中移除</Button>
+				<details><summary>错误详情</summary>{workspaceError}</details>
 			</div> : workspaceError ? <div className="git-landing">
 				<Text type="danger">{workspaceError}</Text>
 				{workspaceError.startsWith("工作区过大") && <Text type="secondary">已暂停自动刷新。请检查依赖、构建产物和运行数据的忽略规则，避免将它们提交或存入 Stash。</Text>}
@@ -1815,18 +1904,39 @@ export default function GitPage() {
 				{changeFiles.length > 0 && <Alert type="warning" showIcon message="请先提交未提交修改，或暂存到 Stash 后再合并。" />}
 			</Modal>
 
+			{preview && relocating && <Modal
+				open title={preview.existingId ? "该仓库已在列表中" : "更新仓库目录"}
+				okText={preview.existingId ? "切换到已有仓库" : "确认更新"}
+				cancelText="重新选择" confirmLoading={adding}
+				onCancel={() => {if (!adding) {setPreview(undefined); setPickerOpen(true);}}}
+				onOk={confirmRelocation}>
+				<Flex vertical gap="middle" style={{overflowWrap:"anywhere"}}>
+					<Text>原目录 <Text code>{displayPath(relocating.path)}</Text></Text>
+					<Text>新目录 <Text code>{displayPath(preview.path)}</Text></Text>
+					{preview.existingId ? <Text>切换后会保留原仓库的登记信息。</Text> : <>
+						{preview.remoteChanged
+							? <Alert type="warning" showIcon title="远端地址与原仓库不同，请确认选中了正确的仓库。"/>
+							: <Text type="success"><CheckCircleOutlined/> 已检测到有效的 Git 仓库</Text>}
+						{relocating.name !== preview.name && <Checkbox checked={syncName} onChange={e => setSyncName(e.target.checked)}>
+							同步更新仓库名称为「{preview.name}」
+						</Checkbox>}
+						<Text type="secondary">仅更新仓库登记信息，不会移动或修改磁盘上的仓库文件。</Text>
+					</>}
+				</Flex>
+			</Modal>}
 			<Modal
-				title="选择服务端 Git 仓库目录"
+				title={relocating ? "重新定位仓库" : "选择服务端 Git 仓库目录"}
 				open={pickerOpen}
-				onCancel={() => setPickerOpen(false)}
-				onOk={() => void confirmAdd(browse?.path)}
-				okText="添加当前目录"
+				onCancel={() => {if (!adding) {setPickerOpen(false); setRelocating(undefined);}}}
+				onOk={() => void confirmDirectory(browse?.path)}
+				okText={relocating ? "选择当前目录" : "添加当前目录"}
 				confirmLoading={adding}
 				okButtonProps={{disabled: pickerLoading || !browse || !browse.path || directory !== browse.path}}
 				width={560}
 				destroyOnHidden
 			>
 				<Flex vertical gap="small">
+					{relocating && <Text>原目录 <Text code>{displayPath(relocating.path)}</Text></Text>}
 					<Text type="secondary">仅浏览当前 Git 服务所在机器的目录。App 使用内置服务时，目录位于本机。</Text>
 					<Flex align="center" gap="small" wrap>
 						<Button
@@ -1851,7 +1961,7 @@ export default function GitPage() {
 								void loadBrowse(path);
 							}}/>
 					</Flex>
-					<Spin spinning={pickerLoading}>
+					<Spin spinning={pickerLoading || adding}>
 						<List
 							size="small"
 							bordered

@@ -198,19 +198,26 @@ impl Pool {
         let probing = path == "git/credential-test";
         let remote = fetch_remote(path, &input).map(str::to_owned);
         let registering = matches!(path, "git/clone" | "git/repos") && input["method"] == "POST";
+        let relocating = id.is_some() && path.ends_with("/relocate");
         let execute = || async move {
             let mut shared = None;
             let mut exclusive = None;
             let mut repo = None;
-            if let Some(id) = id {
+            if relocating {
+                // A move changes the gate key and can race with registration.
+                exclusive = Some(EXCLUSIVE.write().await);
+            } else if let Some(id) = id {
+                // Keep the registered path stable from lookup through execution.
+                let stable = EXCLUSIVE.read().await;
                 let dir = self.dir.clone();
                 let common = tokio::task::spawn_blocking(move || common_dir(&dir, &id))
                     .await
                     .map_err(|_| "无法识别 Git 仓库")?;
                 if let Some(path) = common {
                     repo = Some(lock_repo(repo_gate(path), remote.as_deref()).await);
-                    shared = Some(EXCLUSIVE.read().await);
+                    shared = Some(stable);
                 } else {
+                    drop(stable);
                     // Let the route return the original validation error safely.
                     exclusive = Some(EXCLUSIVE.write().await);
                 }

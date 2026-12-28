@@ -357,6 +357,9 @@ pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
             let m = match m {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Null),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return Ok(json!({"code": "EACCES"}))
+                }
                 Err(e) => return Err(e.into()),
             };
             #[cfg(unix)]

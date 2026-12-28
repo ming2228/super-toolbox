@@ -1,13 +1,15 @@
 import {useEffect, useEffectEvent, useRef} from "react";
 import git from "../../http/git.ts";
+import {locationIssue} from "./gitLocation.ts";
 import {useKeepAliveActive} from "../../layout/keepAliveActive.ts";
 import {changedParts, type Revision, type Changes} from "./gitRefresh.ts";
 
-export function useGitWatch(id: string | null, worktree: string | undefined, busy: boolean, update: (changes: Changes) => void, listing?: Revision) {
+export function useGitWatch(id: string | null, worktree: string | undefined, busy: boolean, update: (changes: Changes) => void, onLocationError: () => void, listing?: Revision) {
 	const active = useKeepAliveActive();
 	const baseline = useRef<{id: string; worktree?: string; revision: Revision} | null>(null);
 	const paused = useEffectEvent(() => busy);
 	const notify = useEffectEvent(update);
+	const reloadLocation = useEffectEvent(onLocationError);
 	useEffect(() => {
 		if (!active || !id) return;
 		const controller = new AbortController();
@@ -20,6 +22,10 @@ export function useGitWatch(id: string | null, worktree: string | undefined, bus
 			try {
 				const result = await git.revision(id, worktree, controller.signal, !!listing);
 				if (controller.signal.aborted || paused()) return;
+				if (!result.success && locationIssue(result.result)) {
+					reloadLocation();
+					return;
+				}
 				if (result.code === 413) {
 					notify({workspace:true, refs:false, stash:false});
 					return;

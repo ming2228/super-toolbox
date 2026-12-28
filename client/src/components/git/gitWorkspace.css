@@ -142,6 +142,9 @@
 }
 .git-landing h2 {font-weight: 600; font-size: 23px; line-height: 1.4; margin: 0}
 .git-landing > .ant-flex {margin-top: 8px}
+.git-location-error {overflow-y: auto; justify-content: safe center}
+.git-location-error details {max-width: min(560px, 100%); color: var(--ant-color-text-secondary); font-size: 13px}
+.git-location-error summary {cursor: pointer; margin-bottom: 6px}
 .git-status-mark, .git-clean-mark {font-size: 38px; color:var(--git-accent)}
 .git-clean-mark {
 	display: grid;

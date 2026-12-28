@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {once} from "node:events";
-import {mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, realpath, rename, rm, stat, truncate, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {join, toNamespacedPath} from "node:path";
 import {test} from "node:test";
 import {startStandalone} from "./standalone.mjs";
 
@@ -47,6 +47,65 @@ async function isolatedRepository(t) {
 	const run = (action, body, code, message) => api("/" + id + "/" + action, body, code, message);
 	return {dir, repo, git, read, write, head, api, run, base, request};
 }
+
+test("relocate restores a renamed repository under its original id and custom name", async t => {
+	const {dir, repo, head, api, run, git} = await isolatedRepository(t);
+	git("remote", "add", "origin", "https://example.invalid/original.git");
+	const original = await run("rename", {name: "我的项目"});
+	await run("overview");
+	await run("revision");
+	const path = join(await realpath(dir), "新目录 renamed");
+	await rename(repo, path);
+	for (const action of ["overview", "revision"]) {
+		assert.equal((await run(action, undefined, 404)).reason, "GIT_REPO_MISSING");
+	}
+
+	const body = {path, expectedPath: original.path};
+	const preview = await run("relocate", {...body, preview: true});
+	assert.equal(preview.path, toNamespacedPath(path));
+	assert.equal(preview.name, "新目录 renamed");
+	assert.equal(preview.existingId, undefined);
+	assert.equal(preview.remoteChanged, false);
+	execFileSync("git", ["-C", path, "remote", "set-url", "origin", "https://example.invalid/other.git"]);
+	assert.equal((await run("relocate", {...body, preview:true})).remoteChanged, true);
+	assert.deepEqual(await api(""), [original]);
+
+	const restored = await run("relocate", {...body, path:preview.path, preview: false});
+	assert.equal(restored.id, original.id);
+	assert.equal(restored.name, original.name);
+	assert.equal(restored.path, preview.path);
+	assert.deepEqual(await api(""), [restored]);
+	assert.equal(await realpath((await run("overview")).worktrees[0].path), path);
+	assert.equal((await run("log?skipPushState=1")).commits[0].hash, head);
+	assert.equal((await run("selection")).head, head);
+	await run("revision");
+
+	await rename(path, repo);
+	await run("relocate", {path: repo, expectedPath: original.path, preview: false}, 409);
+	assert.deepEqual(await api(""), [restored]);
+	const synced = await run("relocate", {path: repo, expectedPath: restored.path, preview: false, syncName: true});
+	assert.equal(synced.name, "repo");
+	assert.equal(synced.id, original.id);
+	assert.equal(synced.path, original.path);
+});
+
+test("relocate rejects invalid and already registered paths without changing either record", async t => {
+	const {dir, git, api, run} = await isolatedRepository(t);
+	const [original] = await api("");
+	const expectedPath = original.path;
+	const other = join(dir, "other");
+	git("init", "-b", "main", other);
+	const target = await api("", {path: other});
+	const before = await api("");
+	for (const path of ["relative", join(dir, "absent"), dir]) {
+		await run("relocate", {path, expectedPath, preview: true}, 400);
+		await run("relocate", {path, expectedPath, preview: false}, 400);
+	}
+	const preview = await run("relocate", {path: other, expectedPath, preview: true});
+	assert.equal(preview.existingId, target.id);
+	await run("relocate", {path: other, expectedPath, preview: false}, 409);
+	assert.deepEqual(await api(""), before);
+});
 
 test("unrelated histories require explicit consent for the same tips before merging", async t => {
 	const {git, write, read, run, head} = await isolatedRepository(t);

@@ -3,7 +3,7 @@ import files, {execFile, gitAuth} from "../../../storage/git.js";
 import type {Router, RouteRequest} from "../../router.js";
 import {Result} from "../../entity/Result.js";
 import {assertNoOperation, readPushRefs, readPushState, resolveWorktree} from "./read.js";
-import {createGitRepo, getGitRepo, listGitRepos} from "./repoStore.js";
+import {createGitRepo, getGitRepo, listGitRepos, rememberRemotes} from "./repoStore.js";
 import {githubRejection} from "./githubRejection.js";
 
 type Body = Record<string, unknown>;
@@ -521,9 +521,11 @@ async function request(req: RouteRequest, sshOnly = false) {
 			const repo = await clone(body, admin);
 			return Result.ok({...repo, authStatus: body.authStatus, authWarning: body.authWarning});
 		}
-		const dir = await resolveWorktree(getGitRepo(req.params.id).path, req.query.worktree);
+		const repo = getGitRepo(req.params.id);
+		const dir = await resolveWorktree(repo.path, req.query.worktree);
 		if (req.method === "GET") return Result.ok(await state(dir, admin, req.params.id));
 		const result = await change(dir, body, admin, req.params.id);
+		if (body.action === "add" || body.action === "edit" || body.action === "remove") await rememberRemotes(repo);
 		if (body.authWarning || body.authStatus) return Result.ok({...(typeof result === "object" ? result : {}), authStatus: body.authStatus, authWarning: body.authWarning});
 		return Result.ok(result);
 	} catch (error) {

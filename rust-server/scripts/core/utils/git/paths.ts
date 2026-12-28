@@ -20,7 +20,6 @@ export function assertRepoFilePath(filePath: string): string {
 
 export async function resolveWorktreeRoot(inputPath: string): Promise<string> {
 	const resolved = path.resolve(inputPath);
-	if (!fs.existsSync(resolved)) throw fail(400, `目录不存在：${resolved}`);
 	let stat: Stats;
 	try {
 		stat = fs.statSync(resolved);
