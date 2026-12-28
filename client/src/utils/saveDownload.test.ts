@@ -46,7 +46,7 @@ test("browser downloads use a blob URL without sending the file to the server", 
 	const post = t.mock.method(defaultInstance, "post", async () => {});
 	const anchor = {href: "", download: "", style: {}, click: t.mock.fn()};
 	Object.assign(globalThis, {
-		window: {},
+		window: {location: {hostname: "localhost"}},
 		document: {createElement: () => anchor, body: {appendChild() {}, removeChild() {}}}
 	});
 	assert.equal(await saveDownload(new Blob(), "test.pdf"), "browser");
@@ -54,4 +54,12 @@ test("browser downloads use a blob URL without sending the file to the server", 
 	assert.equal(anchor.click.mock.callCount(), 1);
 	assert.equal(anchor.download, "test.pdf");
 	assert.match(anchor.href, /^blob:/);
+	post.mock.mockImplementation(async () => ({success:false,code:403,message:"仅限本机 Web 数据库导出"}));
+	assert.equal(await saveDownload(new Blob(), "proxy.json", "database"), "browser");
+	assert.equal(post.mock.callCount(), 1);
+	assert.equal(anchor.click.mock.callCount(), 2);
+	window.location.hostname = "tools.example.org";
+	assert.equal(await saveDownload(new Blob(), "remote.json", "database"), "browser");
+	assert.equal(post.mock.callCount(), 1);
+	assert.equal(anchor.click.mock.callCount(), 3);
 });

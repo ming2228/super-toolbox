@@ -28,7 +28,7 @@
 }
 
 .database-export-list {
-	width: min(600px, calc(100vw - 64px));
+	width: min(700px, calc(100vw - 64px));
 }
 
 .database-export-scroll {
@@ -40,6 +40,7 @@
 .database-export-list table {
 	width: 100%;
 	table-layout: fixed;
+	min-width: 460px;
 	border-spacing: 0;
 	text-align: start;
 }
@@ -75,7 +76,7 @@
 }
 
 .database-export-list :is(th, td):last-child {
-	width: 56px;
+	width: 150px;
 	text-align: center;
 }
 

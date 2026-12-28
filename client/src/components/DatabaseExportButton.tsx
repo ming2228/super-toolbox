@@ -1,6 +1,8 @@
 import {useEffect, useState, useSyncExternalStore} from "react";
 import {DownloadOutlined} from "@ant-design/icons";
-import {Button, Empty, Flex, Popconfirm, Popover, Typography, theme} from "antd";
+import {App, Button, Empty, Flex, Popconfirm, Popover, Typography, theme} from "antd";
+import {canUseLocalExports} from "../http/apiBase.ts";
+import {useJsonExportImport} from "../utils/useJsonExportImport.ts";
 import {useKeepAliveActive} from "../layout/keepAliveActive.ts";
 import {canClearExport, exportIndicator, running, type DatabaseExportQueue, type ExportTask} from "./databaseExportQueue.ts";
 import "./DatabaseExportButton.css";
@@ -10,7 +12,9 @@ const labels = {
 	success: "已完成", failed: "导出失败", cancelled: "已取消"
 };
 
-function ExportRow({task, queue}: {task: ExportTask; queue: DatabaseExportQueue}) {
+function ExportRow({task, queue, handleFile}: {
+	task: ExportTask; queue: DatabaseExportQueue; handleFile: (id: number, action: "view" | "import") => Promise<void>
+}) {
 	const {token} = theme.useToken();
 	const {stage, rows, totalRows} = task;
 	const [expanded, setExpanded] = useState(false);
@@ -42,6 +46,12 @@ function ExportRow({task, queue}: {task: ExportTask; queue: DatabaseExportQueue}
 			<span style={{fontSize: token.fontSizeSM, color}}>{task.retryStop && stage === "failed" ? "停止未确认" : labels[stage]}</span>
 		</td>
 		<td>
+			{canUseLocalExports() && task.file && <Flex vertical align="center">
+				<Button size="small" type="link" loading={task.action === "view"} disabled={!!task.action}
+					onClick={() => handleFile(task.id, "view")}>查看文件</Button>
+				{task.file.format === "json" && <Button type="link" size="small" loading={task.action === "import"}
+					disabled={!!task.action} onClick={() => handleFile(task.id, "import")}>导入 JSON 编辑器</Button>}
+			</Flex>}
 			{(stage === "running" || stage === "downloading" || stage === "cancelling" || task.retryStop) &&
 				<Popconfirm title={stage === "downloading" ? "确认取消下载？" : "确认停止导出？"}
 					description={task.filename} okText="确认停止" cancelText="继续" okButtonProps={{danger:true}}
@@ -58,9 +68,19 @@ export default function DatabaseExportButton({queue}: {queue: DatabaseExportQueu
 	const tasks = useSyncExternalStore(queue.subscribe, queue.snapshot);
 	const indicator = exportIndicator(tasks);
 	const [open, setOpen] = useState(false);
+	const {message} = App.useApp();
+	const importJson = useJsonExportImport();
 	const changeOpen = (visible: boolean) => {
 		queue.setViewing(visible);
 		setOpen(visible);
+	};
+	const handleFile = async (id: number, action: "view" | "import") => {
+		try {
+			const imported = action === "import";
+			if (await queue.useFile(id, imported ? importJson : undefined) && imported) changeOpen(false);
+		} catch (error) {
+			message.error(error instanceof Error ? error.message : action === "import" ? "导入失败，请重试" : "查看文件失败");
+		}
 	};
 	useEffect(() => {
 		if (!active) {
@@ -83,7 +103,7 @@ export default function DatabaseExportButton({queue}: {queue: DatabaseExportQueu
 						<thead style={{background: token.colorBgElevated, color: token.colorTextSecondary}}>
 							<tr><th>导出语句</th><th>导出进度</th><th>操作</th></tr>
 						</thead>
-						<tbody>{tasks.map(task => <ExportRow key={task.id} task={task} queue={queue} />)}</tbody>
+						<tbody>{tasks.map(task => <ExportRow key={task.id} task={task} queue={queue} handleFile={handleFile} />)}</tbody>
 					</table>
 				</div>}
 		</section>}>

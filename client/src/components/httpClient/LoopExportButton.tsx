@@ -1,10 +1,13 @@
 import {useEffect, useRef, useState} from "react";
 import {Alert, Button, Checkbox, Flex, Input, Modal, Progress, Radio, Typography, message} from "antd";
+import {canUseLocalExports} from "../../http/apiBase.ts";
 import httpClient from "../../http/httpClient.ts";
 import {saveDownload} from "../../utils/saveDownload.ts";
+import {useJsonExportImport} from "../../utils/useJsonExportImport.ts";
 import {loopExportPaths, loopWorkbook, loopJson, type JsonMode, type LoopExportSource} from "./LoopExport.ts";
 
-export function LoopExportButton({runId, completed}: {runId: string; completed: number}) {
+export function LoopExportButton({runId, completed, onImported}: {runId: string; completed: number; onImported: () => void}) {
+	const importJson = useJsonExportImport();
 	const [open, setOpen] = useState(false);
 	const [format, setFormat] = useState<"Excel" | "JSON">("Excel");
 	const [mode, setMode] = useState<JsonMode>("body");
@@ -18,12 +21,12 @@ export function LoopExportButton({runId, completed}: {runId: string; completed: 
 	const [includeBody, setIncludeBody] = useState(true);
 	const [error, setError] = useState("");
 	const [progress, setProgress] = useState<{done: number; total: number} | null>(null);
-	const [saving, setSaving] = useState(false);
+	const [saving, setSaving] = useState<"保存中" | "导入中" | null>(null);
 	const job = useRef<AbortController | null>(null);
 	useEffect(() => () => job.current?.abort(), []);
 
-	async function start() {
-		if (job.current) return;
+	async function start(target: "download" | "editor") {
+		if (job.current || (target === "editor" && !canUseLocalExports())) return;
 		const controller = new AbortController();
 		job.current = controller;
 		const {signal} = controller;
@@ -45,8 +48,16 @@ export function LoopExportButton({runId, completed}: {runId: string; completed: 
 				? {blob: await loopWorkbook({...source, paths, includeBody}), size: completed, skipped: 0}
 				: await loopJson({...source, paths, itemPaths, mode, pretty, skipFailed});
 			signal.throwIfAborted();
-			setSaving(true);
-			const result = await saveDownload(output.blob, `http-loop-${runId}-${completed}.${ext}`);
+			const filename = `http-loop-${runId}-${completed}.${ext}`;
+			if (target === "editor") {
+				setSaving("导入中");
+				await importJson(output.blob, filename);
+				setOpen(false);
+				onImported();
+				return;
+			}
+			setSaving("保存中");
+			const result = await saveDownload(output.blob, filename);
 			if (result === "failed") throw new Error("文件保存失败，请重试");
 			const action = result === "saved" ? `${format} 已保存` : `已发起 ${format} 下载`;
 			message.success(`${action}，共 ${output.size} 条` + (output.skipped ? `，跳过 ${output.skipped} 轮` : ""));
@@ -57,16 +68,21 @@ export function LoopExportButton({runId, completed}: {runId: string; completed: 
 			if (job.current === controller) {
 				job.current = null;
 				setProgress(null);
-				setSaving(false);
+				setSaving(null);
 			}
 		}
 	}
 
 	return <>
 		<Button size="small" disabled={!completed} onClick={() => {setError(""); setOpen(true);}}>导出结果</Button>
-		<Modal open={open} title="导出循环结果" okText={`导出 .${ext}`} confirmLoading={!!progress}
-			cancelText={progress ? "取消导出" : "取消"} cancelButtonProps={{disabled: saving}}
-			closable={!saving} keyboard={!saving} onOk={() => void start()}
+		<Modal open={open} title="导出循环结果" okText={`导出 .${ext}`}
+			// Modal 的 confirmLoading 会拦截取消，生成 JSON 时只让按钮显示加载状态。
+			confirmLoading={excel && !!progress} okButtonProps={{loading: !!progress}}
+			footer={excel || !canUseLocalExports() ? undefined : buttons => <>{buttons}
+				<Button loading={!!progress} onClick={() => void start("editor")}>导入 JSON 编辑器</Button>
+			</>}
+			cancelText={progress ? "取消导出" : "取消"} cancelButtonProps={{disabled: !!saving}}
+			closable={!saving} keyboard={!saving} onOk={() => void start("download")}
 			onCancel={() => {
 				if (saving) return;
 				job.current?.abort();
@@ -108,7 +124,7 @@ export function LoopExportButton({runId, completed}: {runId: string; completed: 
 				</>}
 				{error && <Alert type="error" showIcon title={error}/>}
 				{progress && <Progress percent={Math.floor(100 * progress.done / progress.total)}
-					format={() => saving ? "保存中" : progress.done === progress.total ? "打包中" : `${progress.done}/${progress.total}`}/>}
+					format={() => saving ?? (progress.done === progress.total ? "打包中" : `${progress.done}/${progress.total}`)}/>}
 			</Flex>
 		</Modal>
 	</>;

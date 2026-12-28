@@ -3,6 +3,7 @@ import {test} from "node:test";
 import {runDatabaseExport, type DatabaseExportTarget, type ExportProgress} from "../http/databaseExport.ts";
 import request from "../http/defaultInstance.ts";
 import raw from "../http/rawInstance.ts";
+import {saveDownload} from "../utils/saveDownload.ts";
 import {DatabaseExportQueue, exportIndicator} from "./databaseExportQueue.ts";
 
 const table: DatabaseExportTarget = {
@@ -19,6 +20,83 @@ const started = {success: true, result: {jobId: "job/1"}};
 const done = {success: true, result: {status: "done", rows: 123, elapsedMs: 54}};
 const options = {format: "xlsx", threads: 6} as const;
 const headers = {"X-Node-Tools-Database": "1"};
+
+test("本机网页仅保存一次并按记录定位，导入防重复、失败可重试、清除释放", async t => {
+	Object.assign(globalThis, {window: {location: {hostname: "localhost"}}});
+	t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
+	const post = t.mock.method(request, "post", async url => url === base ? started :
+		url.endsWith("/progress") ? done : url.endsWith("/save") ? {success: true, result: {id: 12, name: "a.json"}} : {success: true});
+	const blob = new Blob(["[]"], {type: "application/octet-stream"});
+	const download = t.mock.method(raw, "post", async () => ({status: 200, headers: {}, data: blob}));
+	const queue = new DatabaseExportQueue(saveDownload);
+	await queue.start(query, {format: "json", threads: 1}, "a.json");
+	const {id} = queue.snapshot()[0];
+	assert.equal(await queue.useFile(id), true);
+	assert.equal(post.mock.calls[2].arguments[0], "/databaseManager/localExport/save");
+	assert.deepEqual(post.mock.calls[3].arguments, ["/databaseManager/localExport/reveal", {id: 12}]);
+	const pending = Promise.withResolvers<void>();
+	const first = queue.useFile(id, () => pending.promise);
+	assert.equal(queue.snapshot()[0].action, "import");
+	queue.clearFinished();
+	assert.equal(await queue.useFile(id, async () => assert.fail("重复导入")), false);
+	pending.reject(new Error("导入失败"));
+	await assert.rejects(first, /导入失败/);
+	assert.equal(queue.snapshot()[0].stage, "success");
+	assert.equal(queue.snapshot()[0].action, undefined);
+	assert.equal(await queue.useFile(id, async (file, name) => {
+		assert.equal(file, blob);
+		assert.equal(name, "a.json");
+	}), true);
+	queue.clearFinished();
+	assert.equal(await queue.useFile(id), false);
+	assert.equal(post.mock.callCount(), 4);
+	assert.equal(download.mock.callCount(), 1);
+});
+
+test("桌面定位实际保存的下载记录，非 JSON 不保留文件内容，销毁后无法访问", async t => {
+	Object.assign(globalThis, {window: {nodeToolsDesktop: true, dispatchEvent() {}}});
+	t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
+	const post = t.mock.method(request, "post", async url => {
+		if (url === base) return started;
+		if (url.endsWith("/progress")) return done;
+		if (url === "/appDownloads/save") return {success: true, result: {id: 42, name: "a (1).xlsx"}};
+		return {success: false, message: "文件已移动"};
+	});
+	t.mock.method(raw, "post", async () => ({status: 200, headers: {"content-type": "application/octet-stream"}, data: new Blob()}));
+	const queue = new DatabaseExportQueue(saveDownload);
+	await queue.start(query, options, "a.xlsx");
+	const task = queue.snapshot()[0];
+	assert.equal(task.filename, "a (1).xlsx");
+	assert.equal(task.file?.blob, undefined);
+	await assert.rejects(queue.useFile(task.id), /文件已移动/);
+	assert.deepEqual(post.mock.calls.at(-1)?.arguments, ["/appDownloads/reveal", {id: 42}]);
+	assert.equal(queue.snapshot()[0].action, undefined);
+	queue.dispose();
+	assert.equal(await queue.useFile(task.id), false);
+});
+
+test("桌面 JSON 可以在定位后直接导入实际保存的同名副本", async t => {
+	Object.assign(globalThis, {window: {nodeToolsDesktop: true}});
+	t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
+	const post = t.mock.method(request, "post", async url => url === base ? started :
+		url.endsWith("/progress") ? done : {success: true});
+	const blob = new Blob(["[]"], {type: "application/octet-stream"});
+	t.mock.method(raw, "post", async () => ({status: 200, headers: {}, data: blob}));
+	const queue = new DatabaseExportQueue(async (file, _name, _kind, onSaved) => {
+		assert.equal(file, blob);
+		onSaved?.({id: 24, name: "a (2).json"});
+		return "saved";
+	});
+	await queue.start(table, {format: "json", threads: 1}, "a.json");
+	const {id} = queue.snapshot()[0];
+	assert.equal(await queue.useFile(id), true);
+	assert.deepEqual(post.mock.calls.at(-1)?.arguments, ["/appDownloads/reveal", {id: 24}]);
+	assert.equal(await queue.useFile(id, async (file, filename) => {
+		assert.equal(file, blob);
+		assert.equal(filename, "a (2).json");
+	}), true);
+	assert.equal(post.mock.callCount(), 3);
+});
 
 test("表导出保留生效的筛选及行数，按序获取进度并直接传递二进制文件", async t => {
 	const controller = new AbortController();

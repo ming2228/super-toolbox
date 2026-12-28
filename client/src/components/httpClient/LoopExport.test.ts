@@ -84,6 +84,21 @@ test("complete bodies remain exportable when request or logs were truncated", as
 
 const jsonOptions = {...options, pretty:true, skipFailed:true, mode:"merge" as const, paths:["$.data.items"]};
 
+test("取消生成后忽略迟到的响应，不再读取后续轮次，同一配置可重试", async () => {
+	const controller = new AbortController();
+	const reads: number[] = [];
+	const config = {...jsonOptions, count:5, itemPaths:["$.id"], read:async (i:number) => {
+		reads.push(i);
+		return row(i);
+	}};
+	const pending = loopJson({...config, signal:controller.signal});
+	controller.abort();
+	await assert.rejects(pending, {name:"AbortError"});
+	assert.ok(reads.length > 0 && reads.length < config.count);
+	const result = await loopJson(config);
+	assert.deepEqual(JSON.parse(await result.blob.text()), ["001","002","003","004","005"]);
+});
+
 test("merges paged JSON arrays in iteration order including empty pages, duplicates and nested values", async () => {
 	const pages = [[1, false, null], [], [{id:"0003"}, [1,2]], ["中文"], [1]];
 	const result = await loopJson({...jsonOptions, count:pages.length,

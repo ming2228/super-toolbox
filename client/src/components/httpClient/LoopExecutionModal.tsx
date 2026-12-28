@@ -178,7 +178,7 @@ export function LoopExecutionModal({open,source,environments,environmentId,onClo
    </div>
    <div className="http-loop-resize" role="separator" aria-label="调整配置与结果高度" tabIndex={0} onKeyDown={e=>{if(e.key==="ArrowUp"||e.key==="ArrowDown"){e.preventDefault();setConfigHeight(x=>Math.max(20,Math.min(75,x+(e.key==="ArrowUp"?-5:5))));}}} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={e=>{if(!e.currentTarget.hasPointerCapture(e.pointerId)||!layoutRef.current)return;const rect=layoutRef.current.getBoundingClientRect();setConfigHeight(Math.max(20,Math.min(75,(e.clientY-rect.top)/rect.height*100)));}} onPointerUp={e=>e.currentTarget.releasePointerCapture(e.pointerId)}/>
    <div className="http-loop-results"><Flex gap={8} align="center" wrap><Typography.Text strong>执行结果 · {summary}</Typography.Text>{run&&<Tag color={running?"processing":run.state==="error"?"error":"default"}>{({running:"执行中",stopping:"终止中",finished:"已完成",stopped:"已终止",error:"运行错误"})[run.state]}</Tag>}{run?.total!==null&&run&&<Typography.Text type="secondary">目标 {run.total} 次</Typography.Text>}
-    {open&&run&&<LoopExportButton key={run.id} runId={run.id} completed={run.completed}/>}
+    {open&&run&&<LoopExportButton key={run.id} runId={run.id} completed={run.completed} onImported={onClose}/>}
    </Flex>
    {run?.error&&<Alert type="error" title={run.error}/>}
    {results.error&&<Alert type="warning" showIcon title={`结果加载失败：${results.error}`} action={<Button size="small" onClick={()=>refreshResultsRef.current()}>重试</Button>}/>}

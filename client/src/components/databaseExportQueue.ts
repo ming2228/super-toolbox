@@ -2,6 +2,9 @@ import {filterSummary} from "./databaseTableFilter.ts";
 import {createContext} from "react";
 import {ExportCancelError, runDatabaseExport, type DatabaseExportTarget, type ExportOptions} from "../http/databaseExport.ts";
 import type {saveDownload} from "../utils/saveDownload.ts";
+import {canUseLocalExports, isDesktopApp} from "../http/apiBase.ts";
+import defaultInstance from "../http/defaultInstance.ts";
+import downloads, {type DownloadRecord} from "../http/appDownloads.ts";
 
 type Stage = "running" | "downloading" | "saving" | "cancelling" | "cancelled" | "success" | "failed";
 export type ExportTask = {
@@ -16,6 +19,8 @@ export type ExportTask = {
 	transformErrors?: number;
 	totalRows?: number | null;
 	stage: Stage;
+	file?: {format: ExportOptions["format"]; recordId: number; blob?: Blob};
+	action?: "view" | "import";
 	error?: string;
 	exportFailure?: string;
 	retryStop?: () => Promise<void>;
@@ -29,7 +34,7 @@ export function running(task: ExportTask) {
 }
 
 export function canClearExport(task: ExportTask) {
-	return !running(task) && !task.retryStop;
+	return !running(task) && !task.retryStop && !task.action;
 }
 
 export function exportIndicator(tasks: ExportTask[]) {
@@ -73,6 +78,28 @@ export class DatabaseExportQueue {
 
 	clearFinished() {
 		this.publish(this.tasks.filter(task => !canClearExport(task)));
+	}
+
+	async useFile(id: number, importJson?: (blob: Blob, filename: string) => Promise<void>) {
+		const task = this.tasks.find(t => t.id === id);
+		if (!canUseLocalExports() || !task?.file || task.action) return false;
+		const {format, recordId, blob} = task.file;
+		const setAction = (action?: ExportTask["action"]) =>
+			this.publish(this.tasks.map(t => t.id === id ? {...t, action} : t));
+		setAction(importJson ? "import" : "view");
+		try {
+			if (importJson) {
+				if (format !== "json" || !blob) throw new Error("无法导入此文件");
+				await importJson(blob, task.filename);
+			} else {
+				const res = isDesktopApp() ? await downloads.reveal(recordId) :
+					await defaultInstance.post("/databaseManager/localExport/reveal", {id: recordId});
+				if (!res.success) throw new Error(res.message || "无法定位文件");
+			}
+			return true;
+		} finally {
+			setAction();
+		}
 	}
 
 	removeExpired(id: number) {
@@ -134,9 +161,14 @@ export class DatabaseExportQueue {
 			});
 			signal.throwIfAborted();
 			update({stage: "saving"});
-			const result = await this.save(blob, filename);
+			let record: Pick<DownloadRecord, "id" | "name"> | undefined;
+			const result = await this.save(blob, filename, "database", saved => { record = saved; });
 			if (result === "failed") throw new Error("保存文件失败，请检查下载目录后重试");
-			update({stage: "success"});
+			// 直接随任务持有文件，清除、历史淘汰和销毁时一起释放。
+			update({stage: "success", filename: record?.name ?? filename, file: record ? {
+				format: options.format, recordId: record.id,
+				blob: options.format === "json" ? blob : undefined
+			} : undefined});
 		} catch (error) {
 			if (signal.aborted && error === signal.reason) update({stage: "cancelled"});
 			else if (error instanceof ExportCancelError) {

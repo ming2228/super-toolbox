@@ -1,4 +1,4 @@
-import {selectedServer} from "./webServer.ts";
+import {isLocalWebService, selectedServer} from "./webServer.ts";
 
 export const webOrigin = selectedServer();
 
@@ -12,6 +12,12 @@ declare global {
 
 export function isDesktopApp(): boolean {
 	return typeof window !== "undefined" && window.nodeToolsDesktop === true;
+}
+
+/** App 本机代理负责保存，Web 仅在页面和服务都位于回环地址时可用。 */
+export function canUseLocalExports(): boolean {
+	return isDesktopApp() || (typeof window !== "undefined" && !!window.location &&
+		isLocalWebService(window.location.hostname, webOrigin));
 }
 
 /** Keep all tools on the service selected at login for this document. */

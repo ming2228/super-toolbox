@@ -109,6 +109,42 @@ impl AppDownloads {
             Ok(json!({"directory":directory,"records":records,"cursor":cursor}))
         })
     }
+    // Keep browser records per account and separate from desktop history.
+    pub async fn web_export(&self, save: bool, req: Request) -> Result<Value, String> {
+        let exports = Self {
+            directory: self
+                .directory
+                .clone()
+                .or_else(|| std::env::home_dir().map(|p| p.join("Downloads"))),
+            history: self.history.with_file_name("web-database-exports.db"),
+            db: Default::default(),
+        };
+        let directory = exports.directory()?;
+        if save {
+            let record = exports.save(req, "database").await?;
+            return Ok(json!({"id":record["id"], "name":record["name"]}));
+        }
+        let file = exports.record_path(req).await?;
+        if file.parent() != Some(directory.as_path()) {
+            return Err("导出记录不在下载目录".into());
+        }
+        show_file(&file, true).await
+    }
+
+    async fn record_path(&self, req: Request) -> Result<PathBuf, String> {
+        let axum::Json(body) = axum::Json::<Value>::from_request(req, &())
+            .await
+            .map_err(err)?;
+        let id = body["id"].as_i64().ok_or("无效下载记录")?;
+        self.with_db(|db| {
+            db.query_row("SELECT path FROM downloads WHERE id=?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+        })
+        .map(PathBuf::from)
+        .map_err(|_| "下载记录不存在".into())
+    }
+
     async fn save(&self, req: Request, kind: &str) -> Result<Value, String> {
         let directory = self.directory()?;
         // Remote service exports enter here before the desktop route's body-limit layer.
@@ -126,6 +162,14 @@ impl AppDownloads {
             || name.chars().any(char::is_control)
         {
             return Err("文件名无效，请检查名称".into());
+        }
+        if kind == "database"
+            && !matches!(
+                Path::new(&name).extension().and_then(|s| s.to_str()),
+                Some("csv" | "xlsx" | "json")
+            )
+        {
+            return Err("仅支持数据库导出格式".into());
         }
         tokio::fs::create_dir_all(&directory).await.map_err(err)?;
         let temp = tempfile::NamedTempFile::new_in(&directory).map_err(err)?;
@@ -165,18 +209,8 @@ impl AppDownloads {
             return self.save(req, kind).await;
         }
         if method == "POST" && matches!(path, "appDownloads/open" | "appDownloads/reveal") {
-            let axum::Json(body) = axum::Json::<Value>::from_request(req, &())
-                .await
-                .map_err(err)?;
-            let id = body["id"].as_i64().ok_or("无效下载记录")?;
-            let file = self
-                .with_db(|db| {
-                    db.query_row("SELECT path FROM downloads WHERE id=?1", [id], |r| {
-                        r.get::<_, String>(0)
-                    })
-                })
-                .map_err(|_| "下载记录不存在")?;
-            return show_file(Path::new(&file), path.ends_with("/reveal")).await;
+            let file = self.record_path(req).await?;
+            return show_file(&file, path.ends_with("/reveal")).await;
         }
         if path != "appDownloads" {
             return Err("未知下载操作".into());
@@ -319,6 +353,85 @@ mod tests {
             .header("content-type","multipart/form-data; boundary=abc")
             .body(Body::from(format!("--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n{content}\r\n--abc--\r\n"))).unwrap()
     }
+    #[tokio::test]
+    async fn local_export_requires_direct_loopback_and_isolates_records() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let dir = tmp.path().join("downloads");
+        std::fs::write(tmp.path().join("index.html"), "test").unwrap();
+        let app = crate::router(
+            tmp.path().into(),
+            data.clone(),
+            Some(crate::Desktop {
+                host: "127.0.0.1:1234".into(),
+                token: "fixture".into(),
+                media: "private".into(),
+                download_dir: Some(dir.clone()),
+            }),
+        )
+        .unwrap();
+        let make = |name: &str, peer: &str| {
+            let mut req = upload(name, "[]");
+            *req.uri_mut() = "/databaseManager/localExport/save".parse().unwrap();
+            req.extensions_mut().insert(axum::extract::ConnectInfo(
+                peer.parse::<std::net::SocketAddr>().unwrap(),
+            ));
+            req.headers_mut()
+                .insert("origin", "http://127.0.0.1:1234".parse().unwrap());
+            req
+        };
+        let local = "127.0.0.1:5678";
+        let mut proxy = make("proxy.json", local);
+        proxy
+            .headers_mut()
+            .insert("x-forwarded-host", "localhost".parse().unwrap());
+        let mut no_origin = make("missing.json", local);
+        no_origin.headers_mut().remove("origin");
+        for req in [proxy, no_origin, make("remote.json", "192.0.2.1:5678")] {
+            let response = app.clone().oneshot(req).await.unwrap();
+            let result: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(result["code"], 403, "{result}");
+        }
+        assert!(!dir.exists());
+        for (name, expected) in [
+            ("../bad.json", false),
+            ("script.cmd", false),
+            ("表.json", true),
+            ("表.json", true),
+        ] {
+            let response = app.clone().oneshot(make(name, local)).await.unwrap();
+            let result: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(result["success"], expected, "{result}");
+            assert!(result["result"].get("path").is_none());
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("表 (1).json")).unwrap(),
+            "[]"
+        );
+        let history = AppDownloads::new(&data, Some(dir.clone()));
+        assert_eq!(history.list(0).unwrap()["records"], json!([]));
+        let reveal = |body: Value| {
+            Request::post("/databaseManager/localExport/reveal")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        assert!(history
+            .web_export(false, reveal(json!({"path":dir.join("表.json")})))
+            .await
+            .is_err());
+        std::fs::remove_file(dir.join("表 (1).json")).unwrap();
+        let error = history
+            .web_export(false, reveal(json!({"id":2})))
+            .await
+            .unwrap_err();
+        assert!(error.contains("文件已移动"), "{error}");
+    }
+
     #[tokio::test]
     async fn desktop_export_round_trip() {
         let tmp = tempfile::tempdir().unwrap();

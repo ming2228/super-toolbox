@@ -283,6 +283,23 @@ async fn handle(
             Err(e) => return error(500, &e).into_response(),
         };
     }
+    if let Some(action) = req.uri().path().strip_prefix("/databaseManager/localExport/") {
+        if req.method() != "POST"
+            || !matches!(action, "save" | "reveal")
+            || req.extensions().get::<crate::accounts::Authenticated>().is_none()
+            || !req.headers().contains_key("origin")
+            || req.headers().get_all("origin").iter().count() != 1
+            || req.headers().get_all("host").iter().count() != 1
+            || !batch_access::direct_web(&req)
+        {
+            return error(403, "仅限本机 Web 数据库导出").into_response();
+        }
+        let save = action == "save";
+        return match state.exports.web_export(save, req).await {
+            Ok(value) => crate::ok(value).into_response(),
+            Err(msg) => error(400, &msg).into_response(),
+        };
+    }
     if browser {
         state.desktop = false;
         state.exports = state.exports.without_directory();
