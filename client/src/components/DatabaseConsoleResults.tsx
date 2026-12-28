@@ -9,6 +9,7 @@ import DatabaseDdlCode from "./DatabaseDdlCode.tsx";
 import DatabaseFieldDdl from "./DatabaseFieldDdl.tsx";
 import type {DatabaseGridEditing, DatabaseGridRefresh} from "./DatabaseGridToolbar.tsx";
 import type {DatabaseExportTarget} from "../http/databaseExport.ts";
+import {queryExportName} from "./databaseQueryExportName.ts";
 import type {LoadDatabaseCellText} from "./DatabaseCellPreview.tsx";
 import DatabasePagination, {type RowCountControl} from "./DatabasePagination.tsx";
 import {databaseCellSingleLine, databaseCellText} from "./databaseColumnFilter.tsx";
@@ -109,6 +110,7 @@ export default function DatabaseConsoleResults({countTask, result, connectionId,
 		manager.cellText(connectionId, id, session, signal), [connectionId, session]);
 	const activeRefresh = refreshed[activeIndex];
 	const item = activeRefresh?.result ?? result.results[activeIndex];
+	const exportName = useMemo(() => item && queryExportName(item), [item]);
 	// Count a manual window once when first displayed. Recounts are always explicit.
 	useEffect(() => {
 		if (!busy && item?.countable && item.hasNext !== undefined && item.autoLimit === undefined &&
@@ -302,7 +304,7 @@ export default function DatabaseConsoleResults({countTask, result, connectionId,
 				: item.columns ? <QueryRows key={activeIndex} memory={memories[activeIndex]} item={item} connectionId={connectionId} connectionName={connectionName}
 					count={replay && item.countable ? {total, start:countRows, task:countTask?.index === activeIndex ? countTask : undefined} : undefined}
 					session={session} current={current} busy={busy} loadCellText={loadCellText}
-					exportTarget={replay && {connectionId, exportLayout:item.exportLayout, name: `查询结果-${item.statement}`,
+					exportTarget={replay && {connectionId, exportLayout:item.exportLayout, name: exportName,
 						manualLimit: item.autoLimit === undefined, input: {source: "query", batchId: result.batchId, ...replay}}}
 					confirmedPages={confirmedPages} canFetchNext={canFetchNext} editing={editing} rowActions={rowActions} applied={applied} draftHistory={draftHistory}
 					refresh={{enabled: Boolean(replay), loading: refreshingIndex === activeIndex, onRefresh: requestRefresh}}
