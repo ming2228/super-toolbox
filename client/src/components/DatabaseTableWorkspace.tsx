@@ -43,6 +43,7 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 	const [pending, setPending] = useState(false);
 	const [finishing, setFinishing] = useState(false);
 	const [editingCell, setEditingCell] = useState(false);
+	const [resetPending, setResetPending] = useState(false);
 	const busy = loading || finishing || editingCell;
 	const currentPage = loaded?.page ?? 1;
 	const confirmedPages = loaded?.confirmedPages ?? 1;
@@ -134,11 +135,20 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 		refresh();
 	};
 
-	const applyFilter = (where?: DatabaseQuery["where"]) => {
+	const applyFilter = useCallback((where?: DatabaseQuery["where"]) => {
 		setLoading(true);
 		setLoaded(undefined);
 		setQuery({page: 1, size: databaseQueryPageSize, where});
-	};
+	}, []);
+	// A manual transaction cannot run two requests on the same connection.
+	// Coalesce resets while it is busy, and never interrupt an edit or commit.
+	const waitToReset = editingCell || finishing || (manual && loading);
+	useEffect(() => {
+		if (resetPending && !waitToReset) {
+			setResetPending(false);
+			applyFilter();
+		}
+	}, [resetPending, waitToReset, applyFilter]);
 	const goToPage = (page: number, fetchNext = false) => {
 		if (busy || page < 1 || page === currentPage) return;
 		if (page > confirmedPages && !(fetchNext && canFetchNext && page === confirmedPages + 1)) return;
@@ -170,7 +180,8 @@ export default function DatabaseTableWorkspace({target: input, profile, session,
 							<Button disabled={!pending || busy} onClick={() => void finish("commit")}>提交</Button>
 							<Button disabled={!pending || busy} onClick={() => void finish("rollback")}>回滚</Button>
 						</>}
-						<DatabaseTableFilters columns={schema.columns} busy={busy} applied={query.where} onApply={applyFilter} />
+						<DatabaseTableFilters columns={schema.columns} busy={busy} applied={query.where}
+							onApply={where => !where && waitToReset ? setResetPending(true) : applyFilter(where)} />
 						{!readOnly && canUpdate && schema.type === "table" && !schema.primaryKey.length && <Typography.Text type="secondary">此表没有主键，双击单元格可修改能唯一定位的记录</Typography.Text>}
 					</Flex>
 					{rowsError && <Alert type="error" showIcon title={rowsError} />}

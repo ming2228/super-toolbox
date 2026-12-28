@@ -121,15 +121,76 @@
 .database-filter {
 	flex: 1 1 760px;
 	min-width: 0;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 8px;
+	container-type: inline-size;
 }
 
 .database-filter-rows {
-	flex: 1 1 530px;
-	max-width: 780px;
 	min-width: 0;
-	max-height: 25vh;
+	max-height: 30vh;
 	overflow-y: auto;
 	padding: 2px;
+}
+
+.database-filter-rows, .database-filter-group {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.database-filter-line {
+	display: grid;
+	grid-template-columns: 98px minmax(0, 1fr) 32px;
+	gap: 6px;
+	align-items: start;
+	max-width: 1250px;
+}
+
+.database-filter-group {
+	padding: 8px;
+	border: 1px solid #5789cc70;
+	border-radius: 7px;
+	background: #5185cc0a;
+	container-type: inline-size;
+}
+
+.database-filter-join.join-and .ant-select-content,
+.database-filter-join.join-and .ant-select-selection-item {color: #4096ff}
+.database-filter-join.join-or .ant-select-content,
+.database-filter-join.join-or .ant-select-selection-item {color: #fa8c16}
+
+.database-filter-tags, .database-filter-preview {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	width: 100%;
+	min-width: 0;
+	border: 1px solid #8886;
+	border-radius: 6px;
+	padding: 3px 7px;
+}
+.database-filter-tags {flex-wrap: wrap; max-height: 105px; overflow: auto}
+.database-filter-tags:focus-within {border-color: #4096ff}
+.database-filter-tags .ant-tag {max-width: 100%; white-space: normal; overflow-wrap: anywhere}
+.database-filter-tags input.ant-input {flex: 1 1 140px; min-width: 0; padding: 1px 3px}
+.database-filter-preview {gap: 12px; padding: 8px 10px; background: #8881}
+.database-filter-preview pre {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	max-height: 12vh;
+	overflow: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+@container (max-width: 680px) {
+	.database-filter-line {grid-template-columns: minmax(0, 1fr) 32px}
+	.database-filter-spacer {display: none}
+	.database-filter-join {grid-column: 1 / -1; width: 98px}
+	.database-filter-fields .database-filter-values {flex-basis: 100%}
 }
 
 .database-filter-column {
@@ -138,7 +199,7 @@
 }
 
 .database-filter-values {
-	flex: 1.25 1 155px;
+	flex: 1.6 1 190px;
 	min-width: 0;
 }
 

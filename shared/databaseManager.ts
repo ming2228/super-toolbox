@@ -34,13 +34,16 @@ export type DatabaseCellEditsResult = {
 	rows: {editId: string; changes: {column: number; cell: DatabaseCell}[]}[];
 	pendingTransaction: boolean;
 };
+export type TableJoin = "and" | "or";
 export type TableCondition = {
+	join?: TableJoin;
 	column: string;
 	op: "contains" | "excludes" | "starts" | "ends" | "eq" | "ne" | "gt" | "gte" | "lt" | "lte"
-		| "between" | "null" | "notNull" | "empty" | "notEmpty";
+		| "between" | "null" | "notNull" | "empty" | "notEmpty" | "in" | "notIn";
 	values: string[];
 };
-export type TableFilter = {mode: "all" | "any"; conditions: TableCondition[]};
+// A missing join inherits the parent mode for older saved filters.
+export type TableFilter = {join?: TableJoin; mode: "all" | "any"; conditions: (TableCondition | TableFilter)[]};
 export type DatabaseQuery = {page: number; size: number; where?: TableFilter; filterColumn?: string; filter?: string};
 export type DatabaseFieldValue = {column: string; value: string | null};
 export type DatabaseTarget = {connectionId: string; database: string; table: string};
