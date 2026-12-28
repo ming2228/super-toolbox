@@ -5,9 +5,9 @@ import {DirectoryInput, toolNames} from "./EnvironmentDialog";
 import {bytes, JobStatus} from "./EnvironmentManager";
 
 const {Text} = Typography;
-const names = {...toolNames, git: "Git"};
-const folders = {jdk: ".jdks", maven: ".mavens", git: ".gits"};
-const kinds = ["jdk", "maven", "git"] as const;
+const names = {...toolNames, git: "Git", ai: "AI"};
+const folders = {jdk: ".jdks", maven: ".mavens", git: ".gits", ai: ".ai"};
+const kinds = ["jdk", "maven", "git", "ai"] as const;
 
 export function storageParent(root: string) {
 	// Keep the separator of a disk root, including C:\ on Windows.
@@ -15,14 +15,14 @@ export function storageParent(root: string) {
 		index === 0 || /^[A-Za-z]:$/.test(root.slice(0, index)) ? suffix[0] : "");
 }
 
-export function storagePaths(root: string) {
+export function storagePaths(root: string, ai?: string) {
 	const separator = root.startsWith("/") ? "/" : "\\";
-	return kinds.map(kind => ({kind, path: root + separator + folders[kind]}));
+	return kinds.map(kind => ({kind, path: kind === "ai" && ai ? ai : root + separator + folders[kind]}));
 }
 
-function StoragePaths({root}: {root: string}) {
+function StoragePaths({root, ai}: {root: string; ai?: string}) {
 	return <Flex vertical gap={6}>
-		{storagePaths(root).map(({kind, path}) => <Flex key={kind} gap={8}>
+		{storagePaths(root, ai).map(({kind, path}) => <Flex key={kind} gap={8}>
 			<Text strong style={{minWidth: 60}}>{names[kind]}</Text>
 			<Text copyable>{path}</Text>
 		</Flex>)}
@@ -68,6 +68,7 @@ function StorageDialog({state, migrateOnly, onChange, onClose}: {
 
 	const items = preview?.items ?? [];
 	const sameRoot = preview?.root === preview?.target;
+	const retainedAi = confirm && !sameRoot && !migrate ? items.find(item => item.kind === "ai")?.directory : undefined;
 	const blocked = items.some(item => item.issue);
 	const running = preview?.job?.status === "running";
 	const canSave = preview && !running && (!sameRoot || items.length > 0) && (!migrateOnly || sameRoot) && !(confirm && blocked && (sameRoot || migrate));
@@ -113,7 +114,7 @@ function StorageDialog({state, migrateOnly, onChange, onClose}: {
 				{preview && <>
 					{confirm && <Text>当前目录　{preview.root}</Text>}
 					<Text strong>实际下载位置</Text>
-					<StoragePaths root={preview.target}/>
+					<StoragePaths root={preview.target} ai={retainedAi}/>
 					{running && <Alert type="info" title="已有迁移任务正在执行，请稍后再试。"/>}
 					{migrateOnly && (!sameRoot || !items.length) && <Alert type="info" title="目录或待迁移列表已变化，请关闭并刷新。"/>}
 					{confirm && !!items.length && <>
@@ -132,7 +133,9 @@ function StorageDialog({state, migrateOnly, onChange, onClose}: {
 								<Radio value={false}>仅修改后续下载目录，已有安装保留在原位置</Radio>
 							</Flex>
 						</Radio.Group>}
-						{(sameRoot || migrate) && <Alert showIcon type="warning" title="请先停止正在使用这些工具的程序"
+						{retainedAi &&
+							<Alert type="info" title="AI 模型和运行时共用一个目录。迁移前，AI 的使用和下载都将继续在原目录进行。"/>}
+						{(sameRoot || migrate) && <Alert showIcon type="warning" title="请先停止占用依赖的程序、停止 AI 下载并卸载已加载的模型"
 							description="迁移后，引用旧路径的外部脚本和环境变量需要手动更新。手动添加的工具不会移动。"/>}
 					</>}
 				</>}
@@ -184,8 +187,8 @@ export default function EnvironmentSettings() {
 				action={<Button size="small" onClick={() => setRetry(value => value + 1)}>重试</Button>} />}
 			{!state && !error && <Spin />}
 			{state && <>
-				<StoragePaths root={state.root}/>
-				<Text type="secondary">在「项目运行」中管理 JDK 和 Maven，在「Git」中管理 Git。</Text>
+				<StoragePaths root={state.root} ai={state.items.find(item => item.kind === "ai")?.directory}/>
+				<Text type="secondary">在「项目运行」中管理 JDK 和 Maven，在「Git」中管理 Git。AI 目录保存模型和运行时。</Text>
 				{running && <Text>正在迁移到　{state.target}</Text>}
 				{job && <JobStatus key={job.id} job={job} busy={busy} onCancel={() => cancel(job.id)}/>}
 				{!running && !!state.items.length && <Alert type="info" showIcon title={`有 ${state.items.length} 项下载位于其他目录`}

@@ -124,7 +124,7 @@ export default function AppLayout({account}: {account?: Session}) {
 					<KeepAliveOutlet matched={matched} allowed={allowed} />
 				</CanReceiveSharesContext.Provider>
 				{accountsOpen && <AccountsPage />}
-				{serverOpen && <ServerSettingsPage canManageRunner={isLocalRunnerService() && allowed.has("/project-runner")} />}
+				{serverOpen && <ServerSettingsPage canManageStorage={allowed.has("/project-runner")} />}
 				{pathname === "/" ? <LastRouteRedirect allowed={allowed} /> : null}
 				{pathname !== "/" && !selected ? <Navigate to={toolDestination(allowed, DEFAULT_ROUTE)} replace /> : null}
 			</Content>

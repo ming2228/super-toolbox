@@ -41,7 +41,7 @@ export type StorageState = {
 	defaultRoot: string;
 	target: string;
 	revision: string;
-	items: {kind: ToolKind | "git"; directory: string; bytes: number; issue?: string}[];
+	items: {kind: ToolKind | "git" | "ai"; directory: string; bytes: number; issue?: string}[];
 	job: EnvJob | null;
 };
 

@@ -124,11 +124,11 @@ function McpSettings() {
 	</Card>;
 }
 
-export default function ServerSettingsPage({canManageRunner}: {canManageRunner: boolean}) {
+export default function ServerSettingsPage({canManageStorage}: {canManageStorage: boolean}) {
 	return <Flex className="mcp-settings-page" vertical gap={16}>
 		{window.toolboxCapture && <CaptureSettings/>}
 		<Card title="Web 端"><WebSettings /></Card>
-		{canManageRunner && <EnvironmentSettings />}
+		{canManageStorage && <EnvironmentSettings />}
 		<McpSettings />
 	</Flex>;
 }

@@ -18,9 +18,16 @@ test("preview uses the service platform's separators and appends each hidden dir
 			{kind: "jdk", path: root + separator + ".jdks"},
 			{kind: "maven", path: root + separator + ".mavens"},
 			{kind: "git", path: root + separator + ".gits"},
+			{kind: "ai", path: root + separator + ".ai"},
 		]);
 	}
 	assert.equal(bytes(1_500_000_000), "1.5 GB");
+});
+
+test("only AI keeps its registered download path until migration", () => {
+	const paths = storagePaths("/new/.super-toolbox", "/old/.super-toolbox/.ai");
+	assert.equal(paths.find(item => item.kind === "ai")?.path, "/old/.super-toolbox/.ai");
+	assert.ok(paths.filter(item => item.kind !== "ai").every(item => item.path.startsWith("/new/")));
 });
 
 test("migration and future-only changes submit an explicit choice and the corresponding preview revision", async t => {
