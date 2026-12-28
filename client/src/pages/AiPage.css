@@ -1,0 +1,74 @@
+.ai-page, .ai-stack, .ai-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	min-width: 0;
+}
+.ai-page {
+	padding: 18px;
+	color: #e5e7eb;
+}
+.ai-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(305px, 100%), 1fr));
+	gap: 14px;
+}
+.ai-panel {
+	background: #1b1b1b;
+	border: 1px solid #343434;
+	border-radius: 8px;
+	padding: 16px;
+}
+.ai-panel > textarea.ant-input {
+	min-height: clamp(240px, 42vh, 620px);
+	flex: 1;
+	font-size: 15px;
+	line-height: 1.7;
+}
+.ai-source {
+	overflow-wrap: anywhere;
+}
+.ai-panel label {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.ai-preview {
+	text-align: center;
+	background: #101010;
+	border-radius: 6px;
+}
+.ai-preview .ant-image-img {
+	max-height: 45vh;
+	object-fit: contain;
+}
+.ai-ocr {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	align-items: start;
+}
+.ai-ocr-wide {
+	position: fixed;
+	inset: 0;
+	z-index: 990;
+	padding: 16px;
+	overflow: auto;
+	background: #101010;
+}
+.ai-ocr-wide .ai-preview .ant-image-img {max-height: 72vh;}
+.ai-ocr .ant-segmented {align-self: flex-start; max-width: 100%; overflow: auto;}
+.ai-ocr .ant-segmented label {display: block;}
+.ai-document {
+	max-height: 60vh;
+	overflow: auto;
+	background: #121212;
+	padding: 0 18px;
+	border-radius: 6px;
+	overflow-wrap: anywhere;
+}
+.ai-ocr-wide .ai-document {max-height: 78vh;}
+.ai-document table {border-collapse: collapse;}
+.ai-document td, .ai-document th {border: 1px solid #505050; padding: 6px 12px;}
+.ai-document img {max-width: 100%; background: white; padding: 4px; vertical-align: middle;}
+@media (max-width: 960px) {
+	.ai-ocr {grid-template-columns: minmax(0, 1fr);}
+}

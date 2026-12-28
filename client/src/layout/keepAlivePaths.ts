@@ -19,6 +19,7 @@ export const KEEP_ALIVE_PATHS = [
 	"/project-runner",
 	"/mcp-settings",
 	"/git",
+	"/ai",
 ] as const;
 
 export type KeepAlivePath = (typeof KEEP_ALIVE_PATHS)[number];
@@ -78,7 +79,8 @@ export function writeSiderCollapsed(collapsed: boolean): void {
 export function allowedToolPaths(features?: readonly string[], accountId?: string) {
 	return new Set(KEEP_ALIVE_PATHS.filter(path =>
 		(path !== "/project-runner" || !!accountId) &&
-		(path !== "/git" || accountId === "root") && (!features || features.includes(path.slice(1)))));
+		((path !== "/git" && path !== "/ai") || accountId === "root") &&
+		(!features || features.includes(path.slice(1)))));
 }
 
 export function toolDestination(allowed: ReadonlySet<KeepAlivePath>, preferred: KeepAlivePath) {

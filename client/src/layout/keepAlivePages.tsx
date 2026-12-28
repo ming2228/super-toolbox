@@ -21,6 +21,7 @@ import GitPage from "../pages/GitPage";
 
 const MindMapPage = lazy(() => import("../pages/MindMapPage"));
 const DatabaseManagerPage = lazy(() => import("../pages/DatabaseManagerPage"));
+const AiPage = lazy(() => import("../pages/AiPage"));
 
 function keep(Page: ComponentType): ComponentType {
 	return memo(Page);
@@ -54,4 +55,9 @@ export const KEEP_ALIVE_PAGES: Record<KeepAlivePath, ComponentType> = {
 	"/project-runner": keep(ProjectRunnerPage),
 	"/mcp-settings": keep(McpSettingsPage),
 	"/git": keep(GitPage),
+	"/ai": keep(() => (
+		<Suspense fallback={<Spin style={{margin: 16}} />}>
+			<AiPage />
+		</Suspense>
+	)),
 };

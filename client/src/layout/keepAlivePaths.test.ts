@@ -32,6 +32,7 @@ describe("keepAlivePaths", () => {
 			"/project-runner",
 			"/mcp-settings",
 			"/git",
+			"/ai",
 		]);
 		assert.equal(DEFAULT_ROUTE, "/json-tools");
 	});
@@ -70,6 +71,13 @@ describe("keepAlivePaths", () => {
 });
 
 describe("account tool access", () => {
+	it("only opens AI for root on a service with AI support", () => {
+		assert.ok(allowedToolPaths(["ai"], "root").has("/ai"));
+		assert.equal(allowedToolPaths([], "root").has("/ai"), false);
+		assert.equal(allowedToolPaths(["ai"]).has("/ai"), false);
+		assert.equal(toolDestination(allowedToolPaths(["ai", "redis"], "child"), "/ai"), "/redis");
+	});
+
 	it("uses the signed-in account and project grant for runner access on any service", () => {
 		assert.equal(allowedToolPaths(["project-runner"]).has("/project-runner"), false);
 		assert.equal(allowedToolPaths(["project-runner"], "root").has("/project-runner"), true);

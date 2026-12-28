@@ -22,6 +22,7 @@ type Props = {
 	redo?: () => void;
 	watermark: () => void;
 	ocr: () => void;
+	ai?: () => void;
 	active: boolean;
 	finish: (action: "pin" | "save" | "copy") => void;
 	cancel: () => void;
@@ -51,6 +52,7 @@ export function CaptureTools(props: Props) {
 			<button disabled={!props.remove} aria-label="删除标注" title={props.remove ? "删除标注" : "先用「选择或移动」选中标注"} onClick={props.remove}><DeleteOutlined /></button>
 			<span className="shot-sep" />
 			<button disabled={props.busy} title="提取文字" aria-label="提取文字" onClick={props.ocr}><ScanOutlined /></button>
+			{props.ai && <button disabled={props.busy} title="发送到 AI 识别" aria-label="发送到 AI 识别" onClick={props.ai}>AI</button>}
 			{props.fit && <button disabled={props.busy} title="全部预览" aria-label="全部预览" onClick={props.fit}><FullscreenOutlined /></button>}
 			{!props.editingPin && <button disabled={props.busy} title="钉图" onClick={() => props.finish("pin")}><PushpinOutlined /></button>}
 			<button disabled={props.busy} title="另存为" onClick={() => props.finish("save")}><DownloadOutlined /></button>

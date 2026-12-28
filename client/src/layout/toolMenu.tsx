@@ -14,6 +14,7 @@ import {
 	FontSizeOutlined,
 	PictureOutlined,
 	PlayCircleOutlined,
+	RobotOutlined,
 	SettingOutlined,
 	ShareAltOutlined,
 	SwapOutlined,
@@ -47,4 +48,5 @@ export const TOOL_MENU_ITEMS: ToolMenuItem[] = [
 	{path: "/project-runner", title: "项目运行", icon: PlayCircleOutlined},
 	{path: "/mcp-settings", title: "MCP 设置", icon: SettingOutlined},
 	{path: "/git", title: "Git", icon: BranchesOutlined},
+	{path: "/ai", title: "AI 集成", icon: RobotOutlined},
 ];

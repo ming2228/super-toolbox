@@ -91,7 +91,8 @@ export default defineConfig({
 			"/httpClient": apiProxy(),
 			"/mcpSettings": apiProxy(),
 			"/serverSettings": apiProxy(),
-			"/git": apiProxy()
+			"/git": apiProxy(),
+			"/ai": apiProxy()
 		}
 	}
 });

@@ -22,6 +22,7 @@ import {AccountButton} from "./AccountAccess";
 import ServerSettingsPage from "../pages/ServerSettingsPage";
 import AccountsPage from "../pages/AccountsPage";
 import {DownloadHistoryButton} from "./DownloadHistoryButton";
+import {AiCaptureInbox} from "../components/ai/captureBridge";
 
 const {Sider, Content} = Layout;
 
@@ -121,7 +122,9 @@ export default function AppLayout({account}: {account?: Session}) {
 			</Sider>
 			<Content className="app-shell-content">
 				<CanReceiveSharesContext.Provider value={!!account && account.id !== "root"}>
-					<KeepAliveOutlet matched={matched} allowed={allowed} />
+					<AiCaptureInbox enabled={allowed.has("/ai")}>
+						<KeepAliveOutlet matched={matched} allowed={allowed} />
+					</AiCaptureInbox>
 				</CanReceiveSharesContext.Provider>
 				{accountsOpen && <AccountsPage />}
 				{serverOpen && <ServerSettingsPage canManageStorage={allowed.has("/project-runner")} />}

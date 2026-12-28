@@ -197,6 +197,20 @@ export async function loopWorkbook(options: LoopExportSource & {paths: string[];
 		<sheetData><row r="1">${headers.map((h,i) => cell(i, 1, h)).join("")}</row>`, ...rows,
 		`</sheetData><autoFilter ref="A1:${column(headers.length - 1)}${count + 1}"/></worksheet>`
 	]);
+	return packageSheet(sheet, "循环结果", signal);
+}
+
+export function textWorkbook(rows: string[][]) {
+	if (!rows.length || rows.length > 1048576) throw new Error("Excel 行数超出限制");
+	const parts = rows.map((row, i) => {
+		if (row.some(value => value.length > 32767)) throw new Error("单元格超过 Excel 长度限制，请导出 JSON");
+		return `<row r="${i + 1}">${row.map((value, j) => cell(j, i + 1, value)).join("")}</row>`;
+	});
+	const sheet = new Blob([xml, `<worksheet xmlns="${spreadsheet}"><sheetData>`, ...parts, "</sheetData></worksheet>"]);
+	return packageSheet(sheet, "表格");
+}
+
+async function packageSheet(sheet: Blob, title: "循环结果" | "表格", signal?: AbortSignal) {
 	const zip = new ZipWriter(new BlobWriter(mime), {useWebWorkers: false, signal});
 	const relation = (type: string, target: string) => new TextReader(xml +
 		`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${relationships}/${type}" Target="${target}"/></Relationships>`);
@@ -205,7 +219,7 @@ export async function loopWorkbook(options: LoopExportSource & {paths: string[];
 		<Override PartName="/xl/workbook.xml" ContentType="${mime}.main+xml"/>
 		<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`));
 	await zip.add("_rels/.rels", relation("officeDocument", "xl/workbook.xml"));
-	await zip.add("xl/workbook.xml", new TextReader(xml + `<workbook xmlns="${spreadsheet}" xmlns:r="${relationships}"><sheets><sheet name="循环结果" sheetId="1" r:id="rId1"/></sheets></workbook>`));
+	await zip.add("xl/workbook.xml", new TextReader(xml + `<workbook xmlns="${spreadsheet}" xmlns:r="${relationships}"><sheets><sheet name="${title}" sheetId="1" r:id="rId1"/></sheets></workbook>`));
 	await zip.add("xl/_rels/workbook.xml.rels", relation("worksheet", "worksheets/sheet1.xml"));
 	await zip.add("xl/worksheets/sheet1.xml", new BlobReader(sheet));
 	return zip.close();

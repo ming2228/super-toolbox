@@ -5,6 +5,7 @@ import { bounds, clamp, drawCapture, fitText, hasEdits, hitTest, initialStyle, r
 import type { CaptureApi } from "./api";
 import { CaptureTools } from "./CaptureTools";
 import { CaptureOcr } from "./CaptureOcr";
+import { sendToAi, useAiRecipient } from "../ai/captureBridge";
 import type { OcrCache } from "./ocr";
 import type { LongViewport } from "./useLongViewport";
 
@@ -40,6 +41,7 @@ export function CaptureEditor({api,source,area,long,longView,moving,report,lockC
 	const finishing = useRef(false);
 	const [showWatermark,show] = useState(false);
 	const [ocr,setOcr] = useState(!!pin?.ocr);
+	const recipient = useAiRecipient();
 	const {preferences:prefs} = api;
 	const [styles,setStyles] = useState(prefs.remember ? prefs.tools : {});
 	const [watermark,setWatermark] = useState<WatermarkOptions>(
@@ -107,7 +109,7 @@ export function CaptureEditor({api,source,area,long,longView,moving,report,lockC
 		else if (active) replace(selected,{...active,...next});
 		if (!pin && prefs.remember) api.persist(nextStyles,savedWatermark.current);
 	}
-	async function finish(action:"pin"|"copy"|"save"|"cancel") {
+	async function finish(action:"pin"|"copy"|"save"|"cancel"|"ai") {
 		if (finishing.current || !canvas.current || (action !== "cancel" && (drag || pan || text || moving))) return;
 		finishing.current = true;
 		setBusy(true);
@@ -121,6 +123,13 @@ export function CaptureEditor({api,source,area,long,longView,moving,report,lockC
 				const document = {source,marks,watermark,ocrCache};
 				if (pin) await pin.exit(document);
 				else await api.pin(document);
+			} else if (action === "ai") {
+				await sendToAi(recipient, canvas.current);
+				if (pin) {
+					finishing.current = false;
+					setBusy(false);
+					report("已发送到 AI 识别");
+				} else api.cancel();
 			} else if (await api.exportImage(canvas.current,action) && !pin) api.cancel();
 			else {
 				finishing.current = false;
@@ -378,6 +387,7 @@ export function CaptureEditor({api,source,area,long,longView,moving,report,lockC
 				setting={setting} remove={active ? remove : undefined} undo={undoStack.current.length ? () => history(false) : undefined}
 				redo={redoStack.current.length ? () => history(true) : undefined} watermark={() => show(true)}
 				ocr={() => { if (!pan && !text) { report(""); setOcr(true); } }}
+				ai={recipient ? () => void finish("ai") : undefined}
 				active={watermark.mode !== "off"} finish={finish} cancel={() => void finish("cancel")} busy={busy} editingPin={!!pin} fit={longView?.fit} />
 		</div>}
 		{ocr && <CaptureOcr canvas={canvas} cache={ocrCache} close={closeOcr} discard={discardCapture}/>}
