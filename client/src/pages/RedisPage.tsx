@@ -1,3 +1,6 @@
+import {calibrateAfter, remaining, reserveKeys} from "../utils/redisClock.ts";
+import {visiblePoll} from "../utils/visiblePoll.ts";
+
 import {redisCollection} from "../utils/redisPrecision.ts";
 import {isReceived, useRefreshOnReturn} from "./connectionSharing";
 import {useCallback, useEffect, useMemo, useRef, useState, type Key} from "react";
@@ -66,6 +69,31 @@ import {chunkKeys, formatMemoryBytes, formatRedisTtl} from "../utils/redisMetaFo
 const {Text} = Typography;
 
 type TreeMeta = {cursor: string; hasMore: boolean};
+
+// Keep one-second updates isolated from the tree and value editor.
+function TtlBadge({ttl, start, active, refresh}: {ttl:number; start:number; active:boolean; refresh:()=>Promise<void>}) {
+	const [left, setLeft] = useState(ttl);
+	useEffect(() => {
+		if (!active) return;
+		let check = start + calibrateAfter(ttl) * 1000;
+		const resume = () => { if (!document.hidden) check = 0; };
+		document.addEventListener("visibilitychange", resume);
+		const stop = visiblePoll(async () => {
+			const now = performance.now();
+			const value = remaining(ttl, start, now);
+			setLeft(value);
+			if (now >= check) {
+				check = now + Math.max(5, calibrateAfter(value)) * 1000;
+				await refresh();
+			}
+		}, 1000);
+		return () => {
+			stop();
+			document.removeEventListener("visibilitychange", resume);
+		};
+	}, [ttl, start, active, refresh]);
+	return <Tag color="orange">{left > 0 ? "剩余 " + left + "s" : "确认过期中"}</Tag>;
+}
 
 type RedisLeafNode = DataNode & {keyType?: string; ttl?: number};
 
@@ -276,12 +304,18 @@ function RedisDbTree({activeConnectionScope, db, multi, appliedFilter, delimiter
 	const checks = useMemo(() => selectionChecks(selection, treeData, delimiter), [selection, treeData, delimiter]);
 	const [memoryByKey, setMemoryByKey] = useState<Record<string, number | null>>({});
 	const memoryEpochRef = useRef(0);
+	const probing = useRef(new Set<string>());
 	const loadKeysMemory = useCallback(async (scope: string, keys: string[], epoch: number) => {
 		if (keys.length === 0) return;
-		for (const chunk of chunkKeys(keys, 50)) {
+		const pending = probing.current;
+		for (const group of chunkKeys(keys, 50)) {
 			if (epoch !== memoryEpochRef.current) return;
 			if (activeConnectionScopeRef.current !== scope) return;
-			const res = await redis.getKeysMemory(scope, {keys: chunk});
+			const chunk = reserveKeys(pending, group);
+			if (!chunk.length) continue;
+			const res = await redis.getKeysMemory(scope, {keys: chunk}).finally(() => {
+				for (const key of chunk) pending.delete(key);
+			});
 			if (epoch !== memoryEpochRef.current) return;
 			if (activeConnectionScopeRef.current !== scope) return;
 			if (res.code !== 200 || !res.result) {
@@ -456,6 +490,7 @@ function RedisDbTree({activeConnectionScope, db, multi, appliedFilter, delimiter
 		return () => {
 			activeConnectionScopeRef.current = "";
 			memoryEpochRef.current++;
+			probing.current = new Set();
 		};
 	}, [activeConnectionScope, fetchTreePage]);
 
@@ -850,6 +885,7 @@ export default function RedisPage() {
 
 	const recreateKey = useCallback(async (value: unknown, ttl?: number, encoding?: "binary" | "utf8") => {
 		if (activeConnectionScopeRef.current !== activeConnectionScope || !activeId || !selectedKey || !keyDetail) return false;
+		const request = detailRequest.current;
 		let success = false;
 		const res = await redis.createKey(activeConnectionScope, {
 			key: selectedKey,
@@ -858,8 +894,10 @@ export default function RedisPage() {
 			value,
 			ttl
 		});
-		if (activeConnectionScopeRef.current !== activeConnectionScope) return false;
+		if (request !== detailRequest.current || activeConnectionScopeRef.current !== activeConnectionScope) return false;
 		if (res.code === 200) {
+			setTtlStart(performance.now());
+			setKeyDetail(prev => prev && prev.key === selectedKey ? {...prev, ttl: ttl && ttl > 0 ? ttl : -1} : prev);
 			setKeyExpired(false);
 			message.success("Key 已重新创建");
 			void loadOverview(activeId);
@@ -868,19 +906,24 @@ export default function RedisPage() {
 		return success;
 	}, [activeId, activeConnectionScope, selectedKey, keyDetail, loadOverview]);
 
+	const [ttlStart, setTtlStart] = useState(0);
+	const ttlRequest = useRef(0);
 	const refreshTtlOnly = useCallback(async () => {
-		if (activeConnectionScopeRef.current !== activeConnectionScope || !activeId || !selectedKey || keyExpired) return;
+		if (activeConnectionScopeRef.current !== activeConnectionScope || !activeId || !selectedKey) return;
+		const ticket = ++ttlRequest.current;
 		const request = detailRequest.current;
 		const res = await redis.getKeyTtl(activeConnectionScope, selectedKey);
+		if (ticket !== ttlRequest.current || res.result?.key !== selectedKey) return;
 		if (request !== detailRequest.current || activeConnectionScope !== activeConnectionScopeRef.current) return;
 		if (res.code !== 200 || !res.result) return;
-		if (!res.result.exists) {
+		if (!res.result.exists || res.result.ttl === -2) {
 			setKeyExpired(true);
 			return;
 		}
 		const ttl = res.result.ttl;
+		setTtlStart(performance.now());
 		setKeyDetail((prev) => (prev && prev.key === selectedKey ? {...prev, ttl} : prev));
-	}, [activeId, activeConnectionScope, selectedKey, keyExpired]);
+	}, [activeId, activeConnectionScope, selectedKey]);
 
 	const loadDetail = useCallback(async (db: number, key: string) => {
 		if (!activeId || !dbs.includes(db)) return;
@@ -897,6 +940,7 @@ export default function RedisPage() {
 			const res = await redis.getKeyDetail(scope, key);
 			if (request !== detailRequest.current || scope !== activeConnectionScopeRef.current) return;
 			if (res.code === 200 && res.result) {
+				setTtlStart(performance.now());
 				setKeyDetail(res.result);
 				setTtlEdit(null);
 			} else if (res.code === 404) {
@@ -914,11 +958,13 @@ export default function RedisPage() {
 		if (!activeId || !key) return;
 		setValueRefreshing(true);
 		const request = ++detailRequest.current;
+		ttlRequest.current++;
 		try {
 			const res = await redis.getKeyDetail(activeConnectionScope, key);
 			if (request !== detailRequest.current || activeConnectionScope !== activeConnectionScopeRef.current) return;
 			if (res.code === 200 && res.result) {
 				setKeyExpired(false);
+				setTtlStart(performance.now());
 				setKeyDetail(res.result);
 				setTtlEdit(null);
 				setValueRefreshKey((k) => k + 1);
@@ -934,26 +980,19 @@ export default function RedisPage() {
 		}
 	}, [activeId, activeConnectionScope, selectedKey, keyDetail?.key]);
 
-	useEffect(() => {
-		if (stale || !keepAliveActive || !activeId || !selectedKey || !keyDetail || keyExpired) return;
-		if (keyDetail.ttl <= 0) return;
-
-		void refreshTtlOnly();
-		const timer = setInterval(() => void refreshTtlOnly(), 5000);
-		return () => clearInterval(timer);
-	}, [stale, keepAliveActive, activeId, selectedKey, keyDetail?.key, keyDetail?.ttl, keyExpired, refreshTtlOnly]);
-
 	const saveTtl = async () => {
 		if (activeConnectionScopeRef.current !== activeConnectionScope || !activeId || !selectedKey || !keyDetail) return;
+		const request = detailRequest.current;
 		const ttl = resolveTtlForSave();
 		if (keyExpired) {
-			if (await recreateKey(getDetailValue(keyDetail), ttl)) {
+			if (await recreateKey(getDetailValue(keyDetail), ttl) && request === detailRequest.current) {
 				setTtlEdit(null);
 				await refreshTtlOnly();
 			}
 			return;
 		}
 		const res = await redis.updateKeyTtl(activeConnectionScope, {key: selectedKey, ttl: ttl ?? 0});
+		if (request !== detailRequest.current) return;
 		if (activeConnectionScopeRef.current !== activeConnectionScope) return;
 		if (res.code === 200) {
 			message.success(ttl !== undefined ? "TTL 已更新" : "已设为永不过期");
@@ -992,14 +1031,14 @@ export default function RedisPage() {
 
 	const deleteCurrentKey = async () => {
 		if (activeConnectionScopeRef.current !== activeConnectionScope || !activeId || !selectedKey) return;
+		const request = detailRequest.current;
 		const res = await redis.deleteKey(activeConnectionScope, selectedKey);
+		if (request !== detailRequest.current) return;
 		if (activeConnectionScopeRef.current !== activeConnectionScope) return;
 		if (res.code === 200) {
 			message.success("已删除");
 			void loadOverview(activeId);
-			setSelectedKey("");
-			setKeyDetail(null);
-			setKeyExpired(false);
+			clearDetail();
 			reloadRootTree();
 		} else message.error(res.message);
 	};
@@ -1030,6 +1069,7 @@ export default function RedisPage() {
 		const request = detailRequest.current;
 		if (keyExpired) {
 			if (!await recreateKey(value, resolveTtlForSave(), encoding)) return;
+			await refreshTtlOnly();
 		} else {
 			const res = await redis.updateKey(activeConnectionScope, {key: selectedKey, value, encoding});
 			if (request !== detailRequest.current || activeConnectionScopeRef.current !== activeConnectionScope) return;
@@ -1202,8 +1242,8 @@ export default function RedisPage() {
 									<Space wrap>
 										<Tag color="blue">{keyDetail.type}</Tag>
 										{keyExpired && <Tag color="error">已过期</Tag>}
-										{!keyExpired && keyDetail.ttl > 0 && (
-											<Tag color="orange">剩余 {keyDetail.ttl}s</Tag>
+										{!keyExpired && keyDetail.ttl >= 0 && (
+											<TtlBadge key={ttlStart} ttl={keyDetail.ttl} start={ttlStart} active={!stale && keepAliveActive} refresh={refreshTtlOnly}/>
 										)}
 										{!keyExpired && keyDetail.ttl === -1 && <Tag>永不过期</Tag>}
 										<Text type="secondary">设置 TTL (秒):</Text>
