@@ -884,15 +884,24 @@ function currentLoop(requestId: string, caseId?: string | null) {
 }
 function getLoopRun(id: string) { return defaultInstance.get<LoopRunSnapshot>(BASE + `/loop/runs/${encodeURIComponent(id)}`); }
 function stopLoop(id: string) { return defaultInstance.post<LoopRunSnapshot>(BASE + `/loop/runs/${encodeURIComponent(id)}/stop`); }
-function getLoopResult(id: string, iteration: number) { return defaultInstance.get<LoopResult>(BASE + `/loop/runs/${encodeURIComponent(id)}/results/${iteration}`); }
-function getLoopResults(id: string, page = 1, pageSize = 20) {
+function getLoopResult(id: string, iteration: number, signal?:AbortSignal) { return defaultInstance.get<LoopResult>(BASE + `/loop/runs/${encodeURIComponent(id)}/results/${iteration}`,undefined,{signal}); }
+function getLoopBody(id:string,iteration:number,signal:AbortSignal) {
+ return defaultInstance.get<Pick<LoopResult,"iteration"|"state"|"truncated"|"partialResponse"|"response">>(
+  BASE + `/loop/runs/${encodeURIComponent(id)}/results/${iteration}?bodyOnly=1`,undefined,{signal});
+}
+function getLoopIterations(id:string,count:number,signal:AbortSignal) {
+ // Older servers ignore iterations and return the row at the requested rank.
+ return defaultInstance.get<LoopResultsPage | {runId:string;total:number;gaps:{first:number;last:number}[]}>(
+  BASE + `/loop/runs/${encodeURIComponent(id)}/results?iterations=1&page=${count}&pageSize=1`,undefined,{signal});
+}
+function getLoopResults(id: string, page = 1, pageSize = 20, signal?:AbortSignal) {
  const query=new URLSearchParams({page:String(page),pageSize:String(pageSize)});
- return defaultInstance.get<LoopResultsPage>(BASE + `/loop/runs/${encodeURIComponent(id)}/results?${query}`);
+ return defaultInstance.get<LoopResultsPage>(BASE + `/loop/runs/${encodeURIComponent(id)}/results?${query}`,undefined,{signal});
 }
 
 export default {
 	collab,
- getLoopLimits, getLoopConfig, saveLoopConfig, startLoop, currentLoop, getLoopRun, stopLoop, getLoopResult, getLoopResults,
+ getLoopLimits, getLoopConfig, saveLoopConfig, startLoop, currentLoop, getLoopRun, stopLoop, getLoopResult, getLoopResults, getLoopBody, getLoopIterations,
 	listCollections,
 	createCollection,
 	patchCollection,

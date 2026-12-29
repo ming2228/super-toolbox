@@ -46,7 +46,7 @@ export function mergeLoopAssertions<T>(local: T[], inherited: T[] = []): T[] { r
 export type LoopPageRequest = {id:number;runId:string;page:number;pageSize:number};
 export type LoopResultsState = {
  runId:string|null;page:number;pageSize:number;total:number;rows:LoopResultSummary[];
- pending:LoopPageRequest|null;loaded:boolean;error:string;
+ pending:LoopPageRequest|null;loaded:boolean;loadedTotal:number;error:string;
 };
 type LoopResultsAction =
  | {type:"run";runId:string|null;total:number}
@@ -55,17 +55,17 @@ type LoopResultsAction =
  | {type:"loaded";request:LoopPageRequest;result:LoopResultsPage}
  | {type:"failed";request:LoopPageRequest;error:string};
 export function initialLoopResultsState():LoopResultsState {
- return {runId:null,page:1,pageSize:20,total:0,rows:[],pending:null,loaded:false,error:""};
+ return {runId:null,page:1,pageSize:20,total:0,rows:[],pending:null,loaded:false,loadedTotal:0,error:""};
 }
 export function reduceLoopResults(state:LoopResultsState,action:LoopResultsAction):LoopResultsState {
  if(action.type==="run") {
   if(action.runId!==state.runId)return {...initialLoopResultsState(),pageSize:state.pageSize,runId:action.runId,total:action.total};
-  return {...state,total:Math.max(state.total,action.total)};
+  return action.total>state.total?{...state,total:action.total}:state;
  }
  if(action.type==="select") {
   const page=action.pageSize===state.pageSize?Math.max(1,action.page):1;
   if(page===state.page&&action.pageSize===state.pageSize)return state;
-  return {...state,page,pageSize:action.pageSize,rows:[],pending:null,loaded:false,error:""};
+  return {...state,page,pageSize:action.pageSize,rows:[],pending:null,loaded:false,loadedTotal:0,error:""};
  }
  const request=action.request;
  if(request.runId!==state.runId||request.page!==state.page||request.pageSize!==state.pageSize)return state;
@@ -73,5 +73,17 @@ export function reduceLoopResults(state:LoopResultsState,action:LoopResultsActio
  if(state.pending?.id!==request.id)return state;
  if(action.type==="failed")return {...state,pending:null,error:action.error};
  if(action.result.runId!==state.runId||action.result.page!==state.page||action.result.pageSize!==state.pageSize)return state;
- return {...state,rows:action.result.rows,total:Math.max(state.total,action.result.total),pending:null,loaded:true,error:""};
+ // Finished iterations never change, even when a later insert moves them within a page.
+ const saved=new Map(state.rows.filter(row=>row.state!=="running").map(row=>[row.iteration,row]));
+ const rows=action.result.rows.map(row=>saved.get(row.iteration)??row);
+ return {...state,rows,loadedTotal:action.result.total,total:Math.max(state.total,action.result.total),pending:null,loaded:true,error:""};
+}
+
+export function needsLoopPage(state:LoopResultsState) {
+ if(!state.runId||state.pending||!state.total)return false;
+ if(!state.loaded||state.error||state.rows.some(row=>row.state==="running"))return true;
+ if(state.loadedTotal>=state.total)return false;
+ // Inserting a missing earlier iteration may move rows even on a full page.
+ const offset=(state.page-1)*state.pageSize;
+ return state.rows.length<state.pageSize||state.rows.some((row,i)=>row.iteration!==offset+i+1);
 }

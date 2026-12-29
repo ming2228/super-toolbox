@@ -1,3 +1,4 @@
+import {visiblePoll} from "../../utils/visiblePoll.ts";
 import {randomId} from "../../utils/randomId.ts";
 import {scheduleHttpSave, trackHttpSave} from "./workspaceSave.ts";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
@@ -263,18 +264,18 @@ function LoadtestLiveBlock({
 		const pull = async () => {
 			const res = await httpClient.currentLoadtestRun();
 			if (cancelled) return;
-			const snap = res.code === 200 ? (res.result ?? null) : null;
+			if (res.code !== 200) throw Error(res.message);
+			const snap = res.result ?? null;
 			setSnapshot(snap);
 			if (!snap?.running) {
 				setPoll(false);
 				if (!snap || snap.loadtestId === loadtestId) void loadReports();
 			}
 		};
-		void pull();
-		const timer = window.setInterval(() => void pull(), 1000);
+		const stop = visiblePoll(pull, 1000);
 		return () => {
 			cancelled = true;
-			window.clearInterval(timer);
+			stop();
 		};
 	}, [poll, keepAliveActive, loadReports, loadtestId, setPoll]);
 

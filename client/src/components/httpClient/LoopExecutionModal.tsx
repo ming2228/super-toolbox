@@ -1,12 +1,13 @@
-import {useEffect, useMemo, useRef, useState} from "react";
+import {memo, useEffect, useMemo, useRef, useState} from "react";
 import {Alert, Button, ConfigProvider, Drawer, Flex, Modal, Select, Space, Table, Tabs, Tag, Typography, message} from "antd";
 import type {LoopConfig, LoopResult, LoopRunSnapshot} from "../../../../shared/httpClientLoop.ts";
 import httpClient, {type HttpAssertion, type HttpEnvironment, type HttpOp, type HttpRequest, type HttpRequestSummary} from "../../http/httpClient.ts";
-import {initializeLoopConfig, loopAssertionLabel, loopVariableHints, shouldRefreshLoopDetail, mergeLoopAssertions, initialLoopResultsState, reduceLoopResults, needsTerminalLoopRefresh} from "./LoopState.ts";
+import {initializeLoopConfig, loopAssertionLabel, loopVariableHints, shouldRefreshLoopDetail, mergeLoopAssertions, initialLoopResultsState, reduceLoopResults, needsLoopPage, needsTerminalLoopRefresh} from "./LoopState.ts";
 import {LoopRequestEditor, LoopRunSettings} from "./LoopConfigEditor.tsx";
 import {AssertionEditor, OpsEditor} from "./OpsPanel.tsx";
 import {HttpResponsePanel} from "./HttpResponsePanel.tsx";
 import {syncPathItems} from "./requestUrlParams.ts";
+import {useKeepAliveActive} from "../../layout/keepAliveActive.ts";
 import {createLoopPoller} from "./LoopPolling.ts";
 import {LoopExportButton} from "./LoopExportButton.tsx";
 import "./LoopExecutionModal.css";
@@ -20,7 +21,39 @@ const active=(run:LoopRunSnapshot|null)=>run?.state==="running"||run?.state==="s
 const errorText=(e:unknown)=>e instanceof Error?e.message:String(e);
 function unwrap<T>(result:AppClient.Result<T>):T { if(!result.success) throw new Error(result.message); return result.result; }
 
+const LoopVariables=memo(function LoopVariables({values}:{values:LoopResult["variables"]}) {
+ return <div className="http-loop-values">{Object.entries(values).map(([key,value])=><div key={key}><strong>{key}</strong> = {typeof value==="string"?value:JSON.stringify(value)}</div>)}</div>;
+});
+
+function VariableSnapshot({title,values}:{title:string;values:LoopResult["variables"]}) {
+ const [viewed,setViewed]=useState(false);
+ const text=useMemo(()=>viewed?JSON.stringify(values,null,2):"",[viewed,values]);
+ return <details onToggle={e=>{if(e.currentTarget.open)setViewed(true);}}>
+  <summary>{title}</summary>
+  {viewed&&<pre className="http-client-code-block">{text}</pre>}
+ </details>;
+}
+
+const LoopDetail=memo(function LoopDetail({detail,resetKey}:{detail:LoopResult;resetKey:string}) {
+ return <>
+  <Space wrap>
+   <Typography.Text>{new Date(detail.startedAt).toLocaleString()} / {detail.durationMs} ms</Typography.Text>
+   <Tag>断言：{loopAssertionLabel(detail.assertionStatus)}</Tag>
+   {detail.truncated&&<Tag color="warning">结果已截断</Tag>}
+  </Space>
+  {detail.error&&<Alert type="error" title={detail.error}/>}
+  <VariableSnapshot title="发送前变量快照" values={detail.variables}/>
+  <VariableSnapshot title="后置变量" values={detail.postVariables}/>
+  {(detail.response||detail.partialResponse)
+   ?<div className="http-client-response"><HttpResponsePanel response={detail.response ?? detail.partialResponse!} resetKey={resetKey}/></div>
+   :<Alert type="info" title="本轮尚无 HTTP 响应"/>}
+ </>;
+});
+
 export function LoopExecutionModal({open,source,environments,environmentId,onClose,beforeStart,onRunningChange,inheritedAssertions=[],inheritedPreOps=[],inheritedPostOps=[],requests=[],varNames=[],sending=false}:Props) {
+ const pageActive=useKeepAliveActive();
+ const expanded=useRef(open);expanded.current=open;
+ const canReadResults=()=>expanded.current&&pageActive&&!document.hidden;
  const [config,setConfig]=useState<LoopConfig>(()=>initializeLoopConfig(source,environmentId).config);
  const [maxConcurrency,setMaxConcurrency]=useState(1);
  const [mismatched,setMismatched]=useState(false);
@@ -60,22 +93,19 @@ export function LoopExecutionModal({open,source,environments,environmentId,onClo
  };
  refreshResultsRef.current=()=>{
   const current=resultsRef.current;
-  if(!mounted.current||!current.runId||current.pending)return;
-  // Completed rows are immutable. An out-of-order page still needs refreshing until all gaps close.
-  const offset=(current.page-1)*current.pageSize;
-  if(current.loaded&&!current.error&&current.rows.length===current.pageSize&&
-     current.rows.every((row,i)=>row.iteration===offset+i+1&&row.state!=="running"))return;
+  if(!mounted.current||!canReadResults()||!current.runId||!needsLoopPage(current))return;
+  const wasActive=active(runRef.current);
   const request={id:++pageRequestId.current,runId:current.runId,page:current.page,pageSize:current.pageSize};
   changeResults({type:"loading",request});
   void httpClient.getLoopResults(request.runId,request.page,request.pageSize).then(result=>{
-   if(!mounted.current)return;
+   if(!mounted.current||resultsRef.current.pending!==request)return;
    const page=unwrap(result);changeResults({type:"loaded",request,result:page});
-   if(needsTerminalLoopRefresh(runRef.current,request.runId,page.total,page.rows.map(row=>row.state)))refreshResultsRef.current();
+   if(wasActive&&needsTerminalLoopRefresh(runRef.current,request.runId,page.total,page.rows.map(row=>row.state)))refreshResultsRef.current();
   }).catch(e=>{if(mounted.current)changeResults({type:"failed",request,error:errorText(e)});});
  };
  refreshDetailRef.current=(force=false)=>{
   const current=runRef.current;const iteration=selectedRef.current;
-  if(!mounted.current||!current||iteration===null||pendingDetail.current)return;
+  if(!mounted.current||!canReadResults()||!current||iteration===null||pendingDetail.current)return;
   if(!force&&!shouldRefreshLoopDetail(current.id,iteration,loadedDetailRef.current))return;
   const request={id:++detailRequestId.current,runId:current.id,iteration};pendingDetail.current=request;
   setDetailLoading(true);setDetailError("");
@@ -83,7 +113,7 @@ export function LoopExecutionModal({open,source,environments,environmentId,onClo
   void httpClient.getLoopResult(current.id,iteration).then(result=>{
    if(!mounted.current||pendingDetail.current!==request)return;
    const next=unwrap(result);loadedDetailRef.current={runId:request.runId,iteration,state:next.state};setDetail(next);
-   catchUp=needsTerminalLoopRefresh(runRef.current,request.runId,null,[next.state]);
+   catchUp=active(current)&&needsTerminalLoopRefresh(runRef.current,request.runId,null,[next.state]);
   }).catch(e=>{if(mounted.current&&pendingDetail.current===request)setDetailError(errorText(e));}).finally(()=>{
    if(mounted.current&&pendingDetail.current===request){pendingDetail.current=null;setDetailLoading(false);if(catchUp)refreshDetailRef.current();}
   });
@@ -93,7 +123,11 @@ export function LoopExecutionModal({open,source,environments,environmentId,onClo
  };
  const applyRun=(next:LoopRunSnapshot|null)=>{
   if(runRef.current?.id!==next?.id)clearDetail();
-  runRef.current=next;setRun(next);changeResults({type:"run",runId:next?.id??null,total:next?.resultCount??0});
+  const prev=runRef.current;
+  if(prev?.id!==next?.id||prev?.state!==next?.state||prev?.resultCount!==next?.resultCount||
+     prev?.completed!==next?.completed||prev?.failed!==next?.failed||prev?.succeeded!==next?.succeeded||
+     prev?.total!==next?.total||prev?.error!==next?.error){runRef.current=next;setRun(next);}
+  changeResults({type:"run",runId:next?.id??null,total:next?.resultCount??0});
   refreshResultsRef.current();refreshDetailRef.current();
  };
 
@@ -121,13 +155,19 @@ export function LoopExecutionModal({open,source,environments,environmentId,onClo
  },[source.url,source.path]);
  // Source selection checks once; only an active task keeps the timer alive when collapsed.
  useEffect(()=>{
-  const poller=createLoopPoller({readRun:()=>runRef.current,
+  const poller=createLoopPoller({expanded:()=>expanded.current,readRun:()=>runRef.current,
    current:async()=>unwrap(await httpClient.currentLoop(source.id,source.caseId)),
    getRun:async id=>unwrap(await httpClient.getLoopRun(id)),applyRun,
    onError:error=>setPollError(error===null?"":errorText(error))});
-  pollerRef.current=poller;void poller.refresh();
+  pollerRef.current=poller;
   return()=>{poller.dispose();pollerRef.current=null;runningCallback.current?.(false);};
  },[source.id,source.caseId]);
+ useEffect(()=>{
+  const poller=pollerRef.current!;
+  const sync=()=>{if(!pageActive||document.hidden)poller.pause();else void poller.resume();};
+  document.addEventListener("visibilitychange",sync);sync();
+  return()=>document.removeEventListener("visibilitychange",sync);
+ },[source.id,source.caseId,pageActive]);
  useEffect(()=>{if(open)void pollerRef.current?.refresh();},[open]);
  useEffect(()=>{runningCallback.current?.(running);},[running]);
  useEffect(()=>{
@@ -184,7 +224,7 @@ export function LoopExecutionModal({open,source,environments,environmentId,onClo
    {results.error&&<Alert type="warning" showIcon title={`结果加载失败：${results.error}`} action={<Button size="small" onClick={()=>refreshResultsRef.current()}>重试</Button>}/>}
    <Table size="small" pagination={{current:results.page,pageSize:results.pageSize,total:results.total,showSizeChanger:true,pageSizeOptions:[20,50,100],showTotal:total=>`共 ${total} 条`,onChange:(page,pageSize)=>{changeResults({type:"select",page,pageSize});refreshResultsRef.current();}}} loading={!!results.pending&&!results.loaded} rowKey="iteration" dataSource={results.rows} scroll={{x:850}} locale={{emptyText:results.error?"结果暂不可用":"尚未执行"}} columns={[
     {title:"轮次",dataIndex:"iteration",width:65},
-    {title:"变量名与值",dataIndex:"variables",render:values=><div className="http-loop-values">{Object.entries(values).map(([key,value])=><div key={key}><strong>{key}</strong> = {typeof value==="string"?value:JSON.stringify(value)}</div>)}</div>},
+    {title:"变量名与值",dataIndex:"variables",render:values=><LoopVariables values={values}/>},
     {title:"执行时间 / 耗时",width:175,render:(_,row)=><>{new Date(row.startedAt).toLocaleTimeString()} / {row.durationMs} ms</>},
     {title:"HTTP 状态",dataIndex:"status",width:100,render:status=>status??"—"},
     {title:"断言",dataIndex:"assertionStatus",width:85,render:status=><Tag color={status==="failed"?"error":status==="passed"?"success":"default"}>{loopAssertionLabel(status)}</Tag>},
@@ -197,7 +237,7 @@ export function LoopExecutionModal({open,source,environments,environmentId,onClo
  </Modal>
  <Drawer open={selected!==null} width="min(900px, 90vw)" title={`第 ${selected??""} 轮详情`} onClose={()=>setSelected(null)} extra={running?<Button danger loading={busy||run?.state==="stopping"} onClick={()=>void stop()}>终止执行</Button>:null} className="http-loop-detail" loading={detailLoading&&!detail}>
   {detailError&&<Alert type="error" showIcon title={detailError} action={<Button size="small" onClick={()=>refreshDetailRef.current(true)}>重试</Button>}/>}
-  {detail&&<><Space wrap><Typography.Text>{new Date(detail.startedAt).toLocaleString()} / {detail.durationMs} ms</Typography.Text><Tag>断言：{loopAssertionLabel(detail.assertionStatus)}</Tag>{detail.truncated&&<Tag color="warning">结果已截断</Tag>}</Space>{detail.error&&<Alert type="error" title={detail.error}/>}<details><summary>发送前变量快照</summary><pre className="http-client-code-block">{JSON.stringify(detail.variables,null,2)}</pre></details><details><summary>后置变量</summary><pre className="http-client-code-block">{JSON.stringify(detail.postVariables,null,2)}</pre></details>{(detail.response||detail.partialResponse)?<div className="http-client-response"><HttpResponsePanel response={detail.response ?? detail.partialResponse!} resetKey={`${run?.id}:${selected}`}/></div>:<Alert type="info" title="本轮尚无 HTTP 响应"/>}</>}
+  {detail&&<LoopDetail detail={detail} resetKey={`${run?.id}:${selected}`}/>}
  </Drawer>
  </>;
 }

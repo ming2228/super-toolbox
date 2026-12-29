@@ -67,3 +67,18 @@ test("scheduled refreshes run once and disposal ignores in-flight results",async
  const poller=createLoopPoller({readRun:()=>null,current:()=>new Promise(r=>{resolve=r;}),getRun:async()=>snapshot("running"),applyRun:()=>{updates++;},onError:()=>{}});
  const pending=poller.refresh();poller.dispose();resolve(snapshot("running"));await pending;assert.equal(updates,0);
 });
+test("collapsed status backs off, hidden pages pause, and resume immediately reconciles",async()=>{
+ const delays:number[]=[];
+ let expanded=false,fail=false,reads=0,cancelled=0;
+ const run=snapshot("running");
+ const poller=createLoopPoller({readRun:()=>run,current:async()=>run,
+  getRun:async()=>{reads++;if(fail)throw Error("offline");return run;},
+  applyRun:()=>{},onError:()=>{},expanded:()=>expanded,
+  schedule:(_,delay)=>{delays.push(delay);return()=>{cancelled++;};}});
+ await poller.refresh();assert.deepEqual(delays,[3000]);
+ poller.pause();await poller.refresh();assert.equal(reads,1);assert.equal(cancelled,1);
+ expanded=true;fail=true;await poller.resume();await poller.refresh();
+ fail=false;await poller.refresh();
+ assert.deepEqual(delays,[3000,2000,4000,1000]);assert.equal(reads,4);
+ poller.dispose();
+});

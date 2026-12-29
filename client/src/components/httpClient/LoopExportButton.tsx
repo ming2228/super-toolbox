@@ -4,7 +4,7 @@ import {canUseLocalExports} from "../../http/apiBase.ts";
 import httpClient from "../../http/httpClient.ts";
 import {saveDownload} from "../../utils/saveDownload.ts";
 import {useJsonExportImport} from "../../utils/useJsonExportImport.ts";
-import {loopExportPaths, loopWorkbook, loopJson, type JsonMode, type LoopExportSource} from "./LoopExport.ts";
+import {exportGaps, loopExportPaths, loopWorkbook, loopJson, type JsonMode} from "./LoopExport.ts";
 
 export function LoopExportButton({runId, completed, onImported}: {runId: string; completed: number; onImported: () => void}) {
 	const importJson = useJsonExportImport();
@@ -35,18 +35,32 @@ export function LoopExportButton({runId, completed, onImported}: {runId: string;
 			const paths = loopExportPaths(excel || mode === "fields" ? fields : mode === "merge" ? arrayPath : "");
 			const itemPaths = !excel && mode === "merge" ? loopExportPaths(itemFields) : [];
 			setProgress({done: 0, total: completed});
-			const source: LoopExportSource = {
+			const snapshot = await httpClient.getLoopIterations(runId, completed, signal);
+			if (!snapshot.success) throw new Error(snapshot.message);
+			const gaps = await exportGaps(runId, completed, snapshot.result, async page => {
+				const result = await httpClient.getLoopResults(runId, page, 100, signal);
+				if (!result.success) throw new Error(result.message);
+				return result.result;
+			}, signal);
+			signal.throwIfAborted();
+			const source = {
+				gaps,
 				count: completed, signal,
-				read: async iteration => {
-					const result = await httpClient.getLoopResult(runId, iteration);
-					if (!result.success) throw new Error(`第 ${iteration} 轮读取失败：${result.message}`);
-					return result.result;
-				},
-				progress: done => setProgress({done, total: completed})
+				progress: (done: number) => setProgress({done, total: completed})
+			};
+			const read = async (iteration: number) => {
+				const result = await httpClient.getLoopResult(runId, iteration, signal);
+				if (!result.success) throw new Error(`第 ${iteration} 轮读取失败：${result.message}`);
+				return result.result;
+			};
+			const readBody = async (iteration: number) => {
+				const result = await httpClient.getLoopBody(runId, iteration, signal);
+				if (!result.success) throw new Error(`第 ${iteration} 轮读取失败：${result.message}`);
+				return result.result;
 			};
 			const output = excel
-				? {blob: await loopWorkbook({...source, paths, includeBody}), size: completed, skipped: 0}
-				: await loopJson({...source, paths, itemPaths, mode, pretty, skipFailed});
+				? {blob: await loopWorkbook({...source, read, paths, includeBody}), size: completed, skipped: 0}
+				: await loopJson({...source, read: readBody, paths, itemPaths, mode, pretty, skipFailed});
 			signal.throwIfAborted();
 			const filename = `http-loop-${runId}-${completed}.${ext}`;
 			if (target === "editor") {
@@ -76,8 +90,8 @@ export function LoopExportButton({runId, completed, onImported}: {runId: string;
 	return <>
 		<Button size="small" disabled={!completed} onClick={() => {setError(""); setOpen(true);}}>导出结果</Button>
 		<Modal open={open} title="导出循环结果" okText={`导出 .${ext}`}
-			// Modal 的 confirmLoading 会拦截取消，生成 JSON 时只让按钮显示加载状态。
-			confirmLoading={excel && !!progress} okButtonProps={{loading: !!progress}}
+			// Modal 的 confirmLoading 会拦截取消，生成文件时只让按钮显示加载状态。
+			confirmLoading={false} okButtonProps={{loading: !!progress}}
 			footer={excel || !canUseLocalExports() ? undefined : buttons => <>{buttons}
 				<Button loading={!!progress} onClick={() => void start("editor")}>导入 JSON 编辑器</Button>
 			</>}

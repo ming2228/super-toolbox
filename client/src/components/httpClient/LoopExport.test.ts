@@ -196,3 +196,27 @@ test("all export paths require an explicit root, including array selectors and i
 	const merged = await loopJson({...jsonOptions,paths:["$"],itemPaths:["$.id"],read:async i=>row(i,'[{"id":0},{"id":2}]')});
 	assert.deepEqual(JSON.parse(await merged.blob.text()),[0,2]);
 });
+
+test("exports sparse iterations in execution order with consecutive Excel row addresses",async()=>{
+ const {exportGaps}=await import("./LoopExport.ts");
+ const snapshot={runId:"r",total:6,gaps:[{first:1,last:1},{first:5,last:8}]};
+ const gaps=await exportGaps("r",6,snapshot,async()=>assert.fail(),options.signal);
+ const source={...options,count:6,gaps,read:async(i:number)=>row(i,String(i))};
+ const output=await loopJson({...source,mode:"body",pretty:false,skipFailed:false});
+ assert.deepEqual(JSON.parse(await output.blob.text()),[2,3,4,9,10,11]);
+ const xml=await sheet(await loopWorkbook(source));
+ assert.match(xml,/<row r="2"><c r="A2"><v>2<\/v>/);
+ assert.match(xml,/<row r="7"><c r="A7"><v>11<\/v>/);
+ assert.match(xml,/autoFilter ref="A1:K7"/);
+});
+
+test("old services use ranked summaries and tolerate shifted rows while paging",async()=>{
+ const {exportGaps}=await import("./LoopExport.ts");
+ const rows=(...ids:number[])=>ids.map(id=>row(id));
+ const snapshot={runId:"r",page:4,pageSize:1,total:4,rows:rows(6)};
+ assert.deepEqual(await exportGaps("r",4,{...snapshot,rows:rows(4)},async()=>assert.fail(),options.signal),[]);
+ const gaps=await exportGaps("r",4,snapshot,async page=>({...snapshot,page,pageSize:2,
+  rows:page===1?rows(2,3):page===2?rows(3,5):rows(6)}),options.signal);
+ assert.deepEqual(gaps,[{first:1,last:1},{first:4,last:4}]);
+ await assert.rejects(exportGaps("x",4,snapshot,async()=>assert.fail(),options.signal),/刷新重试/);
+});

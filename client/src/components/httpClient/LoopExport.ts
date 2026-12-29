@@ -1,7 +1,7 @@
 import {isLosslessNumber} from "lossless-json";
 import {exactJson} from "../../utils/exactJson.ts";
 import {BlobReader, BlobWriter, TextReader, ZipWriter} from "@zip.js/zip.js";
-import type {LoopResult} from "../../../../shared/httpClientLoop.ts";
+import type {LoopResult, LoopResultsPage} from "../../../../shared/httpClientLoop.ts";
 import {loopAssertionLabel} from "./LoopState.ts";
 
 const spreadsheet = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -87,21 +87,62 @@ function cell(index: number, row: number, value: string | number) {
 	return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${text}</t></is></c>`;
 }
 
-export interface LoopExportSource {
+type BodyRow = Pick<LoopResult,"iteration"|"state"|"response"|"partialResponse"|"truncated">;
+type Gap = {first:number;last:number};
+
+export async function exportGaps(runId:string, count:number, snapshot:LoopResultsPage | {runId:string;total:number;gaps:Gap[]},
+	readPage:(page:number)=>Promise<LoopResultsPage>,signal:AbortSignal):Promise<Gap[]> {
+	const invalid = () => new Error("循环结果已变化，请刷新重试");
+	if(snapshot.runId!==runId || snapshot.total<count)throw invalid();
+	if("gaps" in snapshot) {
+		let end=0;
+		for(const {first,last} of snapshot.gaps) {
+			if(!Number.isSafeInteger(first)||!Number.isSafeInteger(last)||first<=end||last<first)throw invalid();
+			end=last;
+		}
+		return snapshot.gaps;
+	}
+	// Legacy servers sort summaries by iteration. If the Nth key is N, no earlier key is missing.
+	if(snapshot.rows[0]?.iteration===count)return [];
+	const gaps:Gap[]=[];
+	let seen=0,last=0;
+	for(let page=1;seen<count;page++){
+		signal.throwIfAborted();
+		const result=await readPage(page);
+		if(result.runId!==runId||result.page!==page||!result.rows.length)throw invalid();
+		for(const row of result.rows){
+			// Inserting an earlier completion may shift a previously read row onto the next page.
+			if(row.iteration<=last)continue;
+			if(row.iteration>last+1)gaps.push({first:last+1,last:row.iteration-1});
+			last=row.iteration;
+			if(++seen===count)break;
+		}
+	}
+	return gaps;
+}
+
+export interface LoopExportSource<Row extends BodyRow = LoopResult> {
+	gaps?: Gap[];
 	count: number;
-	read: (iteration: number) => Promise<LoopResult>;
+	read: (iteration: number) => Promise<Row>;
 	progress: (done: number) => void;
 	signal: AbortSignal;
 }
 
-async function* batches({count, read, progress, signal}: LoopExportSource) {
+async function* batches<Row extends BodyRow>({count, read, progress, signal, gaps=[]}: LoopExportSource<Row>) {
 	if (!Number.isSafeInteger(count) || count < 1) throw new Error("暂无已结束的轮次");
+	let iteration = 0, gap = 0;
 	for (let start = 1; start <= count; start += 4) {
 		signal.throwIfAborted();
-		const batch = await Promise.all(Array.from({length: Math.min(4, count - start + 1)}, (_, i) => read(start + i)));
+		const ids = Array.from({length: Math.min(4, count - start + 1)}, () => {
+			iteration++;
+			while (gaps[gap]?.first === iteration) iteration = gaps[gap++].last + 1;
+			return iteration;
+		});
+		const batch = await Promise.all(ids.map(id => read(id)));
 		signal.throwIfAborted();
 		batch.forEach((row, i) => {
-			if (row.iteration !== start + i || row.state === "running") throw new Error(`第 ${start+i} 轮结果尚不可用，请刷新重试`);
+			if (row.iteration !== ids[i] || row.state === "running") throw new Error(`第 ${ids[i]} 轮结果尚不可用，请刷新重试`);
 		});
 		yield batch;
 		progress(start + batch.length - 1);
@@ -111,7 +152,7 @@ async function* batches({count, read, progress, signal}: LoopExportSource) {
 
 export type JsonMode = "body" | "fields" | "merge";
 
-export async function loopJson(options: LoopExportSource & {
+export async function loopJson(options: LoopExportSource<BodyRow> & {
 	mode: JsonMode; paths: string[]; itemPaths?: string[]; pretty: boolean; skipFailed: boolean;
 }) {
 	const {mode, paths, pretty, skipFailed} = options;
@@ -169,10 +210,11 @@ export async function loopWorkbook(options: LoopExportSource & {paths: string[];
 		"发送前变量", "后置变量", ...paths, ...(paths.length ? ["提取提示"] : []), ...(includeBody ? ["响应正文"] : [])];
 	const continuations = new Map<string, number>();
 	const rows: Blob[] = [];
+	let number = 1;
 	for await (const batch of batches(options)) {
 		rows.push(new Blob(batch.map(row => {
 			const cells = new Map<number, string>();
-			const number = row.iteration + 1;
+			number++;
 			values(row, paths, includeBody).forEach((value, index) => {
 				let target = index;
 				let part = 1;

@@ -137,3 +137,23 @@ test("terminal runs catch up a stale in-flight page or detail without restarting
  assert.equal(needsTerminalLoopRefresh(run,"run",null,["running"]),true);
  assert.equal(needsTerminalLoopRefresh(null,"run",2,["running"]),false);
 });
+test("refresh on new completions only, retaining immutable rows when a gap closes",async()=>{
+ const {initialLoopResultsState,reduceLoopResults,needsLoopPage}=await import("./LoopState.ts");
+ const row={iteration:2,startedAt:1,durationMs:1,state:"finished" as const,variables:{i:2},status:200,assertionStatus:"none" as const,error:null,truncated:false};
+ let state=reduceLoopResults(initialLoopResultsState(),{type:"run",runId:"a",total:0});
+ assert.equal(needsLoopPage(state),false);
+ state=reduceLoopResults(state,{type:"run",runId:"a",total:1});
+ assert.equal(needsLoopPage(state),true);
+ const request={id:1,runId:"a",page:1,pageSize:20};
+ state=reduceLoopResults(state,{type:"loading",request});
+ assert.equal(needsLoopPage(state),false);
+ state=reduceLoopResults(state,{type:"loaded",request,result:{...request,total:1,rows:[row]}});
+ assert.equal(needsLoopPage(state),false);
+ state=reduceLoopResults(state,{type:"run",runId:"a",total:2});
+ assert.equal(needsLoopPage(state),true);
+ state=reduceLoopResults(state,{type:"loading",request});
+ state=reduceLoopResults(state,{type:"loaded",request,result:{...request,total:2,rows:[{...row,iteration:1},structuredClone(row)]}});
+ assert.equal(state.rows[1],row);
+ assert.equal(needsLoopPage({...state,total:3,pageSize:2}),false);
+ assert.equal(needsLoopPage({...state,total:3,pageSize:2,rows:[row,{...row,iteration:3}]}),true);
+});
