@@ -1,3 +1,4 @@
+import {visiblePoll} from "../utils/visiblePoll.ts";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {Alert, Badge, Segmented, Button, Dropdown, Empty, Flex, Modal, Popconfirm, Select, Spin, Tag, Typography, theme} from "antd";
 import {BugOutlined, LoadingOutlined, BuildOutlined, CopyOutlined, CaretRightOutlined, DownOutlined, EllipsisOutlined, FileZipOutlined, DeleteOutlined, ImportOutlined, EditOutlined, InfoCircleOutlined, PlusOutlined, ReloadOutlined, StopOutlined} from "@ant-design/icons";
@@ -264,14 +265,11 @@ export default function ProjectRunnerPage() {
 
 	useEffect(() => {
 		if (!active) return;
-		let cancelled = false;
-		let timer: number;
-		async function poll(initial = false) {
+		let initial = true;
+		return visiblePoll(async () => {
 			await refresh(initial);
-			if (!cancelled) timer = window.setTimeout(poll, 5000);
-		}
-		void poll(true);
-		return () => {cancelled = true; window.clearTimeout(timer);};
+			initial = false;
+		}, 5000);
 	}, [active, refresh]);
 
 	useEffect(() => {

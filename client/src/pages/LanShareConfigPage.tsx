@@ -1,3 +1,4 @@
+import {visiblePoll} from "../utils/visiblePoll.ts";
 import {pickServerDirectory} from "../utils/serverPathPicker.ts";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {
@@ -249,19 +250,16 @@ export default function LanShareConfigPage() {
 				if (cancelled) return;
 				if (res.code === 200 && res.result) {
 					setInboxEntries(res.result);
-				}
-			} catch {
-				// 轮询失败不刷屏
+				} else throw Error(res.message);
 			} finally {
 				if (!cancelled) setInboxListLoading(false);
 			}
 		};
 		setInboxListLoading(true);
-		void tick();
-		const id = setInterval(() => void tick(), 3000);
+		const stop = visiblePoll(tick, 3000);
 		return () => {
 			cancelled = true;
-			clearInterval(id);
+			stop();
 		};
 	}, [keepAliveActive, inboxStatus?.enabled]);
 

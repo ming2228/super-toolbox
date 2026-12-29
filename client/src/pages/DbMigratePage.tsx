@@ -1,3 +1,4 @@
+import {visiblePoll} from "../utils/visiblePoll.ts";
 import {copyToClipboard} from "../utils/utils.ts";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {saveDownload} from "../utils/saveDownload.ts";
@@ -996,43 +997,32 @@ export default function DbMigratePage() {
 
 		const poll = async () => {
 			if (stopped) return;
-			try {
-				const after = lastLogIndexRef.current >= 0 ? lastLogIndexRef.current : undefined;
-				const res = await dbMigrate.getJob(jobId, after);
-				if (res.code !== 200 || !res.result) return;
-				const next = res.result;
-				setJob(next);
-				if (next.logs?.length) {
-					setLogs((prev) => {
-						const seen = new Set(prev.map((l) => l.index));
-						const merged = [...prev];
-						for (const entry of next.logs) {
-							if (!seen.has(entry.index)) merged.push(entry);
-						}
-						merged.sort((a, b) => a.index - b.index);
-						if (merged.length) {
-							lastLogIndexRef.current = merged[merged.length - 1].index;
-						}
-						return merged;
-					});
-				}
-				if (TERMINAL_STATUSES.has(next.status)) {
-					stopped = true;
-				}
-			} catch {
-				// ignore transient poll errors
+			const after = lastLogIndexRef.current >= 0 ? lastLogIndexRef.current : undefined;
+			const res = await dbMigrate.getJob(jobId, after);
+			if (stopped) return;
+			if (res.code !== 200 || !res.result) throw Error(res.message);
+			const next = res.result;
+			setJob(next);
+			if (next.logs?.length) {
+				setLogs((prev) => {
+					const seen = new Set(prev.map((l) => l.index));
+					const merged = [...prev];
+					for (const entry of next.logs) {
+						if (!seen.has(entry.index)) merged.push(entry);
+					}
+					merged.sort((a, b) => a.index - b.index);
+					if (merged.length) {
+						lastLogIndexRef.current = merged[merged.length - 1].index;
+					}
+					return merged;
+				});
 			}
+			if (TERMINAL_STATUSES.has(next.status)) return false as const;
 		};
-
-		void poll();
-		const timer = window.setInterval(() => {
-			if (!stopped) void poll();
-			else window.clearInterval(timer);
-		}, 1000);
-
+		const stop = visiblePoll(poll, 1000);
 		return () => {
 			stopped = true;
-			window.clearInterval(timer);
+			stop();
 		};
 	}, [keepAliveActive, current, jobId]);
 

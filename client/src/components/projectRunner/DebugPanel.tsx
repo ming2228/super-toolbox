@@ -1,3 +1,4 @@
+import {visiblePoll} from "../../utils/visiblePoll.ts";
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
 import {Alert, Button, Checkbox, Flex, Input, Modal, Popconfirm, Popover, Radio, Select, Tabs, Tag, Typography, theme} from "antd";
 import {AimOutlined, FolderOpenOutlined, ReloadOutlined, SearchOutlined, SettingOutlined} from "@ant-design/icons";
@@ -83,14 +84,7 @@ export default function DebugPanel({id, live, readOnly, visible, module}: {modul
 	const stop = paused ? session.pauseId : undefined;
 	useEffect(() => {
 		if (!active) return;
-		let cancelled = false;
-		let timer: number;
-		async function poll() {
-			await refresh();
-			if (!cancelled) timer = window.setTimeout(poll, live ? 700 : 4000);
-		}
-		void poll();
-		return () => {cancelled = true; window.clearTimeout(timer);};
+		return visiblePoll(refresh, live ? 700 : 4000);
 	}, [live, active, refresh]);
 
 	useEffect(() => {
