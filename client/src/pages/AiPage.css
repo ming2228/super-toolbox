@@ -5,8 +5,46 @@
 	min-width: 0;
 }
 .ai-page {
+	box-sizing: border-box;
+	min-height: 100dvh;
+	flex-shrink: 0;
 	padding: 18px;
 	color: #e5e7eb;
+}
+.ai-page > .ant-tabs,
+.ai-page .ant-tabs-body-holder,
+.ai-page .ant-tabs-body,
+.ai-page .ant-tabs-content-holder,
+.ai-page .ant-tabs-content:not(.ant-tabs-content-hidden),
+.ai-page .ant-tabs-tabpane-active {
+	display: flex;
+	flex-direction: column;
+	flex: 1 0 auto;
+}
+.ai-page .ant-tabs-content-hidden,
+.ai-page .ant-tabs-tabpane-hidden {
+	display: none;
+}
+.ai-page .ai-stack, .ai-translation, .ai-ocr {
+	flex: 1 0 auto;
+}
+.ai-advanced > div {
+	min-width: 0;
+}
+.ai-advanced .ai-count {
+	display: block;
+	text-align: right;
+	margin-top: 4px;
+	font-size: 12px;
+}
+.ai-page .ant-btn.ai-progress, .ai-page .ant-btn.ai-progress:hover {
+	background-image: linear-gradient(#1668dc, #1668dc);
+	background-color: #15283f;
+	background-repeat: no-repeat;
+	border-color: #3c89ef;
+	color: #fff;
+	cursor: help;
+	transition: background-size .2s;
 }
 .ai-grid {
 	display: grid;
@@ -20,7 +58,7 @@
 	padding: 16px;
 }
 .ai-panel > textarea.ant-input {
-	min-height: clamp(240px, 42vh, 620px);
+	min-height: 200px;
 	flex: 1;
 	font-size: 15px;
 	line-height: 1.7;
@@ -33,7 +71,14 @@
 	flex-direction: column;
 	gap: 6px;
 }
+.ai-ocr .ai-panel > .ant-upload-wrapper:has(+ .ant-typography),
+.ai-ocr .ai-preview, .ai-ocr .ai-document {
+	flex: 1 0 auto;
+}
 .ai-preview {
+	display: grid;
+	place-items: center;
+	grid-template-columns: minmax(0, 1fr);
 	text-align: center;
 	background: #101010;
 	border-radius: 6px;
@@ -44,7 +89,7 @@
 }
 .ai-ocr {
 	grid-template-columns: repeat(2, minmax(0, 1fr));
-	align-items: start;
+	align-items: stretch;
 }
 .ai-ocr-wide {
 	position: fixed;

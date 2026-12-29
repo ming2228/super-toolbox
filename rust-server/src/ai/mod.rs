@@ -4,7 +4,7 @@ mod runtime;
 
 use crate::project_runner::ai_storage;
 use axum::{
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, FromRequest, Request, State},
     routing::post,
     Extension, Json, Router,
 };
@@ -13,16 +13,23 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::sync::{oneshot, Mutex as AsyncMutex, RwLock};
 
 #[derive(Clone)]
 pub(crate) struct Root;
+#[derive(Default)]
+struct ModelSlot {
+    files: Arc<RwLock<()>>,
+    progress: download::Progress,
+    cancel: Mutex<Option<oneshot::Sender<()>>>,
+}
+
 struct Service {
     data: PathBuf,
     builtin_ocr: Option<PathBuf>,
-    progress: download::Progress,
-    cancel: Mutex<Option<oneshot::Sender<()>>>,
-    exclusive: Arc<AsyncMutex<()>>,
+    slots: std::collections::BTreeMap<&'static str, Arc<ModelSlot>>,
+    // Settings changes must not invalidate a running model or pending download.
+    settings_gate: Arc<RwLock<()>>,
 }
 pub(crate) fn routes(data: PathBuf, builtin_ocr: Option<PathBuf>) -> Router {
     Router::new()
@@ -31,20 +38,69 @@ pub(crate) fn routes(data: PathBuf, builtin_ocr: Option<PathBuf>) -> Router {
         .with_state(Arc::new(Service {
             data,
             builtin_ocr,
-            progress: Default::default(),
-            cancel: Mutex::new(None),
-            exclusive: Default::default(),
+            slots: catalog::IDS
+                .into_iter()
+                .chain(["runtime"])
+                .map(|id| (id, Arc::new(ModelSlot::default())))
+                .collect(),
+            settings_gate: Default::default(),
         }))
 }
 async fn handle(
     _: Extension<Root>,
     State(s): State<Arc<Service>>,
-    Json(input): Json<Value>,
-) -> Json<Value> {
+    req: Request,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let input = if req
+        .headers()
+        .get("content-type")
+        .is_some_and(|v| v == "application/octet-stream")
+    {
+        let bytes = match axum::body::Bytes::from_request(req, &()).await {
+            Ok(bytes) => bytes,
+            Err(rejection) => return rejection.into_response(),
+        };
+        match binary_ocr(&bytes) {
+            Ok(input) => input,
+            Err(msg) => return crate::error(400, msg).into_response(),
+        }
+    } else {
+        match Json::<Value>::from_request(req, &()).await {
+            Ok(Json(input)) => input,
+            Err(rejection) => return rejection.into_response(),
+        }
+    };
     match execute(s, input).await {
         Ok(value) => crate::ok(value),
         Err(msg) => crate::error(400, &msg),
     }
+    .into_response()
+}
+
+// The desktop proxy forwards content-type and body unchanged. Only accept
+// OCR metadata here, never allow a binary upload to dispatch other actions.
+fn binary_ocr(bytes: &[u8]) -> Result<Value, &'static str> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let invalid = "OCR 图片格式错误";
+    let split = bytes
+        .iter()
+        .take(4096)
+        .position(|&b| b == b'\n')
+        .ok_or(invalid)?;
+    let mut input: Value = serde_json::from_slice(&bytes[..split]).map_err(|_| invalid)?;
+    let image = &bytes[split + 1..];
+    if input["action"] != "ocr"
+        || input["id"] != "ocr"
+        || image.len() > 8 * 1024 * 1024
+        || !image.starts_with(&[0xff, 0xd8, 0xff])
+    {
+        return Err(invalid);
+    }
+    let mut url = String::from("data:image/jpeg;base64,");
+    STANDARD.encode_string(image, &mut url);
+    input["image"] = Value::String(url);
+    Ok(input)
 }
 
 fn options(v: &Value) -> Result<Value, String> {
@@ -112,21 +168,26 @@ async fn execute(s: Arc<Service>, mut input: Value) -> Result<Value, String> {
         if action != "verify" {
             return Err("内置 OCR 仅支持校验".into());
         }
-        let _guard = s.exclusive.try_lock().map_err(|_| "已有 AI 任务正在执行")?;
+
         verify_builtin(s.builtin_ocr.as_deref()).await?;
         return Ok(true.into());
     }
     if action == "cancel" {
-        let sender = s.cancel.lock().unwrap().take();
-        if let Some(sender) = sender {
-            let _ = sender.send(());
-        } else {
-            runtime::cancel().await?;
+        let slot = s.slots.get(id.as_str()).ok_or("未知模型")?;
+        let scope = input["scope"].as_str().unwrap_or("");
+        if !matches!(scope, "" | "download" | "inference") {
+            return Err("未知任务类型".into());
         }
-        return Ok(true.into());
-    }
-    if action == "unload" {
-        runtime::unload().await?;
+        if scope != "inference" {
+            if let Some(sender) = slot.cancel.lock().unwrap().take() {
+                let _ = sender.send(());
+                return Ok(true.into());
+            }
+            if scope == "download" {
+                return Ok(true.into());
+            }
+        }
+        runtime::cancel(&id, input["requestId"].as_str()).await?;
         return Ok(true.into());
     }
     let storage = ai_storage(&s.data).await?;
@@ -142,8 +203,22 @@ async fn execute(s: Arc<Service>, mut input: Value) -> Result<Value, String> {
             "size":files.iter().map(|f|f.size).sum::<u64>(),"installed":catalog::installed(root,id),
             "offline":offline})
         });
+        let runtimes = runtime::statuses().await;
+        let runtime = runtimes
+            .iter()
+            .find(|r| r["busy"] == true)
+            .or(runtimes.first())
+            .cloned()
+            .unwrap_or(json!({"busy":false}));
+        let mut jobs: Vec<_> = s
+            .slots
+            .values()
+            .map(|slot| slot.progress.get())
+            .filter(|v| !v.is_null())
+            .collect();
+        jobs.sort_by_key(|v| !v["error"].is_null());
         return Ok(
-            json!({"models":models,"builtinOcr":s.builtin_ocr.is_some(),"path":root,"settings":settings(&s.data,None)?,"backends":catalog::backends(root),"availableBackends":catalog::available(),"runtime":runtime::status().await,"job":s.progress.get()}),
+            json!({"binaryOcr":true,"models":models,"builtinOcr":s.builtin_ocr.is_some(),"path":root,"settings":settings(&s.data,None)?,"backends":catalog::backends(root),"availableBackends":catalog::available(),"runtime":runtime,"job":jobs.first(),"jobs":jobs,"runtimes":runtimes}),
         );
     }
     if action == "devices" {
@@ -151,19 +226,70 @@ async fn execute(s: Arc<Service>, mut input: Value) -> Result<Value, String> {
         let _probe = PROBE.lock().await;
         return Ok(runtime::devices(root).await);
     }
-    let guard = s
-        .exclusive
-        .clone()
-        .try_lock_owned()
-        .map_err(|_| "已有 AI 任务正在执行")?;
     if action == "settings" {
         options(&input)?;
-        runtime::unload().await?;
+        let _exclusive = s
+            .settings_gate
+            .try_write()
+            .map_err(|_| "有任务正在执行，请稍后修改设置")?;
+        let states = runtime::statuses().await;
+        if states
+            .iter()
+            .any(|v| v["busy"] == true || v["queued"].as_u64().unwrap_or(0) > 0)
+        {
+            return Err("有任务正在执行，请稍后修改设置".into());
+        }
+        for model in catalog::IDS {
+            runtime::unload(model).await?;
+        }
         settings(&s.data, Some(&input))?;
         return Ok(true.into());
     }
-    if !catalog::IDS.contains(&id.as_str()) && !(action == "download" && id == "runtime") {
+    if id == "runtime" && action != "download" {
         return Err("未知模型".into());
+    }
+    let slot = s.slots.get(id.as_str()).ok_or("未知模型")?.clone();
+    let settings_guard = s
+        .settings_gate
+        .clone()
+        .try_read_owned()
+        .map_err(|_| "正在修改推理设置")?;
+    // Readers may queue in the runtime. Changes to these files must exclude all readers.
+    let writing = matches!(action.as_str(), "download" | "remove" | "unload");
+    let write = if writing {
+        Some(
+            slot.files
+                .clone()
+                .try_write_owned()
+                .map_err(|_| "该模型有任务正在执行")?,
+        )
+    } else {
+        None
+    };
+    let _read = if !writing {
+        Some(
+            slot.files
+                .clone()
+                .try_read_owned()
+                .map_err(|_| "该模型文件正在更新")?,
+        )
+    } else {
+        None
+    };
+    if action == "unload" {
+        runtime::unload(&id).await?;
+        return Ok(true.into());
+    }
+    if matches!(action.as_str(), "beginBatch" | "endBatch") {
+        let token = input["batchId"]
+            .as_str()
+            .filter(|v| !v.is_empty() && v.len() <= 128)
+            .ok_or("缺少批次标识")?;
+        if id != "ocr" || !catalog::installed(root, &id) {
+            return Err("需要已安装的识别模型".into());
+        }
+        runtime::batch(&id, token, action == "beginBatch")?;
+        return Ok(true.into());
     }
     let prefs = settings(&s.data, None)?;
     match action.as_str() {
@@ -175,23 +301,25 @@ async fn execute(s: Arc<Service>, mut input: Value) -> Result<Value, String> {
             };
             let backend = catalog::preferred(backend)?;
             storage.prepare().await?;
-            if runtime::status().await["id"] == id {
-                runtime::unload().await?;
+            if id != "runtime" {
+                runtime::unload(&id).await?;
             }
             let (tx, rx) = oneshot::channel();
-            *s.cancel.lock().unwrap() = Some(tx);
-            s.progress
-                .set(json!({"id":id,"done":0,"total":0,"message":"准备下载"}));
+            *slot.cancel.lock().unwrap() = Some(tx);
+            slot.progress
+                .set(json!({"id":id,"done":0,"total":0,"message":"准备下载","backend":backend}));
             tokio::spawn(async move {
-                let _guard = guard;
+                let _guards = (settings_guard, write);
                 let result = tokio::select! {
-                r=download::install(&storage,&id,backend,false,s.progress.clone())=>r,
+                r=download::install(&storage,&id,backend,false,slot.progress.clone())=>r,
                 _=rx=>Err("下载已取消，可以继续下载".into())
                 };
-                s.cancel.lock().unwrap().take();
-                s.progress.set(match result {
+                slot.cancel.lock().unwrap().take();
+                slot.progress.set(match result {
                     Ok(()) => Value::Null,
-                    Err(e) => json!({"id":id,"done":0,"total":0,"message":e,"error":e}),
+                    Err(e) => {
+                        json!({"id":id,"done":0,"total":0,"message":e,"error":e,"backend":backend})
+                    }
                 });
             });
         }
@@ -203,8 +331,8 @@ async fn execute(s: Arc<Service>, mut input: Value) -> Result<Value, String> {
             download::install(&storage, &id, "auto", true, Default::default()).await?;
         }
         "remove" => {
-            if runtime::status().await["id"] == id {
-                runtime::unload().await?;
+            if id != "runtime" {
+                runtime::unload(&id).await?;
             }
             let models = root.join("models");
             let dir = models.join(&id);
@@ -220,7 +348,7 @@ async fn execute(s: Arc<Service>, mut input: Value) -> Result<Value, String> {
                 }
             }
             let _ = std::fs::remove_dir(&dir);
-            s.progress.set(Value::Null);
+            slot.progress.set(Value::Null);
         }
         "load" | "translate" | "ocr" => {
             if !catalog::installed(root, &id) {
@@ -253,6 +381,18 @@ async fn execute(s: Arc<Service>, mut input: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn binary_jpeg_preserves_ocr_identity_and_rejects_other_operations() {
+        let mut data = br#"{"action":"ocr","id":"ocr","requestId":"test","mode":"table"}"#.to_vec();
+        data.extend_from_slice(&[10, 255, 216, 255]);
+        let v = binary_ocr(&data).unwrap();
+        assert_eq!(v["image"], "data:image/jpeg;base64,/9j/");
+        assert_eq!(v["requestId"], "test");
+        assert_eq!(v["mode"], "table");
+        assert!(binary_ocr(b"{}\n\xff\xd8\xff").is_err());
+        assert!(binary_ocr(&data[..data.len() - 1]).is_err());
+        assert!(binary_ocr(&[0; 4097]).is_err());
+    }
     #[tokio::test]
     async fn builtin_ocr_rejects_missing_and_damaged_files() {
         assert!(verify_builtin(None).await.is_err());

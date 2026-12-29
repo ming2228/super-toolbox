@@ -1,11 +1,12 @@
+import {visiblePoll} from "../utils/visiblePoll.ts";
 import {useCallback, useContext, useEffect, useRef, useState} from "react";
-import {Alert, App, Badge, Button, Flex, Spin, Tabs, Typography} from "antd";
+import {Alert, App, Button, Flex, Spin, Tabs, Typography} from "antd";
 import {ControlOutlined, ReloadOutlined, ScanOutlined, TranslationOutlined} from "@ant-design/icons";
-import {aiStatus, manageAi, type AiOperation, type AiStatus} from "../http/ai";
+import {aiStatus, manageAi, type AiOperation, type AiStatus, type ModelId} from "../http/ai";
 import {webOrigin} from "../http/apiBase";
 import {isLocalRunnerService} from "../http/serviceContext";
 import {useKeepAliveActive} from "../layout/keepAliveActive";
-import {DownloadProgress, ModelManager} from "../components/ai/ModelManager";
+import {ModelManager} from "../components/ai/ModelManager";
 import {OcrTool} from "../components/ai/OcrTool";
 import {TranslateTool} from "../components/ai/TranslateTool";
 import {errorText} from "../components/ai/ResultPanel";
@@ -20,9 +21,8 @@ export default function AiPage() {
 	useEffect(() => { if (file) setTab("ocr"); }, [file]);
 	const [status, setStatus] = useState<AiStatus>();
 	const [error, setError] = useState("");
-	const [working, setWorking] = useState(false);
-	const [cancelling, setCancelling] = useState(false);
-	const cancelled = useRef(false);
+	const [pending, setPending] = useState<Record<string, string | undefined>>({});
+	const runs = useRef<Partial<Record<ModelId, {controller: AbortController; requestId: string}>>>({});
 	const [text, setText] = useState("");
 	const [revision, setRevision] = useState(0);
 	const sequence = useRef(0);
@@ -38,47 +38,67 @@ export default function AiPage() {
 			if (sequence.current === request) setError(errorText(e));
 		}
 	}, []);
-	const interval = working || (status?.job && !status.job.error) ? 1500 : 10000;
+	const interval = Object.values(pending).some(Boolean) || status?.jobs.some(j => !j.error) ||
+		status?.runtimes.some(r => r.busy || r.queued) ? 1500 : 10000;
 	useEffect(() => {
 		if (!active) return;
-		let stopped = false;
-		let timer: number;
-		async function poll() {
-			await refresh();
-			if (!stopped) timer = window.setTimeout(poll, interval);
-		}
-		void poll();
-		return () => { stopped = true; window.clearTimeout(timer); };
+		return visiblePoll(refresh, interval);
 	}, [active, interval, refresh]);
 
-	function run(work: (cancelled: () => boolean) => Promise<void>) {
-		cancelled.current = false;
-		setWorking(true);
-		void work(() => cancelled.current).catch(e => message.error(errorText(e))).finally(async () => {
-			await refresh();
-			setWorking(false);
-		});
-	}
-	async function cancelInference() {
-		cancelled.current = true;
-		setCancelling(true);
+	async function track(key: string, action: string, work: () => Promise<void>) {
+		setPending(prev => ({...prev, [key]: action}));
 		try {
-			await manageAi({action: "cancel", id: status?.runtime.id || "runtime"});
-			await refresh();
+			await work();
 		} catch (e) {
 			message.error(errorText(e));
 		} finally {
-			setCancelling(false);
+			await refresh();
+			setPending(prev => ({...prev, [key]: undefined}));
 		}
 	}
+	function run(id: ModelId, work: (signal: AbortSignal, requestId: string) => Promise<void>, action: "inference" | "load" = "inference") {
+		if (runs.current[id]) return;
+		const controller = new AbortController();
+		const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+			b => b.toString(16).padStart(2, "0")).join("");
+		runs.current[id] = {controller, requestId};
+		void track(id, action, () => work(controller.signal, requestId)).finally(() => {
+			delete runs.current[id];
+		});
+	}
 	function execute(operation: AiOperation) {
-		run(async () => {
+		if (operation.action === "load") {
+			const {id} = operation;
+			run(id, async (signal, requestId) => {
+				try {
+					await manageAi({action: "load", id, requestId}, signal);
+				} catch (e) {
+					if (!signal.aborted) throw e;
+				}
+			}, "load");
+			return;
+		}
+		const key = operation.action === "settings" ? "settings" :
+			operation.action === "cancel" ? "cancel-" + operation.id : operation.id;
+		if (operation.action === "cancel" && operation.scope === "inference") {
+			const local = runs.current[operation.id];
+			if (local) {
+				local.controller.abort();
+				message.info(pending[operation.id] === "load" ? "已取消加载模型" : "已取消推理");
+				operation = {...operation, requestId: local.requestId};
+			}
+		}
+		void track(key, operation.action, async () => {
 			await manageAi(operation);
 			if (operation.action === "verify") message.success("模型校验通过");
 			if (operation.action === "settings") message.success("推理设置已保存");
 		});
 	}
 	function translate(value: string) {
+		if (pending.hy18 === "inference" || pending.hy7 === "inference") {
+			message.info("请等待当前翻译完成或先取消推理");
+			return;
+		}
 		const replace = () => {
 			setRevision(v => v + 1);
 			setText(value);
@@ -88,11 +108,14 @@ export default function AiPage() {
 		else modal.confirm({title: "用识别结果替换翻译页的原文？", okText: "替换", cancelText: "取消", onOk: replace});
 	}
 
-	const runtime = status?.runtime;
-	const busy = working || !!runtime?.busy || cancelling;
-	const downloading = !!status?.job && !status.job.error;
-	const current = status?.models.find(m => m.id === runtime?.id);
-	const tools = {models: status?.models ?? [], busy: busy || downloading, run, manage: () => setTab("manage")};
+	const tools = {
+		models: status?.models ?? [], run, manage: () => setTab("manage"),
+		blocked: (id: ModelId) => !!pending.settings || !!pending[id] || !!pending["cancel-" + id] ||
+			!!status?.jobs.some(job => job.id === id && !job.error),
+		running: (id: ModelId) => pending[id] === "inference",
+		cancelling: (id: ModelId) => !!pending["cancel-" + id],
+		cancel: (id: ModelId) => execute({action: "cancel", scope: "inference", id}),
+	};
 	return <div className="ai-page">
 		<Flex justify="space-between" align="center" gap={10} wrap>
 			<Flex wrap align="center" gap={12}>
@@ -106,21 +129,13 @@ export default function AiPage() {
 		{error && <Alert type="error" showIcon title={error} />}
 		{!status && !error && <Spin />}
 		{status && <>
-			<Flex gap={12} wrap align="center">
-				<Badge status={busy ? "processing" : current ? "success" : "default"}
-					text={busy ? "处理中" : current ? "已加载" : "空闲"} />
-				<span>{[current?.name, runtime?.device, runtime?.message].filter(Boolean).join(" · ")}</span>
-				{runtime?.busy && !downloading && <Button size="small" loading={cancelling} onClick={cancelInference}>取消推理</Button>}
-				{current && !runtime?.busy && <Button size="small" disabled={busy} onClick={() => execute({action: "unload", id: current.id})}>释放内存</Button>}
-			</Flex>
-			<DownloadProgress status={status} busy={busy} execute={execute} />
 			<Tabs activeKey={tab} onChange={setTab} items={[
 				{key: "translate", label: "文本翻译", icon: <TranslationOutlined />,
 					children: <TranslateTool key={revision} {...tools} text={text} setText={setText} />},
 				{key: "ocr", label: "图文识别", icon: <ScanOutlined />,
 					children: <OcrTool {...tools} active={active && tab === "ocr"} translate={translate} />},
 				{key: "manage", label: "模型管理", icon: <ControlOutlined />,
-					children: <ModelManager key={JSON.stringify(status.settings)} status={status} active={active && tab === "manage"} busy={busy} execute={execute} />},
+					children: <ModelManager key={JSON.stringify(status.settings)} status={status} active={active && tab === "manage"} pending={pending} execute={execute} />},
 			]} />
 		</>}
 	</div>;

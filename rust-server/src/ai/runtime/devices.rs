@@ -102,9 +102,30 @@ pub(super) struct Placement {
     backend: &'static str,
     keys: String,
     pub(super) label: String,
+    pub(super) free_mb: Option<u64>,
 }
 
 impl Placement {
+    #[cfg(test)]
+    pub(super) fn test_gpu(key: &str, free_mb: u64) -> Self {
+        Self {
+            backend: "cuda",
+            keys: key.into(),
+            label: key.into(),
+            free_mb: Some(free_mb),
+        }
+    }
+
+    pub(super) fn cards(&self) -> Vec<String> {
+        if self.keys == "none" {
+            return vec![];
+        }
+        self.keys
+            .split(',')
+            .map(|key| format!("{}:{key}", self.backend))
+            .collect()
+    }
+
     pub(super) fn command(&self, root: &Path, layers: Option<u64>) -> Command {
         let mut cmd = command(root, self.backend);
         cmd.args(["--device", &self.keys]);
@@ -140,6 +161,7 @@ fn gpu_choices(devices: &[Device], requested: &str, needed_mb: u64) -> Vec<Place
         {
             choices.push(Placement {
                 backend,
+                free_mb: Some(cards.iter().map(|card| card.free).sum()),
                 keys: cards
                     .iter()
                     .map(|d| d.key.as_str())
@@ -159,6 +181,7 @@ fn gpu_choices(devices: &[Device], requested: &str, needed_mb: u64) -> Vec<Place
             if requested == "auto" || requested == card.id() {
                 choices.push(Placement {
                     backend,
+                    free_mb: Some(card.free),
                     keys: card.key.clone(),
                     label: format!("{backend} · {}", card.name),
                 });
@@ -186,6 +209,7 @@ pub(super) async fn placements(
             {
                 choices.push(Placement {
                     backend,
+                    free_mb: None,
                     keys: "none".into(),
                     label: "CPU".into(),
                 });

@@ -1,32 +1,53 @@
 import {useEffect, useState} from "react";
-import {Alert, Button, Collapse, Flex, InputNumber, Popconfirm, Progress, Select, Tag, Typography} from "antd";
-import {CloudDownloadOutlined, ReloadOutlined} from "@ant-design/icons";
-import {aiDevices, type AiDevice, type AiModel, type AiOperation, type AiStatus} from "../../http/ai";
+import {Alert, Button, Collapse, Flex, InputNumber, Popconfirm, Select, Tag, Tooltip, Typography} from "antd";
+import {CloudDownloadOutlined, InfoCircleOutlined, ReloadOutlined} from "@ant-design/icons";
+import {aiDevices, type AiDevice, type AiModel, type AiOperation, type AiStatus, type DownloadId} from "../../http/ai";
 import {errorText} from "./ResultPanel";
 
-type Props = {status: AiStatus; busy: boolean; execute: (op: AiOperation) => void};
+type Props = {status: AiStatus; pending: Record<string, string | undefined>; execute: (op: AiOperation) => void};
 
 const names: Record<string, string> = {auto: "自动", cpu: "CPU", cuda: "CUDA", vulkan: "Vulkan", metal: "Metal"};
 const role = {hy18: "轻量翻译", hy7: "高质量翻译", ocr: "文档与图像识别"};
 function bytes(n: number) {
+	if (n < 1024) return n + " B";
+	if (n < 1024 ** 2) return (n / 1024).toFixed(1) + " KiB";
 	return n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + " GiB" : (n / 1024 ** 2).toFixed(1) + " MiB";
 }
 
-export function DownloadProgress({status: {job, models}, busy, execute}: Props) {
-	if (!job) return null;
-	const model = models.find(m => m.id === job.id);
-	if (job.error) return <Alert type="error" showIcon title={job.error} />;
-	return <div className="ai-panel">
-		<Flex align="center" justify="space-between" wrap gap={8}>
-			<span>{model?.name || "推理引擎"} · {job.message} · {bytes(job.done)} {job.total > 0 && "/ " + bytes(job.total)}</span>
-			{job.message !== "校验模型文件" && <Button disabled={busy} onClick={() => execute({action: "cancel", id: model?.id || "runtime"})}>取消下载</Button>}
-		</Flex>
-		{job.total > 0 && <Progress status="active" percent={Math.min(100, Math.floor(job.done * 100 / job.total))} />}
-	</div>;
+function DownloadButton({id, backend, status, pending, execute}: Props & {id: DownloadId; backend?: string}) {
+	const job = status.jobs.find(j => j.id === id && (!j.error || !backend || !j.backend || j.backend === backend));
+	const label = backend ? "下载 " + (names[backend] ?? backend) + " 引擎" : "下载模型";
+	if (!job || job.error) {
+		return <Flex vertical gap={6} align="start">
+			<Button type="primary" icon={job ? <ReloadOutlined /> : <CloudDownloadOutlined />}
+				disabled={!!pending.settings || !!pending[id]} loading={pending[id] === "download"}
+				onClick={() => execute({action: "download", id, backend})}>
+				{job ? "重试下载" : label}
+			</Button>
+			{job && <Typography.Text type="danger" role="alert" className="ai-source">{job.error}</Typography.Text>}
+		</Flex>;
+	}
+	const verifying = job.message.includes("校验");
+	const percent = job.total > 0 ? Math.min(100, Math.floor(job.done * 100 / job.total)) : undefined;
+	const detail = <>
+		<div>{job.message}</div>
+		{job.file && !job.message.includes(job.file) && <div>{job.file}</div>}
+		<div>{bytes(job.done)}{job.total > 0 && " / " + bytes(job.total)}</div>
+	</>;
+	return <Flex gap={8} wrap>
+		<Tooltip title={detail}>
+			<Button className="ai-progress" aria-disabled="true"
+				style={{backgroundSize: (percent ?? 0) + "% 100%"}}>
+				{backend && (names[backend] ?? backend) + " "}{verifying ? "校验中" : "下载中"}{percent != null && " " + percent + "%"}
+			</Button>
+		</Tooltip>
+		{!verifying && <Button loading={!!pending["cancel-" + id]}
+			onClick={() => execute({action: "cancel", scope: "download", id})}>取消下载</Button>}
+	</Flex>;
 }
 
-export function ModelManager({status, busy, execute, active}: Props & {active: boolean}) {
-	const {runtime, models, backends, availableBackends, settings} = status;
+export function ModelManager({status, pending, execute, active}: Props & {active: boolean}) {
+	const {runtimes, jobs, models, backends, availableBackends, settings} = status;
 	const [draft, setDraft] = useState(settings);
 	const [devices, setDevices] = useState<AiDevice[]>([]);
 	const [scanning, setScanning] = useState(false);
@@ -36,7 +57,13 @@ export function ModelManager({status, busy, execute, active}: Props & {active: b
 	const engine = draft.backend;
 	const changed = engine !== settings.backend || draft.device !== settings.device ||
 		draft.gpuLayers !== settings.gpuLayers || draft.idleSeconds !== settings.idleSeconds;
-	const disabled = busy || (!!status.job && !status.job.error);
+	const disabled = !!pending.settings;
+	const running = runtimes.some(r => r.busy || r.queued) || jobs.some(j => !j.error) || Object.values(pending).some(Boolean);
+	const engineJob = jobs.find(j => j.id === "runtime");
+	const needsEngine = engine !== "auto" && !backends.includes(engine);
+	const downloadBackend = engineJob?.error && needsEngine ? engine : engineJob?.backend ?? engine;
+	const canRelease = runtimes.filter(r => !r.busy && !r.queued && !pending[r.id] && !disabled);
+	const controls = {status, pending, execute};
 	useEffect(() => {
 		if (!active || disabled) return;
 		let current = true;
@@ -53,7 +80,10 @@ export function ModelManager({status, busy, execute, active}: Props & {active: b
 	}, [installed, version, disabled, active]);
 
 	const modelCard = ({id, name, size, source, installed}: AiModel) => {
-		const loaded = runtime.id === id;
+		const runtime = runtimes.find(r => r.id === id);
+		const loaded = !!runtime;
+		const locked = disabled || !!pending[id] || !!runtime?.busy || !!runtime?.queued;
+		const downloading = jobs.some(j => j.id === id && !j.error);
 		return <div className="ai-panel" key={id}>
 			<Flex justify="space-between" wrap gap={6}>
 				<Typography.Text strong>{name}</Typography.Text>
@@ -64,21 +94,42 @@ export function ModelManager({status, busy, execute, active}: Props & {active: b
 			<span>{role[id]} · {bytes(size)}</span>
 			<Typography.Text type="secondary" className="ai-source">{source}</Typography.Text>
 			<Flex gap={8} wrap style={{marginTop: "auto"}}>
-				{installed ? <>
-					<Button disabled={disabled} type={loaded ? "default" : "primary"}
-						onClick={() => execute({action: loaded ? "unload" : "load", id})}>{loaded ? "卸载模型" : "加载模型"}</Button>
-					<Button disabled={disabled} onClick={() => execute({action: "verify", id})}>校验</Button>
+				{installed && !downloading ? <>
+					<Button disabled={locked} loading={pending[id] === "load" || pending[id] === "unload"} type={loaded ? "default" : "primary"}
+						onClick={() => execute({action: loaded ? "unload" : "load", id})}>{loaded ? "释放内存" : "加载模型"}</Button>
+					{pending[id] === "load" && !runtime?.busy && <Button loading={!!pending["cancel-" + id]}
+						onClick={() => execute({action: "cancel", scope: "inference", id})}>取消加载</Button>}
+					<Button disabled={locked} loading={pending[id] === "verify"}
+						onClick={() => execute({action: "verify", id})}>{pending[id] === "verify" ? "校验中" : "校验"}</Button>
 					<Popconfirm title={"删除 " + name + " 的模型文件？"} description="再次使用时需要重新下载。"
 						okText="删除" cancelText="取消" onConfirm={() => execute({action: "remove", id})}>
-						<Button danger disabled={disabled || loaded}>删除</Button>
+						<Button danger disabled={locked || loaded}>删除</Button>
 					</Popconfirm>
-				</> : <Button type="primary" icon={<CloudDownloadOutlined />} disabled={disabled}
-					onClick={() => execute({action: "download", id})}>下载模型</Button>}
+				</> : <DownloadButton id={id} {...controls} />}
 			</Flex>
 		</div>;
 	};
 
 	return <div className="ai-stack">
+		{runtimes.length > 0 && <div className="ai-panel ai-runtimes">
+			<Flex align="center" justify="space-between" gap={8} wrap>
+				<Typography.Text strong>已加载模型</Typography.Text>
+				<Tooltip title={canRelease.length < runtimes.length ? "只释放空闲模型，正在处理的任务不受影响" : undefined}>
+					<Button disabled={!canRelease.length} onClick={() => {
+						for (const {id} of canRelease) execute({action: "unload", id});
+					}}>全部释放</Button>
+				</Tooltip>
+			</Flex>
+			{runtimes.map(({id, device, busy, message, queued}) => <Flex key={id} align="center" wrap gap={8}>
+				<Tag color={busy ? "processing" : "green"}>{busy ? "处理中" : "已加载"}</Tag>
+				<span style={{flex: "1 1 180px"}}>{[models.find(m => m.id === id)?.name ?? id,
+					device, message, queued ? "排队 " + queued : ""].filter(Boolean).join(" · ")}</span>
+				{busy && <Button loading={!!pending["cancel-" + id]}
+					onClick={() => execute({action: "cancel", scope: "inference", id})}>取消推理</Button>}
+				<Button disabled={!canRelease.some(r => r.id === id)} loading={pending[id] === "unload"}
+					onClick={() => execute({action: "unload", id})}>释放内存</Button>
+			</Flex>)}
+		</div>}
 		<Collapse defaultActiveKey={["ocr", "translation"]} items={[
 			{key: "ocr", label: "OCR", children: <div className="ai-grid">
 				<div className="ai-panel">
@@ -91,7 +142,7 @@ export function ModelManager({status, busy, execute, active}: Props & {active: b
 						? "随桌面 App 安装，截图识别时自动使用。"
 						: "仅随桌面 App 提供，当前服务无法校验。"}</Typography.Text>
 					<Flex style={{marginTop: "auto"}}>
-						<Button disabled={disabled || !status.builtinOcr}
+						<Button disabled={disabled || !status.builtinOcr} loading={pending["ppocr-v6"] === "verify"}
 							onClick={() => execute({action: "verify", id: "ppocr-v6"})}>校验</Button>
 					</Flex>
 				</div>
@@ -117,15 +168,17 @@ export function ModelManager({status, busy, execute, active}: Props & {active: b
 						{value: "multi", label: "多 GPU", disabled: engine === "cpu"},
 						...devices.filter(d => engine === "auto" || d.id.startsWith(engine + ":")).map(d => ({value: d.id, label: d.name})),
 					]} /></label>
-				<label>GPU 层数<InputNumber aria-label="GPU 层数" disabled={disabled || draft.device === "cpu" || engine === "cpu"}
+				<label><span>GPU 层数 <Tooltip title="留空为自动，由推理引擎决定分配方式。0 表示纯 CPU 推理。正数指定交给 GPU 计算的模型层数，层数越多通常占用的显存越多，显存不足时可调低。">
+					<InfoCircleOutlined tabIndex={0} aria-label="GPU 层数说明" />
+				</Tooltip></span><InputNumber aria-label="GPU 层数" disabled={disabled || draft.device === "cpu" || engine === "cpu"}
 					placeholder="自动" min={0} max={999} precision={0} value={draft.gpuLayers ?? null}
 					onChange={value => setDraft({...draft, gpuLayers: value ?? undefined})} /></label>
 				<label>空闲释放（秒）<InputNumber aria-label="空闲释放" min={10} max={3600} precision={0} disabled={disabled}
 					value={draft.idleSeconds} onChange={value => setDraft({...draft, idleSeconds: value ?? 120})} /></label>
-				<Button disabled={!changed || disabled || scanning || (engine !== "auto" && !backends.includes(engine))} type="primary"
+				<Button disabled={!changed || running || scanning || needsEngine} type="primary"
 					onClick={() => execute({action: "settings", ...draft})}>保存设置</Button>
-				{engine !== "auto" && !backends.includes(engine) && <Button disabled={disabled}
-					onClick={() => execute({action: "download", id: "runtime", backend: engine})}>下载 {names[engine]} 引擎</Button>}
+				{(engineJob || needsEngine) &&
+					<DownloadButton {...controls} id="runtime" backend={downloadBackend} />}
 			</Flex>
 			<Typography.Text type="secondary">已安装引擎 · {installed || "无"}。下载模型时会自动准备推理引擎。</Typography.Text>
 			{error && <Alert type="warning" showIcon title={error} />}

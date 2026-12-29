@@ -5,7 +5,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
 export type Source = {
 	name: string;
 	pages: number;
-	render: (page: number) => Promise<string>;
+	render: (page: number) => Promise<Blob>;
 	close: () => void;
 };
 
@@ -19,11 +19,11 @@ function surface(width: number, height: number, scale: number) {
 }
 
 function encode(canvas: HTMLCanvasElement) {
-	const data = canvas.toDataURL("image/jpeg", .95);
-	if (!data.startsWith("data:image/jpeg") || data.length > 8 * 1024 * 1024 * 4 / 3) {
-		throw new Error("图片编码失败，请缩小图片后重试");
-	}
-	return data;
+	return new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => {
+		if (!blob || blob.type !== "image/jpeg" || !blob.size || blob.size > 8 * 1024 * 1024) {
+			reject(new Error("图片编码失败，请缩小图片后重试"));
+		} else resolve(blob);
+	}, "image/jpeg", .95));
 }
 
 export async function openSource(file: File): Promise<Source> {
@@ -59,7 +59,7 @@ export async function openSource(file: File): Promise<Source> {
 		ctx.fillStyle = "white";
 		ctx.fillRect(0, 0, canvas.width, canvas.height);
 		ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-		const data = encode(canvas);
+		const data = await encode(canvas);
 		return {name: file.name, pages: 1, close: () => {}, render: async () => data};
 	} finally {
 		bitmap.close();

@@ -19,6 +19,10 @@ impl Progress {
     pub fn get(&self) -> Value {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+    fn file(&self, name: &str) {
+        let mut v = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        v["file"] = name.into();
+    }
     pub fn update(&self, done: u64, msg: &str) {
         let mut v = self.0.lock().unwrap_or_else(|e| e.into_inner());
         v["done"] = done.into();
@@ -248,6 +252,18 @@ pub async fn install(
     } else {
         Some(catalog::preferred(backend)?)
     };
+    // Only engine archives and their staging targets are shared between models.
+    // Recheck readiness after acquiring the lock, then release it before weights.
+    static ENGINE_INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let needs_install = runtime
+        .into_iter()
+        .chain(["cpu"])
+        .any(|b| !catalog::ready(root, b) && !catalog::packages(b).is_empty());
+    let engine_guard = if verify || !needs_install {
+        None
+    } else {
+        Some(ENGINE_INSTALL.lock().await)
+    };
     let mut packages = vec![];
     for b in runtime.into_iter().chain(["cpu"]) {
         if !verify && !catalog::ready(root, b) && !packages.iter().any(|(name, _)| *name == b) {
@@ -264,7 +280,7 @@ pub async fn install(
         .chain(&weights)
         .map(|f| f.size)
         .sum::<u64>();
-    progress.set(json!({"id":id,"done":0,"total":total,"message":"准备文件"}));
+    progress.set(json!({"id":id,"done":0,"total":total,"message":"准备文件","backend":backend}));
     let mut done = 0;
     let cache = root.join("downloads");
     directory(&cache)?;
@@ -282,6 +298,7 @@ pub async fn install(
         let stage = Arc::new(tempfile::tempdir_in(&cache).map_err(err)?);
         let tmp = stage.path();
         for file in &files {
+            progress.file(&file.name);
             let part = cache.join(format!("{}.part", file.sha));
             fetch(&client, root, &part, file, &progress, done).await?;
             done += file.size;
@@ -310,6 +327,7 @@ pub async fn install(
             let _ = fs::remove_file(cache.join(format!("{}.part", file.sha)));
         }
     }
+    drop(engine_guard);
     if id == "runtime" {
         return Ok(());
     }
@@ -317,6 +335,7 @@ pub async fn install(
     directory(dir.parent().unwrap())?;
     directory(&dir)?;
     for file in weights {
+        progress.file(&file.name);
         let dest = dir.join(&file.name);
         if dest.symlink_metadata().is_ok_and(|m| !m.is_file()) {
             return Err("模型路径不是普通文件".into());

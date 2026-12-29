@@ -33,6 +33,6 @@ export function ResultPanel({title, text, detail, error, placeholder, filename, 
 		</Flex>
 		{error && <Typography.Text role="alert" type="danger">{error}</Typography.Text>}
 		<Input.TextArea aria-label={title} readOnly value={text} placeholder={placeholder} />
-		{detail && <Typography.Text type="secondary">{detail}</Typography.Text>}
+		<Typography.Text type="secondary">{detail || "\u00a0"}</Typography.Text>
 	</div>;
 }

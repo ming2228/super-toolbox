@@ -3,7 +3,7 @@ import {Alert, App, Button, Flex, Image, InputNumber, Select, Typography, Upload
 import {AiCaptureContext} from "./captureBridge";
 import {request} from "../capture/api";
 import {InboxOutlined, ScanOutlined} from "@ant-design/icons";
-import {infer, type OcrMode} from "../../http/ai";
+import {infer, manageAi, type OcrMode} from "../../http/ai";
 import {openSource, type Source} from "./document";
 import {errorText} from "./ResultPanel";
 import type {ToolProps} from "./TranslateTool";
@@ -18,14 +18,14 @@ const modes: Record<OcrMode, string> = {
 	chart: "图表识别", seal: "印章识别", spotting: "文字定位",
 };
 
-export function OcrTool({models, busy, run, manage, active, translate}: ToolProps & {
+export function OcrTool({models, blocked, running, cancel, cancelling, run, manage, active, translate}: ToolProps & {
 	active: boolean; translate: (text: string) => void;
 }) {
 	const [mode, setMode] = useState<OcrMode>("text");
 	const {message} = App.useApp();
 	const inbox = useContext(AiCaptureContext);
 	const [file, setFile] = useState<Source>();
-	const [preview, setPreview] = useState("");
+	const [rendered, setRendered] = useState<{source: Source; page: number; data: Blob; url: string}>();
 	const [start, setStart] = useState(1);
 	const [end, setEnd] = useState(1);
 	const [loading, setLoading] = useState(false);
@@ -35,6 +35,7 @@ export function OcrTool({models, busy, run, manage, active, translate}: ToolProp
 	const [selected, select] = useState(-1);
 	const [wide, setWide] = useState(false);
 	const page = pages[index]?.page ?? start;
+	const preview = rendered && rendered.source === file && rendered.page === page ? rendered.url : "";
 	useEffect(() => {
 		if (!wide || !active) return;
 		const escape = (e: KeyboardEvent) => { if (e.key === "Escape") setWide(false); };
@@ -45,7 +46,7 @@ export function OcrTool({models, busy, run, manage, active, translate}: ToolProp
 	const [error, setError] = useState("");
 	const stop = useRef(false);
 	const ready = models.some(m => m.id === "ocr" && m.installed);
-	const disabled = busy || loading;
+	const disabled = running("ocr") || loading;
 
 	function reset() {
 		setPages([]);
@@ -84,15 +85,19 @@ export function OcrTool({models, busy, run, manage, active, translate}: ToolProp
 	}, [active, file, disabled, inbox.file]);
 	useEffect(() => {
 		let cancelled = false;
-		setPreview("");
+		let url = "";
+		setRendered(undefined);
 		if (file) {
 			void file.render(page).then(data => {
-				if (!cancelled) setPreview(data);
+				if (!cancelled) {
+					url = URL.createObjectURL(data);
+					setRendered({source:file,page,data,url});
+				}
 			}).catch(e => {
 				if (!cancelled) setError(errorText(e));
 			});
 		}
-		return () => { cancelled = true; };
+		return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
 	}, [file, page]);
 	useEffect(() => {
 		if (!active || disabled) return;
@@ -108,24 +113,31 @@ export function OcrTool({models, busy, run, manage, active, translate}: ToolProp
 	}, [active, disabled]);
 
 	function recognize() {
-		if (!file || disabled || !preview) return;
+		if (!file || disabled || blocked("ocr") || !preview) return;
 		reset();
 		stop.current = false;
-		run(async cancelled => {
+		run("ocr", async (signal, requestId) => {
+			const batchId = start < end ? requestId : undefined;
 			try {
-				for (let i = start; i <= end && !stop.current && !cancelled(); i++) {
+				for (let i = start; i <= end && !stop.current && !signal.aborted; i++) {
 					setCurrent(i);
-					const image = i === page ? preview : await file.render(i);
-					const response = await infer({action: "ocr", id: "ocr", image, mode: mode === "markdown" ? "text" : mode});
+					if (batchId) await manageAi({action: "beginBatch", id: "ocr", batchId});
+					if (signal.aborted) break;
+					const image = i === page && rendered ? rendered.data : await file.render(i);
+					if (signal.aborted) break;
+					const response = await infer({action: "ocr", id: "ocr", requestId, batchId, image,
+						mode: mode === "markdown" ? "text" : mode}, signal);
+					if (signal.aborted) break;
 					const raw = response.text;
 					const draft = mode === "markdown" ? asMarkdown(raw) : raw;
 					setPages(previous => [...previous, {page: i, raw, draft}]);
 					setDetail([response.device, "已处理 " + (i - start + 1) + " / " + (end - start + 1) + " 页"].filter(Boolean).join(" · "));
 				}
 			} catch (e) {
-				setError(errorText(e));
+				if (!signal.aborted) setError(errorText(e));
 			} finally {
 				setCurrent(0);
+				if (batchId) await manageAi({action: "endBatch", id: "ocr", batchId});
 			}
 		});
 	}
@@ -145,8 +157,9 @@ export function OcrTool({models, busy, run, manage, active, translate}: ToolProp
 					onChange={n => { if (n) { setEnd(n); reset(); } }} />
 				共 {file.pages} 页
 			</Flex>}
-			<Button icon={<ScanOutlined />} type="primary" disabled={!ready || disabled || !preview} loading={!!current}
+			<Button icon={<ScanOutlined />} type="primary" disabled={!ready || disabled || blocked("ocr") || !preview} loading={!!current}
 				onClick={recognize}>{current ? "正在识别第 " + current + " 页" : "开始识别"}</Button>
+			{running("ocr") && <Button loading={cancelling("ocr")} onClick={() => cancel("ocr")}>取消推理</Button>}
 			{current > 0 && current < end && <Button onClick={() => { stop.current = true; }}>本页完成后停止</Button>}
 			{window.toolboxCapture && <Button disabled={disabled} onClick={() => {
 				void request("start").catch(e => message.error(errorText(e)));

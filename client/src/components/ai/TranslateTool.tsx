@@ -1,7 +1,7 @@
 import {Alert, AutoComplete, Button, Collapse, Flex, Input, Select, Typography} from "antd";
 import {SwapOutlined, TranslationOutlined} from "@ant-design/icons";
 import {useState} from "react";
-import {infer, type AiModel} from "../../http/ai";
+import {infer, type AiModel, type ModelId} from "../../http/ai";
 import {errorText, ResultPanel} from "./ResultPanel";
 
 type Translator = "hy18" | "hy7";
@@ -12,12 +12,15 @@ const languages = ["中文", "英语", "日语", "韩语", "法语", "德语", "
 
 export type ToolProps = {
 	models: AiModel[];
-	busy: boolean;
-	run: (work: (cancelled: () => boolean) => Promise<void>) => void;
+	blocked: (id: ModelId) => boolean;
+	running: (id: ModelId) => boolean;
+	cancelling: (id: ModelId) => boolean;
+	cancel: (id: ModelId) => void;
+	run: (id: ModelId, work: (signal: AbortSignal, requestId: string) => Promise<void>) => void;
 	manage: () => void;
 };
 
-export function TranslateTool({models, busy, run, manage, text, setText}: ToolProps & {
+export function TranslateTool({models, blocked, running, cancel, cancelling, run, manage, text, setText}: ToolProps & {
 	text: string; setText: (value: string) => void;
 }) {
 	const [choice, setChoice] = useState<Translator | "both">(models.find(m => m.id === "hy7" && m.installed) &&
@@ -27,29 +30,26 @@ export function TranslateTool({models, busy, run, manage, text, setText}: ToolPr
 	const [terms, setTerms] = useState("");
 	const [context, setContext] = useState("");
 	const [results, setResults] = useState<Partial<Record<Translator, Translation>>>({});
-	const [pending, setPending] = useState<Translator>();
 	const translators = models.filter((m): m is AiModel & {id: Translator} => m.id !== "ocr");
 	const selected = translators.filter(m => choice === "both" || m.id === choice);
 	const missing = selected.filter(m => !m.installed);
 	const length = Array.from(text).length;
-	const canStart = !busy && !missing.length && text.trim() && length <= 6000 && target.trim() && target.trim() !== detect;
+	const busy = selected.some(m => running(m.id));
+	const canStart = !busy && !selected.some(m => blocked(m.id)) && !missing.length && text.trim() && length <= 6000 && target.trim() && target.trim() !== detect;
 	function translate() {
 		if (!canStart) return;
 		setResults({});
-		run(async cancelled => {
-			for (const {id} of selected) {
-				if (cancelled()) break;
-				setPending(id);
+		for (const {id} of selected) {
+			run(id, async (signal, requestId) => {
 				try {
-					const response = await infer({action: "translate", id, text, target: target.trim(),
-						source: source.trim() || detect, terms, context});
-					setResults(prev => ({...prev, [id]: response}));
+					const response = await infer({action: "translate", id, requestId, text, target: target.trim(),
+						source: source.trim() || detect, terms, context}, signal);
+					if (!signal.aborted) setResults(prev => ({...prev, [id]: response}));
 				} catch (e) {
-					setResults(prev => ({...prev, [id]: {error: errorText(e)}}));
+					if (!signal.aborted) setResults(prev => ({...prev, [id]: {error: errorText(e)}}));
 				}
-			}
-			setPending(undefined);
-		});
+			});
+		}
 	}
 	return <div className="ai-stack" onChangeCapture={() => setResults({})}>
 		<Flex wrap align="center" gap={8}>
@@ -65,18 +65,28 @@ export function TranslateTool({models, busy, run, manage, text, setText}: ToolPr
 				<AutoComplete aria-label="目标语言" disabled={busy} value={target} allowClear placeholder="输入目标语言"
 					style={{width: 140}} options={languages} onChange={value => { setTarget(value); setResults({}); }} />
 			</Flex>
-			<Button type="primary" loading={!!pending} icon={<TranslationOutlined />} disabled={!canStart}
+			<Button type="primary" loading={busy} icon={<TranslationOutlined />} disabled={!canStart}
 				onClick={translate}>{choice === "both" ? "对比翻译" : "开始翻译"}</Button>
+			{selected.filter(m => running(m.id)).map(({id, name}) =>
+				<Button key={id} loading={cancelling(id)} onClick={() => cancel(id)}>
+					{choice === "both" ? "取消 " + name + " 推理" : "取消推理"}
+				</Button>)}
 		</Flex>
 		{missing.length > 0 && <Alert type="info" showIcon title={missing.map(m => m.name).join("、") + " 尚未安装"}
 			action={<Button onClick={manage}>管理模型</Button>} />}
-		<Collapse size="small" items={[{key: "advanced", label: "术语与上下文", children: <div className="ai-grid">
-			<Input.TextArea aria-label="术语" disabled={busy} maxLength={1000} showCount rows={3} value={terms} onChange={e => setTerms(e.target.value)}
-				placeholder="每行一个术语，格式为 原文=译文" />
-			<Input.TextArea aria-label="上下文" disabled={busy} maxLength={1000} showCount rows={3} value={context} onChange={e => setContext(e.target.value)}
-				placeholder="补充前文或领域背景，帮助模型选择译法" />
+		<Collapse size="small" items={[{key: "advanced", label: "术语与上下文", children: <div className="ai-grid ai-advanced">
+			<div>
+				<Input.TextArea aria-label="术语" disabled={busy} maxLength={1000} rows={3} value={terms} onChange={e => setTerms(e.target.value)}
+					placeholder="每行一个术语，格式为 原文=译文" />
+				<Typography.Text className="ai-count" type="secondary">{terms.length} / 1000</Typography.Text>
+			</div>
+			<div>
+				<Input.TextArea aria-label="上下文" disabled={busy} maxLength={1000} rows={3} value={context} onChange={e => setContext(e.target.value)}
+					placeholder="补充前文或领域背景，帮助模型选择译法" />
+				<Typography.Text className="ai-count" type="secondary">{context.length} / 1000</Typography.Text>
+			</div>
 		</div>}]} />
-		<div className="ai-grid">
+		<div className="ai-grid ai-translation">
 			<div className="ai-panel">
 				<Flex align="center" justify="space-between">
 					<Typography.Text strong>原文</Typography.Text>
@@ -93,7 +103,7 @@ export function TranslateTool({models, busy, run, manage, text, setText}: ToolPr
 				return <ResultPanel key={id} title={name} text={result && "text" in result ? result.text : ""}
 					detail={result && "device" in result ? result.device : undefined} filename={name + ".txt"}
 					error={result && "error" in result ? result.error : undefined}
-					placeholder={result ? "译文" : pending === id ? "正在翻译…" : pending ? "等待上一模型完成…" : "译文"} />;
+					placeholder={!result && running(id) ? "正在翻译…" : "译文"} />;
 			})}
 		</div>
 	</div>;

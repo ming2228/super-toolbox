@@ -1,5 +1,7 @@
-//! One model at a time. A running request owns the child, including while it is
-//! starting. Cancellation and dropped HTTP requests both release the process.
+//! Model-local FIFO queues and independently parked llama-server processes.
+mod memory;
+mod pool;
+pub use pool::{batch, cancel, statuses, unload};
 mod devices;
 mod prompts;
 
@@ -7,16 +9,9 @@ use crate::project_runner::AiStorage;
 use devices::Placement;
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::{
-    net::TcpListener,
-    path::Path,
-    process::Stdio,
-    sync::{Mutex, MutexGuard},
-    time::Duration,
-};
+use std::{net::TcpListener, path::Path, process::Stdio, time::Duration};
 use tokio::{
     process::Child,
-    sync::oneshot,
     time::{sleep, timeout},
 };
 use uuid::Uuid;
@@ -27,6 +22,7 @@ struct Worker {
     client: Client,
 
     device: String,
+    cards: Vec<String>,
     config: Config,
 }
 
@@ -38,34 +34,6 @@ struct Config {
     layers: Option<u64>,
 }
 
-enum State {
-    Empty,
-    Running {
-        id: String,
-        cancel: Option<oneshot::Sender<()>>,
-    },
-    Ready {
-        id: String,
-        device: String,
-        resume: oneshot::Sender<oneshot::Sender<Worker>>,
-    },
-}
-
-fn state() -> MutexGuard<'static, State> {
-    static STATE: Mutex<State> = Mutex::new(State::Empty);
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-pub async fn status() -> Value {
-    match &*state() {
-        State::Running { id, .. } => json!({"busy": true, "id":id}),
-        State::Ready { id, device, resume } if !resume.is_closed() => {
-            json!({"busy":false,"id":id,"device":device})
-        }
-        _ => json!({"busy":false}),
-    }
-}
-
 pub async fn devices(root: &Path) -> Value {
     Value::Array(
         devices::probe(root, "auto")
@@ -74,96 +42,6 @@ pub async fn devices(root: &Path) -> Value {
             .map(devices::Device::describe)
             .collect(),
     )
-}
-
-pub async fn cancel() -> Result<(), String> {
-    if let State::Running { cancel, .. } = &mut *state() {
-        if let Some(tx) = cancel.take() {
-            let _ = tx.send(());
-        }
-    }
-    Ok(())
-}
-
-// Return the slot to Empty even when a request is dropped midway through an await.
-struct Lease {
-    active: bool,
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
-        let mut slot = state();
-        if matches!(*slot, State::Running { .. }) {
-            *slot = State::Empty;
-        }
-    }
-}
-
-impl Lease {
-    fn acquire(
-        id: &str,
-    ) -> Result<
-        (
-            Self,
-            oneshot::Receiver<()>,
-            Option<oneshot::Receiver<Worker>>,
-        ),
-        String,
-    > {
-        let mut slot = state();
-        if matches!(*slot, State::Running { .. }) {
-            return Err("模型正在运行，请稍后重试".into());
-        }
-        let (tx, rx) = oneshot::channel();
-        let old = std::mem::replace(
-            &mut *slot,
-            State::Running {
-                id: id.into(),
-                cancel: Some(tx),
-            },
-        );
-        let worker = if let State::Ready { resume, .. } = old {
-            let (send, receive) = oneshot::channel();
-            resume.send(send).ok().map(|_| receive)
-        } else {
-            None
-        };
-        Ok((Lease { active: true }, rx, worker))
-    }
-
-    fn park(mut self, mut worker: Worker, idle: u64) {
-        let (resume, mut wake) = oneshot::channel::<oneshot::Sender<Worker>>();
-        let next = State::Ready {
-            id: worker.config.id.clone(),
-            device: worker.device.clone(),
-            resume,
-        };
-        // A task owns the idle child so shutting down the Tokio runtime also drops it.
-        tokio::spawn(async move {
-            tokio::select! {
-                reply = &mut wake => if let Ok(reply) = reply {
-                    let _ = reply.send(worker);
-                },
-                _ = worker.server.child.wait() => {},
-                _ = sleep(Duration::from_secs(idle)) => { let _ = worker.server.child.kill().await; },
-            }
-        });
-        self.active = false;
-        *state() = next;
-    }
-}
-
-pub async fn unload() -> Result<(), String> {
-    let (_lease, _, worker) = Lease::acquire("")?;
-    if let Some(worker) = worker {
-        if let Ok(mut worker) = worker.await {
-            let _ = worker.server.child.kill().await;
-        }
-    }
-    Ok(())
 }
 
 pub async fn run(storage: AiStorage, input: &Value) -> Result<Value, String> {
@@ -185,7 +63,8 @@ pub async fn run(storage: AiStorage, input: &Value) -> Result<Value, String> {
         backend: input["backend"].as_str().unwrap_or("auto").into(),
         layers,
     };
-    let (lease, mut cancelled, old) = Lease::acquire(id)?;
+    let (lease, mut cancelled, old) =
+        pool::Lease::acquire(id, input["batchId"].as_str(), input["requestId"].as_str()).await?;
     let work = async {
         let mut worker = match old {
             Some(old) => old.await.ok(),
@@ -204,6 +83,7 @@ pub async fn run(storage: AiStorage, input: &Value) -> Result<Value, String> {
             Some(w) => w,
             None => start(storage, config).await?,
         };
+        lease.device(&worker.device);
         let text = match body {
             Some(body) => worker.complete(body).await?,
             None => String::new(),
@@ -230,13 +110,8 @@ async fn start(storage: AiStorage, config: Config) -> Result<Worker, String> {
             .map_err(|_| "请先下载完整模型".to_string())
     };
     let bytes = size(&model)? + if vision { size(&projector)? } else { 0 };
-    let choices = devices::placements(
-        &storage.root,
-        &config.backend,
-        &config.device,
-        bytes / (1024 * 1024) + 1536,
-    )
-    .await?;
+    let needed = bytes.div_ceil(1024 * 1024) + 1536;
+    let (choices, _reservation) = memory::prepare(&storage.root, &config, needed).await?;
     let client = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -252,6 +127,7 @@ async fn start(storage: AiStorage, config: Config) -> Result<Worker, String> {
                     storage,
                     config,
                     client,
+                    cards: placement.cards(),
                     device: placement.label,
                 })
             }
@@ -304,7 +180,9 @@ async fn launch(
     .stderr(Stdio::null());
     if config.id == "ocr" {
         // Spotting coordinates are special tokens in PaddleOCR-VL.
-        cmd.arg("--special").arg("--mmproj").arg(dir.join("mmproj.gguf"));
+        cmd.arg("--special")
+            .arg("--mmproj")
+            .arg(dir.join("mmproj.gguf"));
     }
     let mut child = cmd.spawn().map_err(|e| format!("无法启动推理引擎：{e}"))?;
     #[cfg(windows)]

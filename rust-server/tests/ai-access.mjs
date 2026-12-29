@@ -29,6 +29,18 @@ test("remote root can install AI packages and change the server directory, child
     assert.equal((await post(env,settings)).code,200);
     const status=await post("/ai",{action:"status"});
     assert.equal(status.code,200,status.message);
+    assert.equal(status.result.binaryOcr,true);
+    const raw=(type,body)=>request(base+"/ai",{method:"POST",headers:{"content-type":type},body});
+    assert.equal((await raw("text/plain","{}")).status,415);
+    assert.equal((await raw("application/json","{")).status,400);
+    assert.equal((await raw("application/json",JSON.stringify("x".repeat(12*1024*1024)))).status,413);
+    const binary="application/octet-stream";
+    const invalid=await raw(binary,'{"action":"remove","id":"ocr"}\ninvalid');
+    assert.equal((await invalid.json()).code,400);
+    const ocr=Buffer.concat([Buffer.from('{"action":"ocr","id":"ocr","mode":"table"}\n'),Buffer.from([255,216,255])]);
+    const reply=await (await raw(binary,ocr)).json();
+    assert.equal(reply.success,false);
+    assert.notEqual(reply.message,"OCR 图片格式错误");
     assert.ok(status.result.path.endsWith(join("dependencies",".super-toolbox",".ai")));
     assert.deepEqual(status.result.models.map(m=>m.id),["hy18","hy7","ocr"]);
     assert.equal((await post("/ai",{action:"download",id:"../other"})).code,400);
@@ -38,7 +50,10 @@ test("remote root can install AI packages and change the server directory, child
     const login=await post("/accounts/login",account,fetch);
     assert.equal(login.code,200);
     assert.ok(!login.result.features.includes("ai"));
-    for(const action of ["status","devices","download","load","translate","ocr","remove","unload","cancel","settings","verify"]){
+    const blocked=await fetch(base+"/ai",{method:"POST",headers:{"content-type":binary,
+        "x-node-tools-account":login.result.token},body:ocr});
+    assert.equal((await blocked.json()).code,403);
+    for(const action of ["status","devices","download","load","translate","ocr","remove","unload","cancel","settings","verify","beginBatch","endBatch"]){
         assert.equal((await post("/ai",{action,id:"ocr"},fetch,login.result.token)).code,403,action);
     }
     assert.equal((await post(env,settings,fetch,login.result.token)).code,403);
