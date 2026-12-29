@@ -22,4 +22,8 @@ target/package/*
 !target/package/postgresql.js
 !target/package/editor.js
 !target/package/java.js
+!target/package/mcp-quickjs.js
 !target/package/mcp-runtime.cjs
+!target/package/lua.js
+!target/package/wasi.js
+!target/package/typescript.js

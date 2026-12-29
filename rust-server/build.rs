@@ -12,6 +12,9 @@ fn main() {
         for name in [
             "schema.json",
             "catalog.json",
+            "lua.js",
+            "wasi.js",
+            "typescript.js",
             "mysql.js",
             "sqlite.js",
             "postgresql.js",
@@ -61,7 +64,9 @@ fn build_mcp(out: &std::path::Path, prebuilt: Option<PathBuf>) {
     if let Some(path) = prebuilt {
         println!("cargo:rerun-if-changed={}", path.display());
         if path.is_file() {
+            let quick = path.with_file_name("mcp-quickjs.js");
             println!("cargo:rerun-if-changed={}", quick.display());
+            std::fs::copy(quick, out.with_file_name("mcp-quickjs.js")).unwrap();
             std::fs::copy(path, target).unwrap();
             return;
         }
@@ -69,6 +74,7 @@ fn build_mcp(out: &std::path::Path, prebuilt: Option<PathBuf>) {
     for path in [
         "scripts/build-mcp.mjs",
         "scripts/mcp-runtime.js",
+        "scripts/mcp-quickjs.js",
         "../client/src/components/jsonEditor",
         "../client/src/components/databaseScripts.ts",
         "../client/src/http/databaseExportProcessing.ts",

@@ -86,7 +86,10 @@ pub(super) async fn project(
     let page = (input["action"] == "debug" && input["body"]["action"] == "source")
         .then(|| pagination(&input["body"]));
     format_result(
-        crate::project_runner::project_mcp(dir, accounts, owner, input).await,
+        Box::pin(crate::project_runner::project_mcp(
+            dir, accounts, owner, input,
+        ))
+        .await,
         page,
     )
 }

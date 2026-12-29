@@ -10,7 +10,7 @@ mod fonts;
 mod images;
 mod json_compute;
 mod mcp_protocol;
-mod mcp_runtime;
+pub(crate) mod mcp_runtime;
 #[cfg(test)]
 mod mask_tests;
 pub(crate) mod mysql;
@@ -259,14 +259,14 @@ async fn handle(
         if !state.desktop && !shared::lan::allows_mcp(&state.shared, &req) {
             return axum::http::StatusCode::FORBIDDEN.into_response();
         }
-        return mcp(
+        return Box::pin(mcp(
             state.store,
             req,
             &state.shared,
             lan,
             state.desktop,
             accounts,
-        )
+        ))
         .await;
     }
     let service_dir = state.shared.dir.clone();
@@ -544,7 +544,13 @@ async fn mcp(
         if !matches!(scope, "project.query" | "project.full") || !permissions.contains(&scope) {
             return StatusCode::FORBIDDEN.into_response();
         }
-        reply["result"] = debug_mcp::project(&state.dir, &accounts, &policy.owner, input).await;
+        reply["result"] = Box::pin(debug_mcp::project(
+            &state.dir,
+            &accounts,
+            &policy.owner,
+            input,
+        ))
+        .await;
         if !allowed() || !accounts.read().await.still_authorized(&policy) {
             return StatusCode::FORBIDDEN.into_response();
         }

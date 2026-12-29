@@ -14,7 +14,7 @@
 - MySQL 用 `mysql_execute_sql` 传 `async: true`，保留 connectionId、sessionId、taskId，调用 `mysql_query_status`、`mysql_stop_query` 或 `mysql_query_result`。执行期间请持续轮询，10 分钟无轮询会请求停止。同步调用保留原超时。
 - `mysql_export_results` 读取同一密钥、同一会话的 batchId，支持 JSON、CSV 和 XLSX。缓存截断时请分段查询，单批缓存最多 4 MiB。columns 按下标选择和排序，可指定 alias、filter、transform。大结果按 nextOffset 调用 `mysql_export_read`，依次拼接 base64 再解码。临时结果最多保留 10 分钟，内存容量不足时提前淘汰。
 - `redis_overview` 查看库，`redis_scan_dbs` 分库续扫。大结果按 nextOffset 调用 `redis_scan_read`，依次拼接所有 base64 后解码 JSON，再用每个 DB 的 cursor 续扫。`redis_delete_start` 仅创建任务，核对目标后用 `redis_delete_step` 分批推进，progress 和 stop 分别查看进度和停止。停止不会恢复已删除的 Key。
-- `json_script_run` 和 MySQL 导出脚本需单独授予 `json.script`。服务进程 PATH 需要 Node.js 18+。JavaScript、TypeScript、Lua 随包提供，Python、PHP、Ruby 首次使用下载并校验，缓存位置可用 `SUPER_TOOLBOX_WASI_DIR` 指定。source 传 JSON 原文，大结果用 `json_script_read` 分段读取。
+- `json_script_run` 和 MySQL 导出脚本需单独授予 `json.script`。普通 JavaScript 函数体用独立 Rust 子进程中的 QuickJS 执行。在支持相应能力的 macOS 上，TypeScript 由 JavaScriptCore 加载随包编译器转译后交给 QuickJS，Lua 使用 Wasmoon，Python、PHP、Ruby 使用 WASI。数据库批处理、带脚本的 MySQL 导出、其他平台的非 JS 脚本及部分运行时不可用时的兼容路径仍需 Node.js 18+。构建脚本也需要 Node.js。JavaScript、TypeScript、Lua 随包提供，Python、PHP、Ruby 首次使用下载并校验，缓存位置可用 `SUPER_TOOLBOX_WASI_DIR` 指定。source 传 JSON 原文，大结果用 `json_script_read` 分段读取。
 - 字符串工具权限包含 `string_json_format` 和 `string_decimal`。前者保留数字字面量，后者用字符串传入十进制数并返回字符串，运算精度为 80 位有效数字。
 
 使用 `./super-toolbox-server --version` 查看独立服务端版本，无需启动服务或解锁钥匙串。启动日志显示独立服务端版本。MCP 的 serverInfo 使用桌面应用名称与显示版本，独立服务默认使用正式版应用信息。

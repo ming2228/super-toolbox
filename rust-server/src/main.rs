@@ -3,6 +3,7 @@ mod config;
 use std::{env, ffi::OsString};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    super_toolbox_server::run_script_worker_if_requested();
     if super_toolbox_server::run_if_guardian() {
         return Ok(());
     }

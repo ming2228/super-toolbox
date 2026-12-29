@@ -1,3 +1,9 @@
+#[cfg(target_os = "macos")]
+mod lua;
+mod quickjs;
+mod wasi;
+pub use quickjs::run_script_worker_if_requested;
+
 use serde_json::Value;
 use std::{env, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -24,14 +30,32 @@ fn node() -> Result<PathBuf, String> {
 }
 
 pub(super) async fn run(input: Value) -> Result<Value, String> {
+    // Keep the download and subprocess state off the HTTP handler stack.
+    Box::pin(run_isolated(input)).await
+}
+
+async fn run_isolated(input: Value) -> Result<Value, String> {
     let _permit = SLOTS
         .try_acquire()
         .map_err(|_| "脚本服务繁忙，请稍后重试")?;
+    // Database batch scripts use a separate string pool and typed row restoration.
+    let language = input["language"].as_str().unwrap_or_default();
+    let cache = env::var_os("SUPER_TOOLBOX_WASI_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env::temp_dir().join("super-toolbox-wasi"));
     let payload = serde_json::to_vec(&input).map_err(|e| e.to_string())?;
-    drop(input);
     if payload.len() > LIMIT {
         return Err("脚本请求超过 64 MiB".into());
     }
+    let native = input["plan"].is_null()
+        && (language == "javascript"
+            || matches!(language, "typescript" | "lua") && wasi::supported()
+            || matches!(language, "php" | "python" | "ruby")
+                && Box::pin(wasi::prepare(language, &cache)).await)
+        && !input["code"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("// database batch\n"));
+    drop(input);
     let mut temp = tempfile::Builder::new();
     temp.prefix("toolbox-mcp-");
     #[cfg(unix)]
@@ -40,20 +64,29 @@ pub(super) async fn run(input: Value) -> Result<Value, String> {
         temp.permissions(std::fs::Permissions::from_mode(0o700));
     }
     let dir = temp.tempdir().map_err(|e| e.to_string())?;
-    let entry = dir.path().join("mcp-runtime.cjs");
-    tokio::fs::write(&entry, RUNTIME)
-        .await
-        .map_err(|e| e.to_string())?;
-    let cache = env::var_os("SUPER_TOOLBOX_WASI_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| env::temp_dir().join("super-toolbox-wasi"));
-    let mut command = Command::new(node()?);
+    let mut command = if native {
+        let mut cmd = quickjs::command()?;
+        cmd.env(
+            "SUPER_TOOLBOX_WASI_DIR",
+            std::path::absolute(&cache).map_err(|e| e.to_string())?,
+        );
+        cmd
+    } else {
+        let entry = dir.path().join("mcp-runtime.cjs");
+        tokio::fs::write(&entry, RUNTIME)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let mut command = Command::new(node()?);
+        command
+            .env_clear()
+            .arg("--max-old-space-size=256")
+            .arg(entry)
+            .arg(std::path::absolute(cache).map_err(|e| e.to_string())?);
+        command
+    };
     command
-        .env_clear()
         .current_dir(dir.path())
-        .arg("--max-old-space-size=256")
-        .arg(entry)
-        .arg(std::path::absolute(cache).map_err(|e| e.to_string())?)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -66,7 +99,7 @@ pub(super) async fn run(input: Value) -> Result<Value, String> {
     }
     let mut child = command
         .spawn()
-        .map_err(|e| format!("无法启动 Node.js：{e}"))?;
+        .map_err(|e| format!("无法启动脚本进程：{e}"))?;
     let mut stdout = BufReader::new(child.stdout.take().unwrap().take(LIMIT as u64 + 1));
     let mut bytes = Vec::new();
     // The trusted loader downloads and verifies optional runtimes before any
@@ -75,6 +108,17 @@ pub(super) async fn run(input: Value) -> Result<Value, String> {
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(&payload).await?;
         drop(stdin);
+        #[cfg(test)]
+        if native {
+            // libtest emits a short banner before entering the dedicated worker.
+            loop {
+                let n = stdout.read_until(b'\n', &mut bytes).await?;
+                if n == 0 || bytes == b"ready\n" {
+                    return Ok::<usize, std::io::Error>(n);
+                }
+                bytes.clear();
+            }
+        }
         stdout.read_until(b'\n', &mut bytes).await
     })
     .await
@@ -96,7 +140,12 @@ pub(super) async fn run(input: Value) -> Result<Value, String> {
     .await
     .map_err(|_| "脚本执行超时（15 秒）")??;
     if !status.success() || bytes.is_empty() {
-        return Err("脚本进程异常退出，请检查 Node.js 18+ 和内存限制".into());
+        return Err(if native {
+            "脚本进程异常退出，请检查内存限制"
+        } else {
+            "脚本进程异常退出，请检查 Node.js 18+ 和内存限制"
+        }
+        .into());
     }
     let response: Value = serde_json::from_slice(&bytes).map_err(|_| "脚本执行器返回无效数据")?;
     if let Some(error) = response["error"].as_str() {
@@ -112,6 +161,8 @@ mod tests {
 
     #[tokio::test]
     async fn sandbox_precision_and_batch() {
+        #[cfg(target_os = "macos")]
+        super::lua::check_worker().await;
         for (language, code) in [
             (
                 "javascript",

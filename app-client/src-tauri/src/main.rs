@@ -29,6 +29,7 @@ const DISPLAY_VERSION: &str = match option_env!("SUPER_TOOLBOX_DISPLAY_VERSION")
 
 #[tauri_runtime_cef::cef_entry_point]
 fn main() {
+    super_toolbox_server::run_script_worker_if_requested();
     if super_toolbox_server::run_if_guardian() {
         return;
     }
