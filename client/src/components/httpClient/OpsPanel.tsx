@@ -37,8 +37,7 @@ import {asConditionGroup, emptyConditionGroup, emptyConditionLeaf, ifOpCondition
 import {coerceIfThen, ifThenSelectOptions} from "./ifThen.ts";
 import {coerceVarScope, varScopeSelectOptions, type VarScope} from "./varScopes.ts";
 import {VarHintInput} from "./VarHintInput.tsx";
-
-const {TextArea} = Input;
+import {ScriptEditor} from "./ScriptEditor.tsx";
 
 const VarNamesCtx = createContext<string[]>([]);
 function useVarNames() {
@@ -915,12 +914,11 @@ function OpRow({
 				/>
 			) : null}
 			{op.type === "script" ? (
-				<TextArea
-					rows={8}
+				<ScriptEditor
+					varNames={varNames} readOnly={readOnly} pre={phase === "pre"}
 					value={op.code}
 					placeholder={'写 JS，支持 await。例如：\npm.environment.set("token", "abc")\nconst res = await pm.sendRequest({method: "GET", url: "http://127.0.0.1/x"})\npm.console.log(res.text())\n// 超长整数用 9007199254740993n，精确小数用字符串构造\nconst total = decimal("0.1").plus("0.2")\npm.environment.set("total", total)'}
-					onChange={(e) => onChange({...op, code: e.target.value})}
-					style={{fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace"}}
+					onChange={code => onChange({...op, code})}
 				/>
 			) : null}
 		</Flex>
@@ -1145,9 +1143,11 @@ const BODY_OPS: HttpCompareOp[] = ["contains", "notContains", "eq", "neq", "empt
 
 function AssertionRow({
 	item,
+	readOnly,
 	onChange
 }: {
 	item: HttpAssertion;
+	readOnly?: boolean;
 	onChange: (item: HttpAssertion) => void;
 }) {
 	const varNames = useVarNames();
@@ -1277,12 +1277,11 @@ function AssertionRow({
 				</Flex>
 			) : null}
 			{item.type === "script" ? (
-				<TextArea
-					rows={8}
+				<ScriptEditor
+					varNames={varNames} readOnly={readOnly}
 					value={item.code}
 					placeholder={'pm.test("ok", () => { if (pm.response.code !== 200) throw new Error("fail") })\n// JSON.parse 和 pm.response.json() 自动保留大整数及高精度小数\n// pm.test("金额", () => { if (!decimal(pm.response.json().amount).eq("0.3")) throw Error("金额不符") })'}
-					onChange={(e) => onChange({...item, code: e.target.value})}
-					style={{fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace"}}
+					onChange={code => onChange({...item, code})}
 				/>
 			) : null}
 		</Flex>
@@ -1315,6 +1314,7 @@ export function AssertionEditor({
 					<Flex key={i} gap={8} align="flex-start">
 						<div style={{flex: 1}}>
 							<AssertionRow
+								readOnly={readOnly}
 								item={item}
 								onChange={(next) => onChange(assertions.map((row, idx) => (idx === i ? next : row)))}
 							/>

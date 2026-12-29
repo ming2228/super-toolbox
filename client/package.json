@@ -30,6 +30,7 @@
     "@tanstack/react-virtual": "^3.13.23",
     "@xyflow/react": "13.0.3",
     "@zip.js/zip.js": "^2.8.60",
+    "acorn": "^8.18.0",
     "antd": "^6.3.4",
     "axios": "^1.13.6",
     "codemirror": "^6.0.2",
