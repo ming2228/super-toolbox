@@ -1,7 +1,7 @@
 import {it} from "node:test";
 import assert from "node:assert/strict";
 import {ConversionPreview, CosPreviewQueue, freezeUploadBatch, originalPreview, UploadDefaults} from "./cosPreview.ts";
-import {DEFAULT_IMAGE_CONVERT_CONFIG} from "./cosImageConvert.ts";
+import {ConvertedImages, DEFAULT_IMAGE_CONVERT_CONFIG} from "./cosImageConvert.ts";
 import {setImmediate} from "node:timers/promises";
 
 it("ignores late upload defaults after edits, close and reopen", () => {
@@ -125,4 +125,24 @@ it("shares three slots, skips removed items and releases failed or closed previe
 	assert.equal(revoked.mock.callCount(), 5);
 	assert.equal(new Set(revoked.mock.calls.map(c => c.arguments[0])).size, 5);
 	assert.deepEqual(ready, ["1", "4"]);
+});
+
+it("reuses the exact preview on upload only for the same source and settings", () => {
+	const images = new ConvertedImages();
+	const file = new File(["12345678"], "demo.图.PNG");
+	const config = {...DEFAULT_IMAGE_CONVERT_CONFIG, format: "jpeg" as const};
+	const preview = new Blob(["bytes"], {type: "image/jpeg"});
+	images.put(file, config, preview);
+	const prepared = images.upload(file, {...config});
+	assert.equal(prepared.files[0].name, "demo.图.jpg");
+	assert.equal(prepared.files[0].size, preview.size);
+	assert.equal(prepared.convert.format, "none");
+	assert.equal(images.upload(file, {...config, jpegQuality: 10}).files[0], file);
+	assert.equal(images.get(new File(["other"], file.name), config), undefined);
+	images.clear();
+	assert.equal(images.get(file, config), undefined);
+	images.put(file, config, new Blob(["large JPEG"], {type: "image/jpeg"}));
+	assert.equal(images.upload(file, config).files[0], file);
+	images.put(file, config, new Blob(["not jpeg"], {type: "image/png"}));
+	assert.equal(images.get(file, config), undefined);
 });

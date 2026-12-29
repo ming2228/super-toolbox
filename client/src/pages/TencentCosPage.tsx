@@ -40,8 +40,10 @@ import {
 } from "@ant-design/icons";
 import {useVirtualizer} from "@tanstack/react-virtual";
 import {tencentCos} from "../http";
+import {browserParsing} from "../parsing/dispatch.ts";
 import {utils} from "../utils";
 import {
+	ConvertedImages,
 	DEFAULT_IMAGE_CONVERT_CONFIG,
 	cloneConvertConfig,
 	isConvertibleImageFile,
@@ -276,6 +278,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 	const [previews] = useState(() => new CosPreviewQueue((id, preview, dimensions) => {
 		setUploadFiles(prev => prev.map(item => item.id === id ? {...item, preview, dimensions} : item));
 	}));
+	const [converted] = useState(() => new ConvertedImages());
 	const [conversion] = useState(() => new ConversionPreview());
 	const [uploadDefaults] = useState(() => new UploadDefaults());
 	useEffect(() => () => {
@@ -288,8 +291,9 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 			browseSeq.current++;
 			uploadDefaults.close();
 			previews.clear();
+			converted.clear();
 		};
-	}, [previews, uploadDefaults]);
+	}, [previews, uploadDefaults, converted]);
 
 	interface UploadFileItem {
 		id: string;
@@ -565,6 +569,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 	const openUploadModal = async () => {
 		const session = uploadDefaults.open();
 		previews.clear();
+		converted.clear();
 		setUploadDomains([]);
 		setUploadSelectedDomain(DomainNameMap.REST);
 		setUploadFiles([]);
@@ -617,6 +622,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 		uploadDefaults.close();
 		setUploadModalVisible(false);
 		previews.clear();
+		converted.clear();
 		setUploadFiles([]);
 		setUploadDomains([]);
 		setUploadAttempted(false);
@@ -668,11 +674,17 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 		if (fileMatchesConvertFormat(item.file, item.convert.format)) return;
 		const isCurrent = conversion.start(item);
 		setConvertPreviewingId(item.id);
-		const res = await tencentCos.previewConvert(item.file, item.convert);
-		if (!mounted.current || !isCurrent()) {
-			if (res.ok) URL.revokeObjectURL(res.url);
-			return;
-		}
+		const cached = converted.get(item.file, item.convert);
+		const res = cached ? {ok: true as const, blob: cached} : await tencentCos.previewConvert(item.file, item.convert, async () => {
+			if (!mounted.current || !isCurrent()) return false;
+			const accepted = await uploadConfirm.confirm({
+				title: "本地转换失败",
+				content: "是否将原图发送到当前服务进行预览？",
+				okText: "发送原图", cancelText: "取消"
+			});
+			return accepted && mounted.current && isCurrent();
+		});
+		if (!mounted.current || !isCurrent()) return;
 		setConvertPreviewingId(null);
 		if (!res.ok) {
 			conversion.clear();
@@ -680,7 +692,8 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 			return;
 		}
 		setConvertOriginalId(item.id);
-		setConvertPreviewUrl(res.url);
+		if (!cached) converted.put(item.file, item.convert, res.blob);
+		setConvertPreviewUrl(URL.createObjectURL(res.blob));
 	};
 
 	// 格式化文件大小（数字）
@@ -731,6 +744,8 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 
 	const removeFile = (id: string) => {
 		previews.remove(id);
+		const removed = uploadFiles.find(f => f.id === id);
+		if (removed) converted.remove(removed.file);
 		if (conversion.invalidate(id)) closeConvertPreview();
 		setUploadFiles(prev => prev.filter(f => f.id !== id));
 	};
@@ -790,11 +805,10 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 					Bucket: currentBucket,
 					Region: currentRegion,
 					Prefix: prefix,
-					files: [item.file],
+					...converted.upload(item.file, item.convert),
 					renamePrefix: renamePrefix,
 					randomName,
-					urlConfig,
-					convert: item.convert
+					urlConfig
 				};
 				let res = await tencentCos.uploadFile(uploadParams);
 				if (!mounted.current) return;
@@ -813,6 +827,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 				}
 
 				if (res.success && res.result?.files?.[0]) {
+					converted.remove(item.file);
 					setUploadFiles(prev => prev.map(f =>
 						f.id === item.id ? {
 							...f,
@@ -1882,7 +1897,7 @@ function CosWorkspace({connections, activeId, setActiveId, refreshConnections}: 
 														loading={convertPreviewingId === item.id}
 														onClick={() => void previewConvertedFile(item)}
 													>
-														预览转换
+														{browserParsing() && !tencentCos.canPreviewLocally(item.file, item.convert) ? "服务端预览" : "预览转换"}
 													</Button>
 													)}
 												</div>

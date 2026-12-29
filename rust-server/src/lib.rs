@@ -308,10 +308,10 @@ fn transport(
     web_enabled: bool,
     data: &std::path::Path,
 ) -> Result<Router, regex::Error> {
-    let fingerprinted = regex::Regex::new(r"^/bundled/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css)$")?;
+    let fingerprinted = regex::Regex::new(r"^/bundled/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css|wasm)$")?;
     let index = ServeFile::new(web.join("index.html"));
     if web_enabled {
-        app = app.fallback_service(ServeDir::new(web));
+        app = app.fallback_service(ServeDir::new(web).precompressed_gzip());
     } else {
         app = app.fallback(async || StatusCode::NOT_FOUND);
     }
@@ -413,6 +413,8 @@ fn transport(
                     res.headers_mut()
                         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                 } else if immutable {
+                    res.headers_mut()
+                        .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
                     res.headers_mut().insert(
                         header::CACHE_CONTROL,
                         HeaderValue::from_static("public, max-age=31536000, immutable"),
@@ -467,9 +469,15 @@ mod tests {
         std::fs::create_dir_all(&web).unwrap();
         std::fs::write(web.join("index.html"), "React").unwrap();
         std::fs::create_dir(web.join("bundled")).unwrap();
-        for name in ["index-Bm6_1a-Z.js", "theme-AbCdEfg1.css", "plain.js"] {
+        for name in [
+            "index-Bm6_1a-Z.js",
+            "theme-AbCdEfg1.css",
+            "java-Bm6_1a-Z.wasm",
+            "plain.js",
+        ] {
             std::fs::write(web.join("bundled").join(name), "fixture").unwrap();
         }
+        std::fs::write(web.join("bundled/java-Bm6_1a-Z.wasm.gz"), "precompressed").unwrap();
         let app = router(
             web,
             root.join("data"),
@@ -526,7 +534,12 @@ mod tests {
             assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
             assert_eq!(to_bytes(res.into_body(), 1024).await.unwrap(), "React");
         }
-        for name in ["index-Bm6_1a-Z.js", "theme-AbCdEfg1.css", "plain.js"] {
+        for name in [
+            "index-Bm6_1a-Z.js",
+            "theme-AbCdEfg1.css",
+            "java-Bm6_1a-Z.wasm",
+            "plain.js",
+        ] {
             let req = Request::builder()
                 .uri(format!("/bundled/{name}"))
                 .header("host", "127.0.0.1:1234")
@@ -541,6 +554,17 @@ mod tests {
                 (name != "plain.js").then_some("public, max-age=31536000, immutable")
             );
         }
+        let req = Request::builder()
+            .uri("/bundled/java-Bm6_1a-Z.wasm")
+            .header("host", "127.0.0.1:1234")
+            .header("accept-encoding", "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "application/wasm");
+        assert_eq!(res.headers()[header::VARY], "Accept-Encoding");
+        assert_eq!(to_bytes(res.into_body(), 1024).await.unwrap(), "precompressed");
         let req = Request::builder()
             .uri("/bundled/MindMapPage-Old12345.js")
             .header("host", "127.0.0.1:1234")

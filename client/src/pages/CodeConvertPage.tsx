@@ -1,6 +1,8 @@
+import {useParserWarmup} from "../http/useParserWarmup.ts";
 import {copyToClipboard} from "../utils/utils.ts";
 import {saveDownload} from "../utils/saveDownload.ts";
-import {useCallback, useState} from "react";
+import {browserParsing, convertJava} from "../parsing/dispatch.ts";
+import {useCallback, useEffect, useRef, useState} from "react";
 import {
 	Alert,
 	Button,
@@ -29,12 +31,19 @@ const CONVERT_MENU: {key: ConvertKind; label: string}[] = [
 ];
 
 export default function CodeConvertPage() {
+	useParserWarmup("java");
 	const [kind, setKind] = useState<ConvertKind>("javaToDts");
 	const [input, setInput] = useState("");
 	const [sources, setSources] = useState<{name: string; content: string}[]>([]);
 	const [output, setOutput] = useState("");
 	const [errors, setErrors] = useState<{name?: string; message: string}[]>([]);
 	const [loading, setLoading] = useState(false);
+	const current = useRef<AbortController | null>(null);
+	useEffect(() => () => current.current?.abort(), []);
+	const cancel = () => {
+		current.current?.abort();
+		setLoading(false);
+	};
 
 	const readFiles = useCallback(async (files: File[]) => {
 		const javaFiles = files.filter((f) => f.name.toLowerCase().endsWith(".java"));
@@ -60,6 +69,8 @@ export default function CodeConvertPage() {
 			message.warning("请粘贴 Java 代码或选择 .java 文件");
 			return;
 		}
+		current.current?.abort();
+		const controller = current.current = new AbortController();
 		setLoading(true);
 		setErrors([]);
 		try {
@@ -67,7 +78,10 @@ export default function CodeConvertPage() {
 				sources.length > 0
 					? sources.map((s) => ({name: s.name, content: s.content}))
 					: [{content, name: "input.java"}];
-			const res = await codeConvert.javaToDts(payload);
+			const res = browserParsing()
+				? {code: 200, message: "", result: await convertJava(payload, controller.signal)}
+				: await codeConvert.javaToDts(payload);
+			if (controller.signal.aborted) return;
 			if (res.code === 200 && res.result) {
 				setOutput(res.result.dts);
 				setErrors(res.result.errors ?? []);
@@ -81,13 +95,14 @@ export default function CodeConvertPage() {
 				setOutput("");
 			}
 		} catch {
-			message.error("请求失败");
+			if (!controller.signal.aborted) message.error(browserParsing() ? "本地转换失败，未上传源码" : "请求失败");
 		} finally {
-			setLoading(false);
+			if (current.current === controller) setLoading(false);
 		}
 	};
 
 	const handleClear = () => {
+		cancel();
 		setInput("");
 		setSources([]);
 		setOutput("");
@@ -142,7 +157,10 @@ export default function CodeConvertPage() {
 							showUploadList={false}
 							accept=".java,text/plain"
 							beforeUpload={(file, files) => {
-								if (file === files[0]) void readFiles(files).catch(() => message.error("读取文件失败"));
+								if (file === files[0]) {
+									cancel();
+									void readFiles(files).catch(() => message.error("读取文件失败"));
+								}
 								return Upload.LIST_IGNORE;
 							}}
 						>
@@ -188,6 +206,7 @@ export default function CodeConvertPage() {
 							className="code-convert-textarea flex-1"
 							value={input}
 							onChange={(e) => {
+								cancel();
 								setInput(e.target.value);
 								setSources([]);
 							}}

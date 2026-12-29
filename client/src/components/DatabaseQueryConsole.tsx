@@ -1,3 +1,6 @@
+import {browserParsing, diagnoseSql} from "../parsing/dispatch.ts";
+import {createRemoteHover, remoteDdlReference} from "./quickSql/remoteHover.ts";
+import {useParserWarmup} from "../http/useParserWarmup.ts";
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {CaretRightOutlined, ReloadOutlined, StopOutlined} from "@ant-design/icons";
 import {Alert, App, Button, Empty, Flex, Popconfirm, Select, Splitter, Tag} from "antd";
@@ -32,6 +35,7 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 	onDdl: (definition: DatabaseDdlDefinition) => void;
 }) {
 	const {message, notification, modal} = App.useApp();
+	useParserWarmup("mysql");
 	const [database, setDatabase] = useState(initialDatabase);
 	const [databases, setDatabases] = useState<string[]>([]);
 	const [sql, setSql] = useState(initialSql ?? "");
@@ -61,8 +65,10 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 				? {from: execution.from + progress.from, status: progress.status, message: progress.message} : undefined
 		};
 	}, [diagnostics, execution, sql]);
+	const lookupHover = useMemo(() => browserParsing() ? createRemoteHover(manager) : manager.sqlHover,
+		[profile.id, profile.updateAt, profile.settings, metadataVersion, database, mode, session]);
 	const loadSqlHover = useCallback(async (sql: string, position: number, signal: AbortSignal) => {
-		const response = await manager.sqlHover(profile.id, {sql, position,
+		const response = await lookupHover(profile.id, {sql, position,
 			database: mode === "disabled" ? undefined : database, session: queryStarted.current || activeRequest.current ? session : undefined}, signal);
 		if (signal.aborted) return null;
 		if (!response.success) {
@@ -73,17 +79,26 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 		if (!response.result) return null;
 		const hover = response.result;
 		return {from: hover.from, to: hover.to, render: () => renderDatabaseSqlHover(hover, profile.name)};
-	}, [profile.id, profile.name, mode, database, session]);
+	}, [profile.id, profile.name, mode, database, session, lookupHover]);
 
 	useEffect(() => {
 		if (!sql.trim() || sql.length > 300_000) return;
 		const controller = new AbortController();
 		const timer = setTimeout(async () => {
+			if (browserParsing()) {
+				try {
+					const issues = await diagnoseSql(sql, controller.signal);
+					if (!controller.signal.aborted) setDiagnostics({source: sql, issues});
+				} catch {
+					if (!controller.signal.aborted) void message.warning({key: "sql-parser", content: "本地 SQL 诊断暂不可用"});
+				}
+				return;
+			}
 			const response = await manager.queryDiagnostics(sql, controller.signal);
 			if (response.success && !controller.signal.aborted) setDiagnostics({source: sql, issues: response.result});
-		}, 400);
+		}, browserParsing() ? 120 : 180);
 		return () => {clearTimeout(timer); controller.abort();};
-	}, [sql]);
+	}, [sql, message]);
 
 	useEffect(() => {
 		let valid = true;
@@ -255,10 +270,12 @@ export default function DatabaseQueryConsole({profile, session, console, resume,
 
 	const openTableReference = async (text: string, position: number) => {
 		const version = ++ddlRequest.current;
-		const response = await manager.ddlReference(profile.id, {
+		const input = {
 			sql: text, position, database: mode === "disabled" ? undefined : database,
 			session: queryStarted.current || activeRequest.current ? session : undefined,
-		});
+		};
+		const response = browserParsing() ? await remoteDdlReference(manager, profile.id, input)
+			: await manager.ddlReference(profile.id, input);
 		if (version !== ddlRequest.current) return;
 		if (response.success) {
 			const {definition, sessionDisconnected, unavailable} = response.result;

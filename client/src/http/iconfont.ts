@@ -2,6 +2,9 @@ import axios from "./rawInstance.ts";
 
 import {apiUrl} from "./apiBase.ts";
 
+import {browserParsing, queue} from "../parsing/dispatch.ts";
+
+const preview = queue(() => new Worker(new URL("../parsing/iconfont.worker.ts", import.meta.url), {type: "module"}), 10_000);
 const BASE_URL = apiUrl("/iconfont");
 
 export interface IconfontPreviewResult {
@@ -12,18 +15,23 @@ export interface IconfontPreviewResult {
 	warnings?: string[];
 }
 
-export function previewIconfont(
+export async function previewIconfont(
 	files: File[],
-	options?: {fontName?: string; prefix?: string; startUnicode?: string}
+	options?: {fontName?: string; prefix?: string; startUnicode?: string},
+	allowServer?: () => Promise<boolean>
 ) {
-	const formData = new FormData();
-	files.forEach((file) => formData.append("file", file));
-
 	const params = new URLSearchParams();
 	if (options?.fontName) params.set("fontName", options.fontName);
 	if (options?.prefix) params.set("prefix", options.prefix);
 	if (options?.startUnicode) params.set("startUnicode", options.startUnicode);
 
+	if (browserParsing()) {
+		const result = await preview<AppClient.Result<IconfontPreviewResult> | null>({files, options: Object.fromEntries(params)}).catch(() => null);
+		if (result) return result;
+		if (!await allowServer?.()) throw Error("本地图标解析模块不可用，未上传文件");
+	}
+	const formData = new FormData();
+	files.forEach((file) => formData.append("file", file));
 	const query = params.toString();
 	const url = `${BASE_URL}/preview${query ? `?${query}` : ""}`;
 

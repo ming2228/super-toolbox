@@ -4,6 +4,9 @@ import defaultInstance from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 import type {ImageConvertConfig} from "../utils/cosImageConvert.ts";
 
+import {browserParsing, queue} from "../parsing/dispatch.ts";
+
+const localConvert = queue(() => new Worker(new URL("../parsing/cos.worker.ts", import.meta.url), {type: "module"}), 10_000);
 const BASE_URL = apiUrl("/tencentCos");
 
 function listConnections() {
@@ -58,7 +61,21 @@ function saveImageConvertConfig(data: Partial<ImageConvertConfig>) {
 	return defaultInstance.put<ImageConvertConfig>(BASE_URL + "/imageConvertConfig", data);
 }
 
-async function previewConvert(file: File, convert: ImageConvertConfig): Promise<{ok: true; url: string} | {ok: false; message: string}> {
+function canPreviewLocally(file: File, convert: ImageConvertConfig) {
+	// libwebp and unsupported input types retain their native conversion path.
+	return browserParsing() && (convert.format === "jpeg" || convert.format === "png")
+		&& ["image/jpeg", "image/png", "image/webp"].includes(file.type)
+		&& file.size <= 24 * 1024 * 1024
+		&& /^#[a-f\d]{6}$/i.test(convert.matteColor)
+		&& Number.isInteger(convert.jpegQuality) && convert.jpegQuality >= 1 && convert.jpegQuality <= 100;
+}
+
+async function previewConvert(file: File, convert: ImageConvertConfig, allowServer?: () => Promise<boolean>): Promise<{ok: true; blob: Blob} | {ok: false; message: string}> {
+	if (canPreviewLocally(file, convert)) {
+		const blob = await localConvert<Blob | null>({file, config: convert}).catch(() => null);
+		if (blob?.size) return {ok: true, blob};
+		if (!await allowServer?.()) return {ok: false, message: "本地转换失败，未上传原图"};
+	}
 	const formData = new FormData();
 	formData.append("file", file);
 	formData.append("convert", JSON.stringify(convert));
@@ -75,7 +92,7 @@ async function previewConvert(file: File, convert: ImageConvertConfig): Promise<
 			}
 			return {ok: false, message: "预览失败"};
 		}
-		return {ok: true, url: URL.createObjectURL(res.data)};
+		return {ok: true, blob: res.data};
 	} catch (err: unknown) {
 		const e = err as {message?: string; response?: {data?: Blob}};
 		if (e.response?.data instanceof Blob) {
@@ -164,6 +181,7 @@ export default {
 	getUrl,
 	getImageConvertConfig,
 	saveImageConvertConfig,
+	canPreviewLocally,
 	previewConvert,
 	uploadFile,
 	deleteFile,

@@ -23,13 +23,17 @@ import {
 	PlusOutlined
 } from "@ant-design/icons";
 import {Document, Page, pdfjs} from "react-pdf";
-import mammoth from "mammoth";
+import {browserParsing, queue} from "../parsing/dispatch.ts";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {documentViewer} from "../http";
 import {md5File} from "../utils/md5File";
 import {browserHistory} from "../utils/browserHistory.ts";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
+
+const doc = queue(() => new Worker(new URL("../parsing/doc.worker.ts", import.meta.url), {type: "module"}), 5_000);
+const docx = queue(() => new Worker(new URL("../parsing/docx.worker.ts", import.meta.url), {type: "module"}), 15_000);
+type WordResult = {html: string; warnings?: string[]} | {error: string};
 
 const PROGRESS_SAVE_DEBOUNCE_MS = 600;
 
@@ -464,7 +468,7 @@ function PreviewToolbar({
 }
 
 export default function DocumentViewerPage() {
-	const {message} = App.useApp();
+	const {message, modal} = App.useApp();
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState("");
 	const [docType, setDocType] = useState<DocType | null>(null);
@@ -650,20 +654,23 @@ export default function DocumentViewerPage() {
 			setLoadingTip("解析中…");
 			if (type === "pdf") {
 				setPdfUrl(URL.createObjectURL(file));
-			} else if (type === "docx") {
-				const arrayBuffer = await file.arrayBuffer();
-				const result = await mammoth.convertToHtml({arrayBuffer});
-				setHtmlContent(result.value);
-				const warnings = result.messages
-					.filter((m) => m.type === "warning")
-					.map((m) => m.message);
-				setDocxWarnings(warnings);
 			} else {
-				const res = await documentViewer.docToHtml(file);
-				if (res.code === 200 && res.result) {
-					setHtmlContent(res.result.html);
+				const remoteDoc = type === "doc" && browserParsing();
+				const result = type === "docx" ? await docx<WordResult>(file)
+					: remoteDoc ? await doc<WordResult | null>(file).catch(() => null) : null;
+				if (result) {
+					if ("error" in result) throw new Error(result.error);
+					setHtmlContent(result.html);
+					setDocxWarnings(result.warnings ?? []);
 				} else {
-					throw new Error(res.message || "DOC 转换失败");
+					if (remoteDoc && !await modal.confirm({
+						title: "本地 DOC 解析模块不可用",
+						content: "是否将文档发送到当前服务进行预览？",
+						okText: "发送文档", cancelText: "取消"
+					})) throw new Error("已取消预览，未上传文档");
+					const res = await documentViewer.docToHtml(file);
+					if (res.code !== 200 || !res.result) throw new Error(res.message || "DOC 转换失败");
+					setHtmlContent(res.result.html);
 				}
 			}
 

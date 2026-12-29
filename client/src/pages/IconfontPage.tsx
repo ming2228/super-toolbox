@@ -33,7 +33,7 @@ const {Dragger} = Upload;
 
 /** SVG 批量 → iconfont */
 function IconfontBuildPanel() {
-	const {message} = App.useApp();
+	const {message, modal} = App.useApp();
 	const [fileList, setFileList] = useState<UploadFile[]>([]);
 	const [fontName, setFontName] = useState("iconfont");
 	const [prefix, setPrefix] = useState("icon");
@@ -63,7 +63,11 @@ function IconfontBuildPanel() {
 		setError("");
 		setWarnings([]);
 		try {
-			const res = await iconfont.previewIconfont(files, {fontName, prefix, startUnicode});
+			const res = await iconfont.previewIconfont(files, {fontName, prefix, startUnicode}, async () => await modal.confirm({
+				title: "本地图标解析模块不可用",
+				content: "是否将所选 SVG 文件发送到当前服务进行预览？",
+				okText: "发送文件", cancelText: "取消"
+			}));
 			if (res.code === 200 && res.result) {
 				setCssPreview(res.result.css);
 				setCodepoints(res.result.codepoints);
@@ -76,6 +80,8 @@ function IconfontBuildPanel() {
 				setWarnings([]);
 			}
 		} catch (e) {
+			setCssPreview("");
+			setCodepoints({});
 			setError(getErrorMessage(e));
 		} finally {
 			setLoading(false);

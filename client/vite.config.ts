@@ -1,3 +1,4 @@
+import {gzipSync} from "node:zlib";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {cp, mkdtemp, readdir, readFile, rename, rm, writeFile} from "node:fs/promises";
@@ -19,6 +20,24 @@ function quickJSPrecision(): Plugin {
 			const sharedDir = path.resolve(clientDir, "../shared");
 			this.addWatchFile(path.join(sharedDir, "precision.ts"));
 			return "export function precisionBundle() { return " + JSON.stringify(precisionBundle(sharedDir)) + "; }";
+		}
+	};
+}
+
+// Keep the original for servers without gzip negotiation. Only lazy parser
+// assets get sidecars, leaving unrelated tools and their build cost unchanged.
+function compressParsers(): Plugin {
+	return {
+		name: "compress-parsers",
+		apply: "build",
+		enforce: "post",
+		generateBundle(_, bundle) {
+			for (const file of Object.values(bundle)) {
+				if (!/\/(?:java|mysql|doc|cos|iconfont)-[\w-]{8}\.wasm$/.test(file.fileName) &&
+					!/\/(?:javaToDts|mysqlQueryDiagnostics|quickSql\.worker|docx\.worker|mysql|postgresql|sqlite)-[\w-]{8}\.js$/.test(file.fileName)) continue;
+				this.emitFile({type: "asset", fileName: file.fileName + ".gz",
+					source: gzipSync(file.type === "asset" ? file.source : file.code)});
+			}
 		}
 	};
 }
@@ -58,7 +77,7 @@ function copyDesktopBuild(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig({
-	plugins: [react(), quickJSPrecision(), copyDesktopBuild()],
+	plugins: [react(), quickJSPrecision(), compressParsers(), copyDesktopBuild()],
 	worker: {format: "es", plugins: () => [quickJSPrecision()]},
 	build: {
 		// Rust 服务按 /bundled/ 路径识别并缓存带指纹的静态资源

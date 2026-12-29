@@ -1,3 +1,4 @@
+import {browserParsing, queue} from "../parsing/dispatch.ts";
 import {copyToClipboard} from "../utils/utils.ts";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {showImportDraft} from "../utils/showImportDraft.tsx";
@@ -34,6 +35,7 @@ const CONTENT_SAVE_DEBOUNCE_MS = 300;
 const SCHEMA_PANEL_MIN_HEIGHT = 120;
 const SCHEMA_PANEL_MAX_HEIGHT = 640;
 const SCHEMA_PANEL_DEFAULT_HEIGHT = 220;
+const checkSql = queue(() => new Worker(new URL("../parsing/quickSql.worker.ts", import.meta.url), {type:"module"}), 90000);
 const VALIDATE_HINT = "基于当前表结构的静态检查，不会执行。";
 
 export default function QuickSqlPage() {
@@ -53,6 +55,7 @@ export default function QuickSqlPage() {
 	const pendingSaveRef = useRef<{snippetId: string; content: string} | null>(null);
 	const savingRef = useRef<typeof pendingSaveRef.current>(null);
 	const validateSeqRef = useRef(0);
+	const checking = useRef<AbortController | null>(null);
 
 	const [schemaHeight, setSchemaHeight] = useState(SCHEMA_PANEL_DEFAULT_HEIGHT);
 
@@ -223,6 +226,7 @@ export default function QuickSqlPage() {
 	useEffect(() => {
 		return () => {
 			void flushPendingSave();
+			checking.current?.abort();
 			validateSeqRef.current++;
 		};
 	}, [flushPendingSave]);
@@ -246,7 +250,16 @@ export default function QuickSqlPage() {
 				setValidateResult({ok: false, diagnostics: placeholderIssues});
 				return;
 			}
-			const res = await quickSql.validateSql(opts.projectId, placeholdersToDummySql(opts.content));
+			const sql = placeholdersToDummySql(opts.content);
+			if (browserParsing()) {
+				if (!project || project.id !== opts.projectId) throw Error("请等待表结构加载完成");
+				checking.current?.abort();
+				checking.current = new AbortController();
+				const result = await checkSql<SqlValidateResult>({sql, schema:project.schema, dialect:project.dialect}, checking.current.signal);
+				if (seq === validateSeqRef.current) setValidateResult(result);
+				return;
+			}
+			const res = await quickSql.validateSql(opts.projectId, sql);
 			if (seq !== validateSeqRef.current) return;
 			if (res.code === 200 && res.result) {
 				setValidateResult(res.result);
@@ -259,13 +272,16 @@ export default function QuickSqlPage() {
 		} finally {
 			if (seq === validateSeqRef.current) setValidating(false);
 		}
-	}, []);
+	}, [project]);
 
 	const handleContentChange = useCallback(
 		(content: string) => {
 			const snippetId = selectedSnippetId;
 			if (!snippetId) return;
 			setActiveSnippet((prev) => (prev && prev.id === snippetId ? {...prev, content} : prev));
+			checking.current?.abort();
+			validateSeqRef.current++;
+			setValidating(false);
 			setValidateResult(null);
 			pendingSaveRef.current = {snippetId, content};
 			if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -370,8 +386,10 @@ export default function QuickSqlPage() {
 	useEffect(() => {
 		setValidateResult(null);
 		setParamModalOpen(false);
+		checking.current?.abort();
+		setValidating(false);
 		validateSeqRef.current++;
-	}, [selectedSnippetId]);
+	}, [selectedSnippetId, project]);
 
 	const handleValidate = useCallback(() => {
 		if (!activeId || !activeSnippet) return;
