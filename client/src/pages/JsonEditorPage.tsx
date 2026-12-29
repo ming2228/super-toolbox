@@ -1,3 +1,4 @@
+import type {TextBaseline} from "../utils/jsonTransfer.ts";
 import {EditorWrites} from "../utils/editorWrites.ts";
 import {useJsonAutosave} from "../components/jsonEditor/useJsonAutosave.tsx";
 import {InvalidDraft} from "../utils/jsonAutosave.ts";
@@ -52,7 +53,7 @@ export default function JsonEditorPage() {
 	const loadSeq = useRef(0);
 	const writes = useRef(new EditorWrites());
 	const setActiveFileId = (id: string | null) => writes.current.run("selection", () => storeActiveId(id));
-	const saves = useRef(new Map<string,{content:string; baseline:string}>());
+	const saves = useRef(new Map<string,{content:string; baseline:TextBaseline}>());
 	const {queue,status} = useJsonAutosave(activeFile?.large ? undefined : activeFile?.id,async () => {
 		if (!activeFile) return;
 		const {id} = activeFile;
@@ -65,13 +66,13 @@ export default function JsonEditorPage() {
 			throw new InvalidDraft(e instanceof Error ? e.message : "JSON 格式错误");
 		}
 		if (saves.current.get(id) !== draft) return;
-		if (draft.content !== draft.baseline) {
-			const saved = await updateFile(id,{content:draft.content});
+		if (draft.content !== draft.baseline.content) {
+			const saved = await updateFile(id,{content:draft.content},draft.baseline);
 			const current = saves.current.get(id);
 			if (!current) return;
-			current.baseline = saved.content;
+			current.baseline = saved;
 			// Preserve concurrent renames. Keep the committed content as our undo baseline.
-			setFiles(prev => prev.map(f => f.id === id ? {...f,content:saved.content,updatedAt:saved.updatedAt,bytes:saved.bytes} : f));
+			setFiles(prev => prev.map(f => f.id === id ? {...f,content:saved.content,updatedAt:saved.updatedAt,bytes:saved.bytes,textVersion:saved.textVersion,formatted:false} : f));
 		}
 		if (saves.current.get(id) !== draft) return;
 		saves.current.delete(id);
@@ -251,7 +252,7 @@ export default function JsonEditorPage() {
 	const handleEditorChange = (content: string, options?: {immediate?: boolean}) => {
 		if (!activeFile) return;
 		const {id} = activeFile;
-		const baseline = saves.current.get(id)?.baseline ?? activeFile.content;
+		const baseline = saves.current.get(id)?.baseline ?? activeFile;
 		saves.current.set(id,{content,baseline});
 		setDirtyIds(prev => prev.has(id) ? prev : new Set(prev).add(id));
 		// UTF-8 needs at most three bytes per UTF-16 code unit. Only measure

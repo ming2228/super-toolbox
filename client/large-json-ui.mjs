@@ -59,7 +59,7 @@ try {
 	const status = text => page.getByTestId("json-save-status").filter({hasText:text}).waitFor();
 	const replace = async (editor,text) => {
 		await editor.focus();
-		await page.keyboard.press("Control+a");
+		await page.keyboard.press("ControlOrMeta+a");
 		const started = performance.now();
 		await page.keyboard.insertText(text);
 		await status("编辑中");
@@ -116,14 +116,14 @@ try {
 	else for (const op of ["index","format","search","validate"]) assert.ok(engines.some(([k,ok])=>k===op && ok),op);
 	console.log(remote ? "Remote Worker" : "Local Rust","verified. No chunk re-downloads.");
 	await firstBlock.locator(".cm-line").first().click();
-	await page.keyboard.press("Control+a");
+	await page.keyboard.press("ControlOrMeta+a");
 	await page.keyboard.press("Backspace");
 	await button("校验全文").click();
 	await page.getByText(/每块至少保留一个成员/).first().waitFor();
 	await status("格式错误");
 	assert.equal(chunkWrites(),100);
 	await firstBlock.focus();
-	await page.keyboard.press("Control+z");
+	await page.keyboard.press("ControlOrMeta+z");
 	await firstBlock.locator(".cm-line").first().waitFor();
 	await status("已保存");
 	assert.equal(chunkWrites(),100);
@@ -143,7 +143,7 @@ try {
 	},{times:1});
 	await replace(firstBlock,'{"retry":true}');
 	try {
-		await immediateWrite(0,()=>page.keyboard.press("Control+s"));
+		await immediateWrite(0,()=>page.keyboard.press("ControlOrMeta+s"));
 		await status("保存中");
 	} finally { failed.resolve(); }
 	await status("保存失败");
@@ -180,9 +180,9 @@ try {
 		await route.abort("failed");
 	},{times:1});
 	await content.focus();
-	await page.keyboard.press("Control+a");
+	await page.keyboard.press("ControlOrMeta+a");
 	await page.keyboard.insertText('[{"committed":true}]');
-	await immediateWrite(1,()=>page.keyboard.press("Control+s"));
+	await immediateWrite(1,()=>page.keyboard.press("ControlOrMeta+s"));
 	await status("保存失败");
 	const committed = await read(1);
 	assert.equal(committed.text,'{"committed":true}');
@@ -222,10 +222,10 @@ try {
 	await autoSave(content,'{"small":true}',smallPath,500);
 	assert.deepEqual(JSON.parse(await readSmall()),{small:true});
 	await content.focus();
-	await page.keyboard.press("Control+a");
+	await page.keyboard.press("ControlOrMeta+a");
 	await page.keyboard.insertText('{"key":"快捷保存"}');
 	await Promise.all([page.waitForRequest(r=>r.method()==="PUT" && r.url().endsWith(smallPath),{timeout:650}),
-		page.keyboard.press("Control+s")]);
+		page.keyboard.press("ControlOrMeta+s")]);
 	await status("已保存");
 	assert.equal(JSON.parse(await readSmall()).key,"快捷保存");
 	const medium = JSON.stringify(Array(1100).fill("x".repeat(1000)),null,2);

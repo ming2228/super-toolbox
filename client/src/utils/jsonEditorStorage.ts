@@ -1,5 +1,6 @@
 import jsonEditorApi, {type JsonEditFileDto, type JsonEditMetaDto} from "../http/jsonEditor.ts";
 import type {JsonEditorFile} from "./jsonFile.ts";
+import {saveBody, type TextBaseline} from "./jsonTransfer.ts";
 import {parseImportJson} from "./jsonFile.ts";
 
 function unwrap<T>(res: AppClient.Result<T>, fallbackMsg: string): T {
@@ -10,7 +11,7 @@ function unwrap<T>(res: AppClient.Result<T>, fallbackMsg: string): T {
 }
 
 function fromMeta(m: JsonEditMetaDto, content = ""): JsonEditorFile {
-	return {id: m.id, name: m.name, content, updatedAt: m.update_at * 1000, bytes: m.bytes, large: m.large};
+	return {id: m.id, name: m.name, content, updatedAt: m.update_at * 1000, bytes: m.bytes, large: m.large, textVersion: m.textVersion};
 }
 
 function fromFull(f: JsonEditFileDto): JsonEditorFile {
@@ -20,7 +21,10 @@ function fromFull(f: JsonEditFileDto): JsonEditorFile {
 // Format the initial view without rewriting the saved text or invalid drafts.
 export async function displayFile(file: JsonEditorFile) {
 	if (file.large || !file.content || file.content.includes("\n")) return file;
-	try { return {...file,content:await parseImportJson(file.content)}; }
+	try {
+		const content = await parseImportJson(file.content);
+		return content === file.content ? file : {...file, content, formatted: true};
+	}
 	catch { return file; }
 }
 
@@ -54,18 +58,24 @@ export async function createFile(file: JsonEditorFile): Promise<JsonEditorFile> 
 		name: file.name,
 		json_text: file.content
 	});
-	return fromFull(unwrap(res, "新建失败"));
+	return fromMeta(unwrap(res, "新建失败"), file.content);
 }
 
 export async function updateFile(
 	id: string,
-	patch: {name?: string; content?: string}
+	patch: {name?: string; content?: string},
+	base?: TextBaseline
 ): Promise<JsonEditorFile> {
 	const res = await jsonEditorApi.updateFile(id, {
 		name: patch.name,
-		json_text: patch.content
+		...(patch.content !== undefined ? saveBody(patch.content, base) : {})
 	});
-	return fromFull(unwrap(res, "保存失败"));
+	// A lost response may have been committed. Never overwrite a newer edit.
+	if (!res.success && res.code === 409 && base?.textVersion && patch.content !== undefined) {
+		const current = await fetchFile(id);
+		if (!current.large && current.content === patch.content && (!patch.name || current.name === patch.name)) return current;
+	}
+	return fromMeta(unwrap(res, "保存失败"), patch.content);
 }
 
 export async function fetchFile(id: string): Promise<JsonEditorFile> {

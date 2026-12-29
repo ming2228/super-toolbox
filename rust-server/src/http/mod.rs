@@ -8,6 +8,7 @@ mod downloads;
 pub(crate) mod engine;
 mod fonts;
 mod images;
+mod imports;
 mod json_compute;
 mod mcp_protocol;
 pub(crate) mod mcp_runtime;
@@ -41,6 +42,7 @@ use tokio::sync::Semaphore;
 pub(crate) struct HttpState {
     shared: shared::State,
     images: images::Jobs,
+    imports: imports::Cache,
     exports: crate::AppDownloads,
     downloads: downloads::Downloads,
     sessions: workbench::Workbench,
@@ -72,6 +74,7 @@ pub fn routes(
         exports,
         shared,
         images: Default::default(),
+        imports: Default::default(),
         downloads: Default::default(),
         sessions: workbench::Workbench::new(),
         store,
@@ -191,6 +194,7 @@ async fn scoped_state(
                     exports: crate::AppDownloads::new(&dir, directory),
                     shared: shared::State::new(dir),
                     images: Default::default(),
+                    imports: Default::default(),
                     downloads: Default::default(),
                     sessions: workbench::Workbench::new(),
                     slots: Arc::new(Semaphore::new(4)),
@@ -614,6 +618,9 @@ async fn dispatch(
             )
         })
         .collect();
+    let session = req.headers().get("x-super-toolbox-account").cloned();
+    let session = session.as_ref().map_or(&[][..], |v| v.as_bytes());
+    let receipt = method == "POST" && query.get("receipt").is_some_and(|v| v == "1");
     let mut files = network::Files::new();
     let mut body = if matches!(method.as_str(), "GET" | "DELETE")
         || req
@@ -659,6 +666,11 @@ async fn dispatch(
             .map_err(|e| e.to_string())?
             .0
     };
+    if method == "POST" {
+        if let Some(packet) = state.imports.restore(&path, session, &mut body) {
+            return Ok(packet);
+        }
+    }
     if let Some(Settings { policy, accounts }) = settings {
         let mut packet=state.store.call(serde_json::json!({"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body,"allowedPermissions":policy.permissions})).await?;
         if packet["response"]["success"] == true {
@@ -697,7 +709,8 @@ async fn dispatch(
         method == "POST" && matches!(path.as_str(), "httpClient/send" | "httpClient/sendSnapshot");
     if !sending {
         if path.starts_with("httpClient/") {
-            return collab::call(access, &state.store, serde_json::json!({"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body})).await;
+            let packet = collab::call(access, &state.store, serde_json::json!({"path":path,"method":method.as_str(),"headers":headers,"query":query,"body":body})).await?;
+            return Ok(state.imports.finish(packet, &path, session, &body, receipt));
         }
         let shares = access.resolve(&path, method.as_str(), &body).await?;
         if let Some(action) = connections::action(method.as_str(), &path) {
@@ -755,7 +768,7 @@ async fn dispatch(
                 }
             }
         }
-        return Ok(packet);
+        return Ok(state.imports.finish(packet, &path, session, &body, receipt));
     }
     if path == "httpClient/sendSnapshot" {
         let mut snap = body["snapshot"].clone();

@@ -48,6 +48,7 @@ import {
 
 	UploadOutlined
 } from "@ant-design/icons";
+import {ImportReceipt, commitSource} from "../http/importReceipt.ts";
 import httpClient, {
 	HTTP_METHODS,
 	type HttpAssertion,
@@ -515,6 +516,8 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 	}>();
 	const exportPlatform = Form.useWatch("platform", exportForm);
 
+	const [receipt] = useState(() => new ImportReceipt(httpClient.cancelImport));
+	useEffect(() => receipt.cancel, [receipt]);
 	const [importOpen, setImportOpen] = useState(false);
 	const [importSubmitting, setImportSubmitting] = useState(false);
 	const [importStep, setImportStep] = useState<1 | 2>(1);
@@ -1663,6 +1666,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 	};
 
 	const resetImportStep = () => {
+		receipt.cancel();
 		setImportStep(1);
 		resetImportExceptPlatform();
 	};
@@ -1676,6 +1680,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 				return;
 			}
 			setImportSubmitting(true);
+			const accept = receipt.begin();
 			try {
 				const res =
 					platform === "springboot"
@@ -1689,6 +1694,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 								password: values.password,
 								platform
 							});
+				if (!accept(res.result?.importReceipt)) return;
 				if (res.code === 200 && res.result) {
 					const next: Record<string, HttpZipAction> = {};
 					for (const item of res.result.collections) {
@@ -1746,7 +1752,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 							decisions
 						})
 					: await httpClient.commitImport({
-							base64: importBase64,
+							...commitSource(receipt.consume(), {base64: importBase64}),
 							password: importPassword,
 							platform: importPlatformUsed,
 							decisions
@@ -1757,6 +1763,7 @@ function HttpClientSession({refresh}: {refresh: () => void}) {
 				resetImportStep();
 				await loadAll();
 			} else {
+				if (res.code === 410) setImportStep(1);
 				showError(res, "导入失败");
 			}
 		} finally {

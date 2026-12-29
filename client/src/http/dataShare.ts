@@ -38,11 +38,14 @@ function exportShare(body: {
 }
 
 function previewShare(body: {envelope: ShareEnvelope; shareKey: string}) {
-	return defaultInstance.post<{items: SharePreviewItem[]}>(BASE + "/preview", body);
+	return defaultInstance.post<{items: SharePreviewItem[]; importReceipt?: string}>(BASE + "/preview?receipt=1", body);
 }
 
-function commitShare(body: {
-	envelope: ShareEnvelope;
+function cancelShare(importReceipt: string) {
+	return defaultInstance.post<null>(BASE + "/cancel", {importReceipt});
+}
+
+function commitShare(body: ({envelope: ShareEnvelope} | {importReceipt: string}) & {
 	shareKey: string;
 	decisions: ShareDecision[];
 }) {
@@ -52,5 +55,6 @@ function commitShare(body: {
 export default {
 	exportShare,
 	previewShare,
+	cancelShare,
 	commitShare
 };

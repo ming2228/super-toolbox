@@ -8,7 +8,8 @@ import {
 import {Alert, Button, Checkbox, Dropdown, Empty, Input, Modal, Popover, Space, Spin, Tooltip, message} from "antd";
 import MindMapCanvas from "../components/MindMapCanvas.tsx";
 import FlowChartCanvas from "../components/FlowChartCanvas.tsx";
-import mindMaps from "../http/mindMap.ts";
+import mindMaps, {saveContent} from "../http/mindMap.ts";
+import {isLocalRunnerService} from "../http/serviceContext.ts";
 import {
 	MIND_MAP_NAME_LIMIT, MIND_MAP_STORAGE_KEY, newMindMap, parseMindMap,
 	type MindMapDocument, type MindMapTopic
@@ -20,7 +21,7 @@ import "./MindMapPage.css";
 const ACTIVE_ID = "super-toolbox:mind-map:active";
 const MIGRATED_KEY = "super-toolbox:mind-map:sqlite-migrated";
 
-type Draft = {file: DiagramDocument; document: DiagramDocument};
+type Draft = {file: DiagramDocument; document: DiagramDocument; incremental?: boolean};
 type NameEntry = {id: string; name: string; kind: DiagramKind};
 const documentKinds = ["mind-map", "flowchart"] as const;
 const exportFormats = ["json", "svg", "png", "webp", "pdf"] as const;
@@ -78,6 +79,7 @@ export default function MindMapPage() {
 	const contentRef = useRef<HTMLElement>(null);
 	const draftRef = useRef<Draft | null>(null);
 	const pendingSave = useRef<Promise<boolean> | null>(null);
+	const saveTimer = useRef<number | undefined>(undefined);
 	const working = useRef(false);
 	const initialization = useRef(0);
 
@@ -118,6 +120,8 @@ export default function MindMapPage() {
 	}, [load]);
 
 	const save = useCallback((): Promise<boolean> => {
+		window.clearTimeout(saveTimer.current);
+		saveTimer.current = undefined;
 		if (pendingSave.current) return pendingSave.current;
 		if (!draftRef.current || draftRef.current.document === draftRef.current.file) return Promise.resolve(true);
 		setSaving(true);
@@ -126,13 +130,10 @@ export default function MindMapPage() {
 			while (draftRef.current && draftRef.current.document !== draftRef.current.file) {
 				const current = draftRef.current;
 				const {document} = current;
-				const saved = unwrap(await mindMaps.update(current.file.id, {
-					revision: current.file.revision,
-					...(document.kind === "flowchart" ? {flow: document.flow} : {topics: document.topics})
-				}));
+				const {saved, incremental} = await saveContent(current.file, document, !!current.incremental);
 				const latest = draftRef.current;
 				if (latest?.file.id !== current.file.id) return false;
-				commitDraft({file: saved, document: latest.document === document ? saved : latest.document});
+				commitDraft({file: saved, document: latest.document === document ? saved : latest.document, incremental});
 				setFiles((items) => items.map((item) => item.id === saved.id ? toSummary(saved) : item));
 			}
 			return true;
@@ -147,6 +148,30 @@ export default function MindMapPage() {
 		return pendingSave.current;
 	}, [commitDraft]);
 
+	const scheduleSave = useCallback(() => {
+		// The active writer already drains edits arriving during a request.
+		if (pendingSave.current || saveTimer.current !== undefined) return;
+		if (isLocalRunnerService() || window.document.hidden) return void save();
+		setSaving(true);
+		setSaveError("");
+		// Bound the delay even during a continuous stream of changes.
+		saveTimer.current = window.setTimeout(() => void save(), 48);
+	}, [save]);
+
+	useEffect(() => {
+		const flush = () => { if (saveTimer.current !== undefined) void save(); };
+		const visibility = () => { if (window.document.hidden) flush(); };
+		window.document.addEventListener("visibilitychange", visibility);
+		window.addEventListener("beforeunload", flush);
+		window.addEventListener("pagehide", flush);
+		return () => {
+			window.document.removeEventListener("visibilitychange", visibility);
+			window.removeEventListener("beforeunload", flush);
+			window.removeEventListener("pagehide", flush);
+			flush();
+		};
+	}, [save]);
+
 	const updateTopics = useCallback((update: (current: MindMapTopic[]) => MindMapTopic[]) => {
 		const current = draftRef.current;
 		if (current?.document.kind !== "mind-map") return;
@@ -154,8 +179,8 @@ export default function MindMapPage() {
 		const topics = update(document.topics);
 		if (topics === document.topics || (topics.length === document.topics.length && topics.every((topic, i) => topic === document.topics[i]))) return;
 		commitDraft({...current, document: {...document, topics}});
-		void save();
-	}, [commitDraft, save]);
+		scheduleSave();
+	}, [commitDraft, scheduleSave]);
 
 	const updateGraph = useCallback((update: (current: FlowGraph) => FlowGraph) => {
 		const current = draftRef.current;
@@ -163,8 +188,8 @@ export default function MindMapPage() {
 		const flow = update(current.document.flow);
 		if (flow === current.document.flow) return;
 		commitDraft({...current, document: {...current.document, flow}});
-		void save();
-	}, [commitDraft, save]);
+		scheduleSave();
+	}, [commitDraft, scheduleSave]);
 
 	useEffect(() => guardDraft(() => draftRef.current?.document !== draftRef.current?.file), []);
 

@@ -1,9 +1,11 @@
+import type {TextChange} from "../utils/jsonTransfer.ts";
 import defaultInstance from "./defaultInstance.ts";
 import {apiUrl} from "./apiBase.ts";
 
 const BASE = apiUrl("/jsonEditor");
 
 export type JsonEditMetaDto = {
+	textVersion?: string;
 	id: string;
 	name: string;
 	update_at: number;
@@ -17,15 +19,15 @@ function listFiles() {
 }
 
 function getFile(id: string) {
-	return defaultInstance.get<JsonEditFileDto>(BASE + `/files/${encodeURIComponent(id)}`);
+	return defaultInstance.get<JsonEditFileDto>(BASE + `/files/${encodeURIComponent(id)}?version=1`);
 }
 
 function createFile(body: {id: string; name: string; json_text: string}) {
-	return defaultInstance.post<JsonEditFileDto>(BASE + "/files", body);
+	return defaultInstance.post<JsonEditMetaDto>(BASE + "/files", {...body, ack: true});
 }
 
-function updateFile(id: string, body: {name?: string; json_text?: string}) {
-	return defaultInstance.put<JsonEditFileDto>(BASE + `/files/${encodeURIComponent(id)}`, body);
+function updateFile(id: string, body: {name?: string; json_text?: string; change?: TextChange; textVersion?: string}) {
+	return defaultInstance.put<JsonEditMetaDto>(BASE + `/files/${encodeURIComponent(id)}`, {...body, ack: true});
 }
 
 function deleteFile(id: string) {

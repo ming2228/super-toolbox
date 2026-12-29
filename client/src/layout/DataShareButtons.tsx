@@ -1,7 +1,8 @@
 import {hasPendingHttpSave} from "../components/httpClient/workspaceSave.ts";
 import {applyBatchRename, canRename, emitDataImportSuccess, initialImportActions, rowKey} from "../utils/dataImport.ts";
 import {saveDownload} from "../utils/saveDownload.ts";
-import {useState} from "react";
+import {useEffect, useState} from "react";
+import {ImportReceipt, commitSource} from "../http/importReceipt.ts";
 import {
 	Button,
 	Checkbox,
@@ -80,6 +81,8 @@ function downloadNtshare(envelope: ShareEnvelope) {
 export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 	const [modal, contextHolder] = Modal.useModal();
 	const [exportOpen, setExportOpen] = useState(false);
+	const [receipt] = useState(() => new ImportReceipt(dataShare.cancelShare));
+	useEffect(() => receipt.cancel, [receipt]);
 	const [importOpen, setImportOpen] = useState(false);
 	const [exportSubmitting, setExportSubmitting] = useState(false);
 	const [importSubmitting, setImportSubmitting] = useState(false);
@@ -101,6 +104,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 	};
 
 	const closeImport = () => {
+		receipt.cancel();
 		setImportOpen(false);
 		setImportStep(1);
 		setEnvelope(null);
@@ -151,6 +155,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 			}
 			setImportSubmitting(true);
 			try {
+				const accept = receipt.begin();
 				let selected: ShareEnvelope;
 				try {
 					selected = JSON.parse(await file.text());
@@ -159,9 +164,11 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 					return;
 				}
 				const res = await dataShare.previewShare({envelope: selected, shareKey});
+				if (!accept(res.result?.importReceipt)) return;
 				if (res.code === 200 && res.result) {
 					const items = res.result.items;
 					if (!items.length) {
+						receipt.cancel();
 						message.info("分享文件中没有可导入的数据");
 						return;
 					}
@@ -225,7 +232,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 				if (!confirmed || httpSavePending()) return;
 			}
 			const res = await dataShare.commitShare({
-				envelope,
+				...commitSource(receipt.consume(), {envelope}),
 				shareKey: importShareKey,
 				decisions,
 			});
@@ -234,6 +241,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 				message.success("导入成功");
 				closeImport();
 			} else {
+				if (res.code === 410) setImportStep(1);
 				showShareError(res, "导入失败");
 			}
 		} finally {
@@ -322,7 +330,7 @@ export function DataShareButtons({collapsed}: {collapsed: boolean}) {
 								</Button>,
 							]
 						: [
-								<Button key="back" disabled={importSubmitting} onClick={() => setImportStep(1)}>
+								<Button key="back" disabled={importSubmitting} onClick={() => { receipt.cancel(); setImportStep(1); }}>
 									上一步
 								</Button>,
 								<Button key="cancel" disabled={importSubmitting} onClick={closeImport}>

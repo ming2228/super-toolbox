@@ -8,6 +8,8 @@ import {readCachedPage, rememberSource} from "./jsonPageCache.ts";
 import {fetchFile} from "./jsonEditorStorage.ts";
 import type {JsonEditorFile} from "./jsonFile.ts";
 import type {LargeJson} from "./jsonPages.ts";
+import {isLocalRunnerService} from "../http/serviceContext.ts";
+import {uploadPages} from "./jsonTransfer.ts";
 import {scan} from "./jsonCompute.ts";
 
 const base = (id: string) => apiUrl("/jsonEditor/large/" + encodeURIComponent(id));
@@ -46,15 +48,14 @@ export async function importLargeJson(blob: Blob, name: string): Promise<JsonEdi
 	let staged = false;
 	try {
 		const {ranges,array,object} = await scan(blob, signal, done => update("正在校验并建立分页", done / blob.size * 20));
-		for (const [i,[start,end]] of ranges.entries()) {
-			signal.throwIfAborted();
-			const text = new TextDecoder("utf-8",{ignoreBOM:true}).decode(await blob.slice(start,end).arrayBuffer());
-			signal.throwIfAborted();
+		await uploadPages(ranges.length, isLocalRunnerService() ? 1 : 3, signal, async (i, stopped) => {
+			const [start,end] = ranges[i];
+			const bytes = await blob.slice(start,end).arrayBuffer();
+			if (stopped()) return;
+			const text = new TextDecoder("utf-8",{ignoreBOM:true}).decode(bytes);
 			staged = true;
-			// Wait for an in-flight chunk before cleanup so it cannot recreate a cancelled upload.
 			result(await http.put(chunk(id,i), {text}));
-			update("正在上传",20 + 79 * (i + 1) / ranges.length);
-		}
+		}, done => update("正在上传",20 + 79 * done / ranges.length));
 		signal.throwIfAborted();
 		update("正在保存",99,true);
 		const file = result(await http.post<JsonEditFileDto>(base(id) + "/finish", {name,parts:ranges.length,bytes:blob.size,array,object}));

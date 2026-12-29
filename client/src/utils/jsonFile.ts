@@ -4,6 +4,8 @@ import {saveDownload} from "./saveDownload.ts";
 import {JSON_PREVIEW_INLINE_LIMIT, parseJsonImportAsync} from "./jsonFormatAsync.ts";
 
 export interface JsonEditorFile {
+	textVersion?: string;
+	formatted?: boolean;
 	bytes?: number;
 	large?: import("./jsonPages.ts").LargeJson;
 	id: string;

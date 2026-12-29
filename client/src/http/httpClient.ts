@@ -362,6 +362,7 @@ export type HttpZipDecision = {
 };
 export type HttpZipPreviewItem = {name: string; conflict: boolean};
 export type HttpZipPreview = {
+	importReceipt?: string;
 	collections: HttpZipPreviewItem[];
 	environments: HttpZipPreviewItem[];
 };
@@ -749,11 +750,14 @@ function exportZip(body: {
 }
 
 function previewImport(body: {base64: string; password?: string; platform: HttpIoPlatform}) {
-	return defaultInstance.post<HttpZipPreview>(BASE + "/import/preview", body);
+	return defaultInstance.post<HttpZipPreview>(BASE + "/import/preview?receipt=1", body);
 }
 
-function commitImport(body: {
-	base64: string;
+function cancelImport(importReceipt: string) {
+	return defaultInstance.post<null>(BASE + "/import/cancel", {importReceipt});
+}
+
+function commitImport(body: ({base64: string} | {importReceipt: string}) & {
 	password?: string;
 	platform: HttpIoPlatform;
 	decisions: HttpZipDecision[];
@@ -926,6 +930,7 @@ export default {
 	sendSnapshot,
 	exportZip,
 	previewImport,
+	cancelImport,
 	commitImport,
 	previewImportFromUrl,
 	commitImportFromUrl,

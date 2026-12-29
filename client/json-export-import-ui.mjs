@@ -75,6 +75,7 @@ try {
 			reveals.push([path, request.method(), request.postDataJSON()]);
 			return reply({success:true, code:200, message:"success", result:null});
 		}
+		if (path.endsWith("/loop/runs/demo/results")) return reply({runId:"demo",total:1,gaps:[]});
 		if (path.endsWith("/loop/runs/demo/results/1")) {
 			await reading.promise;
 			return reply({iteration:1,state:"finished",response:{body:'{"source":"loop"}'}});
@@ -178,13 +179,14 @@ try {
 	await button("导出结果").click();
 	assert.equal(await importButton.count(),0);
 	await page.getByText("JSON",{exact:true}).click();
-	const pendingRead = page.waitForResponse("**/loop/runs/demo/results/1");
+	const pendingRead = page.waitForRequest("**/loop/runs/demo/results/1?bodyOnly=1");
 	await importButton.click();
 	const loading = page.locator(".ant-modal-footer .ant-btn-loading");
 	await loading.nth(1).waitFor();
+	const read = await pendingRead;
 	await button("取消导出").click();
 	reading.resolve();
-	await pendingRead;
+	assert.equal(await read.response(),null);
 	await page.getByRole("dialog").waitFor({state:"hidden"});
 	assert.equal(attempts,2);
 	await button("导出结果").click();
