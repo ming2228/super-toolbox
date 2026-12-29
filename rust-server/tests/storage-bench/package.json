@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@tursodatabase/database": "0.8.4"
+  }
+}

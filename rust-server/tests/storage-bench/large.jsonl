@@ -1,0 +1,8 @@
+{"mode":"A","kind":"json","lanes":8,"writes":2000,"reads":0,"tx":2000,"ms":3237.21,"ops":618,"p50":0.3627,"p95":8.7095,"p99":16.0867,"maxRead":0,"retries":0,"cpuMs":1661,"rssKiB":79376,"bytes":529519440}
+{"mode":"B","kind":"json","lanes":8,"writes":2000,"reads":0,"tx":504,"ms":3388.05,"ops":590,"p50":1.3295,"p95":22.795,"p99":73.3385,"maxRead":0,"retries":0,"cpuMs":1526,"rssKiB":79056,"bytes":529818664}
+{"mode":"C","kind":"json","lanes":8,"writes":2000,"reads":0,"tx":2000,"ms":7303.01,"ops":274,"p50":0.3206,"p95":1.6589,"p99":7.9417,"maxRead":0,"retries":0,"cpuMs":704,"rssKiB":90480,"bytes":525399632}
+{"mode":"D","kind":"json","lanes":8,"writes":2000,"reads":0,"tx":504,"ms":9176.38,"ops":218,"p50":3.5905,"p95":14.7552,"p99":989.0263,"maxRead":0,"retries":0,"cpuMs":10241,"rssKiB":1831760,"bytes":525369470}
+{"mode":"A","kind":"json","lanes":8,"writes":4096,"reads":0,"tx":4096,"ms":5300.35,"ops":773,"p50":0.2767,"p95":8.654,"p99":15.9268,"maxRead":0,"retries":0,"cpuMs":3125,"rssKiB":79648,"bytes":1080066944}
+{"mode":"B","kind":"json","lanes":8,"writes":4096,"reads":0,"tx":1024,"ms":5364,"ops":764,"p50":1.3773,"p95":14.0131,"p99":51.025,"maxRead":0,"retries":0,"cpuMs":3464,"rssKiB":79760,"bytes":1080357928}
+{"mode":"C","kind":"json","lanes":8,"writes":4096,"reads":0,"tx":4096,"ms":6561.02,"ops":624,"p50":0.3409,"p95":3.6035,"p99":12.4674,"maxRead":0,"retries":0,"cpuMs":1500,"rssKiB":92672,"bytes":1075938896}
+{"mode":"D","kind":"json","lanes":8,"writes":4096,"reads":0,"tx":1024,"ms":14607.84,"ops":280,"p50":3.7725,"p95":48.9066,"p99":703.9618,"maxRead":0,"retries":0,"cpuMs":32496,"rssKiB":2833088,"bytes":1075904784}

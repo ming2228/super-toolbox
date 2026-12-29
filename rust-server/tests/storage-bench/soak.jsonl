@@ -1,0 +1,4 @@
+{"mode":"D","kind":"soak","lanes":8,"writes":1228800,"reads":0,"tx":38400,"ms":599895.68,"ops":2048,"p50":2.7719,"p95":48.9946,"p99":135.9993,"maxRead":0,"retries":164,"cpuMs":336047,"rssKiB":227904,"bytes":510520}
+{"mode":"B","kind":"soak","lanes":8,"writes":1228800,"reads":0,"tx":38400,"ms":599930.24,"ops":2048,"p50":0.2403,"p95":15.9809,"p99":24.0125,"maxRead":0,"retries":0,"cpuMs":7260,"rssKiB":78400,"bytes":4263584}
+{"mode":"A","kind":"soak","lanes":8,"writes":1228800,"reads":0,"tx":1228800,"ms":600603.51,"ops":2046,"p50":0.051,"p95":0.1284,"p99":0.432,"maxRead":0,"retries":0,"cpuMs":49514,"rssKiB":105472,"bytes":4230624}
+{"mode":"C","kind":"soak","lanes":8,"writes":1228800,"reads":0,"tx":1228800,"ms":600582.45,"ops":2046,"p50":0.0845,"p95":0.2273,"p99":1.4085,"maxRead":0,"retries":0,"cpuMs":99405,"rssKiB":827152,"bytes":2545736}
