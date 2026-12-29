@@ -583,6 +583,8 @@ Git 仅限 root 使用，Web、App 和 MCP 均适用。下级账号不能获得 
 
 ## HTTP 客户端与 QuickJS
 
+普通字面量请求可由 Rust 直接发送。涉及自定义步骤、变量展开、关联用例或复杂继承等情况时，在发包前选择原执行引擎。已经开始的请求不会因为失败而换引擎重发。保存的请求仍由工作区层检查权限、发布状态及继承配置。
+
 本机浏览器访问 `/http-client` 或使用桌面内嵌服务。独立服务的 HTTP 工作区要求登录并持有 HTTP 客户端权限。只运行可信脚本，脚本可以向网络发出请求，也可以访问工作区变量和已保存的关联请求。
 
 集合、文件夹、请求、用例、环境变量、Cookie 和已保存请求的最近响应写入 app-store.db。关联请求限同一集合，自动 Cookie 在请求链结束后写回。新日志不保留明文请求快照。本地 Mock、Swagger 导入同步、ZIP 导入导出、循环执行、压测和统计已接入。压测复用原版调度计算、变量池、内存 Cookie 和报告存储。虚拟用户数可以超过 16，最多同时调度 24 个隔离执行任务，超出部分排队。高并发吞吐与原服务可能不同。
@@ -591,7 +593,7 @@ HTTP 客户端每完成一轮，就把该轮的结果和计数一起写到当前
 
 列表分页读取摘要，较大的变量在详情中查看。「导出结果」按轮次读取详情，支持 Excel 和 JSON。单轮响应正文、实际请求正文及日志等共用原有的 256 KiB 文本限额，截断内容不会因落盘而恢复。执行时仍需内存存放当前请求和变量，磁盘用量随保留的结果量增加。
 
-构建时 `build.rs` 使用 Node.js 和 esbuild 将已有 TypeScript 步骤、变量、继承、Mock、HeaderList 及断言逻辑打入二进制。运行时由 Rust 的 reqwest 发送请求，rquickjs 在每次主请求独立的 QuickJS 运行时内执行前后置脚本和脚本断言。支持 pm.environment、pm.request、pm.response、pm.test、pm.sendRequest、console.log、定时器及 Promise。require 仅提供 crypto-js 的 SHA1 十六进制签名兼容接口。Docker 构建使用打包脚本生成的 target/package/http.js。
+构建时 `build.rs` 使用 Node.js 和 esbuild 将已有 TypeScript 步骤、变量、继承、Mock、HeaderList 及断言逻辑打入二进制。运行时由 Rust 的 reqwest 发送请求，每次主请求在全新 QuickJS 上下文内执行前后置脚本和脚本断言。普通循环在本任务的固定线程上复用通过清理检查的运行时，空闲 15 秒后释放，任务结束时释放字节码缓存。SUPER_TOOLBOX_HTTP_SCRIPT_SLOTS 可限制循环脚本的并行计算数，默认取逻辑核心数的一半并限制到 1～4。SUPER_TOOLBOX_HTTP_SCRIPT_PERF=1 输出每轮计时、缓存和回收指标，不输出脚本内容。支持 pm.environment、pm.request、pm.response、pm.test、pm.sendRequest、console.log、定时器及 Promise。require 仅提供 crypto-js 的 SHA1 十六进制签名兼容接口。Docker 构建使用打包脚本生成的 target/package/http.js 和 target/package/http-mock.js。
 
 单个脚本限时 3 秒，嵌套脚本共用外层时限。主请求链最多 150 秒、64 次请求、5 层关联，最多同时执行 4 条链。QuickJS 堆上限 96 MiB，发送接口载荷上限 32 MiB，响应正文保留前 4 MiB 并通过 truncated 标识截断。请求预览隐藏认证与 Cookie 头，响应或脚本日志仍可能包含敏感数据。
 

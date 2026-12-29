@@ -1,6 +1,6 @@
 import {Decimal, parseExact, stringifyExact} from "../../../../shared/precision.js";
 import type {LoopResult, LoopResultSummary, LoopRunSnapshot} from "../../../../shared/httpClientLoop.js";
-import {vaultDecrypt, vaultEncrypt} from "../../storage/native.js";
+import {vaultDecrypt, vaultEncrypt, persistLoop, supportsLoopWrite} from "../../storage/native.js";
 import {getVaultDb} from "./vaultDb.js";
 import {resolveActiveKeyMaterial} from "./vaultService.js";
 
@@ -22,7 +22,13 @@ export function boundedResult(row: LoopResult): void {
 	if (response) {
 		// The body has first priority. Later request/log truncation affects only the row flag.
 		if (response.body != null) {
-			response.body = limit(response.body, response);
+			const clipped = response as {bodyClipped?:boolean};
+			if (clipped.bodyClipped) {
+				delete clipped.bodyClipped;
+				remaining = 0;
+				response.truncated = true;
+				response.body += "\n[循环结果已截断]";
+			} else response.body = limit(response.body, response);
 			response.truncated ??= false;
 		}
 		if (response.truncated) row.truncated = true;
@@ -98,6 +104,11 @@ function compact(row: LoopResult, shared: Variables): StoredDetail {
 export function persistRun(snapshot: LoopRunSnapshot, row?: LoopResult, shared: Variables = {}) {
 	const db = getVaultDb();
 	const key = resolveActiveKeyMaterial();
+	if (row && (snapshot.state === "running" || snapshot.state === "stopping") && supportsLoopWrite()) {
+		persistLoop(snapshot.id, row.iteration, stringifyExact(summary(row, shared))!,
+			stringifyExact(compact(row, shared))!, stringifyExact(snapshot)!, key);
+		return;
+	}
 	db.transaction(() => {
 		if (row) {
 			db.prepare(`INSERT INTO loop_data.loop_result(run_id,iteration,summary_enc,detail_enc)
@@ -130,19 +141,49 @@ export function readRun(id?: string, requestId?: string, caseId?: string | null)
 	return snapshot;
 }
 
-export function readPage(id: string, offset: number, limit: number): LoopResultSummary[] {
+export function readPage(id: string, offset: number, limit: number, total?: number): LoopResultSummary[] {
 	const key = resolveActiveKeyMaterial();
-	const records = getVaultDb().prepare(`SELECT summary_enc FROM loop_data.loop_result
-		WHERE run_id=? ORDER BY iteration LIMIT ? OFFSET ?`).all(id, limit, offset) as {summary_enc:string}[];
+	const db = getVaultDb();
+	// Iterations are distinct positive integers. The snapshot count advances in the
+	// same transaction as each insert, so max == count proves there are no gaps.
+	// Avoid an extra lookup on shallow pages or when the caller has no snapshot.
+	const dense = offset >= 256 && total !== undefined &&
+		(db.prepare("SELECT iteration FROM loop_data.loop_result WHERE run_id=? ORDER BY iteration DESC LIMIT 1")
+			.get(id) as {iteration:number} | undefined)?.iteration === total;
+	const records = (dense
+		? db.prepare("SELECT summary_enc FROM loop_data.loop_result WHERE run_id=? AND iteration>? ORDER BY iteration LIMIT ?")
+			.all(id, offset, limit)
+		: db.prepare("SELECT summary_enc FROM loop_data.loop_result WHERE run_id=? ORDER BY iteration LIMIT ? OFFSET ?")
+			.all(id, limit, offset)) as {summary_enc:string}[];
 	return records.map(row => unpack<LoopResultSummary>(row.summary_enc, key));
 }
 
-export function readDetail(id: string, iteration: number): LoopResult | null {
+// Export one consistent set of completed iteration numbers even if concurrent workers
+// finish out of order. The usual dense case only needs the last composite index key.
+export function readIterationGaps(id: string, total: number) {
+	const db = getVaultDb();
+	const last = db.prepare("SELECT iteration FROM loop_data.loop_result WHERE run_id=? ORDER BY iteration DESC LIMIT 1")
+		.get(id) as {iteration:number} | undefined;
+	if (!last || last.iteration === total) return [];
+	return db.prepare(`SELECT prev+1 AS first, iteration-1 AS last FROM (
+		SELECT iteration,lag(iteration,1,0) OVER (ORDER BY iteration) AS prev
+		FROM loop_data.loop_result WHERE run_id=?
+	) WHERE iteration>prev+1 ORDER BY iteration`).all(id) as {first:number;last:number}[];
+}
+
+export function readDetail(id: string, iteration: number): LoopResult | null;
+export function readDetail(id: string, iteration: number, bodyOnly: boolean): LoopResult | Pick<LoopResult,"iteration"|"state"|"truncated"|"partialResponse"> | null;
+export function readDetail(id: string, iteration: number, bodyOnly = false) {
 	const record = getVaultDb().prepare("SELECT detail_enc FROM loop_data.loop_result WHERE run_id=? AND iteration=?")
 		.get(id, iteration) as {detail_enc:string} | undefined;
 	if (!record) return null;
 	const key = resolveActiveKeyMaterial();
 	const {beforeRefs = [], afterRefs = [], ...row} = unpack<StoredDetail>(record.detail_enc, key);
+	if (bodyOnly) {
+		const response = row.response ?? row.partialResponse;
+		return {iteration:row.iteration, state:row.state, truncated:row.truncated,
+			partialResponse: response && {body:response.body, truncated:response.truncated}};
+	}
 	if (beforeRefs.length || afterRefs.length) {
 		const input = getVaultDb().prepare("SELECT variables_enc FROM loop_data.loop_input WHERE run_id=?").get(id) as {variables_enc:string};
 		const shared = unpack<Variables>(input.variables_enc, key);

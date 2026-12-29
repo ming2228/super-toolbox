@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS loop_data.loop_result (
     summary_enc TEXT NOT NULL,
     detail_enc TEXT NOT NULL,
     PRIMARY KEY(run_id, iteration)
-) WITHOUT ROWID;
+);
 
 -- Only the task and a per-task digest of each key survive between scan pages.
 CREATE TABLE IF NOT EXISTS loop_data.redis_delete_run (

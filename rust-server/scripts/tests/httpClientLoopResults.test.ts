@@ -2,7 +2,7 @@ import {decimal} from "../../../shared/precision.js";
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {useMemoryStore} from "./memoryStore.js";
-import {boundedResult, createRun, persistRun, readDetail, readPage, readRun} from "../core/utils/httpClientLoopResults.js";
+import {boundedResult, createRun, persistRun, readDetail, readIterationGaps, readPage, readRun} from "../core/utils/httpClientLoopResults.js";
 import {setUserKey, resetToDefaultKey} from "../core/utils/vaultService.js";
 import type {LoopRunSnapshot, LoopResult} from "../../../shared/httpClientLoop.js";
 
@@ -101,6 +101,8 @@ test("out-of-order rows share immutable inputs and preserve changed variables ac
 			response:null,error:null,truncated:false
 		}, shared);
 	}
+	assert.deepEqual(readIterationGaps(run.id,2),[{first:1,last:1}]);
+	assert.deepEqual(JSON.parse(JSON.stringify(readDetail(run.id,3,true))),{iteration:3,state:"finished",truncated:false});
 	assert.equal(readPage(run.id,1,1)[0].iteration,3);
 	assert.match(String(readPage(run.id,0,1)[0].variables.list),/1948/);
 	setUserKey({key:"secret1",confirmKey:"secret1",idleTimeout:30,idleUnit:"minutes"});
@@ -128,4 +130,24 @@ test("failed result insert does not advance the persisted count", () => {
 	assert.throws(()=>complete(run),/disk error/);
 	assert.equal(readRun(run.id)?.completed,0);
 	assert.equal(readDetail(run.id,1),null);
+});
+
+test("deep pages match ordered ranks before and after missing iterations arrive", () => {
+	const run = start("deep");
+	const db = database();
+	const insert = db.prepare("INSERT INTO loop_data.loop_result VALUES(?,?,?,?)");
+	// Fill the skipped prefix with opaque rows. Only the selected summaries are decrypted.
+	const add = (iteration: number) => persistRun(run, {
+		iteration, startedAt:1, durationMs:1, state:"finished", status:200, assertionStatus:"none",
+		variables:{}, postVariables:{}, response:null, error:null, truncated:false
+	});
+	for (let i = 1; i < 1000; i++) insert.run(run.id, i, "", "");
+	for (const i of [1004, 1001, 1003, 1002]) add(i);
+	const page = (total: number) => readPage(run.id, 1000, 3, total).map(row => row.iteration);
+	assert.deepEqual(page(1003), [1002, 1003, 1004]);
+	assert.deepEqual(readIterationGaps(run.id,1003),[{first:1000,last:1000}]);
+	add(1000);
+	assert.deepEqual(readIterationGaps(run.id,1004),[]);
+	assert.deepEqual(page(1004), [1001, 1002, 1003]);
+	assert.deepEqual(readPage(run.id, 1003, 3, 1004).map(row => row.iteration), [1004]);
 });

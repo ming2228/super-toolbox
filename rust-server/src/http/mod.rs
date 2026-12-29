@@ -654,7 +654,7 @@ async fn dispatch(
                             .content_type()
                             .unwrap_or("application/octet-stream")
                             .into(),
-                        field.bytes().await.map_err(|e| e.to_string())?.to_vec(),
+                        field.bytes().await.map_err(|e| e.to_string())?,
                     ),
                 );
             }
@@ -801,20 +801,11 @@ async fn dispatch(
         }
         body["collectionId"] = collection;
     }
-    let raw = prepared.take().to_string();
+    let input = prepared.take();
     // Dropping the HTTP handler also stops pending waits and nested requests.
     let (_cancel, disconnected) = tokio::sync::oneshot::channel::<()>();
-    let result = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        tokio::runtime::Handle::current().block_on(engine::execute(
-            raw,
-            files,
-            state.client,
-            disconnected,
-        ))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let result = engine::execute_job(input,None,files,state.client,disconnected).await?;
+    drop(permit);
     state
         .store
         .call(serde_json::json!({"op":"finish","body":body,"output":result}))

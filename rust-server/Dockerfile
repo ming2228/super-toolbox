@@ -3,6 +3,7 @@ FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY target/package/http.js ./http.js
+COPY target/package/http-mock.js ./http-mock.js
 COPY target/package/fonts.js ./fonts.js
 COPY target/package/schema.json ./schema.json
 COPY target/package/catalog.json ./catalog.json

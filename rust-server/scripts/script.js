@@ -3,22 +3,30 @@ import {cloneScriptBody, createScriptHeaders} from "./core/utils/httpClientScrip
 import {copyVariableTypes, hasJsonVariables, writeVariable} from "../../shared/httpClientLoopValues.ts";
 
 // This module is bundled only in the disposable HTTP QuickJS runtime.
+const parseNative = JSON.parse;
+const {canParseNative} = globalThis.host;
 installPrecision();
 
+// Only used for the initial Rust-serialized job, before any user code.
+// User JSON.parse and pm.response.json retain the full precision API.
+export function parseHostJson(text) {
+    return canParseNative ? parseNative(text) : JSON.parse(text);
+}
+
 const AsyncFunction = (async () => {}).constructor;
-const {sha1, delay, setBudget} = globalThis.host;
+const {sha1, delay, cancelDelay, setBudget, compile, scriptFault} = globalThis.host;
 let sequence = 0;
 const timers = new Set();
 globalThis.structuredClone = value => JSON.parse(JSON.stringify(value));
 globalThis.setTimeout = (fn, ms = 0, ...args) => {
     const id = ++sequence;
     timers.add(id);
-    delay(Math.max(0, Math.min(30000, Number(ms) || 0))).then(() => {
+    delay(Math.max(0, Math.min(30000, Number(ms) || 0)),id).then(() => {
         if (timers.delete(id)) fn(...args);
     });
     return id;
 };
-globalThis.clearTimeout = id => timers.delete(id);
+globalThis.clearTimeout = id => {if(timers.delete(id))cancelDelay(id);};
 function requireModule(name) {
     if (name !== "crypto-js") throw Error("脚本不支持加载模块 " + name);
     return {SHA1: value => {
@@ -66,20 +74,25 @@ export async function runHttpScript(kind, code, ctx, sendRequest) {
             return task;
         }
     };
-    let timer;
+    const timer=++sequence;
     setBudget(true);
+    const timeout=delay(3000,timer,true).then(fired=>{if(fired)throw Error("timed out");});
     try {
         await Promise.race([
             (async () => {
-                await new AsyncFunction("pm", "console", "require", code)(pm, console, requireModule);
+                const fn=compile && typeof code==="string" && code.length<=262144 && !/[\uD800-\uDFFF]/u.test(code)
+                    ? compile(code) : new AsyncFunction("pm", "console", "require", code);
+                await fn(pm, console, requireModule);
                 await Promise.all(pending);
             })(),
-            new Promise((_,reject) => {timer = setTimeout(() => reject(Error("timed out")), 3000);})
+            timeout
         ]);
     } catch (e) {
+        scriptFault();
         throw Error("脚本失败: " + e.message);
     } finally {
-        clearTimeout(timer);
+        cancelDelay(timer);
+        await timeout.catch(()=>{});
         setBudget(false);
     }
     const headers = Object.fromEntries(Object.entries(request.headers).map(([k,v]) => [k,String(v)]));

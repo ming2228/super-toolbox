@@ -10,6 +10,7 @@ mod native;
 pub(crate) use git::open_directory;
 mod jobs;
 mod logs;
+mod loop_write;
 mod mock;
 mod perf;
 mod portable;
@@ -134,6 +135,8 @@ fn attach(
     kind: WorkerKind,
 ) -> rquickjs::Result<()> {
     let host = Object::new(ctx.clone())?;
+    loop_write::attach(&host, db.clone(), keys.clone())?;
+    jobs.attach(&host, keys.clone(), user_key.clone())?;
     host.set(
         "userDataKey",
         Func::from(move || -> String {
@@ -157,10 +160,7 @@ fn attach(
             wrap(git::run(&op, &args).map_err(|e| e.to_string()))
         }),
     )?;
-    host.set(
-        "schedule",
-        Func::from(move |id: String, raw: String, delay: i64| jobs.schedule(id, raw, delay)),
-    )?;
+
     host.set(
         "mock",
         Func::from(move |id: String, port: u16| wrap(mocks.update(id, port))),

@@ -450,7 +450,7 @@ async function runScriptOp(
 			body: runtime.body,
 			resolveBody: runtime.resolveBody,
 			headerItems: runtime.headerItems,
-			response: response ? {status: response.status, body: response.body} : undefined
+			response: response ? {status: response.status, get body() { return response.body; }} : undefined
 		},
 		runtime.sendRequest
 	);

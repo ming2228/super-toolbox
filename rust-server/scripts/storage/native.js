@@ -6,6 +6,10 @@ function unwrap(raw) {
     if(r.error) throw Error(r.error);
     return r.value;
 }
+export function persistLoop(id,iteration,summary,detail,snapshot,key){
+    return unwrap(host.persistLoop(id,iteration,summary,detail,snapshot,key));
+}
+export const supportsLoopWrite=()=>typeof globalThis.host?.persistLoop==="function";
 function query(op,sql,args=[]) {
     return unwrap(host.sql(op,sql,JSON.stringify(args)));
 }

@@ -1,6 +1,7 @@
 import {maxLoopConcurrency} from "./native.js";
 import {storage,addresses,blocked} from "./httpVersions.js";
 import {prepareShared,shared,checkSend} from "./httpCollab.js";
+import {readIterationGaps} from "../core/utils/httpClientLoopResults.ts";
 import * as runs from "../core/utils/httpClientLoopEngine.ts";
 import {getVaultDb} from "../core/utils/vaultDb.ts";
 import * as io from "../core/utils/httpClientIo.ts";
@@ -35,7 +36,14 @@ export async function http(method,parts,b,q,files,req){
         if(id==="runs"){
             if(method==="POST"&&key==="stop")return runs.stopLoop(section);
             if(method==="GET"&&!key)return runs.getLoopRun(section);
-            if(method==="GET"&&key==="results")return parts[4]?runs.getLoopResult(section,Number(parts[4])):runs.getLoopResults(section,Number(q.page??1),Number(q.pageSize??20));
+            if(method==="GET"&&key==="results"){
+                if(parts[4])return runs.getLoopResult(section,Number(parts[4]),q.bodyOnly==="1");
+                if(q.iterations==="1"){
+                    const {resultCount:total}=runs.getLoopRun(section);
+                    return {runId:section,total,gaps:readIterationGaps(section,total)};
+                }
+                return runs.getLoopResults(section,Number(q.page??1),Number(q.pageSize??20));
+            }
         }
     }
     if(method==="POST"&&type==="export"){
@@ -93,7 +101,7 @@ export async function http(method,parts,b,q,files,req){
     }
 }
 const vars=rows=>Object.fromEntries(rows.map(r=>[r.key,h.decryptStoredVar(r)]));
-export function prepare(input,save=true,req){
+export function prepare(input,save=true,req,standaloneLoop=false){
     const {id,caseId,environmentId,...patch}=input;
     const data={collections:{},folders:{},requests:{},cases:{},vars:{},defaults:h.readEnvVarDefaults()};
     if(environmentId)prepareEnvironment(data,environmentId,req);
@@ -122,6 +130,8 @@ export function prepare(input,save=true,req){
         }
         const col=h.getRequest(id).collectionId;
         data.vars[col]=Object.fromEntries(collectionVars(col).map(r=>[r.key,r.value]));
+        // Inheritance is frozen by startLoop. Keep access checks, cookies and masks live.
+        if(standaloneLoop)return {input,data};
         const {headers,preOps,postOps,name}=h.getCollection(col);
         data.collections[col]={id:col,name,headers,preOps,postOps};
         for(const folder of h.listFolders(col))data.folders[folder.id]=folder;

@@ -358,3 +358,101 @@ test("loop enforces CPU limit, assigns independent indexes and stops parallel wo
     await api(stopped+"/stop",{});
     assert.equal((await wait(stopped)).state,"stopped");
 });
+
+test("loop evaluates full bodies before clipping, isolates script allocation failures and never retries",async t=>{
+    const prefix="x".repeat(256*1024-1);
+    const payload=prefix+"中文"+"z".repeat(512*1024)+"END";
+    let hits=0;
+    const target=createServer((req,res)=>{hits++;res.end(payload);});
+    target.listen(0,"127.0.0.1");
+    await once(target,"listening");
+    t.after(()=>target.close());
+    const {id:collectionId}=await api("collections",{name:"loop memory"});
+    async function run(options){
+        const req=await api("requests",{name:"memory-"+Math.random(),collectionId,method:"GET",
+            url:"http://127.0.0.1:"+target.address().port,...options});
+        const config={requestId:req.id,caseId:null,environmentId:null,variables:[],indexRules:[],
+            execution:{mode:"count",count:1,intervalMs:0,onError:"stop",stopCondition:{join:"and",items:[]}},
+            requestParams:{path:[],query:[],headers:[],bodyMode:"none",bodyText:"",formItems:[],authMode:"none",auth:{}}};
+        const path="loop/runs/"+(await api("loop/start",{config})).id;
+        for(let n=0;n<600;n++){
+            await new Promise(resolve=>setTimeout(resolve,40));
+            const status=await api(path);
+            if(status.state!=="running")return api(path+"/results/1");
+        }
+        assert.fail("loop timeout, hits="+hits);
+    }
+    const rejected=await run({preScript:"new ArrayBuffer(128*1024*1024)"});
+    assert.equal(rejected.state,"error");
+    assert.match(rejected.error,/memory|allocation|内存|alloc|ArrayBuffer/i);
+    assert.equal(hits,0);
+    for(const options of [{assertions:[{type:"bodyContains",value:"END"}]},
+        {postScript:'pm.test("full",()=>{if(!pm.response.text().endsWith("END"))throw Error("truncated")})'}]){
+        const row=await run(options);
+        assert.equal(row.state,"finished",row.error);
+        assert.equal(row.assertionStatus,"passed");
+        assert.equal(row.response.truncated,true);
+        assert.equal(row.response.body===prefix+"\n[循环结果已截断]",true);
+    }
+    assert.equal(hits,2);
+});
+
+test("concurrent workspaces keep script globals, compiled sources and response data separate",async()=>{
+    const origin=new URL(base).origin;
+    const post=body=>({method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+    async function user(username){
+        const password="test_user";
+        const created=await (await request(origin+"/accounts/change",post({action:"create",username,password}))).json();
+        assert.equal(created.success,true,created.message);
+        const login=await (await fetch(origin+"/accounts/login",post({username,password}))).json();
+        assert.equal(login.success,true,login.message);
+        return async(path,body)=>{
+            const opts=body?post(body):{};
+            const packet=await (await fetch(base+path,{...opts,headers:{...opts.headers,"x-node-tools-account":login.result.token}})).json();
+            assert.ok(packet.success,packet.message);
+            return packet.result;
+        };
+    }
+    const clients=[await user("loopAlpha"),await user("loopBeta")];
+    const runs=await Promise.all(clients.map(async (call,i)=>{
+        const {id:collectionId}=await call("collections",{name:"scope"});
+        const {id:requestId}=await call("requests",{name:"script",collectionId,url,method:"POST",
+            preScript:`
+                if (globalThis.last || Object.prototype.changed) throw Error("context reused");
+                globalThis.last=pm.environment.get("owner");
+                Object.prototype.changed=true;
+                pm.request.body.raw=globalThis.last+":"+pm.environment.get("i");
+            `,
+            postScript:`
+                pm.test("fresh",()=>{
+                    const first=pm.response.json();
+                    first.body="changed";
+                    if(pm.response.json().body!==globalThis.last+":"+pm.environment.get("i"))throw Error("stale response");
+                });
+            `});
+        const config={requestId,caseId:null,environmentId:null,
+            variables:[{name:"owner",valueType:"text",value:"user"+i},{name:"items",valueType:"json",value:"[1]"}],
+            indexRules:[{name:"i",arrayPath:"items",mode:"increment"}],
+            execution:{mode:"count",count:24,concurrency:Math.min(2,(await call("loop/limits")).maxConcurrency),
+                intervalMs:0,onError:"stop",stopCondition:{join:"and",items:[]}},
+            requestParams:{path:[],query:[],headers:[],bodyMode:"raw",bodyText:"test",formItems:[],authMode:"none",auth:{}}};
+        return "loop/runs/"+(await call("loop/start",{config})).id;
+    }));
+    await Promise.all(clients.map(async(call,i)=>{
+        for(let n=0;n<200;n++){
+            const snapshot=await call(runs[i]);
+            if(snapshot.state!=="running"){
+                assert.equal(snapshot.succeeded,24,snapshot.error);
+                for(const iteration of [1,12,24]){
+                    const row=await call(runs[i]+"/results/"+iteration);
+                    assert.equal(row.assertionStatus,"passed");
+                    assert.equal(JSON.parse(row.response.body).body,"user"+i+":"+(iteration-1));
+                }
+                await assert.rejects(call(runs[1-i]));
+                return;
+            }
+            await new Promise(resolve=>setTimeout(resolve,50));
+        }
+        assert.fail("script loop timeout");
+    }));
+});

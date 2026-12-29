@@ -8,8 +8,8 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
-pub type Files = HashMap<String, (String, String, Vec<u8>)>;
-type Failure = Box<dyn std::error::Error>;
+pub type Files = HashMap<String, (String, String, axum::body::Bytes)>;
+type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 pub async fn send(
     client: &Client,
@@ -18,6 +18,14 @@ pub async fn send(
     restricted: bool,
 ) -> Result<Value, Failure> {
     let q: Value = serde_json::from_str(raw)?;
+    send_value(client, &q, files, restricted).await
+}
+pub(super) async fn send_value(
+    client: &Client,
+    q: &Value,
+    files: &Files,
+    restricted: bool,
+) -> Result<Value, Failure> {
     let s = |key: &str| q[key].as_str().unwrap_or_default();
     let mut url = Url::parse(s("url"))?;
     if !matches!(url.scheme(), "http" | "https")
@@ -166,7 +174,7 @@ pub async fn send(
                             .ok_or("缺少上传文件")?;
                         form = form.part(
                             key.to_owned(),
-                            Part::bytes(bytes.clone())
+                            Part::stream_with_length(bytes.clone(), bytes.len() as u64)
                                 .file_name(name.clone())
                                 .mime_str(mime)?,
                         );
@@ -200,8 +208,9 @@ pub async fn send(
     }
     let start = Instant::now();
     let mut res = client.execute(req).await?;
-    let mut bytes = Vec::new();
     const LIMIT: usize = 4 * 1024 * 1024;
+    let mut bytes =
+        Vec::with_capacity(res.content_length().unwrap_or_default().min(256 * 1024) as usize);
     let mut truncated = false;
     while let Some(chunk) = res.chunk().await? {
         let take = chunk.len().min(LIMIT - bytes.len());
@@ -211,12 +220,15 @@ pub async fn send(
             break;
         }
     }
-    Ok(
-        json!({"status":res.status().as_u16(),"headers":header_map(res.headers()),"durationMs":start.elapsed().as_millis(),
+    let body = String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let mut result = json!({"status":res.status().as_u16(),"headers":header_map(res.headers()),"durationMs":start.elapsed().as_millis(),
         "cookieUrl":res.url().as_str(),"setCookies":res.headers().get_all("set-cookie").iter().filter_map(|v|v.to_str().ok()).collect::<Vec<_>>(),
-        "body":String::from_utf8_lossy(&bytes),"truncated":truncated,
-        "actualRequest":{"method":method.as_str(),"url":url.as_str(),"headers":sent,"body":preview}}),
-    )
+        "truncated":truncated,
+        "actualRequest":{"method":method.as_str(),"url":url.as_str(),"headers":sent}});
+    result["body"] = Value::String(body);
+    result["actualRequest"]["body"] = Value::String(preview);
+    Ok(result)
 }
 fn header_map(headers: &HeaderMap) -> Value {
     Value::Object(

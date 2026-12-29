@@ -10,6 +10,7 @@ fn main() {
         let path = PathBuf::from(path);
         std::fs::copy(&path, &out).unwrap();
         for name in [
+            "http-mock.js",
             "schema.json",
             "catalog.json",
             "lua.js",

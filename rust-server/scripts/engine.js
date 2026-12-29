@@ -7,9 +7,9 @@ import {prepareScriptBody, applyScriptBody} from "./core/utils/httpClientScriptR
 import {mockThenInterpolate} from "./core/utils/httpClientMockJs.ts";
 import {resolveRequestInherit} from "./core/utils/httpClientInherit.ts";
 import {init, getRequest, getRequestCase} from "./store.js";
-import {pmResponse} from "./script.js";
+import {pmResponse, parseHostJson} from "./script.js";
 
-const {send} = globalThis.host;
+const {send, readBody} = globalThis.host;
 delete globalThis.host;
 const enabled = h => h.key && h.enabled !== false;
 function rows(value = []) {
@@ -79,13 +79,20 @@ async function execute(input, data, mask) {
         }
         runtime.body = method === "HEAD" ? {mode:"none"} : runtime.body ?? prepareScriptBody(q,vars);
         const {bodyMode,bodyText,formItems} = applyScriptBody(q,runtime.body);
+        // Only the top-level, unmasked response can bypass the script bridge.
+        // Nested responses must remain available to pm.sendRequest and logs.
+        const deferred=!depth && !data.maskedValues?.length && !!readBody;
         const result = JSON.parse(await send(JSON.stringify({
             cookies:data.cookies,url,method,bodyMode,bodyText,formItems,timeoutMs:q.timeoutMs ?? input.timeoutMs,
             headers:Object.fromEntries(Object.entries(runtime.headers).map(([k,v]) => [render(k),render(v)])),
             query:(q.query ?? []).filter(enabled).map(p => [render(p.key),render(p.value)]),
             authMode:q.authMode,auth:Object.fromEntries(Object.entries(q.auth ?? {}).map(([k,v]) => [k,render(v)]))
-        })));
+        }),deferred));
         if (result.error) throw Error(result.error);
+        if(deferred){
+            let text;
+            Object.defineProperty(result,"body",{configurable:true,enumerable:true,get:()=>text??=readBody()});
+        }
         if(data.cookies && result.setCookies?.length)cookies.push({url:result.cookieUrl,values:result.setCookies});
         delete result.setCookies;
         delete result.cookieUrl;
@@ -99,6 +106,7 @@ async function execute(input, data, mask) {
             if (/循环|深度|判断块/.test(e.message)) throw e;
             logs.push(String(e.message));
         }
+        if(deferred)delete result.body;
         return result;
     }
     const result = await request(root,0,null);
@@ -115,7 +123,7 @@ globalThis.execute = async raw => {
     let mask;
     try {
         delete globalThis.execute;
-        const {input,data} = JSON.parse(raw);
+        const {input,data} = parseHostJson(raw);
         mask = resultRedactor(data.maskedValues);
         return JSON.stringify(await execute(input,data,mask));
     } catch(e) {return JSON.stringify({error:mask ? mask.redact(String(e.message || e)) : "请求数据无效"});}

@@ -6,11 +6,12 @@ import {cacheLoopInputs, copyVariableTypes, markJsonVariables, readVariable} fro
 import {saveLoopConfig, validateLoopConfig} from "./httpClientLoopStore.js";
 import {compareValue} from "./httpClientOps.js";
 import {resolveMergedVars, interpolateTemplates} from "./httpClientVars.js";
-import {inputFromSaved, sendHttp} from "../../storage/jobs.js";
+import {inputFromSaved, sendHttp, openLoop} from "../../storage/jobs.js";
 import {resolveRequestInherit} from "./httpClientInherit.js";
 import {getVaultStatus, requireVaultUnlocked} from "./vaultService.js";
 
 type Run = {
+	plan: ReturnType<typeof openLoop>;
 	shared: LoopResult["variables"];
 	snapshot: LoopRunSnapshot;
 	config: LoopConfig;
@@ -19,6 +20,7 @@ type Run = {
 	tempKeys: Set<string>;
 	controller: AbortController;
 	done: Promise<void>;
+	storageError?: string;
 };
 const runs = new Map<string, Run>();
 
@@ -89,7 +91,7 @@ async function executeIteration(run: Run, scope: Scope, iteration: number): Prom
 			signal: AbortSignal.any([run.controller.signal, timeout]),
 			runtimeVars: scope.vars, runtimeTempKeys: scope.tempKeys,
 			onPartialResult: (data) => { partial = {...partial, ...data}; }
-		});
+		}, run.plan);
 		row.response = result;
 		row.status = result.status;
 		row.assertionStatus = result.tests.some((test) => !test.passed) ? "failed"
@@ -119,11 +121,17 @@ async function executeIteration(run: Run, scope: Scope, iteration: number): Prom
 		try { row.postVariables = variablesSnapshot(scope); }
 		catch (err) { row.state = "error"; row.error = message(err); }
 		boundedResult(row);
-		const next = {...run.snapshot, resultCount: run.snapshot.resultCount + 1, completed: run.snapshot.completed + 1,
-			succeeded: run.snapshot.succeeded + Number(row.state === "finished"),
-			failed: run.snapshot.failed + Number(row.state === "error")};
-		persistRun(next, row, run.shared);
-		run.snapshot = next;
+		try {
+			while (run.plan.needsCommitTurn()) await run.plan.commitTurn();
+			const next = {...run.snapshot, resultCount: run.snapshot.resultCount + 1, completed: run.snapshot.completed + 1,
+				succeeded: run.snapshot.succeeded + Number(row.state === "finished"),
+				failed: run.snapshot.failed + Number(row.state === "error")};
+			persistRun(next, row, run.shared);
+			run.snapshot = next;
+		} catch (err) {
+			run.storageError ??= "循环结果保存失败：" + message(err);
+			throw err;
+		}
 	}
 	return row.state === "error" && (run.config.execution.onError === "stop" || configurationError)
 		? row.error ?? "请求失败" : null;
@@ -149,13 +157,22 @@ async function worker(run: Run, queue: Scheduler) {
 	try {
 		while (!queue.closed) {
 			if (execution.mode === "count" && queue.next >= execution.count) break;
-			const delay = queue.nextStart - Date.now();
+			if (!run.plan.available()) {
+				await run.plan.waitForSlot(queue.interval.signal);
+				continue;
+			}
+			// Serial intervals start after completion. Parallel slots are claimed atomically in Rust.
+			const remaining = queue.nextStart - Date.now();
+			const claim = execution.mode === "count" && (parallel || remaining <= 0) ? run.plan.claim() : undefined;
+			if (claim === 0) break;
+			if (Number.isNaN(claim)) throw Error("循环任务已释放");
+			const delay = claim === undefined ? remaining : -claim;
 			if (delay > 0) {
 				await wait(delay, queue.interval.signal);
 				continue;
 			}
 			// Claim the next index synchronously before yielding to another worker.
-			const candidate = queue.next;
+			const candidate = claim === undefined ? queue.next : claim - 1;
 			let scope: Scope = run;
 			if (parallel) {
 				scope = {vars: Object.assign(Object.create(null), run.vars), tempKeys: new Set(run.tempKeys)};
@@ -173,9 +190,14 @@ async function worker(run: Run, queue: Scheduler) {
 				break;
 			}
 			queue.next++;
-			if (parallel) queue.nextStart = Date.now() + execution.intervalMs;
-			const error = await executeIteration(run, scope, candidate + 1);
-			if (error !== null) closeQueue(queue, error);
+			if (parallel && execution.mode === "condition") queue.nextStart = Date.now() + execution.intervalMs;
+			run.plan.enter();
+			try {
+				const error = await executeIteration(run, scope, candidate + 1);
+				if (error !== null) closeQueue(queue, error);
+			} finally {
+				run.plan.leave();
+			}
 			if (!parallel) queue.nextStart = Date.now() + execution.intervalMs;
 		}
 	} catch (err) {
@@ -193,7 +215,10 @@ async function execute(run: Run): Promise<void> {
 	// Fixed-size pool: never retain a promise or a response per completed iteration.
 	await Promise.all(Array.from({length:execution.concurrency ?? 1}, () => worker(run, queue)));
 	signal.removeEventListener("abort", stop);
-	if (signal.aborted) finish(run, "stopped", "manual");
+	// Promise continuations can run during a different route's transaction.
+	while (run.plan.needsCommitTurn()) await run.plan.commitTurn();
+	if (run.storageError) finish(run, "error", "error", run.storageError);
+	else if (signal.aborted) finish(run, "stopped", "manual");
 	else if (queue.failure !== null) finish(run, "error", "error", queue.failure);
 	else finish(run, "finished", execution.mode);
 }
@@ -227,16 +252,21 @@ export function startLoop(input: LoopConfig, files?: HttpSendInput["files"], net
 		networkAccess,
 		files: files?.map((file) => ({...file, bytes: Buffer.from(file.bytes)}))};
 	saveLoopConfig(config);
+	const id = randomUUID();
+	const shared = cacheLoopInputs(vars, tempKeys);
 	const run: Run = {
-		config, input: source, vars, tempKeys, shared: cacheLoopInputs(vars, tempKeys), controller: new AbortController(), done: Promise.resolve(),
-		snapshot: {id: randomUUID(), requestId: config.requestId, caseId: config.caseId,
+		config, input: source, vars, tempKeys, shared, controller: new AbortController(), done: Promise.resolve(),
+		plan: openLoop(id, source, vars, execution),
+		snapshot: {id, requestId: config.requestId, caseId: config.caseId,
 			state: "running", stopReason: null, startedAt: Date.now(), finishedAt: null,
 			completed: 0, succeeded: 0, failed: 0, total: config.execution.mode === "count" ? config.execution.count : null,
 			error: null, rows: [], resultCount: 0}
 	};
-	createRun(run.snapshot, run.shared);
+	try { createRun(run.snapshot, run.shared); }
+	catch (error) { run.plan.close(); throw error; }
+	delete source.files;
 	runs.set(run.snapshot.id, run);
-	run.done = Promise.resolve().then(() => execute(run)).finally(() => runs.delete(run.snapshot.id));
+	run.done = Promise.resolve().then(() => execute(run)).finally(() => {run.plan.close(); runs.delete(run.snapshot.id);});
 	return {...run.snapshot};
 }
 
@@ -266,13 +296,13 @@ export function getLoopResults(id: string, page = 1, pageSize = 20): LoopResults
 		fail(400, "页码必须是正整数，每页可读取 1 至 100 条");
 	const {resultCount: total} = getLoopRun(id);
 	const offset = (page - 1) * pageSize;
-	return {runId: id, page, pageSize, total, rows: offset >= total ? [] : readPage(id, offset, pageSize)};
+	return {runId: id, page, pageSize, total, rows: offset >= total ? [] : readPage(id, offset, pageSize, total)};
 }
 
-export function getLoopResult(id: string, iteration: number): LoopResult {
+export function getLoopResult(id: string, iteration: number, bodyOnly = false) {
 	requireVaultUnlocked();
 	if (!Number.isSafeInteger(iteration) || iteration < 1) fail(404, "该轮结果不存在");
-	const result = readDetail(id, iteration);
+	const result = readDetail(id, iteration, bodyOnly);
 	if (!result) fail(404, "该轮结果不存在或已清理");
 	return result;
 }

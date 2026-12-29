@@ -9,9 +9,9 @@ export function resume({id,output}){
     pending.delete(id);
     fn?.(output);
 }
-function schedule(callback,ms,raw=""){
+function schedule(callback,ms,raw="",run){
     const id=host.uuid();
-    if(!host.schedule(id,raw,ms))throw Error("后台任务数量超限");
+    if(!(run?host.schedule(id,raw,ms,run):host.schedule(id,raw,ms)))throw Error("后台任务数量超限");
     pending.set(id,callback);
     return id;
 }
@@ -35,20 +35,54 @@ export function inputFromSaved(id,caseId,environmentId){
     return {...req,...item,...resolveRequestInherit(id,caseId),id:undefined,requestId:id,caseId,environmentId,
         collectionId:req.collectionId,method:req.method,url:req.url,assertions:[...req.assertions,...(item?.assertions??[])]};
 }
-export async function sendHttp(input){
+// Wake on release or cancellation. Recheck the gate and interval before claiming.
+const waiting=new Set();
+function waitForSlot(signal){
+    return new Promise(resolve=>{
+        const wake=()=>{
+            waiting.delete(wake);
+            signal.removeEventListener("abort",wake);
+            resolve();
+        };
+        if(signal.aborted)return resolve();
+        waiting.add(wake);
+        signal.addEventListener("abort",wake);
+    });
+}
+export function openLoop(id,source,vars,execution){
+    const {files,...input}=source;
+    const large=Object.fromEntries(Object.entries(vars).filter(([,v])=>typeof v==="string"&&v.length>1024));
+    const error=host.loopPlan(id,JSON.stringify({input,uploads:files,large,count:execution.count,concurrency:execution.concurrency??1,
+        interval:(execution.concurrency??1)>1?execution.intervalMs:0}));
+    if(error)throw Error(error);
+    return {id,large,claim:()=>host.loopClaim(id,Date.now()),close:()=>host.loopPlan(id,""),
+        available:()=>host.loopAvailable(id),waitForSlot,
+        // Cancellation and local preparation errors can settle inside a route.
+        // Yield only those results to the same queue as real HTTP completions.
+        needsCommitTurn:()=>host.loopNeedsTurn(),
+        commitTurn:()=>new Promise(resolve=>schedule(resolve,0,"",id)),
+        enter:()=>host.loopActive(id,true),
+        leave:()=>{host.loopActive(id,false);for(const wake of waiting)wake();}
+    };
+}
+export async function sendHttp(input,loop){
     requireVaultUnlocked();
     const {signal,runtimeVars,runtimeTempKeys,onPrepared,files,loadContext,...request}=input;
-    const {data}=prepare({id:input.requestId,caseId:input.caseId,environmentId:input.environmentId},false);
+    const standalone=!!loop && !request.id && (!request.preOps?.length || request.preOps.every(op=>op.type==="setHeader"||op.type==="setVar")) && !request.postOps?.length &&
+        !request.preScript && !request.postScript && !request.assertions?.some(item=>item.type==="script");
+    const {data}=prepare({id:input.requestId,caseId:input.caseId,environmentId:input.environmentId},false,undefined,standalone);
     if(loadContext){
         data.setupOnly=loadContext.setupOnly;
         data.cookies=loadContext.cookies.snapshot();
     }
-    data.runtimeVars=runtimeVars;
+    data.runtimeVars=loop && Object.keys(loop.large).length
+        ? Object.fromEntries(Object.entries(runtimeVars).filter(([k,v])=>!Object.hasOwn(loop.large,k)||loop.large[k]!==v))
+        : runtimeVars;
     data.tempKeys=[...(runtimeTempKeys??[])];
     data.jsonKeys=runtimeVars ? jsonVariableKeys(runtimeVars) : [];
     onPrepared?.();
     const output=await new Promise((resolve,reject)=>{
-        const id=schedule(value=>{signal?.removeEventListener("abort",abort);resolve(value);},0,JSON.stringify({input:request,data,uploads:files}));
+        const id=schedule(value=>{signal?.removeEventListener("abort",abort);resolve(value);},0,JSON.stringify(loop?{data}:{input:request,data,uploads:files}),loop?.id);
         function abort(){clearTimeout(id);reject(Error("已终止"));}
         signal?.addEventListener("abort",abort);
     });
@@ -66,6 +100,7 @@ export async function sendHttp(input){
     Object.assign(runtimeVars,output.runtimeVars);
     if(hasJsonVariables(runtimeVars) && output.jsonKeys)replaceJsonVariableKeys(runtimeVars,output.jsonKeys);
     for(const key of output.tempKeys)runtimeTempKeys.add(key);
+    if(loop && output.bodyClipped)output.result.bodyClipped=true;
     return output.result;
 }
 // The HTTP engine substitutes script.js for this entry point at bundle time.

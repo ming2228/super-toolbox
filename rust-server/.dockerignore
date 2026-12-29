@@ -13,6 +13,7 @@ target/package/*
 !build.rs
 !docker-entrypoint.sh
 !target/package/http.js
+!target/package/http-mock.js
 !target/package/storage.js
 !target/package/fonts.js
 !target/package/schema.json

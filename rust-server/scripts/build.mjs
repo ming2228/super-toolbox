@@ -11,10 +11,23 @@ await build({
     plugins: [{
         name: "quickjs-host",
         setup(b) {
+            // Load the embedded mock module only when a template needs it.
+            b.onResolve({filter: /^better-mock$/}, args => args.kind === "import-statement"
+                ? {path: args.path, namespace: "http-mock"} : undefined);
+            b.onLoad({filter: /.*/, namespace: "http-mock"}, () => ({
+                contents: 'const {loadMock}=globalThis.host; let mock; export default {mock: template => (mock??=loadMock())(template)};',
+                resolveDir: file("./")
+            }));
             b.onResolve({filter: /\/storage\/jobs\.js$/}, () => ({path: file("script.js")}));
             b.onResolve({filter: /\/httpClientStore\.js$/}, () => ({path: file("store.js")}));
         }
     }]
+});
+
+await build({
+    stdin:{contents:'import Mock from "better-mock"; export const mock=value=>Mock.mock(value);',resolveDir:file("./")},
+    outfile: process.argv[2].replace(/http\.js$/, "http-mock.js"),
+    bundle:true,format:"esm",platform:"neutral",target:"es2022",mainFields:["main"]
 });
 
 const app = JSON.parse(await readFile(file("../../app-client/src-tauri/tauri.conf.json"), "utf8"));
