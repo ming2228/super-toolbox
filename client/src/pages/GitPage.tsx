@@ -456,7 +456,7 @@ export default function GitPage() {
 	const conflictDrafts = useRef(new Map<string, ConflictDraft>());
 	const [changeFiles, setChangeFiles] = useState<WorkspaceFile[]>([]);
 	const [snapshot, setSnapshot] = useState<{repoId: string; worktree?: string; version: string; revision?: Selection["revision"]}>();
-	const [checked, setChecked] = useState<string[]>([]);
+	const [manualChecks, setChecked] = useState<string[]>([]);
 	const [stagedOnly, setStagedOnly] = useState(false);
 	const [cherryPickState, setCherryPickState] = useState<GitBranchList["cherryPick"]>();
 	const [pickHash, setPickHash] = useState<string>();
@@ -522,6 +522,9 @@ export default function GitPage() {
 	const busy = committing || merging || switching || resolvingConflict || changesLoading || syncing;
 	const large = version.startsWith("list:");
 	const stagedFiles = useMemo(() => changeFiles.filter(f => f.staged && !submoduleBlock(f.submodule)).map(f => f.path), [changeFiles]);
+	// Merge commits always include the full index, even after refresh or filtering.
+	const checked = useMemo(() => mergeState ? changeFiles.filter(file => file.staged).map(file => file.path) : manualChecks,
+		[mergeState, changeFiles, manualChecks]);
 	const selectedChangeFile = useMemo(() => changeFiles.find(f => f.path === selectedChangePath), [changeFiles, selectedChangePath]);
 	const refresh = () => setReloadTick(n => n + 1);
 	useEffect(() => {
@@ -1190,7 +1193,7 @@ export default function GitPage() {
 		}
 		setCommitting(true);
 		try {
-			if (checked.length > 2000) {message.warning("单次最多提交 2000 个文件，请搜索并分批勾选"); return;}
+			if (checked.length > 2000) {message.warning(mergeState ? "合并涉及超过 2000 个暂存文件，请在终端完成合并" : "单次最多提交 2000 个文件，请搜索并分批勾选"); return;}
 			let guard = version;
 			if (large) {
 				const prepared = await gitApi.prepareSelection(repoId, checked, version, worktreeParam, previews.current);
@@ -1199,9 +1202,9 @@ export default function GitPage() {
 			}
 			if ((large || checked.length >= 100) && !await modal.confirm({
 				title:"确认提交到 " + branch + "？", okText:"确认提交", cancelText:"取消", autoFocusButton:"cancel",
-				content:"将提交 " + checked.length + " 个文件的" + (stagedOnly ? "暂存版本" : "最新工作区版本") + "，包括筛选范围外已勾选的文件。请确认没有误选依赖、构建产物或敏感文件。"
+				content:mergeState ? `将提交全部 ${checked.length} 个已暂存文件，未暂存的修改会保留在工作区。` : "将提交 " + checked.length + " 个文件的" + (stagedOnly ? "暂存版本" : "最新工作区版本") + "，包括筛选范围外已勾选的文件。请确认没有误选依赖、构建产物或敏感文件。"
 			})) return;
-			const res = await gitApi.commitChanges(repoId, {title, description: commitBody, version:guard, paths: checked, stagedOnly}, worktreeParam);
+			const res = await gitApi.commitChanges(repoId, {title, description: commitBody, version:guard, paths: checked, stagedOnly: Boolean(mergeState) || stagedOnly}, worktreeParam);
 			if (res.code === 200) {
 				setCommitTitle("");
 				setCommitBody("");
@@ -1542,7 +1545,6 @@ export default function GitPage() {
 						if (stagedOnly && !file.staged && !operationActive) {setStagedOnly(false); setChecked([]);}
 						if (!stagedOnly || file.staged || !operationActive) setSelectedChangePath(file.path);
 					}} stagedOnly={stagedOnly} operationActive={operationActive} conflicts={conflicts}
-					showChecks={!revertState && !cherryPickState && !conflicts.length}
 					commitDisabled={!caps.commit || busy || !version} discardDisabled={!caps.restore || busy || !version}
 					onDiscard={discard} workspaceReady={workspaceReady}/>
 				{!noChanges && !revertState && !cherryPickState && !conflicts.length && <Flex vertical gap={8} className="git-compose">
@@ -1567,7 +1569,7 @@ export default function GitPage() {
 						disabled={!caps.commit || !repoId || !version || busy || degraded || Boolean(mergeState?.conflicts.length) || (!checked.length && !mergeState) || commitTitle.trim() === ""}
 						onClick={() => void submitCommit()}
 					>
-						{mergeState ? "完成合并提交" : <span className="git-submit-label">{`提交到 ${branch} (${checked.length})`}</span>}
+						{mergeState ? `完成合并提交（${checked.length}）` : <span className="git-submit-label">{`提交到 ${branch} (${checked.length})`}</span>}
 					</Button>
 				</Flex>}
 			</Flex>
@@ -1779,7 +1781,7 @@ export default function GitPage() {
 					message={mergeState.conflicts.length ? "合并存在冲突" : "合并尚未完成"}
 					description={mergeState.conflicts.length
 						? `冲突文件：${mergeState.conflicts.join("、")}。点击左侧冲突文件，在工具内处理并保存，全部解决后即可提交。`
-						: "冲突已处理。完成合并只提交已暂存的结果，后续编辑会留在工作区。"}
+						: `已解决所有冲突，将提交全部 ${checked.length} 个已暂存文件。未暂存的修改会保留在工作区。`}
 					action={
 						<Popconfirm title="中止此次合并？" description="会放弃此次合并及冲突处理中的修改。" onConfirm={() => void abortCurrentMerge()}>
 							<Button loading={merging} disabled={resolvingConflict}>中止合并</Button>

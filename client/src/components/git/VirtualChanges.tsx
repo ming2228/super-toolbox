@@ -17,7 +17,6 @@ type Props = {
 	stagedOnly: boolean;
 	operationActive: boolean;
 	conflicts: string[];
-	showChecks: boolean;
 	commitDisabled: boolean;
 	discardDisabled: boolean;
 	onDiscard: (files: WorkspaceFile[]) => void;
@@ -49,7 +48,7 @@ export function checkRange(checked: string[], selectable: WorkspaceFile[], ancho
 }
 
 export function VirtualChanges({files, checked, setChecked, selectedPath, onSelect, stagedOnly, operationActive,
-	conflicts, showChecks, commitDisabled, discardDisabled, onDiscard, workspaceReady}: Props) {
+	conflicts, commitDisabled, discardDisabled, onDiscard, workspaceReady}: Props) {
 	const {token} = theme.useToken();
 	const panel = useRef<HTMLDivElement>(null);
 	const anchor = useRef<string | undefined>(undefined);
@@ -59,7 +58,7 @@ export function VirtualChanges({files, checked, setChecked, selectedPath, onSele
 	const selected = useMemo(() => new Set(checked), [checked]);
 	useLayoutEffect(() => { anchor.current = undefined; }, [query,stagedOnly,operationActive]);
 	const select = (file: WorkspaceFile, range: boolean, toggle: boolean) => {
-		if (operationActive || !showChecks || commitDisabled || submoduleBlock(file.submodule)) return;
+		if (operationActive || commitDisabled || submoduleBlock(file.submodule)) return;
 		const start = anchor.current;
 		if (!range || !start) anchor.current = file.path;
 		if (range) setChecked(prev => checkRange(prev,selectable,start,file.path));
@@ -133,15 +132,10 @@ export function VirtualChanges({files, checked, setChecked, selectedPath, onSele
 								display: "flex", alignItems: "center", gap: 8, padding: "6px 8px", cursor: "pointer",
 								background: file.path === selectedPath ? token.colorPrimaryBg : selected.has(file.path) ? token.controlItemBgActive : undefined
 							}}>
-							{showChecks && <Checkbox onClick={event => event.stopPropagation()} aria-label={`选择 ${file.path}`}
-								disabled={commitDisabled || !!block || (stagedOnly && !file.staged) || (operationActive && file.staged)}
+							{!operationActive && <Checkbox onClick={event => event.stopPropagation()} aria-label={`选择 ${file.path}`}
+								disabled={commitDisabled || !!block || (stagedOnly && !file.staged)}
 								checked={selected.has(file.path)}
-								onChange={event => {
-									if (operationActive) {
-										const value = event.target.checked;
-										setChecked(prev => toggleMatches(prev,[file],value));
-									} else select(file, !!(event.nativeEvent as MouseEvent).shiftKey, true);
-								}}/>}
+								onChange={event => select(file, !!(event.nativeEvent as MouseEvent).shiftKey, true)}/>}
 							<Tag title={block || undefined} color={conflict || block ? "warning" : file.submodule ? "blue" : undefined}
 								style={{margin: 0}}>{conflict ? "冲突" : file.submodule ? "子模块" : file.status}</Tag>
 							<Text ellipsis title={label}>{label}</Text>

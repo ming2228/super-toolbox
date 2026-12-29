@@ -144,6 +144,11 @@ export default function GitStash({repoId, worktree, disabled, canApply, revision
 			setNotice({type: "warning", text: result.result.message || "已恢复修改，但未能删除原记录，请勿重复恢复。"});
 		} else {
 			message.success(`${refName(item)} · ${actions[confirm].success}`);
+			if (confirm !== "apply" && entries.length === 1) {
+				if (confirm === "pop") onRefresh();
+				onClose();
+				return;
+			}
 			if (confirm !== "apply") setSelected(undefined);
 		}
 		reload();
