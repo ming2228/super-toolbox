@@ -1,6 +1,7 @@
 import fs, {TextDecoder, execFile, spawn, type Stats} from "../../../storage/git.js";
 import path from "../../../storage/git.js";
 import {createTwoFilesPatch} from "diff";
+import {checkCleanChild} from "./submodule.js";
 import {detectDriver} from "./driver.js";
 import {assertRepoFilePath} from "./paths.js";
 import {parseGitLog, parseNameStatus, parseStatusPorcelain, parseWorktreeList, type GitFileChange} from "./parse.js";
@@ -289,7 +290,7 @@ export async function systemBranches(worktree: string): Promise<GitBranchList> {
 	const revertHead = await operationFile(worktree, "REVERT_HEAD");
 	if (fs.existsSync(revertHead)) {
 		result.revert = {commit: fs.readFileSync(revertHead, "utf8").trim(), conflicts: await unmergedPaths(worktree)};
-		if (!result.revert.conflicts.length && !(await gitOut(["-C", worktree, "diff", "--cached", "--name-only", "-z"])).length) result.revert.empty = true;
+		if (!result.revert.conflicts.length && !(await gitOut(["-C", worktree, "diff", "--cached", "--ignore-submodules=none", "--name-only", "-z"])).length) result.revert.empty = true;
 	}
 	return result;
 }
@@ -324,7 +325,7 @@ export async function readBranches(repoPath: string, worktreePath?: string): Pro
 export async function readWorkingFiles(repoPath: string, worktreePath?: string): Promise<GitFileChange[]> {
 	if ((await detectDriver()) === "unavailable") needsSystemGit();
 	const worktree = await resolveWorktree(repoPath, worktreePath);
-	const text = await gitOut(["-C", worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+	const text = await gitOut(["-C", worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]);
 	return parseStatusPorcelain(text);
 }
 
@@ -381,8 +382,40 @@ function paths(raw: string): string[] {
 	return raw.split("\0").filter(Boolean);
 }
 
+// A directory is safe only for an existing gitlink that stays a gitlink.
+// Query exact literal paths lazily so ordinary files need no extra Git calls.
+async function checkGitlink(root: string, name: string, target?: string, hardReset = false) {
+	const args = ["--literal-pathspecs", "-C", root];
+	const index = await gitOut([...args, "ls-files", "--stage", "-z", "--", name]);
+	const oid = index.split(" ")[1];
+	if (index !== "160000 " + oid + " 0\t" + name + "\0") return false;
+	if (!target) throw fail(400, "Stash 无法完整保存子模块修改，请先单独处理 " + name);
+	const entry = await gitOut([...args, "ls-tree", "-z", target, "--", name]);
+	if (!entry.startsWith("160000 commit ") || !entry.endsWith("\t" + name + "\0"))
+		throw fail(400, "操作会移除或替换子模块 " + name + "，请先单独处理");
+	const next = entry.slice("160000 commit ".length, entry.indexOf("\t"));
+	// Non-recursive reset may be undoing a previous pointer change.
+	if (hardReset && oid === next) return true;
+	await checkCleanChild(root, name, oid, hardReset ? next : undefined);
+	return true;
+}
+
+// A non-recursive operation stages the new pointer but leaves the child
+// checked out at the original parent commit. Only this mismatch is expected.
+export async function hasUnstagedChanges(worktree: string) {
+	const raw = await gitOut(["-C", worktree, "status", "--porcelain=v2", "-z", "--no-renames",
+		"--ignore-submodules=none", "--untracked-files=no"]);
+	for (const row of paths(raw)) {
+		const fields = row.split(" ");
+		if (fields[0] === "1" && fields[1][1] === ".") continue;
+		if (!row.startsWith("1 MM SC.. 160000 160000 160000 ")) return true;
+		await checkCleanChild(worktree, fields.slice(8).join(" "), fields[6]);
+	}
+	return false;
+}
+
 // Git can silently replace ignored files. Inspect each component without following symlinks.
-export async function protectLocalFiles(root: string, changes: string, untracked = "") {
+export async function protectLocalFiles(root: string, changes: string, target?: string, untracked = "") {
 	const tracked = new Set(paths(await gitOut(["-C", root, "ls-files", "-z"])));
 	const extra = new Set(paths(untracked));
 	for (const name of new Set([...paths(changes), ...extra])) {
@@ -393,7 +426,9 @@ export async function protectLocalFiles(root: string, changes: string, untracked
 			try {stat = fs.lstatSync(path.join(root, relative));}
 			catch (err) {if ((err as {code?: string}).code === "ENOENT") break; throw err;}
 			if (i < parts.length && stat.isDirectory()) continue;
-			if (i === parts.length && tracked.has(name) && !extra.has(name) && !stat.isDirectory()) continue;
+			if (i === parts.length && tracked.has(name) && !extra.has(name)) {
+				if (!stat.isDirectory() || await checkGitlink(root, name, target)) continue;
+			}
 			throw fail(400, `操作可能覆盖本地文件 ${relative}，请先移走该文件（包括被 Git 忽略的文件）`);
 		}
 	}
@@ -447,8 +482,8 @@ export async function mergeBranch(
 	const preview = await gitOut(["-C", root, "merge-tree", "--write-tree", "--no-messages", ...options, "HEAD", source], {okExit1: true});
 	const tree = preview.split("\n")[0];
 	if (!/^[0-9a-f]{40,64}$/.test(tree)) throw fail(400, "无法预检合并结果");
-	const changes = await gitOut(["-C", root, "diff", "--name-only", "--no-renames", "-z", "HEAD", tree, "--"]);
-	await protectLocalFiles(root, changes);
+	const changes = await gitOut(["-C", root, "diff", "--ignore-submodules=none", "--name-only", "--no-renames", "-z", "HEAD", tree, "--"]);
+	await protectLocalFiles(root, changes, tree);
 	if (await mergeSourceHash(root, branch, remoteSource) !== source ||
 		(await gitOut(["-C", root, "branch", "--show-current"])).trim() !== targetBranch ||
 		(await gitOut(["-C", root, "rev-parse", "HEAD"])).trim() !== listed.head) {
@@ -457,7 +492,7 @@ export async function mergeBranch(
 	// A concurrent fetch must not change the commit after the overwrite check.
 	const mergeRef = remoteSource === undefined ? `refs/heads/${branch}` : source;
 	try {
-		await gitOut(["-C", worktree, "merge", ...options, "--no-overwrite-ignore", "--no-edit", "--no-autostash", "--no-squash", "--commit", "--", mergeRef]);
+		await gitOut(["-C", worktree, "-c", "submodule.recurse=false", "merge", ...options, "--no-overwrite-ignore", "--no-edit", "--no-autostash", "--no-squash", "--commit", "--", mergeRef]);
 	} catch (err) {
 		const state = await systemBranches(worktree);
 		if (state.merge?.conflicts.length) return {...state, status: "conflicts"};
@@ -473,7 +508,7 @@ export async function abortMerge(repoPath: string, targetBranch: string, worktre
 	const state = await systemBranches(worktree);
 	if (state.current !== targetBranch) throw fail(400, "当前分支已变化，请刷新后重试");
 	if (!state.merge) throw fail(400, "当前没有进行中的合并");
-	await gitOut(["-C", worktree, "merge", "--abort"]);
+	await gitOut(["-C", worktree, "-c", "submodule.recurse=false", "merge", "--abort"]);
 	return systemBranches(worktree);
 }
 
@@ -549,7 +584,7 @@ export async function revertCommit(repoPath: string, hash: string, guard: Revert
 	await gitOut(["-C", worktree, "var", "GIT_AUTHOR_IDENT"]);
 	await gitOut(["-C", worktree, "var", "GIT_COMMITTER_IDENT"]);
 	try {
-		await gitOut(["-C", worktree, "revert", "--no-edit", "--no-rerere-autoupdate", ...(parents.length > 2 ? ["-m", "1"] : []), oid]);
+		await gitOut(["-C", worktree, "-c", "submodule.recurse=false", "revert", "--no-edit", "--no-rerere-autoupdate", ...(parents.length > 2 ? ["-m", "1"] : []), oid]);
 	} catch (err) {
 		const state = await systemBranches(worktree);
 		if (state.revert) return {...state, status: "conflicts"};
@@ -564,8 +599,8 @@ export async function continueRevert(repoPath: string, guard: RevertGuard, workt
 	const state = await assertRevertGuard(worktree, guard, true);
 	if (state.revert!.conflicts.length) throw fail(400, "存在未解决的冲突，请先处理并保存");
 	if (state.revert!.empty) throw fail(400, "解决结果与当前版本相同，没有需要撤销的改动，请中止此次撤销");
-	if ((await gitOut(["-C", worktree, "diff", "--name-only", "-z"])).length) throw fail(400, "存在尚未保存并暂存的修改，请先处理后继续撤销");
-	await gitOut(["-C", worktree, "revert", "--continue", "--no-edit"]);
+	if (await hasUnstagedChanges(worktree)) throw fail(400, "存在尚未保存并暂存的修改，请先处理后继续撤销");
+	await gitOut(["-C", worktree, "-c", "submodule.recurse=false", "revert", "--continue", "--no-edit"]);
 	return systemBranches(worktree);
 }
 
@@ -573,7 +608,7 @@ export async function abortRevert(repoPath: string, guard: RevertGuard, worktree
 	if ((await detectDriver()) === "unavailable") throw fail(400, "撤销提交需要本机 Git");
 	const worktree = await resolveWorktree(repoPath, worktreePath);
 	await assertRevertGuard(worktree, guard, true);
-	await gitOut(["-C", worktree, "revert", "--abort"]);
+	await gitOut(["-C", worktree, "-c", "submodule.recurse=false", "revert", "--abort"]);
 	return systemBranches(worktree);
 }
 
@@ -597,6 +632,7 @@ async function assertHardResetPaths(worktree: string, target: string) {
 				continue;
 			}
 			if (stat.isDirectory()) {
+				if (tracked.has(relative) && await checkGitlink(worktree, relative, target, true)) continue;
 				if (count < parts.length) continue;
 				// No exclusions: include both ordinary and ignored untracked files in this directory.
 				const others = await gitOut(["--literal-pathspecs", "-C", worktree, "ls-files", "--others", "-z", "--", relative]);

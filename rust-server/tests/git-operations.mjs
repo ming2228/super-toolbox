@@ -685,3 +685,146 @@ test("branch, stash and cherry-pick operations in an isolated repository", async
 	assert.equal(await read(unusual), "untracked-only\n");
 	assert.equal((await list()).stashes[0].hash, replacement.hash);
 });
+
+async function pointerFixture(t, conflict = false) {
+	const fixture = await isolatedRepository(t);
+	const {git, write, run} = fixture;
+	const path = "nested/child one";
+	const child = (...args) => git("-C", path, ...args);
+	git("-c", "protocol.file.allow=always", "submodule", "add", fixture.repo, path);
+	git("commit", "-m", "add child");
+	const first = child("rev-parse", "HEAD");
+	git("switch", "-c", "develop");
+	await write(path + "/tracked", "new");
+	child("add", "tracked");
+	child("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "next");
+	const second = child("rev-parse", "HEAD");
+	if (conflict) await write("中文.txt", "incoming");
+	git("commit", "-am", "move pointer");
+	const hash = git("rev-parse", "HEAD");
+	git("switch", "main");
+	child("checkout", "--detach", first);
+	if (conflict) {
+		await write("中文.txt", "local");
+		git("commit", "-am", "local");
+	}
+	const guard = {branch: "main", head: git("rev-parse", "HEAD")};
+	const merge = (code, message) => run("merge", {branch: "develop", targetBranch: "main"}, code, message);
+	return {...fixture, child, path, first, second, hash, guard, merge};
+}
+
+test("merge updates only the gitlink and still reports real text conflicts", async t => {
+	const {merge, child, git, path, first, second, run, write, hash} = await pointerFixture(t, true);
+	const result = await merge();
+	assert.equal(result.status, "conflicts");
+	assert.deepEqual(result.merge.conflicts, ["中文.txt"]);
+	assert.equal(git("rev-parse", ":" + path), second);
+	assert.equal(child("rev-parse", "HEAD"), first);
+	await run("merge/abort", {targetBranch: "main"});
+	assert.equal(git("status", "--porcelain"), "");
+	assert.equal((await merge()).status, "conflicts");
+	await write("中文.txt", "resolved");
+	git("add", "中文.txt");
+	const {version} = await run("selection");
+	await run("commit", {version, paths: ["中文.txt", path], title: "merge develop", stagedOnly: true});
+	assert.equal(git("rev-parse", "HEAD^2"), hash);
+	assert.equal(git("rev-parse", "HEAD:" + path), second);
+	assert.equal(child("rev-parse", "HEAD"), first);
+});
+
+test("fast-forward protects hidden child edits and preserves ignored files", async t => {
+	const {merge, child, git, path, first, second, read, write, repo} = await pointerFixture(t);
+	git("config", "submodule." + path + ".ignore", "all");
+	await write(path + "/new", "keep");
+	await merge(400, /子模块|未提交/);
+	assert.equal(await read(path + "/new"), "keep\n");
+	await rm(join(repo, path, "new"));
+	await write(path + "/ignored.txt", "keep");
+	git("config", "submodule.recurse", "true");
+	assert.equal((await merge()).status, "merged");
+	assert.equal(git("rev-parse", "HEAD:" + path), second);
+	assert.equal(child("rev-parse", "HEAD"), first);
+	assert.equal(await read(path + "/ignored.txt"), "keep\n");
+});
+
+test("cherry-pick can continue after resolving text alongside a staged gitlink", async t => {
+	const {run, git, path, guard, hash, second, write} = await pointerFixture(t, true);
+	assert.equal((await run("cherry-pick", {...guard, hash})).status, "conflicts");
+	git("config", "diff.ignoreSubmodules", "all");
+	await write("中文.txt", "local");
+	git("add", "中文.txt");
+	await run("cherry-pick/continue", {...guard, commit: hash, version: (await run("selection")).version});
+	assert.equal(git("rev-parse", "HEAD:" + path), second);
+});
+
+test("switch and hard reset leave submodule files in place", async t => {
+	const {run, git, path, child, first, second, guard, hash, write, read} = await pointerFixture(t);
+	git("config", "submodule.recurse", "true");
+	await run("switch", {branch: "develop"});
+	assert.equal(git("rev-parse", ":" + path), second);
+	assert.equal(child("rev-parse", "HEAD"), first);
+	child("checkout", "--detach", second);
+	const reset = {branch: "develop", head: hash, hash: guard.head, mode: "hard", discardChanges: true};
+	await write(path + "/tracked", "keep");
+	await run("reset", reset, 400, /子模块/);
+	assert.equal(await read(path + "/tracked"), "keep\n");
+	child("restore", "tracked");
+	await run("reset", reset);
+	assert.equal(git("rev-parse", ":" + path), first);
+	assert.equal(child("rev-parse", "HEAD"), second);
+});
+
+test("revert continues with the original child checkout but rejects unstaged edits", async t => {
+	const {run, git, path, child, first, second, hash, write} = await pointerFixture(t, true);
+	git("switch", "develop");
+	child("checkout", "--detach", second);
+	await write("中文.txt", "another");
+	git("commit", "-am", "overlap");
+	const guard = {branch: "develop", head: git("rev-parse", "HEAD"), commit: hash};
+	assert.equal((await run("revert", {...guard, hash})).status, "conflicts");
+	await write("中文.txt", "resolved");
+	git("add", "中文.txt");
+	await write("中文.txt", "unstaged");
+	await run("revert/continue", guard, 400, /暂存/);
+	git("restore", "中文.txt");
+	await run("revert/continue", guard);
+	assert.equal(git("rev-parse", "HEAD:" + path), first);
+	assert.equal(child("rev-parse", "HEAD"), second);
+});
+
+test("stash explains pointer drift and direct hard reset can undo a switch", async t => {
+	const {run, git, path, child, guard, hash, first, write, read} = await pointerFixture(t);
+	await run("switch", {branch: "develop"});
+	await write("中文.txt", "pending");
+	const current = {branch: "develop", head: hash};
+	await run("stash/push", {...current, version: (await run("selection")).version}, 400, /Stash.*子模块/);
+	assert.equal(await read("中文.txt"), "pending\n");
+	assert.equal(git("stash", "list"), "");
+	git("restore", "中文.txt");
+	await run("reset", {...current, hash: guard.head, mode: "hard", discardChanges: true});
+	assert.equal(git("rev-parse", ":" + path), first);
+	assert.equal(child("rev-parse", "HEAD"), first);
+});
+
+test("gitlink replacement with an ordinary file remains blocked", async t => {
+	const {git, path, merge, child, first} = await pointerFixture(t);
+	git("rm", "--cached", path);
+	const blob = git("rev-parse", "HEAD:中文.txt");
+	git("update-index", "--add", "--cacheinfo", "100644", blob, path);
+	const tree = git("write-tree");
+	git("branch", "-f", "develop", git("commit-tree", tree, "-p", "HEAD", "-m", "replace gitlink"));
+	git("restore", "--staged", path);
+	await merge(400, /替换子模块/);
+	assert.equal(child("rev-parse", "HEAD"), first);
+});
+
+test("oversized workspace switch accepts a gitlink without touching untracked files", async t => {
+	const {run, git, path, child, guard, first, second, write, read} = await pointerFixture(t);
+	for (let i = 0; i < 2050; i += 50) {
+		await Promise.all(Array.from({length: 50}, (_, offset) => write("temp-" + (i + offset), "keep")));
+	}
+	await run("switch", {branch: "develop", current: guard.branch, head: guard.head, untrackedOnly: true});
+	assert.equal(git("rev-parse", ":" + path), second);
+	assert.equal(child("rev-parse", "HEAD"), first);
+	assert.equal(await read("temp-2049"), "keep\n");
+});

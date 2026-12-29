@@ -29,9 +29,13 @@ async function inspectChild(root: string, name: string) {
 export async function checkChild(root: string, name: string, link: Submodule) {
 	const block = submoduleBlock(link);
 	if (block) throw fail(block);
+	return checkCleanChild(root, name, link.current);
+}
+
+export async function checkCleanChild(root: string, name: string, expected: string | null | undefined, alternate?: string) {
 	const child = await childState(root, name);
 	if (!child) throw fail("子模块未初始化或目录无效，请先检查子模块");
-	if (child.current !== link.current) throw fail("子模块版本已变化，请刷新后重试", 409);
+	if (child.current !== expected && child.current !== alternate) throw fail("子模块版本已变化，请刷新后重试", 409);
 	for (const item of ["MERGE_HEAD","CHERRY_PICK_HEAD","REVERT_HEAD","rebase-merge","rebase-apply","sequencer","index.lock"]) {
 		if (fs.existsSync(fs.join(child.gitDir,item))) throw fail("子模块正在执行其他 Git 操作，请先完成或中止");
 	}

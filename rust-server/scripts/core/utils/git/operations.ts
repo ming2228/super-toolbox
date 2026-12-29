@@ -2,7 +2,7 @@ import {Result} from "../../entity/Result.js";
 import type {Router, RouteRequest} from "../../router.js";
 import fs from "../../../storage/git.js";
 import {getGitRepo} from "./repoStore.js";
-import {protectLocalFiles, assertNoOperation, gitOut, resolveWorktree, systemBranches} from "./read.js";
+import {hasUnstagedChanges, protectLocalFiles, assertNoOperation, gitOut, resolveWorktree, systemBranches} from "./read.js";
 import {readSelection} from "./selection.js";
 import {redactGitText} from "./redact.js";
 import {dropStash, duplicateStash, findStash, stashes, stashView, withStashLock} from "./stash.js";
@@ -65,12 +65,12 @@ async function branchAction(root: string, action: Action, body: Body) {
 export async function stashPush(root: string, message?: string, version?: string) {
 	if (message !== undefined && (typeof message !== "string" || /[\0\r\n]/.test(message))) fail("Stash 说明只能是一行");
 	// Stash resets to HEAD after saving. A staged deletion can hide a local, ignored replacement.
-	const cached = await gitOut(["-C", root, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
-	const working = await gitOut(["-C", root, "diff", "--name-only", "--no-renames", "-z", "--"]);
+	const cached = await gitOut(["-C", root, "diff", "--cached", "--ignore-submodules=none", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
+	const working = await gitOut(["-C", root, "diff", "--ignore-submodules=none", "--name-only", "--no-renames", "-z", "--"]);
 	await protectLocalFiles(root, cached + working);
 	const before = (await stashes(root)).length;
 	if (version && (await readSelection(root)).version !== version) fail("工作区或暂存区已变化，请重新确认", 409);
-	await gitOut(["-C", root, "stash", "push", "--include-untracked", ...(message?.trim() ? ["-m", message.trim()] : [])]);
+	await gitOut(["-C", root, "-c", "submodule.recurse=false", "stash", "push", "--include-untracked", ...(message?.trim() ? ["-m", message.trim()] : [])]);
 	if ((await stashes(root)).length === before) fail("没有可保存的修改");
 }
 
@@ -84,10 +84,10 @@ async function stashApply(root: string, hash: string, head: string, index?: numb
 		if (!/^[0-9a-f]+$/.test(preview.trim())) fail("恢复会产生冲突，请在原分支或基于原提交的分支上恢复。Stash 记录已保留");
 		tree = preview.trim();
 	}
-	const changes = await gitOut(["-C", root, "diff", "--name-only", "--no-renames", "-z", head, tree, "--"]);
-	await protectLocalFiles(root, changes, extra);
+	const changes = await gitOut(["-C", root, "diff", "--ignore-submodules=none", "--name-only", "--no-renames", "-z", head, tree, "--"]);
+	await protectLocalFiles(root, changes, tree, extra);
 	// Address the immutable commit, not the movable stash@{n} position. Keep the original stash.
-	await gitOut(["-C", root, "stash", "apply", "--index", hash]);
+	await gitOut(["-C", root, "-c", "submodule.recurse=false", "stash", "apply", "--index", hash]);
 }
 
 async function cherryPick(root: string, hash: string, head: string) {
@@ -100,11 +100,11 @@ async function cherryPick(root: string, hash: string, head: string) {
 		tree = preview.split("\n")[0];
 		if (!/^[0-9a-f]+$/.test(tree)) fail("无法预检 Cherry-pick 的文件路径");
 	}
-	const changes = await gitOut(["-C", root, "diff", "--name-only", "--no-renames", "-z", head, tree, "--"]);
-	await protectLocalFiles(root, changes);
+	const changes = await gitOut(["-C", root, "diff", "--ignore-submodules=none", "--name-only", "--no-renames", "-z", head, tree, "--"]);
+	await protectLocalFiles(root, changes, tree);
 	await gitOut(["-C", root, "var", "GIT_COMMITTER_IDENT"]);
 	try {
-		await gitOut(["-C", root, "cherry-pick", "--no-edit", "--no-rerere-autoupdate", hash]);
+		await gitOut(["-C", root, "-c", "submodule.recurse=false", "cherry-pick", "--no-edit", "--no-rerere-autoupdate", hash]);
 	} catch (err) {
 		const pick = (await systemBranches(root)).cherryPick;
 		if (pick?.commit !== hash) throw err;
@@ -131,13 +131,13 @@ async function run(root: string, action: Action, body: Body) {
 			fail("检测到其他操作或多提交序列，请在终端中处理");
 		}
 		if (action === "cherry-pick/abort") {
-			await gitOut(["-C", root, "cherry-pick", "--abort"]);
+			await gitOut(["-C", root, "-c", "submodule.recurse=false", "cherry-pick", "--abort"]);
 			return;
 		}
 		if (state.cherryPick.conflicts.length) fail("请先解决并保存所有冲突");
-		if (await gitOut(["-C", root, "diff", "--name-only", "-z"])) fail("仍有未暂存的修改，请先处理后再继续");
-		if (!await gitOut(["-C", root, "diff", "--cached", "--name-only", "-z"])) fail("结果与当前版本相同，请中止本次 Cherry-pick");
-		await gitOut(["-C", root, "cherry-pick", "--continue", "--no-edit"]);
+		if (await hasUnstagedChanges(root)) fail("仍有未暂存的修改，请先处理后再继续");
+		if (!await gitOut(["-C", root, "diff", "--cached", "--ignore-submodules=none", "--name-only", "-z"])) fail("结果与当前版本相同，请中止本次 Cherry-pick");
+		await gitOut(["-C", root, "-c", "submodule.recurse=false", "cherry-pick", "--continue", "--no-edit"]);
 		return;
 	}
 	await assertNoOperation(root);

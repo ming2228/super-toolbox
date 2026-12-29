@@ -62,8 +62,8 @@ async function checkUntrackedSwitch(root: string, head: string, target: string) 
 		const e = error as Error & {statusCode?: number};
 		if (e.statusCode !== 413 || !e.message.startsWith("工作区过大")) throw error;
 	}
-	const changes = await gitOut(["-C", root, "diff", "--no-renames", "--name-only", "-z", head, target, "--"]);
-	await protectLocalFiles(root, changes);
+	const changes = await gitOut(["-C", root, "diff", "--ignore-submodules=none", "--no-renames", "--name-only", "-z", head, target, "--"]);
+	await protectLocalFiles(root, changes, target);
 }
 
 async function performSwitch(root: string, input: SwitchInput) {
@@ -130,7 +130,7 @@ async function performSwitch(root: string, input: SwitchInput) {
 		await checkClean(root, untrackedOnly);
 		if (await resolveTarget() !== target) fail("目标分支已变化，请刷新后重试");
 		// Create a tracking branch only as part of the checkout, never on a cancelled prompt.
-		await gitOut(["-C", root, "switch", "--no-overwrite-ignore", ...(untrackedOnly ? ["--no-guess", "--no-recurse-submodules"] : []),
+		await gitOut(["-C", root, "switch", "--no-overwrite-ignore", "--no-recurse-submodules", ...(untrackedOnly ? ["--no-guess"] : []),
 			...(start ? ["--track", "-c", branch, "--", start] : ["--", branch])]);
 		return await systemBranches(root);
 	} catch (error) {

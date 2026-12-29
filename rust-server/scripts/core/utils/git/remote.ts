@@ -68,7 +68,7 @@ async function run(args: string[], optional = false, remote?: {url: string; auth
 			const rejection = githubRejection(text);
 			if (rejection) throw new RemoteError(rejection, 409);
 		}
-		if (args[2] === "merge" && args[3] === "--ff-only") {
+		if (args.includes("merge") && args.includes("--ff-only")) {
 			// Extract only the indented file lists from Git's local overwrite diagnostics.
 			const lists = text.matchAll(/would be (?:overwritten|removed) by merge:\r?\n((?:\t[^\r\n]+\r?\n?)+)/g);
 			const paths = Array.from(lists, match => match[1].trimEnd().split(/\r?\n/)).flat();
@@ -425,7 +425,7 @@ async function change(dir: string, body: Body, admin: boolean, repo: string) {
 	}
 	if (behind) {
 		await checkHead();
-		await git(dir, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetched);
+		await git(dir, "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetched);
 	}
 	await fetchedBranches?.persist(repo, name, dir);
 }
