@@ -23,7 +23,7 @@ const ROW_SEPARATOR = ",\n";
 const CACHE_END = "\n]}\n";
 const HEADER_CHUNK_BYTES = 16 * 1024;
 const CACHE_JSON_NAME = /^[a-f0-9]{32}\.json$/;
-const CACHE_ACCESS_LOCK = "node-tools:log-search:directory-access";
+const CACHE_ACCESS_LOCK = "super-toolbox:log-search:directory-access";
 
 function sameQuery(a: LogQuery, b: LogQuery) {
 	return a.text === b.text && a.regex === b.regex && a.caseSensitive === b.caseSensitive;
@@ -94,7 +94,7 @@ async function readHits(payload: Blob, entry: CacheIndexEntry): Promise<LogHits>
 }
 
 function cacheLock(digest: string) {
-	return "node-tools:log-search:" + digest;
+	return "super-toolbox:log-search:" + digest;
 }
 
 function isMissingEntry(error: unknown) {

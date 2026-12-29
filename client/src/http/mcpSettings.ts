@@ -12,7 +12,7 @@ export type McpSettings = {
 };
 
 const BASE = "/mcpSettings";
-const writeConfig = {headers: {"X-Node-Tools-MCP-Settings": "1"}};
+const writeConfig = {headers: {"X-Super-Toolbox-MCP-Settings": "1"}};
 
 export default {
 	getLan: () => instance.get<McpLan>(BASE + "/lan"),

@@ -4,7 +4,7 @@ import localFiles from "../http/localFiles.ts";
 import {pickServerDirectory} from "./serverPathPicker.ts";
 
 it("uses the desktop dialog only for built-in service paths and distinguishes cancellation from failure", async t => {
-	const page = {location: new URL("http://localhost/"), nodeToolsDesktop: false};
+	const page = {location: new URL("http://localhost/"), superToolboxDesktop: false};
 	Object.assign(globalThis, {window: page});
 	t.after(() => Reflect.deleteProperty(globalThis, "window"));
 	const selected: string[] = [];
@@ -17,7 +17,7 @@ it("uses the desktop dialog only for built-in service paths and distinguishes ca
 	assert.equal(pick.mock.callCount(), 0);
 	assert.equal(browse.mock.callCount(), 1);
 
-	page.nodeToolsDesktop = true;
+	page.superToolboxDesktop = true;
 	await choose();
 	assert.deepEqual(selected, ["/my repo"]);
 	assert.equal(browse.mock.callCount(), 1);

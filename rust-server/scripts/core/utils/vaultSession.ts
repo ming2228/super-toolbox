@@ -7,7 +7,7 @@ let unlockFailCount = 0;
 let workspaceSession = false;
 let browserToken: string | null = null;
 
-const VAULT_COOKIE_NAME = "node_tools_vault_session";
+const VAULT_COOKIE_NAME = "super_toolbox_vault_session";
 
 export function clearVaultSession(): void {
 	workspaceSession = false;

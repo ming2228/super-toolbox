@@ -12,7 +12,7 @@ type BatchResult = {
 };
 
 export function reportBatchError(detail: string) {
- if (usesLocalService()) window.dispatchEvent(new CustomEvent('node-tools-download-error', {detail}));
+ if (usesLocalService()) window.dispatchEvent(new CustomEvent('super-toolbox-download-error', {detail}));
 }
 
 export function useBatchOutput(job: BatchResult | null, label: string) {

@@ -7,7 +7,7 @@ const BASE = apiUrl("/localFiles");
 
 // Video, image and anchor requests cannot set the desktop API header.
 function mediaUrl(url: string): string {
-    const ticket = typeof window !== "undefined" && window.nodeToolsMedia;
+    const ticket = typeof window !== "undefined" && window.superToolboxMedia;
     return ticket ? url + (url.includes("?") ? "&" : "?") + "__media=" + encodeURIComponent(ticket) : url;
 }
 const INBOX_BASE = BASE + "/inbox";

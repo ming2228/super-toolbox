@@ -909,7 +909,7 @@ impl Run {
                 if goal.package() { "package" } else { "compile" },
                 "org.apache.maven.plugins:maven-dependency-plugin:3.1.2:build-classpath",
                 "-DincludeScope=runtime",
-                "-Dmdep.outputFile=target/node-tools-classpath.txt",
+                "-Dmdep.outputFile=target/super-toolbox-classpath.txt",
             ]);
             self.child(cmd, true, c.build_log_encoding, stop, mask.clone())
                 .await?;

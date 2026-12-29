@@ -1,6 +1,6 @@
 export type Credential = {token: string; expiresAt?: number};
 
-export const credentialKey = (id: string) => id === "local" ? "node-tools:account-session" : "node-tools:account-session:" + id;
+export const credentialKey = (id: string) => id === "local" ? "super-toolbox:account-session" : "super-toolbox:account-session:" + id;
 
 export function storageKeys(name: "localStorage" | "sessionStorage") {
 	try { return Object.keys(window[name]); }

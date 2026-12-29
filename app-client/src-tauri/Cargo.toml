@@ -10,6 +10,7 @@ debug-channel = ["tauri-runtime-cef/devtools", "super-toolbox-server/debug-chann
 tauri-build = { version = "=3.0.0-alpha.5", features = [] }
 
 [dependencies]
+dirs = "6"
 axum = "0.8"
 serde_json = "1"
 image = { version="0.25", default-features=false, features= ["png", "jpeg"] }

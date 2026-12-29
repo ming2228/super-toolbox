@@ -261,12 +261,12 @@ pub(in crate::http) async fn handle(
     if id.is_empty()
         || !req
             .headers()
-            .get("x-node-tools-database")
+            .get("x-super-toolbox-database")
             .is_some_and(|v| v == "1")
     {
         return Err("请求来源未授权".into());
     }
-    let remote_id = req.headers().get("x-node-tools-export-id")
+    let remote_id = req.headers().get("x-super-toolbox-export-id")
         .and_then(|v| v.to_str().ok())
         .filter(|v| retain_queries && !state.desktop && v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(str::to_owned);
@@ -278,7 +278,7 @@ pub(in crate::http) async fn handle(
     let mut packet = state
         .store
         .call(json!({"op":"credentials","area":"databaseManager","id":id,
-        "action":op,"shares":shares,"body":auth_body,"headers":{"x-node-tools-database":"1"}}))
+        "action":op,"shares":shares,"body":auth_body,"headers":{"x-super-toolbox-database":"1"}}))
         .await?;
     if packet["response"]["code"] != 200 {
         return Ok(Json(packet["response"].take()).into_response());

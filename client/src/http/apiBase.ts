@@ -4,14 +4,14 @@ export const webOrigin = selectedServer();
 
 declare global {
 	interface Window {
-		readonly nodeToolsDesktop?: true;
-		readonly nodeToolsSession?: string;
-		readonly nodeToolsMedia?: string;
+		readonly superToolboxDesktop?: true;
+		readonly superToolboxSession?: string;
+		readonly superToolboxMedia?: string;
 	}
 }
 
 export function isDesktopApp(): boolean {
-	return typeof window !== "undefined" && window.nodeToolsDesktop === true;
+	return typeof window !== "undefined" && window.superToolboxDesktop === true;
 }
 
 /** App 本机代理负责保存，Web 仅在页面和服务都位于回环地址时可用。 */

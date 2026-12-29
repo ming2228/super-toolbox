@@ -222,7 +222,7 @@ void *STStreamOpen(CGDirectDisplayID displayID, CGWindowID overlayID, double sca
         STScrollOutput *output = [STScrollOutput new];
         output.region = CGRectMake(region[0],region[1],region[2],region[3]);
         SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:output];
-        dispatch_queue_t queue = dispatch_queue_create("local.nodetools.capture", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_t queue = dispatch_queue_create("local.supertoolbox.capture", DISPATCH_QUEUE_SERIAL);
         if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen
                  sampleHandlerQueue:queue error:NULL]) return NULL;
         // A late success after timeout releases its session in the completion

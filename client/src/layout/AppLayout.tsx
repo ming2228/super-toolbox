@@ -52,7 +52,7 @@ export default function AppLayout({account}: {account?: Session}) {
 				if (!next) return window.location.reload();
 				if (next.length !== features?.length || next.some(feature => !features.includes(feature))) {
 					setFeatures(next);
-					window.dispatchEvent(new Event("node-tools-mcp-changed"));
+					window.dispatchEvent(new Event("super-toolbox-mcp-changed"));
 				}
 			} catch {
 				// Keep the current menu during network interruptions and retry on the next check.

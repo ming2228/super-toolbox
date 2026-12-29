@@ -36,7 +36,7 @@ test("Windows installers stage the selected channel and publish independently", 
         "C:/SDK tools/signtool.exe");
     for (const debug of [false, true]) {
         const productName = debug ? "Super Toolbox Debug" : "Super Toolbox";
-        const identifier = debug ? "local.nodetools.rust.debug" : "local.nodetools.rust";
+        const identifier = debug ? "local.supertoolbox.debug" : "local.supertoolbox";
         const outputDir = path.join(desktop, debug ? "debug" : "release");
         const iconDir = path.join(desktop, debug ? "icons-debug" : "icons");
         const filePrefix = debug ? "Super-Toolbox-Debug-0.1.27-001" : "Super-Toolbox-0.1.27";
@@ -85,5 +85,5 @@ test("Windows installers stage the selected channel and publish independently", 
         installers.push(path.join(folder, name));
     }
     assert.deepEqual(installers.map(file => readFileSync(file, "utf8")),
-        ["local.nodetools.rust", "local.nodetools.rust.debug"]);
+        ["local.supertoolbox", "local.supertoolbox.debug"]);
 });

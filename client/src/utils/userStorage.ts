@@ -4,7 +4,7 @@ let accountId = "";
 export const isRootAccount = () => accountId === "root";
 
 export function userPrefix(id: string, service = "local") {
-	const scope = service === "local" ? "node-tools:" : "node-tools:service:" + service + ":";
+	const scope = service === "local" ? "super-toolbox:" : "super-toolbox:service:" + service + ":";
 	return scope + "user:" + encodeURIComponent(id) + ":";
 }
 

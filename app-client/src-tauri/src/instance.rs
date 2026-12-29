@@ -31,7 +31,7 @@ pub fn acquire(background: bool) -> io::Result<Option<Instance>> {
         crate::APP_NAME.hash(&mut profile);
     }
     for key in ["DATA", "CEF_CACHE"] {
-        let path = node_tools_server::config_env::var_os(key)
+        let path = super_toolbox_server::config_env::var_os(key)
             .map(PathBuf::from)
             .filter(|path| key == "DATA" || path.is_absolute())
             .map(|path| std::path::absolute(&path).unwrap_or(path));

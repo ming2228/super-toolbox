@@ -16,7 +16,7 @@ const READ: &str = "无法读取本机主密钥";
 const WRITE: &str = "无法保存本机主密钥";
 
 /// Only allow creation before any encrypted account records exist.
-pub(super) fn load(dir: &Path, create: bool) -> Result<[u8; 32], String> {
+pub(crate) fn load(dir: &Path, create: bool) -> Result<[u8; 32], String> {
     let path = dir.join(FILE);
     let mut options = OpenOptions::new();
     options.read(true);
@@ -81,7 +81,8 @@ mod platform {
     use security_framework::passwords::{get_generic_password, set_generic_password};
     use uuid::Uuid;
 
-    const SERVICE: &str = "node-tools.accounts.master.v1";
+    const SERVICE: &str = "super-toolbox.accounts.master.v1";
+    const LEGACY: &str = "node-tools.accounts.master.v1";
 
     pub(super) fn seal(key: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>, String> {
         // Each installation has its own random reference, independent of path renames.
@@ -92,9 +93,20 @@ mod platform {
 
     pub(super) fn open(record: Zeroizing<Vec<u8>>) -> Result<Zeroizing<Vec<u8>>, String> {
         let id = Uuid::from_slice(&record).map_err(|_| INVALID)?;
-        get_generic_password(SERVICE, &id.to_string())
-            .map(Zeroizing::new)
-            .map_err(|_| "无法读取系统钥匙串中的本机主密钥".into())
+        let name = id.to_string();
+        match get_generic_password(SERVICE, &name) {
+            Ok(key) => Ok(Zeroizing::new(key)),
+            // Only fall back on errSecItemNotFound. Never replace a denied item.
+            Err(e) if e.code() == -25300 => {
+                let key = Zeroizing::new(get_generic_password(LEGACY, &name)
+                    .map_err(|_| "无法读取旧版钥匙串中的本机主密钥")?);
+                if key.len() != 32 { return Err(INVALID.into()); }
+                set_generic_password(SERVICE, &name, &key)
+                    .map_err(|_| "无法保存新版钥匙串中的本机主密钥")?;
+                Ok(key)
+            }
+            Err(_) => Err("无法读取系统钥匙串中的本机主密钥".into()),
+        }
     }
 }
 

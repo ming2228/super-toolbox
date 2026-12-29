@@ -5,8 +5,8 @@ import axios from "axios";
 it("pins requests to their original service, even if navigation is cancelled", async t => {
 	const first = "00000000-0000-4000-8000-000000000001";
 	const second = "00000000-0000-4000-8000-000000000002";
-	const current = "node-tools:service";
-	const key = "node-tools:account-session:";
+	const current = "super-toolbox:service";
+	const key = "super-toolbox:account-session:";
 	const entries = new Map([[current, first], [key + first, "a"], [key + second, "b"]]);
 	const storage = {
 		getItem: (k: string) => entries.get(k) ?? null,
@@ -15,7 +15,7 @@ it("pins requests to their original service, even if navigation is cancelled", a
 	};
 	let navigation = "";
 	Object.assign(globalThis, {window: {
-		nodeToolsDesktop: true, nodeToolsSession: "device",
+		superToolboxDesktop: true, superToolboxSession: "device",
 		localStorage: storage, sessionStorage: storage,
 		location: Object.assign(new URL("http://localhost/"), {replace: (p: string) => navigation = p}),
 	}});
@@ -39,12 +39,12 @@ it("pins requests to their original service, even if navigation is cancelled", a
 	assert.equal(navigation, "/?service=" + second);
 	assert.equal(entries.get(current), first);
 	const request = (await client.get("/accounts/tree")).data;
-	assert.equal(request.get("X-Node-Tools-Account"), "a");
-	assert.equal(request.get("X-Node-Tools-Service"), first);
+	assert.equal(request.get("X-Super-Toolbox-Account"), "a");
+	assert.equal(request.get("X-Super-Toolbox-Service"), first);
 	const settings = (await client.get("/serviceConnections")).data;
-	assert.equal(settings.get("X-Node-Tools-Desktop"), "device");
-	assert.equal(settings.get("X-Node-Tools-Service"), undefined);
-	assert.equal(settings.get("X-Node-Tools-Account"), undefined);
+	assert.equal(settings.get("X-Super-Toolbox-Desktop"), "device");
+	assert.equal(settings.get("X-Super-Toolbox-Service"), undefined);
+	assert.equal(settings.get("X-Super-Toolbox-Account"), undefined);
 	setAccountSession("");
 	assert.equal(entries.has(key + first), false);
 	assert.equal(entries.get(key + second), "b");

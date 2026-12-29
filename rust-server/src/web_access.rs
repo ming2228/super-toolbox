@@ -183,7 +183,7 @@ impl Control {
     async fn update(&self, req: Request) -> Result<(), String> {
         if !req
             .headers()
-            .get("x-node-tools-server-settings")
+            .get("x-super-toolbox-server-settings")
             .is_some_and(|v| v == "1")
         {
             return Err("缺少设置请求头".into());
@@ -191,7 +191,7 @@ impl Control {
         let browser = req.extensions().get::<Browser>().is_some();
         let token = req
             .headers()
-            .get("x-node-tools-account")
+            .get("x-super-toolbox-account")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_owned();

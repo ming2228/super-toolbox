@@ -104,11 +104,11 @@ try {
 	async function mount(hash = "", host = "127.0.0.1", desktop = false, server = "") {
 		await page.goto("http://" + host + ":18081/" + hash);
 		await page.evaluate(({desktop, server}) => {
-			if (desktop) window.nodeToolsDesktop = true;
+			if (desktop) window.superToolboxDesktop = true;
 			sessionStorage.clear();
 			if (server) {
-				sessionStorage.setItem("node-tools:web-server", server);
-				sessionStorage.setItem("node-tools:account-session:web:" + encodeURIComponent(server), "fixture");
+				sessionStorage.setItem("super-toolbox:web-server", server);
+				sessionStorage.setItem("super-toolbox:account-session:web:" + encodeURIComponent(server), "fixture");
 			}
 		}, {desktop, server});
 		for (const file of bundle.outputFiles) {

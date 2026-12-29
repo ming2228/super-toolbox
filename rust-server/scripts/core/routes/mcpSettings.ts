@@ -35,7 +35,7 @@ export async function mcpSettingsRoutes(router: Router) {
 		const site = request.headers["sec-fetch-site"];
 		const writes = request.method !== "GET" && request.method !== "HEAD";
 		if ((site && site !== "same-origin" && site !== "none") ||
-			(writes && request.headers["x-node-tools-mcp-settings"] !== "1")) {
+			(writes && request.headers["x-super-toolbox-mcp-settings"] !== "1")) {
 			return reply.send(Result.error(403, "请求来源未授权"));
 		}
 		if (!isUserKeyEnabled() || (!hasWorkspaceSession() && !getVaultBrowserSessionExpiry(request.headers.cookie, writes))) {

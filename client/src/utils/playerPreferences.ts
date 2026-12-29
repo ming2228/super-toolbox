@@ -2,7 +2,7 @@ import {userStorage} from "./userStorage.ts";
 export type PlayerPreferences = {volume: number; muted: boolean; speed: number};
 type PreferencesStorage = Pick<Storage, "getItem" | "setItem">;
 export const PLAYER_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 4];
-const KEY = "node-tools:player-preferences:v1";
+const KEY = "super-toolbox:player-preferences:v1";
 
 function normalize(value: unknown): PlayerPreferences {
 	const input = value && typeof value === "object" ? value as Partial<PlayerPreferences> : {};

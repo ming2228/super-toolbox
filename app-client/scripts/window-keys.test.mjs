@@ -8,7 +8,7 @@ const script = readFileSync(new URL("../src-tauri/src/window-keys.js", import.me
 function keyboard(platform, desktop = true, frame = false) {
     let handler;
     const window = {
-        nodeToolsDesktop: desktop,
+        superToolboxDesktop: desktop,
         addEventListener(name, callback, capture) {
             assert.equal(name, "keydown");
             assert.equal(capture, true);

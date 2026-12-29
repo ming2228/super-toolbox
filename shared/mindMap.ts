@@ -2,7 +2,7 @@ export const MIND_MAP_ROOT = "root";
 export const MIND_MAP_MAX_NODES = 400;
 export const MIND_MAP_LABEL_LIMIT = 120;
 export const MIND_MAP_COMMENT_LIMIT = 2000;
-export const MIND_MAP_STORAGE_KEY = "node-tools:mind-map:v1";
+export const MIND_MAP_STORAGE_KEY = "super-toolbox:mind-map:v1";
 export const MIND_MAP_NAME_LIMIT = 80;
 
 type Point = {x: number; y: number};

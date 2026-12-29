@@ -1,5 +1,5 @@
 import {userStorage} from "./userStorage.ts";
-export const LAN_RECEIVE_TOKEN_KEY = "node-tools:lan-receive-token";
+export const LAN_RECEIVE_TOKEN_KEY = "super-toolbox:lan-receive-token";
 
 export type LanReceiveStored = {token: string; expiresAt: number};
 

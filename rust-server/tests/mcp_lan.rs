@@ -1,5 +1,5 @@
 // Opt in because this test briefly binds the App guest listener on private interfaces.
-use node_tools_server::{router, Desktop};
+use super_toolbox_server::{router, Desktop};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -7,7 +7,7 @@ use std::time::Duration;
 #[tokio::test]
 #[ignore = "requires a private IPv4 interface and socket permissions"]
 async fn desktop_lan_mcp_round_trip() {
-    assert!(node_tools_server::config_env::var_os("IMPORT_SQLITE").is_none());
+    assert!(super_toolbox_server::config_env::var_os("IMPORT_SQLITE").is_none());
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("web")).unwrap();
     std::fs::write(dir.path().join("web/index.html"), "fixture").unwrap();
@@ -108,7 +108,7 @@ async fn desktop_lan_mcp_round_trip() {
         .unwrap();
     assert_eq!(result["result"]["structuredContent"]["text"], "YWJj");
     // Simulate the tray switch. The separate LAN preference must survive it.
-    node_tools_server::set_mcp_enabled(&dir.path().join("data"), false).unwrap();
+    super_toolbox_server::set_mcp_enabled(&dir.path().join("data"), false).unwrap();
     let disabled: Value = admin(Method::GET, lan)
         .send()
         .await
@@ -122,7 +122,7 @@ async fn desktop_lan_mcp_round_trip() {
     if let Ok(res) = rpc().bearer_auth(bearer).send().await {
         assert_eq!(res.status(), StatusCode::FORBIDDEN)
     }
-    node_tools_server::set_mcp_enabled(&dir.path().join("data"), true).unwrap();
+    super_toolbox_server::set_mcp_enabled(&dir.path().join("data"), true).unwrap();
     tokio::time::timeout(Duration::from_secs(6), async {
         loop {
             if let Ok(res) = rpc().bearer_auth(bearer).send().await {
@@ -153,7 +153,7 @@ async fn desktop_lan_mcp_round_trip() {
 #[tokio::test]
 async fn desktop_switch_blocks_local_mcp_only() {
     use axum::{body::Body, http::Request};
-    use node_tools_server::{mcp_enabled, set_mcp_enabled, subscribe_mcp_changes};
+    use super_toolbox_server::{mcp_enabled, set_mcp_enabled, subscribe_mcp_changes};
     use tower::ServiceExt;
 
     let dir = tempfile::tempdir().unwrap();

@@ -118,7 +118,7 @@ export function parseErrorSamples(samples: unknown): ParsedErrorSample[] {
 	return out;
 }
 
-export const LOADTEST_REPORT_EXPORT_KIND = "node-tools.loadtest-report";
+export const LOADTEST_REPORT_EXPORT_KIND = "super-toolbox.loadtest-report";
 export const LOADTEST_REPORT_EXPORT_VERSION = 1;
 
 export type LoadtestReportExport = {

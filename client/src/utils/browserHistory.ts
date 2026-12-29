@@ -12,8 +12,8 @@ export function playbackLinkValidity(response: {code: number; result?: {type?: s
 	return response.result.type === "file" && response.result.isVideo ? "valid" : "invalid";
 }
 
-const PLAYBACK_KEY = "node-tools:playback-history:v1";
-const READING_KEY = "node-tools:reading-history:v1";
+const PLAYBACK_KEY = "super-toolbox:playback-history:v1";
+const READING_KEY = "super-toolbox:reading-history:v1";
 const MAX_ITEMS = 200;
 const validMd5 = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
 const finite = (value: unknown, fallback: number) => typeof value === "number" && Number.isFinite(value) ? value : fallback;

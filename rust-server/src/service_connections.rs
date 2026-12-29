@@ -202,7 +202,7 @@ impl Connections {
 
     fn lookup(&self, headers: &HeaderMap) -> Result<String, &'static str> {
         let id = headers
-            .get("x-node-tools-service")
+            .get("x-super-toolbox-service")
             .and_then(|value| value.to_str().ok())
             .ok_or(NOT_FOUND)?;
         self.lock()?
@@ -225,7 +225,7 @@ impl Connections {
     ) -> Result<String, String> {
         let denied = "请先登录远程服务";
         let token = headers
-            .get("x-node-tools-account")
+            .get("x-super-toolbox-account")
             .and_then(|h| h.to_str().ok())
             .filter(|token| !token.is_empty())
             .ok_or(denied)?;
@@ -308,15 +308,15 @@ impl Connections {
             self.client()?.request(parts.method.clone(), target)
         };
         for key in [
-            "x-node-tools-account",
-            "x-node-tools-database",
-            "x-node-tools-mcp-settings",
-            "x-node-tools-server-settings",
+            "x-super-toolbox-account",
+            "x-super-toolbox-database",
+            "x-super-toolbox-mcp-settings",
+            "x-super-toolbox-server-settings",
             "content-type",
             "range",
         ] {
             if let Some(value) = parts.headers.get(key) {
-                request = request.header(key, value);
+                request = request.header(key.replace("x-super-toolbox-", "x-node-tools-"), value);
             }
         }
         let query = queries::inspect(&parts, base, &mut body).await?;
@@ -360,6 +360,7 @@ impl Connections {
         };
         let mut response = Response::builder()
             .status(remote.status())
+            .header("x-super-toolbox-origin", base)
             .header("x-node-tools-origin", base)
             .header(header::CONTENT_TYPE, safe_type)
             .header(header::CACHE_CONTROL, "no-store")
@@ -537,10 +538,10 @@ mod tests {
                 "/accounts/login",
                 post(async |headers: HeaderMap, body: axum::body::Bytes| {
                     for key in [
-                        "x-node-tools-desktop",
+                        "x-super-toolbox-desktop",
                         "cookie",
                         "authorization",
-                        "x-node-tools-service",
+                        "x-super-toolbox-service",
                     ] {
                         assert!(!headers.contains_key(key));
                     }
@@ -561,9 +562,9 @@ mod tests {
         store.test(&url).await.unwrap();
         let id = store.bootstrap(&url).unwrap();
         let req = axum::http::Request::post("/accounts/login")
-            .header("x-node-tools-service", &id)
-            .header("x-node-tools-account", "remote")
-            .header("x-node-tools-desktop", "private")
+            .header("x-super-toolbox-service", &id)
+            .header("x-super-toolbox-account", "remote")
+            .header("x-super-toolbox-desktop", "private")
             .header("cookie", "private")
             .header("authorization", "private")
             .body(Body::from(vec![0u8, 255]))

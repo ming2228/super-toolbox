@@ -7,7 +7,7 @@ edition = "2021"
 debug-channel = []
 
 [lib]
-name = "node_tools_server"
+name = "super_toolbox_server"
 
 [dependencies]
 rsa={version="0.9",features=["pem"]}

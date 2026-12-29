@@ -125,14 +125,14 @@ export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 		const failed = (event: Event) => notification.error({
 			...notice, title: "下载失败", description: (event as CustomEvent<string>).detail,
 		});
-		window.addEventListener("node-tools-download", completed);
-		window.addEventListener("node-tools-download-error", failed);
+		window.addEventListener("super-toolbox-download", completed);
+		window.addEventListener("super-toolbox-download-error", failed);
 		void poll();
 		return () => {
 			stopped = true;
 			window.clearTimeout(timer);
-			window.removeEventListener("node-tools-download", completed);
-			window.removeEventListener("node-tools-download-error", failed);
+			window.removeEventListener("super-toolbox-download", completed);
+			window.removeEventListener("super-toolbox-download-error", failed);
 		};
 	}, [desktop, notification]);
 

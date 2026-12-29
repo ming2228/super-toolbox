@@ -11,7 +11,7 @@ import {test} from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 
 test("Redis Keys reuses warm connections and batches lookups", {timeout:30000}, async t=>{
-    const dir=await mkdtemp("/tmp/node-tools-redis-");
+    const dir=await mkdtemp("/tmp/super-toolbox-redis-");
     const socket=join(dir,"redis.sock");
     const children=[];
     const launch=(exe,args,env)=>{

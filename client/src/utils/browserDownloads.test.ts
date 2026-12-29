@@ -15,7 +15,7 @@ const storage = {
 const page = Object.assign(new EventTarget(), {
 	location: new URL("http://localhost/?server=" + server),
 	localStorage: storage,
-	nodeToolsDesktop: false,
+	superToolboxDesktop: false,
 });
 Object.assign(globalThis, {window: page, document: {
 	createElement: () => ({style: {}, click() {}}), body: {appendChild() {}, removeChild() {}},
@@ -30,7 +30,7 @@ const {startBrowserDownload} = await import("./utils.ts");
 const {browserDownloads, browserDownloadsChanged, browserDownloadLimit, clearBrowserDownloads} = await import("./browserDownloads.ts");
 beforeEach(() => {
 	page.location.hostname = "localhost";
-	page.nodeToolsDesktop = false;
+	page.superToolboxDesktop = false;
 	initializeUserStorage("root", false, service);
 	clearBrowserDownloads();
 });
@@ -70,7 +70,7 @@ test("remote pages and desktop do not write browser history", () => {
 	page.location.hostname = "192.168.1.20";
 	startBrowserDownload("blob:file", "remote");
 	page.location.hostname = "localhost";
-	page.nodeToolsDesktop = true;
+	page.superToolboxDesktop = true;
 	startBrowserDownload("blob:file", "desktop");
 	assert.deepEqual(browserDownloads(), []);
 });

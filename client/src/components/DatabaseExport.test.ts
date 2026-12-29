@@ -54,7 +54,7 @@ test("本机网页仅保存一次并按记录定位，导入防重复、失败�
 });
 
 test("桌面定位实际保存的下载记录，非 JSON 不保留文件内容，销毁后无法访问", async t => {
-	Object.assign(globalThis, {window: {nodeToolsDesktop: true, dispatchEvent() {}}});
+	Object.assign(globalThis, {window: {superToolboxDesktop: true, dispatchEvent() {}}});
 	t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
 	const post = t.mock.method(request, "post", async url => {
 		if (url === base) return started;
@@ -76,7 +76,7 @@ test("桌面定位实际保存的下载记录，非 JSON 不保留文件内容�
 });
 
 test("桌面 JSON 可以在定位后直接导入实际保存的同名副本", async t => {
-	Object.assign(globalThis, {window: {nodeToolsDesktop: true}});
+	Object.assign(globalThis, {window: {superToolboxDesktop: true}});
 	t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
 	const post = t.mock.method(request, "post", async url => url === base ? started :
 		url.endsWith("/progress") ? done : {success: true});

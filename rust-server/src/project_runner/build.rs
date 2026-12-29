@@ -318,7 +318,7 @@ pub(super) fn classpath(s: &Snapshot) -> Result<String, &'static str> {
     {
         return Err("未找到启动类，请核对模块与启动类");
     }
-    let file = target.join("node-tools-classpath.txt");
+    let file = target.join("super-toolbox-classpath.txt");
     if !file
         .metadata()
         .is_ok_and(|m| m.is_file() && m.len() <= 8 * 1024 * 1024)
@@ -464,7 +464,7 @@ mod tests {
         fs::write(&jar, b"").unwrap();
         fs::write(target.join("demo.jar.original"), b"").unwrap();
         assert_eq!(artifacts(&target), vec![jar.clone()]);
-        let cpfile = target.join("node-tools-classpath.txt");
+        let cpfile = target.join("super-toolbox-classpath.txt");
         let key = Key::new([42; 32]);
         let jdk = root.join("jdk");
         fs::create_dir(&jdk).unwrap();

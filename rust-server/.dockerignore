@@ -11,6 +11,7 @@ target/package/*
 !target/package/web/**
 
 !build.rs
+!docker-entrypoint.sh
 !target/package/http.js
 !target/package/storage.js
 !target/package/fonts.js

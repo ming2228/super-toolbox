@@ -32,7 +32,7 @@ pub(super) fn direct_web(req: &Request) -> bool {
             k.as_str().starts_with("x-forwarded-")
                 || matches!(
                     k.as_str(),
-                    "forwarded" | "x-real-ip" | "x-node-tools-service"
+                    "forwarded" | "x-real-ip" | "x-super-toolbox-service"
                 )
         })
         && ["origin", "referer"].iter().all(|key| {

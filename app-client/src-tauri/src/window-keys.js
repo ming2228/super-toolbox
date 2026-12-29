@@ -1,6 +1,6 @@
 // Injected only into the desktop main frame. Plain browser tabs keep their shortcuts.
 (() => {
-    if (!window.nodeToolsDesktop || window.top !== window) return;
+    if (!window.superToolboxDesktop || window.top !== window) return;
     const mac = navigator.platform.startsWith("Mac");
     window.addEventListener("keydown", event => {
         if (event.altKey || event.isComposing || (mac

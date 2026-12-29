@@ -212,7 +212,7 @@ fn retains_queries(req: &Request, desktop: bool) -> bool {
     // A browser, even on loopback, must always use the WebSocket grace period.
     req.extensions().get::<crate::accounts::Browser>().is_none()
         && (desktop
-            || (req.headers().get("x-node-tools-app-query").is_some_and(|v| v == "1")
+            || (req.headers().get("x-super-toolbox-app-query").is_some_and(|v| v == "1")
                 && !req.headers().contains_key("origin")
                 && !req.headers().contains_key("sec-fetch-site")))
 }
@@ -570,7 +570,7 @@ async fn dispatch(
     if let Some(settings) = &mut settings {
         if settings.policy.owner == "root"
             && debug_mcp::direct(&req, state.desktop)
-            && (!state.desktop || req.headers().contains_key("x-node-tools-desktop"))
+            && (!state.desktop || req.headers().contains_key("x-super-toolbox-desktop"))
         {
             settings.policy.permissions.push("project");
         } else if settings.policy.permissions.contains(&"project.query") {
@@ -593,8 +593,8 @@ async fn dispatch(
                 k.as_str(),
                 "host"
                     | "cookie"
-                    | "x-node-tools-database"
-                    | "x-node-tools-mcp-settings"
+                    | "x-super-toolbox-database"
+                    | "x-super-toolbox-mcp-settings"
                     | "sec-fetch-site"
             )
         })
@@ -695,7 +695,7 @@ async fn dispatch(
             if action.0 == "databaseManager"
                 && method != "GET"
                 && headers
-                    .get("x-node-tools-database")
+                    .get("x-super-toolbox-database")
                     .is_none_or(|v| v != "1")
             {
                 return Err("请求来源未授权".into());

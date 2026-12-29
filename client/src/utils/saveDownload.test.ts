@@ -12,7 +12,7 @@ afterEach(() => {
 function desktopEvents() {
 	const events: CustomEvent[] = [];
 	Object.assign(globalThis, {
-		window: {nodeToolsDesktop: true, dispatchEvent: (event: CustomEvent) => events.push(event)}
+		window: {superToolboxDesktop: true, dispatchEvent: (event: CustomEvent) => events.push(event)}
 	});
 	return events;
 }
@@ -31,7 +31,7 @@ test("desktop JSON exports send the file and announce the actual saved record", 
 		return {success: true, result: record};
 	});
 	assert.equal(await downloadJsonFile("数据", "{}"), "saved");
-	assert.deepEqual(events.map(({type, detail}) => [type, detail]), [["node-tools-download", record]]);
+	assert.deepEqual(events.map(({type, detail}) => [type, detail]), [["super-toolbox-download", record]]);
 });
 
 test("failed desktop downloads report a single error without a browser fallback", async (t) => {
@@ -39,7 +39,7 @@ test("failed desktop downloads report a single error without a browser fallback"
 	const post = t.mock.method(defaultInstance, "post", async () => ({success: false, message: "空间不足"}));
 	assert.equal(await saveDownload(new Blob(), "icon.svg", "download"), "failed");
 	assert.equal(post.mock.calls[0].arguments[0], "/appDownloads/save?kind=download");
-	assert.deepEqual(events.map(({type, detail}) => [type, detail]), [["node-tools-download-error", "空间不足"]]);
+	assert.deepEqual(events.map(({type, detail}) => [type, detail]), [["super-toolbox-download-error", "空间不足"]]);
 });
 
 test("browser downloads use a blob URL without sending the file to the server", async (t) => {

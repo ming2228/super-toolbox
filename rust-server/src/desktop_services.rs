@@ -33,7 +33,7 @@ impl Services {
     }
     pub(super) async fn dispatch(&self, req: Request, next: Next) -> Response {
         let path = req.uri().path();
-        let remote = req.headers().contains_key("x-node-tools-service");
+        let remote = req.headers().contains_key("x-super-toolbox-service");
         if path != "/desktopLogs"
             && !remote
             && path != "/serviceConnections"
@@ -44,7 +44,7 @@ impl Services {
         // No guest, MCP bearer or media-ticket exceptions on the client API.
         if !req
             .headers()
-            .get("x-node-tools-desktop")
+            .get("x-super-toolbox-desktop")
             .is_some_and(|v| v == self.token.as_str())
         {
             return axum::http::StatusCode::FORBIDDEN.into_response();
@@ -73,7 +73,7 @@ impl Services {
         // Resolve ownership on the selected server. Never send the file to that server
         // or open the local desktop account's download history for a remote user.
         let owner = self.connections.remote_user(req.headers()).await?;
-        let id = req.headers()["x-node-tools-service"]
+        let id = req.headers()["x-super-toolbox-service"]
             .to_str()
             .map_err(|e| e.to_string())?;
         let service = uuid::Uuid::parse_str(id).map_err(|e| e.to_string())?;

@@ -7,7 +7,7 @@ import {readCredential, storageKeys, writeCredential, type Credential} from "./s
 export {hasSavedSession};
 
 const key = sessionKey();
-const header = "X-Node-Tools-Account";
+const header = "X-Super-Toolbox-Account";
 // Keep the current document bound to its original account during a switch.
 let accountSession = "";
 let timer: number | undefined;
@@ -116,7 +116,7 @@ export function validateSession(token: string, data: Credential, renew: () => Pr
 function checkSession(response?: AxiosResponse) {
 	if (!response || !accountSession || usesLocalService()) return;
 	if (response.status !== 401 && !(response.data?.success === false && response.data.code === 401)) return;
-	if (response.config.headers.get(header) !== accountSession) return;
+	if ((response.config.headers.get(header) ?? response.config.headers.get("X-Node-Tools-Account")) !== accountSession) return;
 	setAccountSession("");
 	window.location.reload();
 }
@@ -132,19 +132,28 @@ export function attachAccountSession(instance: AxiosInstance) {
 				config.adapter = "fetch";
 				config.fetchOptions = {...config.fetchOptions, mode: url.origin === window.location.origin ? "same-origin" : "cors", redirect: "error"};
 			}
-			if (window.nodeToolsSession) config.headers.set("X-Node-Tools-Desktop", window.nodeToolsSession);
+			if (window.superToolboxSession) config.headers.set("X-Super-Toolbox-Desktop", window.superToolboxSession);
 			if (isDesktopApp() && (url.pathname === "/serviceConnections" || url.pathname.startsWith("/serviceConnections/"))) return config;
 			if (isDesktopApp() && activeServiceId() !== "local") {
-				config.headers.set("X-Node-Tools-Service", activeServiceId());
+				config.headers.set("X-Super-Toolbox-Service", activeServiceId());
 				if (url.pathname === "/accounts/session") config.timeout = 12000;
 			}
 			if (accountSession && url.pathname !== "/accounts/recover") config.headers.set(header, accountSession);
+			// 1.0.0 remote CORS preflights accept only the original header names.
+			if (webOrigin && !isDesktopApp()) {
+				for (const name of ["Account", "Database", "MCP-Settings", "Server-Settings"]) {
+					const key = "X-Super-Toolbox-" + name;
+					if (!config.headers.has(key)) continue;
+					config.headers.set("X-Node-Tools-" + name, config.headers.get(key));
+					config.headers.delete(key);
+				}
+			}
 		}
 		return config;
 	});
 	instance.interceptors.response.use(response => {
-		if (isDesktopApp() && activeServiceId() !== "local" && response.headers["x-node-tools-origin"]) {
-			setDesktopOrigin(response.headers["x-node-tools-origin"]);
+		if (isDesktopApp() && activeServiceId() !== "local" && response.headers["x-super-toolbox-origin"]) {
+			setDesktopOrigin(response.headers["x-super-toolbox-origin"]);
 		}
 		checkSession(response);
 		return response;

@@ -264,13 +264,13 @@ test("only the desktop client requests retention, including when Web runs on loo
 		Object.defineProperty(globalThis, "window", {configurable: true, value: {location: new URL("http://" + host)}});
 		assert.deepEqual(managedQueryOptions(), {managed: true});
 	}
-	Object.defineProperty(globalThis, "window", {configurable: true, value: {nodeToolsDesktop: true}});
+	Object.defineProperty(globalThis, "window", {configurable: true, value: {superToolboxDesktop: true}});
 	assert.deepEqual(managedQueryOptions(), {managed: true, retainOnDisconnect: true});
 });
 
 test("sockets honor TLS and bypass the desktop HTTP proxy for remote services", () => {
 	Object.defineProperty(globalThis, "window", {configurable: true, value: {
-		location: new URL("http://127.0.0.1:47863"), nodeToolsDesktop: true
+		location: new URL("http://127.0.0.1:47863"), superToolboxDesktop: true
 	}});
 	assert.equal(serviceSocketUrl("/watch"), "ws://127.0.0.1:47863/watch");
 	setDesktopOrigin("https://example.org");

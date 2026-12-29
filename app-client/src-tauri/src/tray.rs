@@ -1,5 +1,5 @@
 use crate::autostart;
-use node_tools_server::McpTray;
+use super_toolbox_server::McpTray;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
@@ -102,7 +102,7 @@ pub fn event(app: &AppHandle<tauri::DynRuntime>, event: tauri::RunEvent) {
         tauri::RunEvent::ExitRequested { api, .. } if !EXITING.load(Ordering::Acquire) => {
             // Both Cmd-Q and the tray's app.exit(0) arrive here. Only an
             // explicit confirmation may bypass the check on the next request.
-            if node_tools_server::has_desktop_project_runs() {
+            if super_toolbox_server::has_desktop_project_runs() {
                 api.prevent_exit();
                 exit_prompt::show(app);
             } else {
@@ -175,7 +175,7 @@ pub fn install<R: Runtime>(
             &quit,
         ],
     )?;
-    let builder = TrayIconBuilder::with_id("node-tools")
+    let builder = TrayIconBuilder::with_id("super-toolbox")
         .menu(&menu)
         .tooltip(crate::APP_NAME)
         .show_menu_on_left_click(true);
@@ -213,7 +213,7 @@ pub fn install<R: Runtime>(
         .build(app)?;
     if let Some(tray) = local {
         let handle = app.clone();
-        let mut changes = node_tools_server::subscribe_mcp_changes();
+        let mut changes = super_toolbox_server::subscribe_mcp_changes();
         let mut identity = tray.subscribe_identity();
         tauri::async_runtime::spawn(async move {
             loop {
@@ -224,7 +224,7 @@ pub fn install<R: Runtime>(
                     _ = identity.changed() => {}
                     _ = changes.changed() => {
                         if let Some(window) = handle.get_webview_window("main") {
-                            let _ = window.eval("window.dispatchEvent(new Event('node-tools-mcp-changed'))");
+                            let _ = window.eval("window.dispatchEvent(new Event('super-toolbox-mcp-changed'))");
                         }
                     }
                 }

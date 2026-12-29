@@ -19,6 +19,7 @@ pub fn stop_project_runners() {
     guardian::shutdown();
 }
 mod desktop_services;
+pub mod desktop_migration;
 mod service_connections;
 mod storage;
 mod web_access;
@@ -277,6 +278,28 @@ fn build_with_web(
     Ok((app.layer(axum::Extension(service)), tray))
 }
 
+// Normalize before authentication and routing. Never select between two credentials.
+fn normalize_toolbox_headers(headers: &mut HeaderMap) -> bool {
+    for (legacy, name) in [
+        ("x-node-tools-account", "x-super-toolbox-account"),
+        ("x-node-tools-database", "x-super-toolbox-database"),
+        ("x-node-tools-desktop", "x-super-toolbox-desktop"),
+        ("x-node-tools-service", "x-super-toolbox-service"),
+        ("x-node-tools-app-query", "x-super-toolbox-app-query"),
+        ("x-node-tools-export-id", "x-super-toolbox-export-id"),
+        ("x-node-tools-server-settings", "x-super-toolbox-server-settings"),
+        ("x-node-tools-mcp-settings", "x-super-toolbox-mcp-settings"),
+    ] {
+        if headers.get_all(legacy).iter().count() + headers.get_all(name).iter().count() > 1 {
+            return false;
+        }
+        if let Some(value) = headers.remove(legacy) {
+            headers.insert(name, value);
+        }
+    }
+    true
+}
+
 fn transport(
     mut app: Router,
     web: &std::path::Path,
@@ -299,6 +322,7 @@ fn transport(
         }));
     }
     app = app.layer(middleware::from_fn(move |mut req: Request, next: Next| {
+        let valid_headers = normalize_toolbox_headers(req.headers_mut());
         let desktop = desktop.as_ref();
         let media = desktop.is_some_and(|d| media_access(&req, d));
         let html = web_enabled
@@ -345,13 +369,16 @@ fn transport(
                         && req.uri().path() != "/favicon.svg"
                         && !req
                             .headers()
-                            .get("x-node-tools-desktop")
+                            .get("x-super-toolbox-desktop")
                             .is_some_and(|v| v == d.token.as_str()))
             });
         let asset = req.uri().path().starts_with("/bundled/");
         let immutable = !html && fingerprinted.is_match(req.uri().path());
         let mut index = index.clone();
         async move {
+            if !valid_headers {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
             if cross_origin {
                 return error(403, "仅允许同源访问").into_response();
             }
@@ -421,6 +448,17 @@ mod tests {
     use axum::body::{to_bytes, Body};
     use tower::ServiceExt;
 
+    #[test]
+    fn old_headers_are_normalized_without_mixing_credentials() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-node-tools-account", HeaderValue::from_static("old"));
+        assert!(normalize_toolbox_headers(&mut headers));
+        assert_eq!(headers["x-super-toolbox-account"], "old");
+        assert!(!headers.contains_key("x-node-tools-account"));
+        headers.insert("x-node-tools-account", HeaderValue::from_static("conflict"));
+        assert!(!normalize_toolbox_headers(&mut headers));
+    }
+
     #[tokio::test]
     async fn desktop_origin_auth_and_spa() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -452,7 +490,7 @@ mod tests {
                 .uri("/healthz")
                 .header("host", host)
                 .header("origin", origin)
-                .header("x-node-tools-desktop", token)
+                .header("x-super-toolbox-desktop", token)
                 .body(Body::empty())
                 .unwrap();
             assert_eq!(app.clone().oneshot(req).await.unwrap().status(), status);

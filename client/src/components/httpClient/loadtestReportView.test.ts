@@ -85,7 +85,7 @@ describe("loadtestReportView", () => {
 			series: [{t: 1, completed: 10, failed: 2, activeVus: 8, p95: 90, errorRate: 0.2}]
 		});
 		const exported = buildLoadtestReportExport(row, 1_700_000_000);
-		assert.equal(exported.kind, "node-tools.loadtest-report");
+		assert.equal(exported.kind, "super-toolbox.loadtest-report");
 		assert.equal(exported.version, 1);
 		assert.equal(exported.exportedAt, 1_700_000_000);
 		assert.deepEqual(exported.report, row);
@@ -132,7 +132,7 @@ describe("loadtestReportView", () => {
 		await zip.close();
 		const names = uniqueLoadtestReportExportFilenames([a, b]);
 		assert.deepEqual([...byName.keys()].sort(), [...names].sort());
-		assert.equal(byName.get(names[0]!)?.kind, "node-tools.loadtest-report");
+		assert.equal(byName.get(names[0]!)?.kind, "super-toolbox.loadtest-report");
 		assert.equal(byName.get(names[0]!)?.report.id, "ra");
 		assert.equal(byName.get(names[1]!)?.report.id, "rb");
 		assert.equal(byName.get(names[0]!)?.exportedAt, 1_700_000_100);

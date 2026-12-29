@@ -4,7 +4,7 @@ import {userStorage} from "./userStorage.ts";
 
 export type BrowserDownload = {name: string; createdAt: number};
 export const browserDownloadLimit = 100;
-export const browserDownloadsChanged = "node-tools-browser-downloads-changed";
+export const browserDownloadsChanged = "super-toolbox-browser-downloads-changed";
 const key = "browser-downloads:v1";
 
 export function browserDownloads(): BrowserDownload[] {

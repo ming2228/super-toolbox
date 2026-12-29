@@ -42,7 +42,7 @@ impl Origins {
 }
 
 const METHODS: &str = "GET, HEAD, POST, PUT, PATCH, DELETE";
-const HEADERS: &str = "content-type, range, x-node-tools-account, x-node-tools-database, x-node-tools-mcp-settings, x-node-tools-server-settings";
+const HEADERS: &str = "content-type, range, x-node-tools-account, x-node-tools-database, x-node-tools-mcp-settings, x-node-tools-server-settings, x-super-toolbox-account, x-super-toolbox-database, x-super-toolbox-mcp-settings, x-super-toolbox-server-settings";
 
 async fn cors(State(origins): State<Origins>, mut req: Request, next: Next) -> Response {
     if req.extensions().get::<MatchedPath>().is_none()
@@ -96,6 +96,8 @@ async fn cors(State(origins): State<Origins>, mut req: Request, next: Next) -> R
         if [
             "x-node-tools-desktop",
             "x-node-tools-service",
+            "x-super-toolbox-desktop",
+            "x-super-toolbox-service",
             "authorization",
         ]
         .iter()
@@ -183,7 +185,7 @@ mod tests {
                     method,
                     login,
                     WEB,
-                    "content-type, X-Node-Tools-Account",
+                    "content-type, X-Super-Toolbox-Account",
                 ))
                 .await
                 .unwrap();
@@ -192,8 +194,8 @@ mod tests {
             assert!(!res.headers().contains_key(ACCESS_CONTROL_ALLOW_CREDENTIALS));
         }
         for req in [
-            request("OPTIONS", login, WEB, "X-Node-Tools-Desktop"),
-            request("OPTIONS", login, WEB, "x-node-tools-service"),
+            request("OPTIONS", login, WEB, "X-Super-Toolbox-Desktop"),
+            request("OPTIONS", login, WEB, "x-super-toolbox-service"),
             request("OPTIONS", login, WEB, "authorization"),
             request("POST", login, "https://other.example.com", ""),
             request("POST", "/serviceConnections", WEB, ""),

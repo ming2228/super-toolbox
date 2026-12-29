@@ -9,7 +9,7 @@ it("uses the same-origin server settings API and changes only the requested swit
 	const requests: unknown[] = [];
 	axios.defaults.adapter = async config => {
 		const patch = config.data && JSON.parse(config.data);
-		requests.push([config.method, config.url, config.headers.get("X-Node-Tools-Server-Settings"), patch]);
+		requests.push([config.method, config.url, config.headers.get("X-Super-Toolbox-Server-Settings"), patch]);
 		Object.assign(state, patch);
 		return {config, headers: {}, status: 200, statusText: "OK",
 			data: {success: true, code: 200, message: "", result: {...state}}};

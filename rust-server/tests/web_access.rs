@@ -3,7 +3,7 @@ use axum::{
     extract::Request,
     Router,
 };
-use node_tools_server::{router, standalone_router_with_web, Desktop};
+use super_toolbox_server::{router, standalone_router_with_web, Desktop};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 

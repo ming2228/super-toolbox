@@ -7,7 +7,7 @@ export const SHARE_CATEGORIES = ["json", "sql", "redis", "cos", "mysql", "http"]
 export type ShareCategory = (typeof SHARE_CATEGORIES)[number];
 
 export type ShareEnvelope = {
-	format: "node-tools-share";
+	format: "super-toolbox-share" | "node-tools-share";
 	innerVersion: number;
 	ciphertext: string;
 };

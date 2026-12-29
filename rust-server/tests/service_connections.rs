@@ -3,7 +3,7 @@ use axum::{
     middleware::{self, Next},
     Router,
 };
-use node_tools_server::{router, standalone_router_with_web, Desktop};
+use super_toolbox_server::{router, standalone_router_with_web, Desktop};
 use serde_json::{json, Value};
 use tokio::{net::TcpListener, task::JoinHandle};
 use uuid::Uuid;
@@ -28,7 +28,7 @@ enum Mode {
 }
 
 async fn start(mode: Mode) -> Service {
-    assert!(node_tools_server::config_env::var_os("IMPORT_SQLITE").is_none());
+    assert!(super_toolbox_server::config_env::var_os("IMPORT_SQLITE").is_none());
     let profile = tempfile::tempdir().unwrap();
     let data = profile.path().join("data");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

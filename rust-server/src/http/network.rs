@@ -80,7 +80,11 @@ pub async fn send(
             let key = HeaderName::from_bytes(k.as_bytes())?;
             if matches!(
                 key.as_str(),
-                "host" | "content-length" | "transfer-encoding" | "x-node-tools-desktop"
+                "host"
+                    | "content-length"
+                    | "transfer-encoding"
+                    | "x-super-toolbox-desktop"
+                    | "x-node-tools-desktop"
             ) {
                 continue;
             }

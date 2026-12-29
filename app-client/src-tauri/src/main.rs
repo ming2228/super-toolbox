@@ -8,10 +8,11 @@ mod capture_native;
 #[cfg(windows)]
 mod instance;
 mod listener;
+mod upgrade;
 #[cfg(any(target_os = "macos", windows))]
 mod tray;
 
-use node_tools_server::Desktop;
+use super_toolbox_server::Desktop;
 use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 // The packaged Debug channel also uses Cargo's optimized release profile.
@@ -28,7 +29,7 @@ const DISPLAY_VERSION: &str = match option_env!("SUPER_TOOLBOX_DISPLAY_VERSION")
 
 #[tauri_runtime_cef::cef_entry_point]
 fn main() {
-    if node_tools_server::run_if_guardian() {
+    if super_toolbox_server::run_if_guardian() {
         return;
     }
     let background = cfg!(any(target_os = "macos", windows))
@@ -37,8 +38,12 @@ fn main() {
     let Some(instance) = instance::acquire(background).expect("Super Toolbox instance check failed") else {
         return;
     };
+    if let Err(error) = upgrade::prepare() {
+        upgrade::report(&error);
+        return;
+    }
     let mut runtime = tauri_runtime_cef::Cef::default();
-    if let Some(dir) = node_tools_server::config_env::var_os("CEF_CACHE") {
+    if let Some(dir) = super_toolbox_server::config_env::var_os("CEF_CACHE") {
         let dir = std::path::PathBuf::from(dir);
         if dir.is_absolute() {
             runtime = runtime.root_cache_path(dir);
@@ -77,15 +82,16 @@ fn main() {
                 init = format!(
                     r#"if(location.origin === "http://{host}") {{
                 Object.defineProperties(window, {{
+                    superToolboxDesktop: {{value:true}}, superToolboxMedia: {{value:"{media}"}}, superToolboxSession: {{value:"{token}"}},
                     nodeToolsDesktop: {{value:true}}, nodeToolsMedia: {{value:"{media}"}}, nodeToolsSession: {{value:"{token}"}}
                 }});
             }}"#
                 );
-                let data = node_tools_server::config_env::var_os("DATA")
+                let data = super_toolbox_server::config_env::var_os("DATA")
                     .map(std::path::PathBuf::from)
                     .unwrap_or(app.path().app_data_dir()?.join("data"));
-                if let Some(origin)=node_tools_server::config_env::var_os("REMOTE"){
-                    let id=node_tools_server::bootstrap_service_connection(&data,&origin.to_string_lossy())?;
+                if let Some(origin)=super_toolbox_server::config_env::var_os("REMOTE"){
+                    let id=super_toolbox_server::bootstrap_service_connection(&data,&origin.to_string_lossy())?;
                     url.query_pairs_mut().append_pair("service",&id);
                 }
                 let download_dir = app.path().download_dir().ok();
@@ -98,7 +104,7 @@ fn main() {
                 let _tray = tauri::async_runtime::block_on(async move {
                     let listener = tokio::net::TcpListener::from_std(socket)?;
                     let (router, tray) =
-                        node_tools_server::router_with_tray(web, data, Desktop { host, token, media, download_dir })
+                        super_toolbox_server::router_with_tray(web, data, Desktop { host, token, media, download_dir })
                             .inspect_err(|error| {
                                 #[cfg(target_os = "macos")]
                                 {
@@ -131,7 +137,7 @@ fn main() {
             };
             #[cfg(any(target_os = "macos", windows))]
             let init = format!(
-                "{init}\nif(window.nodeToolsDesktop) Object.defineProperty(window,'toolboxCapture',{{value:{{mac:{},defaultShortcut:'{}'}}}});\n{}",
+                "{init}\nif(window.superToolboxDesktop) Object.defineProperty(window,'toolboxCapture',{{value:{{mac:{},defaultShortcut:'{}'}}}});\n{}",
                 cfg!(target_os = "macos"), capture::DEFAULT_SHORTCUT, include_str!("window-keys.js")
             );
             let create = move |handle: &tauri::AppHandle<_>, label: String, visible: bool| {
@@ -180,7 +186,7 @@ fn main() {
         .expect("Super Toolbox startup failed")
         .run(|_app, _event| {
             if matches!(&_event, tauri::RunEvent::Exit) {
-                node_tools_server::stop_project_runners();
+                super_toolbox_server::stop_project_runners();
             }
             #[cfg(any(target_os = "macos", windows))]
             tray::event(_app, _event)

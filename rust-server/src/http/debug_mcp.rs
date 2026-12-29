@@ -7,7 +7,7 @@ pub(super) fn direct(req: &Request, desktop: bool) -> bool {
             "forwarded",
             "x-forwarded-for",
             "x-real-ip",
-            "x-node-tools-service",
+            "x-super-toolbox-service",
         ]
         .iter()
         .any(|name| req.headers().contains_key(*name))

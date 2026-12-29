@@ -19,7 +19,19 @@
 
 使用 `./super-toolbox-server --version` 查看独立服务端版本，无需启动服务或解锁钥匙串。启动日志显示独立服务端版本。MCP 的 serverInfo 使用桌面应用名称与显示版本，独立服务默认使用正式版应用信息。
 
-正式版桌面应用名称为 Super Toolbox，独立服务程序为 `super-toolbox-server`。原仓库、桌面应用标识 `local.nodetools.rust`、数据路径、钥匙串标识、MCP 地址和认证方式保持不变。服务端优先读取 `SUPER_TOOLBOX_*`，未设置时回退到对应的 `NODE_TOOLS_*`。保留已配置的 MCP 客户端名称和令牌变量即可。迁移时沿用原数据目录，勿同时启动两份服务写入同一目录。macOS 可能要求重新授权钥匙串，应用路径更改后请重新勾选开机启动。
+### 从 Super Toolbox 1.0.0 升级
+
+安装前请完全退出要升级的渠道（包括托盘），另行备份其数据目录和应用程序，预留足够的副本空间。正式版和 Debug 可以同时使用。请勿让两个进程共享同一个自定义数据或 CEF 目录。
+
+| 渠道 | 1.0.0 标识 | 新标识 | 首选端口 |
+| --- | --- | --- | --- |
+| 正式版 | `local.nodetools.rust` | `local.supertoolbox` | 47863 |
+| Debug | `local.nodetools.rust.debug` | `local.supertoolbox.debug` | 47873 |
+
+- 桌面端第一次启动会复制同渠道旧标识下的 `data`，保留原目录。macOS 数据根目录为 `~/Library/Application Support`，Windows 为 `%APPDATA%`。复制到临时目录后核对文件摘要、SQLite 数据库和账号密钥，通过后才切换目录。已存在且非空的新目录不会被覆盖。遇到错误请检查空间、符号链接、旧进程和权限，修复后重试。
+- CEF 启动前单独迁移同渠道浏览器存储，包含 Local Storage 和 IndexedDB，不复制进程锁和 Cookie。Web 按浏览器来源升级存储键，必要时请重新登录。macOS 可能要求再次允许钥匙串、截屏等权限。钥匙串使用新服务名并从旧标识读取原主密钥，保留旧条目。加密格式 v1 的固定参数沿用原值。
+- 服务器和桌面端优先读取 `SUPER_TOOLBOX_*`，兼容 `NODE_TOOLS_*`。显式指定 `DATA` 或有效的绝对路径 `CEF_CACHE` 时，对应目录直接沿用。独立服务沿用原数据目录。MCP 地址、令牌及已有客户端名称可继续使用。旧版请求头、分享文件和图文档可以读取，新版导出的文件不保证能由 1.0.0 导入。
+- 回退前完全退出新版，备份新数据并使用旧应用与原目录。升级后的新写入不会自动合并回旧目录。自定义目录和独立服务回退应使用升级前备份。不要删除旧钥匙串记录。
 
 在仓库根目录执行。需要 Node.js、pnpm、Rust stable。打包桌面端另需 Tauri 3 平台工具链、CMake 和 Ninja。首次构建需要联网下载 CEF。依赖版本见两个 Cargo.lock 和 pnpm-lock.yaml。
 
@@ -38,7 +50,7 @@ Debug 是用于验收的优化构建，保留行号信息、CEF 开发工具和�
 | 项目 | Debug | Release |
 | --- | --- | --- |
 | 名称 | Super Toolbox Debug | Super Toolbox |
-| 标识 | local.nodetools.rust.debug | local.nodetools.rust |
+| 标识 | local.supertoolbox.debug | local.supertoolbox |
 | 示例版本 | 0.1.27-debug.1 | 0.1.27 |
 | 内置 HTTP 与 MCP 首选端口 | 47873 | 47863 |
 | 可选 Web 首选端口 | 47875 | 47865 |
@@ -107,7 +119,7 @@ web_dir = "./web"
 web_origins = []
 ```
 
-- 修改后重启生效。SUPER_TOOLBOX_BIND（主机:端口）、SUPER_TOOLBOX_DATA、SUPER_TOOLBOX_WEB 优先于配置文件，其次使用内置默认值。相对路径从程序所在目录解析。Windows 可写 D:/node-tools/data。数据目录要可写且不能放在公开的 web 下。
+- 修改后重启生效。SUPER_TOOLBOX_BIND（主机:端口）、SUPER_TOOLBOX_DATA、SUPER_TOOLBOX_WEB 优先于配置文件，其次使用内置默认值。相对路径从程序所在目录解析。Windows 可写 D:/super-toolbox/data。数据目录要可写且不能放在公开的 web 下。
 - 端口范围 1 到 65535。端口占用或配置错误会终止启动，不会换端口。桌面内置模式保持原端口策略，不读取该文件。
 - 首次运行先在服务器终端设置 root 密码。选 1 随机生成，保存成功后仅在当前终端显示一次。选 2 手动输入并确认，输入不回显。取消后退出，下一次启动继续初始化。完成后浏览器提供账号密码登录和密钥找回，重启不会再次提示或显示密码。
 - 桌面与独立服务端统一要求新密码为 8 至 128 个 Unicode 码点，区分大小写，禁止空格、制表符、换行等空白字符。已有密码仍可用于登录或验证当前密码。仅桌面内置服务的 root 可免密。
@@ -125,7 +137,7 @@ App 和 Web 的 root 在本机和远程均拥有完整项目运行权限。root 
 ```sh
 # 在有 super-toolbox-server 和 web 的服务包目录执行，替换项目路径
 SUPER_TOOLBOX_BIND=127.0.0.1:47981 \
-SUPER_TOOLBOX_DATA="$HOME/.node-tools-java/data" \
+SUPER_TOOLBOX_DATA="$HOME/.super-toolbox-java/data" \
 SUPER_TOOLBOX_RUNNER_ROOTS="$HOME/work/my-service" \
 ./super-toolbox-server
 ```
@@ -235,7 +247,7 @@ App 和 Web 的 root 可以在侧栏「AI 集成」使用翻译、图文识别�
 - 没有 IDEA 文件时使用「新建启动配置」。从 pom.xml 识别模块，在标准 src/main/java 目录中查找常见 Java 入口，也支持手写完整类名。根模块填 `.`，其他模块填相对路径。编译、启动和运行期间均可「编辑配置」。保存保留进程、断点和日志。普通和 Debug 独立保留启动时的配置，已运行实例仍显示原配置端口，有变化时提示重启。下一次启动或重启使用点击时已保存的配置。仅修改启动选项可以复用上次的编译结果。本机 root 打开编辑窗口时会明文展示变量值和参数。请避免在共享屏幕时打开。配置列表不返回这些配置值。应用自行输出的内容可能出现在运行日志里。编译变量与启动变量分开管理。
 - 支持读取项目的 `.idea/workspace.xml`、`.idea/misc.xml`、`.idea/runConfigurations` 和 `.run` 中的 Application / Spring Boot 配置。选择主类、确认模块、JDK、变量名和 Maven 设置。端口覆盖只适用于接收 `--server.port` 的 Spring Boot 服务。应用本身的环境配置、注册、消息消费和定时任务仍会生效。
 - 首次编译需要服务端有匹配版本的 JDK 和 Maven。IDEA 中的复杂宏、插件参数、特殊类加载器不保证兼容。敏感参数请通过环境变量传入，不要填到 JVM 或程序命令行。
-- Maven Runner 环境变量仅传给构建，应用运行配置中的环境变量仅传给 Java。不会继承服务进程的全部环境。使用项目内或用户默认 Maven settings 路径。多模块构建使用 `-pl 模块 -am`，存在 default 配置时选用它。执行 compile 和 Maven Dependency Plugin 3.1.2 的 build-classpath，保留 generate-sources。按项目内 POM、选中 Profile 和 activeByDefault 静态推断编译变量。只对当前模块中能确认在编译阶段或之前执行的 Maven Enforcer requireEnvironmentVariable 强制规则做必填校验。普通 ${env.NAME} 引用列为可能需要的变量，是否需要由 Maven 实际执行决定。仅用于激活条件、已跳过的插件或有默认值的变量列为可选。两类均可留空，留空时不传入。未解析外部父 POM、settings.xml 激活条件或完整 Maven 有效模型，可能包含其他模块的变量。切换 Profile 可恢复本次编辑的草稿，保存仅保留选中 Profile 的编译变量。构建产物和 node-tools-classpath.txt 写入各模块的 target。
+- Maven Runner 环境变量仅传给构建，应用运行配置中的环境变量仅传给 Java。不会继承服务进程的全部环境。使用项目内或用户默认 Maven settings 路径。多模块构建使用 `-pl 模块 -am`，存在 default 配置时选用它。执行 compile 和 Maven Dependency Plugin 3.1.2 的 build-classpath，保留 generate-sources。按项目内 POM、选中 Profile 和 activeByDefault 静态推断编译变量。只对当前模块中能确认在编译阶段或之前执行的 Maven Enforcer requireEnvironmentVariable 强制规则做必填校验。普通 ${env.NAME} 引用列为可能需要的变量，是否需要由 Maven 实际执行决定。仅用于激活条件、已跳过的插件或有默认值的变量列为可选。两类均可留空，留空时不传入。未解析外部父 POM、settings.xml 激活条件或完整 Maven 有效模型，可能包含其他模块的变量。切换 Profile 可恢复本次编辑的草稿，保存仅保留选中 Profile 的编译变量。构建产物和 super-toolbox-classpath.txt 写入各模块的 target。
 - 启动、Debug 启动、重启和 MCP 调试启动优先复用本工具上次成功编译或构建的结果。服务重启后仍可复用。每个项目根目录保留最近一次成功构建的记录。0.3.4 及更早版本的记录需要重新编译一次。启动日志会提示是否命中缓存和未命中原因。
 - 编译缓存比较模块、JDK 配置及解析出的安装路径和版本、Maven 程序路径、Maven settings 路径、Maven Profile、编译环境变量。缓存文件只保存摘要和缺少输出目录的类路径序号。端口、名称、启动变量、JVM 参数、程序参数、Spring Profile、工作目录和缩短命令行方式不影响复用。切换启动类仍需确认目标 class 文件存在。
 - 成功编译后，Maven 可能为无输出的子模块列出未生成的 target/classes。工具仅对项目内具有 pom.xml 且当次编译后就没有输出目录的模块记录此状态。原有输出目录丢失、空模块状态变化、JAR 缺失、主类文件缺失或类路径变化会触发重新编译。从 0.3.15 起，Git 分支或 HEAD 提交变化会触发下一次启动重新编译。Git 仓库升级后旧缓存首次失效，无法确认 Git 状态时跳过复用。同一提交内未提交的源码、pom.xml 或表结构变化仍需手动选择「编译 → 重新编译」。
@@ -282,11 +294,11 @@ web_origins = ["https://web.example.com"]
 ### 前后端分开部署
 
 1. 在独立服务的 `config.toml` 的 `[server]` 下设置 `web_enabled = false`，重启后只提供 API，无需部署 web 目录。旧配置未写此项时仍提供页面。以下示例让 Rust 监听同机的 `127.0.0.1:47864`。
-2. 将 `rust-server/target/package/web/` 的内容复制到 Nginx 的 `/srv/node-tools/web/`，确保该目录直接包含 `index.html` 和 `bundled/`。配置、程序和数据都放在该目录之外。
+2. 将 `rust-server/target/package/web/` 的内容复制到 Nginx 的 `/srv/super-toolbox/web/`，确保该目录直接包含 `index.html` 和 `bundled/`。配置、程序和数据都放在该目录之外。
 3. 将以下内容放进 Nginx 的 `http` 块，替换域名和证书路径，确认已加载 `mime.types`。用 `nginx -t` 检查后重载。浏览器只访问 `https://tools.example.com/`，前端直接使用同源接口路径，不加 `/api` 前缀。
 
 ```nginx
-map "$request_method:$http_accept" $node_tools_page {
+map "$request_method:$http_accept" $super_toolbox_page {
     default 0;
     ~*^GET:.*text/html 1;
 }
@@ -296,7 +308,7 @@ server {
     server_name tools.example.com;
     ssl_certificate /etc/nginx/tls/tools.fullchain.pem;
     ssl_certificate_key /etc/nginx/tls/tools.key;
-    root /srv/node-tools/web;
+    root /srv/super-toolbox/web;
     client_max_body_size 128m;
     proxy_read_timeout 180s;
     proxy_set_header Host $http_host;
@@ -323,10 +335,10 @@ server {
     }
     location / {
         # GET /accounts、/redis 等页面导航与同名接口共用路径。
-        if ($node_tools_page) { rewrite ^ /index.html last; }
-        try_files $uri @node_tools_api;
+        if ($super_toolbox_page) { rewrite ^ /index.html last; }
+        try_files $uri @super_toolbox_api;
     }
-    location @node_tools_api {
+    location @super_toolbox_api {
         proxy_pass http://127.0.0.1:47864;
     }
 }
@@ -366,11 +378,12 @@ systemd、Docker 等可用 SUPER_TOOLBOX_ROOT_PASSWORD_FILE 指定密码文件�
 
 ### Docker
 
-也可在生成独立服务包后运行以下命令。镜像在 Linux 内重新编译二进制，复用 web 资源和构建好的 HTTP、存储、图片和字体 QuickJS 脚本包。
+也可在生成独立服务包后运行以下命令。镜像在 Linux 内重新编译二进制，复用 web 资源和构建好的数据库结构、HTTP、存储、独立解析器、字体和 MCP 脚本包。请重新生成整套资源，不要混用旧版产物。
 
 ```sh
 docker build -t super-toolbox-server ./rust-server
-docker run --rm -it -p 127.0.0.1:47864:47864 -v node-tools-data:/opt/node-tools/data super-toolbox-server
+# 旧部署保留原卷名，推荐挂载到 /opt/super-toolbox/data。未指定数据目录且新目录为空时，也会沿用挂载在 /opt/node-tools/data 的旧卷。
+docker run --rm -it -p 127.0.0.1:47864:47864 -v super-toolbox-data:/opt/super-toolbox/data super-toolbox-server
 ```
 
 ## 桌面运行
@@ -412,7 +425,7 @@ SUPER_TOOLBOX_REMOTE=http://127.0.0.1:47864 "/Applications/Super Toolbox.app/Con
 
 ## SQLite 数据
 
-桌面端默认使用应用数据目录下的 data，macOS 上为 ~/Library/Application Support/local.nodetools.rust/data。独立服务默认使用可执行文件旁的 data。两者均支持 SUPER_TOOLBOX_DATA。请勿让多个进程同时管理同一份密钥库。远程模式使用远端数据。
+桌面端默认使用应用数据目录下的 data，macOS 上为 ~/Library/Application Support/local.supertoolbox/data。独立服务默认使用可执行文件旁的 data。两者均支持 SUPER_TOOLBOX_DATA。请勿让多个进程同时管理同一份密钥库。远程模式使用远端数据。
 
 账号库 accounts.db、隐藏的主密钥记录和 root 工作区在数据目录下，下属的工作区位于 user-data/<UUID>/。请停止服务后整体备份，保留隐藏文件。macOS 和 Windows 还依赖原系统账号的钥匙串或 DPAPI。Linux 应限制数据目录为服务用户独占，保留主密钥文件权限。跨机器迁移业务数据请用导出和导入。
 

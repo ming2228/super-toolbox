@@ -18,7 +18,7 @@ async function port(){
     const value=s.address().port;s.close();await once(s,"close");return String(value);
 }
 test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
-    const dir=await mkdtemp("/tmp/node-tools-sql-");
+    const dir=await mkdtemp("/tmp/super-toolbox-sql-");
     const children=[];
     const launch=(exe,args,env=process.env)=>{
         const child=spawn(exe,args,{cwd:dir,env,stdio:["ignore","pipe","inherit"]});

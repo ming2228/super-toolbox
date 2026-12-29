@@ -320,7 +320,7 @@ pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
     }
     if op == "preview" {
         let tmp =
-            std::env::temp_dir().join(format!("node-tools-merge-preview-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("super-toolbox-merge-preview-{}", uuid::Uuid::new_v4()));
         let mut opts = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -392,7 +392,7 @@ pub fn run(op: &str, raw: &str) -> Result<Value, Error> {
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
-                    .starts_with("node-tools-merge-preview-")
+                    .starts_with("super-toolbox-merge-preview-")
             {
                 return Err("无效预览目录".into());
             }

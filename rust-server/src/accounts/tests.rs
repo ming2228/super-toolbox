@@ -34,12 +34,12 @@ async fn request(router: &Router, token: &str, path: &str, method: &str, body: V
     let req = Request::builder()
         .uri(path)
         .method(method)
-        .header("x-node-tools-mcp-settings", "1")
-        .header("x-node-tools-database", "1")
+        .header("x-super-toolbox-mcp-settings", "1")
+        .header("x-super-toolbox-database", "1")
         .header("host", "127.0.0.1:1234")
         .header("content-type", "application/json")
-        .header("x-node-tools-desktop", "desktop")
-        .header("x-node-tools-account", token)
+        .header("x-super-toolbox-desktop", "desktop")
+        .header("x-super-toolbox-account", token)
         .body(Body::from(body.to_string()))
         .unwrap();
     let response = router.clone().oneshot(req).await.unwrap();

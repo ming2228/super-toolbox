@@ -38,7 +38,7 @@ async function workspace(t,source){
     runInNewContext(source,context);
     await context.initialize();
     return async packet=>{
-        const headers={"x-node-tools-database":"1"};
+        const headers={"x-super-toolbox-database":"1"};
         return JSON.parse(await context.dispatch(JSON.stringify({method:"GET",headers,query:{},...packet}))).response;
     };
 }

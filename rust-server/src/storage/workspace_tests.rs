@@ -5,7 +5,7 @@ async fn request(store: &Storage, path: &str, body: Value) -> Value {
     let method = if body.is_null() { "GET" } else { "POST" };
     store
         .call(json!({"path":path,"method":method,"body":body,"query":{},
-        "allowedPermissions":["strings"],"headers":{"x-node-tools-database":"1","x-node-tools-mcp-settings":"1"}}))
+        "allowedPermissions":["strings"],"headers":{"x-super-toolbox-database":"1","x-super-toolbox-mcp-settings":"1"}}))
         .await
         .unwrap()["response"]
         .clone()

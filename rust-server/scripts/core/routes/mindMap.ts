@@ -53,7 +53,7 @@ const create = z.union([
 	z.object({name: name.optional(), kind: z.literal("mind-map").default("mind-map"), topics: topics.optional(), flow: z.never().optional()}),
 	z.object({name: name.optional(), kind: z.literal("flowchart"), flow: flow.optional(), topics: z.never().optional()})
 ]);
-const portableHeader = {format: z.literal(DIAGRAM_FORMAT), version: z.literal(DIAGRAM_VERSION), name};
+const portableHeader = {format: z.preprocess(value => value === "node-tools.diagram" ? DIAGRAM_FORMAT : value, z.literal(DIAGRAM_FORMAT)), version: z.literal(DIAGRAM_VERSION), name};
 const portableId = z.preprocess((id) => typeof id !== "string" || !id.trim() ? undefined : id, topicId.optional());
 const portableNode = z.object({
 	id: portableId, title: textNode.shape.label,

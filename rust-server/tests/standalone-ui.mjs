@@ -98,7 +98,7 @@ try {
                 form.getByRole("button", {name:loginPassword ? "登录并切换" : "使用已保存的登录"}).click(),
             ]);
             await signedIn(remote);
-            assert.equal(await remote.evaluate(() => sessionStorage.getItem("node-tools:web-server")), url);
+            assert.equal(await remote.evaluate(() => sessionStorage.getItem("super-toolbox:web-server")), url);
         };
         await switchTo(origin, password);
         await switchTo(api);

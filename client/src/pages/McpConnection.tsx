@@ -41,9 +41,9 @@ export default function McpConnection({addresses, manage = false}: {addresses: s
 			timer = window.setTimeout(load, data.enabled && data.serviceEnabled && !data.addresses.length ? 3000 : 15000);
 		};
 		void load();
-		window.addEventListener("node-tools-mcp-changed", load);
+		window.addEventListener("super-toolbox-mcp-changed", load);
 		return () => {
-			window.removeEventListener("node-tools-mcp-changed", load);
+			window.removeEventListener("super-toolbox-mcp-changed", load);
 			cancelled = true;
 			window.clearTimeout(timer);
 		};

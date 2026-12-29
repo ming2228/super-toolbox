@@ -349,7 +349,7 @@ mod tests {
     fn upload(name: &str, content: &str) -> Request {
         Request::post("/appDownloads/save")
             .header("host","127.0.0.1:1234")
-            .header("x-node-tools-desktop","fixture")
+            .header("x-super-toolbox-desktop","fixture")
             .header("content-type","multipart/form-data; boundary=abc")
             .body(Body::from(format!("--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n{content}\r\n--abc--\r\n"))).unwrap()
     }
@@ -450,7 +450,7 @@ mod tests {
         )
         .unwrap();
         let mut bad = upload("bad.txt", "bad");
-        bad.headers_mut().remove("x-node-tools-desktop");
+        bad.headers_mut().remove("x-super-toolbox-desktop");
         assert_eq!(app.clone().oneshot(bad).await.unwrap().status(), 403);
         for (name, expected) in [
             ("../bad.txt", false),

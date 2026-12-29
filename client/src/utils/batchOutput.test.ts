@@ -5,7 +5,7 @@ import {BatchOutput, batchDestination, batchByteLimit} from "./batchOutput.ts";
 import {initializeUserStorage} from "./userStorage.ts";
 
 test("only loopback Web or the built-in desktop root can select a directory", () => {
- const page = {location:new URL("http://127.0.0.1:1234"), nodeToolsDesktop:false};
+ const page = {location:new URL("http://127.0.0.1:1234"), superToolboxDesktop:false};
  Object.assign(globalThis,{window:page});
  try {
   initializeUserStorage("member");
@@ -14,7 +14,7 @@ test("only loopback Web or the built-in desktop root can select a directory", ()
   assert.equal(batchDestination(),"browser");
   initializeUserStorage("root");
   assert.equal(batchDestination(),"browser");
-  page.nodeToolsDesktop = true;
+  page.superToolboxDesktop = true;
   assert.equal(batchDestination(),"directory");
   initializeUserStorage("member");
   assert.equal(batchDestination(),"app");

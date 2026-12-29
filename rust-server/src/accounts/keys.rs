@@ -67,7 +67,7 @@ fn open(key: &Key, aad: &str, data: Vec<u8>) -> Result<Key, String> {
     Ok(Key::new(plain.try_into().map_err(|_| "用户密钥长度无效")?))
 }
 
-pub(super) fn initialize(db: &mut Connection, dir: &Path) -> Result<(Key, Key), String> {
+pub(crate) fn initialize(db: &mut Connection, dir: &Path) -> Result<(Key, Key), String> {
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(err)?;
@@ -104,7 +104,7 @@ pub(super) fn provision(db: &Connection, master: &Key, id: &str) -> Result<(), S
     Ok(())
 }
 
-pub(super) fn recover(db: &Connection, master: &Key, id: &str) -> Result<Key, String> {
+pub(crate) fn recover(db: &Connection, master: &Key, id: &str) -> Result<Key, String> {
     let bytes = db
         .query_row("SELECT recovery FROM account_keys WHERE id=?1", [id], |r| {
             r.get(0)

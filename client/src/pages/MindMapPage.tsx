@@ -17,8 +17,8 @@ import {DIAGRAM_FILE_LIMIT, DIAGRAM_LABEL, type DiagramDocument, type DiagramKin
 import {downloadDiagramFile, exportDiagram, type DiagramExportFormat} from "../utils/diagramExport.ts";
 import "./MindMapPage.css";
 
-const ACTIVE_ID = "node-tools:mind-map:active";
-const MIGRATED_KEY = "node-tools:mind-map:sqlite-migrated";
+const ACTIVE_ID = "super-toolbox:mind-map:active";
+const MIGRATED_KEY = "super-toolbox:mind-map:sqlite-migrated";
 
 type Draft = {file: DiagramDocument; document: DiagramDocument};
 type NameEntry = {id: string; name: string; kind: DiagramKind};

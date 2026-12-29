@@ -202,7 +202,7 @@ export function AccountButton({account, collapsed, active}: {account: Session; c
 
 	useEffect(() => {
 		if (account.hasRecoveryKey) return;
-		const key = "node-tools:recovery-reminder";
+		const key = "super-toolbox:recovery-reminder";
 		try {
 			if (userStorage.getItem(key)) return;
 			userStorage.setItem(key, "1");

@@ -11,7 +11,7 @@ function fixture(t) {
     t.after(()=>rmSync(root,{recursive:true,force:true}));
     mkdirSync(path.join(root,"src-tauri"));
     const version = value => writeFileSync(path.join(root,"src-tauri/tauri.conf.json"),JSON.stringify({
-        productName:"Super Toolbox",identifier:"local.nodetools.rust",version:value
+        productName:"Super Toolbox",identifier:"local.supertoolbox",version:value
     }));
     version("0.1.27");
     return {root,version};
@@ -33,13 +33,13 @@ test("default builds count only successful Debug installers for this version", t
     const {root,version} = fixture(t);
     const debug = buildChannel(root,[]);
     assert.equal(debug.displayVersion,"0.1.27-debug.1");
-    assert.equal(debug.identifier,"local.nodetools.rust.debug");
+    assert.equal(debug.identifier,"local.supertoolbox.debug");
     assert.equal(bundleConfig(debug).bundle.macOS.bundleVersion,"1");
     assert.equal(buildChannel(root,["--debug"]).build,1);
     recordBuild(debug);
     const release=buildChannel(root,["--release","--target","x86_64-apple-darwin"]);
     assert.deepEqual(release.options,["--target","x86_64-apple-darwin"]);
-    assert.equal(release.identifier,"local.nodetools.rust");
+    assert.equal(release.identifier,"local.supertoolbox");
     assert.equal(release.displayVersion,"0.1.27");
     recordBuild(release);
     assert.equal(buildChannel(root,[]).build,2);

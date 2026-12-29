@@ -86,7 +86,7 @@ fn diagnostics_heap() {
         for batch in 0..6 {
             for i in 0..10 {
                 let sql=format!("select * from t_{batch}_{i} where id = '{i}' and name like 'item%' order by id limit 500");
-                let res=worker.call(json!({"method":"POST","path":"databaseManager/query/diagnostics","query":{},"headers":{"x-node-tools-database":"1"},"body":{"sql":sql}})).unwrap();
+                let res=worker.call(json!({"method":"POST","path":"databaseManager/query/diagnostics","query":{},"headers":{"x-super-toolbox-database":"1"},"body":{"sql":sql}})).unwrap();
                 assert_eq!(res["response"]["result"], json!([]), "{res}");
             }
             let before = rt.memory_usage();

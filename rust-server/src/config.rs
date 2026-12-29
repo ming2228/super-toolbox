@@ -52,7 +52,7 @@ pub struct Settings {
 pub fn load() -> Result<Settings, Box<dyn std::error::Error>> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("无法确定程序所在目录")?;
-    Ok(read_settings(root, node_tools_server::config_env::var_os)?)
+    Ok(read_settings(root, super_toolbox_server::config_env::var_os)?)
 }
 
 fn read_settings(

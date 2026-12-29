@@ -43,7 +43,7 @@ export function afterFirstPaint(ready:()=>void, host:Pick<Window,"requestAnimati
 }
 
 export async function request(action:string, payload:unknown = {}, signal?:AbortSignal) {
-	const credential = window.toolboxCapture?.ticket ?? window.nodeToolsSession;
+	const credential = window.toolboxCapture?.ticket ?? window.superToolboxSession;
 	if (!window.toolboxCapture || !credential) throw new Error("仅桌面应用可用");
 	const result = await fetch("/__capture/" + action, {
 		method:"POST", cache:"no-store", redirect:"error", signal,

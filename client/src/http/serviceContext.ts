@@ -2,7 +2,7 @@ import {credentialKey} from "./sessionStore.ts";
 import {isLocalWebService, webServiceId} from "./webServer.ts";
 import {isDesktopApp, webOrigin} from "./apiBase.ts";
 
-const activeKey = "node-tools:service";
+const activeKey = "super-toolbox:service";
 const valid = (id: string) => id === "local" || /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
 
 function initialService() {
@@ -33,7 +33,7 @@ export function isLocalRunnerService() {
 	return isLocalWebService(window.location.hostname, webOrigin);
 }
 export const sessionKey = (id = current) => credentialKey(id);
-const identityKey = (id: string) => "node-tools:service-user:" + id;
+const identityKey = (id: string) => "super-toolbox:service-user:" + id;
 
 export function switchService(id: string) {
 	if (!isDesktopApp() || !valid(id)) throw new Error("无效的服务连接");
@@ -59,7 +59,7 @@ export function forgetService(id: string) {
 	window.localStorage.removeItem(sessionKey(id));
 	window.sessionStorage.removeItem(sessionKey(id));
 	window.sessionStorage.removeItem(identityKey(id));
-	const prefix = "node-tools:service:" + id + ":";
+	const prefix = "super-toolbox:service:" + id + ":";
 	for (const key of Object.keys(window.localStorage)) {
 		if (key.startsWith(prefix)) window.localStorage.removeItem(key);
 	}

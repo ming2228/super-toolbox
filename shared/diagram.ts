@@ -3,7 +3,7 @@ import type {MindMapComment, MindMapDocument, MindMapSummary, MindMapTopic} from
 export const DIAGRAM_LABEL = {"mind-map": "脑图", flowchart: "流程图"} as const;
 export const FLOW_HANDLES = ["top", "right", "bottom", "left"] as const;
 export const FLOW_MAX_EDGES = 2000;
-export const DIAGRAM_FORMAT = "node-tools.diagram";
+export const DIAGRAM_FORMAT = "super-toolbox.diagram";
 export const DIAGRAM_VERSION = 1;
 export const DIAGRAM_FILE_LIMIT = 6 * 1024 * 1024;
 

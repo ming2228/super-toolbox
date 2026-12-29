@@ -1,3 +1,4 @@
+import "./utils/upgradeStorage.ts";
 import {StrictMode, type ReactNode} from "react";
 import {createRoot} from "react-dom/client";
 import {App, Button, ConfigProvider, Result, Spin, theme} from "antd";
@@ -26,7 +27,7 @@ function render(content: ReactNode) {
 }
 
 async function start() {
-	render(window.nodeToolsDesktop === true ? (
+	render(window.superToolboxDesktop === true ? (
 		<div className="service-login">
 			<ServiceConnections login />
 			<div className="service-spinner"><Spin size="large" /></div>
@@ -36,7 +37,7 @@ async function start() {
 	try {
 		const lanPage = !isDesktopApp() && /^\/(?:lan-upload\/?$|lan-receive\/?$|share\/[^/]+)/.test(window.location.pathname);
 		const account = lanPage ? undefined : !isDesktopApp() && !webOrigin ? null : await session();
-		if (account === null) return render(window.nodeToolsDesktop === true ? (
+		if (account === null) return render(window.superToolboxDesktop === true ? (
 			<div className="service-login">
 				<ServiceConnections login />
 				<LoginPage />

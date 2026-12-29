@@ -168,7 +168,7 @@ try {
 	await page.reload();
 	async function mount(target, ticket) {
 		await target.evaluate(ticket => {
-			window.nodeToolsDesktop = !ticket;
+			window.superToolboxDesktop = !ticket;
 			window.toolboxCapture = {ticket};
 		}, ticket);
 		await target.addScriptTag({type:"module", content:bundle.outputFiles.find(f => f.path.endsWith(".js")).text});

@@ -26,7 +26,7 @@ const root = apiUrl("/databaseManager/connections");
 const consoles = apiUrl("/databaseManager/query-consoles");
 const workspace = apiUrl("/databaseManager/workspace-tabs");
 const clipboard = apiUrl("/databaseManager/clipboard");
-const changes = {headers: {"X-Node-Tools-Database": "1"}};
+const changes = {headers: {"X-Super-Toolbox-Database": "1"}};
 // Only the registration and control round trips are bounded. SQL runs independently.
 const queryControl = {...changes, timeout: 8000};
 const connection = (id: string) => `${root}/${encodeURIComponent(id)}`;
@@ -74,9 +74,9 @@ export default {
 
 	ddl: (target: DatabaseTarget, refresh = false) => request.get<DatabaseDdl>(`${connection(target.connectionId)}/ddl`,
 		{...tableParams(target), ...(refresh ? {refresh: "1"} : {})}),
-	ddlDefinition: (target: DatabaseTarget, options: {session?: string; sourceSession?: string; refresh?: boolean} = {}) => request.get<DatabaseDdlDefinition>(
-		`${connection(target.connectionId)}/ddl/definition`, {...tableParams(target), ...(options.session ? {session: options.session} : {}),
-			...(options.sourceSession ? {sourceSession: options.sourceSession} : {}), ...(options.refresh ? {refresh: "1"} : {})}),
+	ddlDefinition: (target: DatabaseTarget, options: {session?: string; sourceSession?: string; refresh?: boolean} = {}, signal?: AbortSignal) =>
+		request.get<DatabaseDdlDefinition>(`${connection(target.connectionId)}/ddl/definition`, {...tableParams(target), ...(options.session ? {session: options.session} : {}),
+			...(options.sourceSession ? {sourceSession: options.sourceSession} : {}), ...(options.refresh ? {refresh: "1"} : {})}, {signal}),
 	columnDdl: (id: string, {sourceSession, temporary, ...source}: DatabaseColumnSource, session: string | undefined, signal: AbortSignal) =>
 		request.get<DatabaseColumnDdl>(`${connection(id)}/ddl/column`, {...source, ...((sourceSession && session) ? {sourceSession, session} : {}),
 			...(temporary ? {temporary: "true"} : {})}, {signal}),

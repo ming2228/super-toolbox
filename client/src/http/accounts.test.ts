@@ -9,7 +9,7 @@ it("uses the current desktop session after switching accounts and clears it afte
 		Reflect.deleteProperty(globalThis, "window");
 	});
 	Object.assign(globalThis, {window: {
-		nodeToolsDesktop: true, nodeToolsSession: "desktop",
+		superToolboxDesktop: true, superToolboxSession: "desktop",
 		location: new URL("http://localhost/")
 	}});
 
@@ -17,7 +17,7 @@ it("uses the current desktop session after switching accounts and clears it afte
 	const requests: [string, unknown][] = [];
 	axios.defaults.adapter = async config => {
 		const path = config.url!;
-		requests.push([path, config.headers.get("X-Node-Tools-Account")]);
+		requests.push([path, config.headers.get("X-Super-Toolbox-Account")]);
 		let result: unknown = null;
 		if (path === "/accounts/session") {
 			result = active && {id: active, token: active === "root" ? "" : active + "-session"};

@@ -14,7 +14,7 @@ const page = await browser.newPage({viewport: {width: 1260,height: 840}});
 page.setDefaultTimeout(30000);
 page.on("pageerror", error => console.error(error.message));
 await page.addInitScript(({origin,token})=>{
-    if(location.origin===origin) Object.assign(window,{nodeToolsDesktop:true,nodeToolsSession:token});
+    if(location.origin===origin) Object.assign(window,{superToolboxDesktop:true,superToolboxSession:token});
 },{origin,token});
 const button = (name, scope=page) => scope.getByRole("button",{name: new RegExp(name.split("").join("\\s*"))});
 const dialog = page.getByRole("dialog");

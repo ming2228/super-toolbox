@@ -14,13 +14,14 @@ RUN cargo build --release --locked --bin super-toolbox-server
 FROM debian:bookworm-slim
 COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 ca-certificates && rm -rf /var/lib/apt/lists/*
-WORKDIR /opt/node-tools
+WORKDIR /opt/super-toolbox
 COPY --from=build /src/target/release/super-toolbox-server ./
 COPY target/package/web ./web
 RUN mkdir data && chown 10001:10001 data && \
     printf '%s\n' '[server]' 'host = "0.0.0.0"' 'port = 47864' > config.toml
-VOLUME ["/opt/node-tools/data"]
-ENV HOME=/opt/node-tools/data
+VOLUME ["/opt/super-toolbox/data"]
+ENV HOME=/opt/super-toolbox/data
 USER 10001:10001
 EXPOSE 47864
-ENTRYPOINT ["/opt/node-tools/super-toolbox-server"]
+COPY docker-entrypoint.sh ./
+ENTRYPOINT ["/bin/sh", "/opt/super-toolbox/docker-entrypoint.sh"]

@@ -11,18 +11,22 @@ mod platform {
     use std::path::{Path, PathBuf};
 
     const LABEL: &str = if crate::DEBUG_CHANNEL {
-        "local.nodetools.rust.debug"
+        "local.supertoolbox.debug"
     } else {
-        "local.nodetools.rust"
+        "local.supertoolbox"
     };
 
     fn agent() -> Result<PathBuf, String> {
+        agent_for(LABEL)
+    }
+
+    fn agent_for(label: &str) -> Result<PathBuf, String> {
         let home = std::env::home_dir()
             .filter(|p| p.is_absolute())
             .ok_or("无法获取用户主目录")?;
         Ok(home
             .join("Library/LaunchAgents")
-            .join(format!("{LABEL}.plist")))
+            .join(format!("{label}.plist")))
     }
 
     fn plist(exe: &Path) -> Result<String, String> {
@@ -84,10 +88,17 @@ mod platform {
     }
 
     pub fn enabled() -> Result<bool, String> {
-        registered(
-            &agent()?,
-            &std::env::current_exe().map_err(|e| e.to_string())?,
-        )
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        Ok(registered(&agent()?, &exe)? || legacy(&exe)?.is_some())
+    }
+
+    // A 1.0.0 login item remains usable after an in-place application upgrade.
+    fn legacy(exe: &Path) -> Result<Option<PathBuf>, String> {
+        let old = super_toolbox_server::desktop_migration::legacy_id(crate::DEBUG_CHANNEL);
+        let file = agent_for(old)?;
+        if !file.try_exists().map_err(|e| e.to_string())? { return Ok(None); }
+        let expected = plist(exe)?.replacen(LABEL, old, 1);
+        Ok((fs::read(&file).map_err(|e| e.to_string())? == expected.as_bytes()).then_some(file))
     }
 
     pub fn set(enabled: bool) -> Result<(), String> {
@@ -95,6 +106,10 @@ mod platform {
             .then(std::env::current_exe)
             .transpose()
             .map_err(|e| e.to_string())?;
+        if let Some(file) = legacy(&std::env::current_exe().map_err(|e| e.to_string())?)? {
+            if enabled { return Ok(()); }
+            update(&file, None)?;
+        }
         update(&agent()?, exe.as_deref())
     }
 

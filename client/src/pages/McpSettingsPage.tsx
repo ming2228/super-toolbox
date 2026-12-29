@@ -151,12 +151,12 @@ export default function McpSettingsPage() {
 		const reload = () => void refresh();
 		reload();
 		window.addEventListener("focus", reload);
-		window.addEventListener("node-tools-mcp-changed", reload);
+		window.addEventListener("super-toolbox-mcp-changed", reload);
 		return () => {
 			readVersion.current += 1;
 			accessVersion.current += 1;
 			window.removeEventListener("focus", reload);
-			window.removeEventListener("node-tools-mcp-changed", reload);
+			window.removeEventListener("super-toolbox-mcp-changed", reload);
 		};
 	}, [active, refresh]);
 

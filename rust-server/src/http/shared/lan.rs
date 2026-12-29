@@ -144,7 +144,7 @@ pub(in crate::http) async fn settings(
         "PUT" => {
             if !req
                 .headers()
-                .get("x-node-tools-mcp-settings")
+                .get("x-super-toolbox-mcp-settings")
                 .is_some_and(|v| v == "1")
             {
                 return Ok(crate::error(403, "缺少 MCP 设置请求头").into_response());
@@ -422,7 +422,7 @@ mod tests {
                 .extension(listener.parse::<SocketAddr>().unwrap())
                 .header("host", HOST)
                 .header("content-type", "application/json")
-                .header("x-node-tools-mcp-settings", "1")
+                .header("x-super-toolbox-mcp-settings", "1")
                 .body(Body::from(r#"{"enabled":true}"#))
                 .unwrap();
             let response = settings(&state, &store, req).await.unwrap();
@@ -520,7 +520,7 @@ mod tests {
             let mut req =
                 Request::put("/mcpSettings/lan").header("content-type", "application/json");
             if header {
-                req = req.header("x-node-tools-mcp-settings", "1");
+                req = req.header("x-super-toolbox-mcp-settings", "1");
             }
             let response = settings(
                 &state,

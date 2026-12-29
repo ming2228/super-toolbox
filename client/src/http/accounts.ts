@@ -64,13 +64,13 @@ async function targetAuth<T>(target: LoginTarget, path: string, body: object): P
   url = normalizeServer(target);
   if (!url || isDesktopApp()) throw new Error("服务地址无效");
  } else {
-  if (!isDesktopApp() || !window.nodeToolsSession || !target.id || target.id === "local" || target.id === activeServiceId()) {
+  if (!isDesktopApp() || !window.superToolboxSession || !target.id || target.id === "local" || target.id === activeServiceId()) {
    throw new Error("请选择其他服务");
   }
   // Only send desktop credentials to the built-in proxy, never to the typed URL.
   url = window.location.origin;
-  headers["X-Node-Tools-Desktop"] = window.nodeToolsSession;
-  headers["X-Node-Tools-Service"] = target.id;
+  headers["X-Super-Toolbox-Desktop"] = window.superToolboxSession;
+  headers["X-Super-Toolbox-Service"] = target.id;
  }
  try {
   const response = await fetch(url + path, {

@@ -30,8 +30,8 @@ export function openShareInner(envelope: unknown, shareKey: string): unknown {
 	if (!envelope || typeof envelope !== "object") {
 		throw Object.assign(new Error("文件损坏"), {statusCode: 400});
 	}
-	const env = envelope as ShareEnvelope;
-	if (env.format !== SHARE_FORMAT || (env.innerVersion !== SHARE_INNER_VERSION && env.innerVersion !== 2) || typeof env.ciphertext !== "string") {
+	const env = envelope as Omit<ShareEnvelope, "format"> & {format: unknown};
+	if ((env.format !== SHARE_FORMAT && env.format !== "node-tools-share") || (env.innerVersion !== SHARE_INNER_VERSION && env.innerVersion !== 2) || typeof env.ciphertext !== "string") {
 		throw Object.assign(new Error("文件损坏"), {statusCode: 400});
 	}
 	try {

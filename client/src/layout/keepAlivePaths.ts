@@ -26,8 +26,8 @@ export type KeepAlivePath = (typeof KEEP_ALIVE_PATHS)[number];
 
 export const DEFAULT_ROUTE: KeepAlivePath = "/json-tools";
 
-export const LAST_ROUTE_KEY = "node-tools:last-route";
-export const SIDER_COLLAPSED_KEY = "node-tools:sider-collapsed";
+export const LAST_ROUTE_KEY = "super-toolbox:last-route";
+export const SIDER_COLLAPSED_KEY = "super-toolbox:sider-collapsed";
 
 const KEEP_ALIVE_SET = new Set<string>(KEEP_ALIVE_PATHS);
 

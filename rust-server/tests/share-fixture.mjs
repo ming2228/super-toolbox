@@ -14,7 +14,7 @@ export function sealShareInner(inner,password){
 }
 
 export function openShareInner(envelope,password){
-    assert.equal(envelope.format,"node-tools-share");
+    assert.ok(["node-tools-share","super-toolbox-share"].includes(envelope.format));
     const data=Buffer.from(envelope.ciphertext,"base64");
     const decipher=createDecipheriv("aes-256-gcm",key(password),data.subarray(0,12));
     decipher.setAuthTag(data.subarray(12,28));

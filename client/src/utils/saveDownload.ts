@@ -36,13 +36,13 @@ export async function saveDownload(blob: Blob, filename: string, kind: "export" 
 		const path = kind === "download" ? "/appDownloads/save?kind=download" : "/appDownloads/save";
 		const res = await defaultInstance.post<DownloadRecord>(path, data, {timeout: 0});
 		if (!res.success || !res.result) throw new Error(res.message || "文件保存失败");
-		window.dispatchEvent(new CustomEvent<DownloadRecord>("node-tools-download", {detail: res.result}));
+		window.dispatchEvent(new CustomEvent<DownloadRecord>("super-toolbox-download", {detail: res.result}));
 		onSaved?.(res.result);
 		return "saved";
 	} catch (error) {
 		if (!isDesktopApp()) throw error;
 		const detail = error instanceof Error ? error.message : "文件保存失败";
-		window.dispatchEvent(new CustomEvent<string>("node-tools-download-error", {detail}));
+		window.dispatchEvent(new CustomEvent<string>("super-toolbox-download-error", {detail}));
 		return "failed";
 	}
 }

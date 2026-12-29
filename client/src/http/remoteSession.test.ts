@@ -8,7 +8,7 @@ it("renews and forgets only the selected remote desktop connection", async t => 
 	const second = "00000000-0000-4000-8000-000000000002";
 	const key = credentialKey(first);
 	const entries = new Map([
-		["node-tools:service", first],
+		["super-toolbox:service", first],
 		[key, JSON.stringify({token: "active"})],
 		[credentialKey(second), JSON.stringify({token: "other"})],
 	]);
@@ -23,7 +23,7 @@ it("renews and forgets only the selected remote desktop connection", async t => 
 		removeItem: (k: string) => entries.delete(k),
 	};
 	Object.assign(globalThis, {window: {
-		nodeToolsDesktop: true, nodeToolsSession: "device",
+		superToolboxDesktop: true, superToolboxSession: "device",
 		localStorage, sessionStorage: {getItem() { return null; }, setItem() {}, removeItem() {}},
 		location: new URL("http://localhost/"), setTimeout() { return 1; },
 	}});
@@ -31,9 +31,9 @@ it("renews and forgets only the selected remote desktop connection", async t => 
 	const requests: string[] = [];
 	axios.defaults.adapter = async config => {
 		requests.push(config.url!);
-		assert.equal(config.headers.get("X-Node-Tools-Desktop"), "device");
-		assert.equal(config.headers.get("X-Node-Tools-Service"), first);
-		assert.equal(config.headers.get("X-Node-Tools-Account"), "active");
+		assert.equal(config.headers.get("X-Super-Toolbox-Desktop"), "device");
+		assert.equal(config.headers.get("X-Super-Toolbox-Service"), first);
+		assert.equal(config.headers.get("X-Super-Toolbox-Account"), "active");
 		const expiresAt = config.url === "/accounts/renew" ? extended : Date.now() + 60000;
 		return {config, headers: {}, status: 200, statusText: "OK",
 			data: {success: true, code: 200, message: "", result: {id: "root", token: "active", expiresAt}}};

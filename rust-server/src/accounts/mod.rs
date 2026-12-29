@@ -1,8 +1,8 @@
 // Identity lives on the server. Neither an account ID in a
 // request nor a missing session header can select a different workspace.
 pub(crate) mod bootstrap;
-mod keys;
-mod master;
+pub(crate) mod keys;
+pub(crate) mod master;
 mod mcp;
 use mcp::Policy;
 #[derive(Clone)]
@@ -811,7 +811,7 @@ pub(crate) async fn gate(State(service): State<Service>, mut req: Request, next:
     let browser = req.extensions().get::<Browser>().is_some();
     let token = req
         .headers()
-        .get("x-node-tools-account")
+        .get("x-super-toolbox-account")
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
     if path.starts_with("/accounts/") {

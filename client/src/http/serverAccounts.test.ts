@@ -23,7 +23,7 @@ it("isolates browser sessions, restores the selected account and clears expired 
 	let recoveryBody: unknown;
 	axios.defaults.adapter = async config => {
 		const path = config.url!;
-		lastToken = config.headers.get("X-Node-Tools-Account");
+		lastToken = config.headers.get("X-Super-Toolbox-Account");
 		let result: unknown = null;
 		if (path === "/accounts/login") {
 			const body = JSON.parse(config.data);

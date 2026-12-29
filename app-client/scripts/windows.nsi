@@ -15,6 +15,12 @@ VIAddVersionKey "FileDescription" "${PRODUCT_NAME} Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "${PRODUCT_NAME}"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
+!ifdef DEBUG_CHANNEL
+  !define OLD_ID "local.nodetools.rust.debug"
+!else
+  !define OLD_ID "local.nodetools.rust"
+!endif
+!define OLD_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLD_ID}"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define MUI_ICON "${ICON_PATH}"
 !define MUI_UNICON "${ICON_PATH}"
@@ -33,6 +39,9 @@ Function .onInit
   Abort
   ${EndIf}
   ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
+  ${If} $0 == ""
+    ReadRegStr $0 HKCU "${OLD_KEY}" "InstallLocation"
+  ${EndIf}
   StrCmp $0 "" +2
   StrCpy $INSTDIR $0
 FunctionEnd
@@ -55,6 +64,10 @@ Section
 !ifndef DEBUG_CHANNEL
   ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
   ReadRegStr $2 HKCU "${KEY}" "DisplayIcon"
+  ${If} $0 == ""
+    ReadRegStr $0 HKCU "${OLD_KEY}" "InstallLocation"
+    ReadRegStr $2 HKCU "${OLD_KEY}" "DisplayIcon"
+  ${EndIf}
   ${If} $0 == "$INSTDIR"
   ${AndIf} $2 == "$INSTDIR\node-tools.exe"
     ReadRegStr $1 HKCU "${RUN_KEY}" "Node Tools"
@@ -75,6 +88,10 @@ Section
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
   WriteRegDWORD HKCU "${KEY}" "EstimatedSize" ${SIZE}
+  ReadRegStr $0 HKCU "${OLD_KEY}" "InstallLocation"
+  ${If} $0 == "$INSTDIR"
+    DeleteRegKey HKCU "${OLD_KEY}"
+  ${EndIf}
 SectionEnd
 Section "Uninstall"
   !include "${REMOVE_LIST}"

@@ -21,7 +21,7 @@ class TestWorker extends NodeWorker {
 
 test("JSON computations stay on device and use a shared text worker when needed", async t => {
 	const page = {
-		nodeToolsDesktop:true, location:new URL("http://127.0.0.1/"),
+		superToolboxDesktop:true, location:new URL("http://127.0.0.1/"),
 		localStorage:{getItem:()=> "00000000-0000-4000-8000-000000000001"}
 	};
 	Object.assign(globalThis,{window:page,Worker:TestWorker});
@@ -41,7 +41,7 @@ test("JSON computations stay on device and use a shared text worker when needed"
 	const input = '{"id": 9007199254740993, "id":"\\u0041", "x": -0.0e+20}';
 	assert.equal(await formatLargeText(input,0),'{"id":9007199254740993,"id":"\\u0041","x":-0.0e+20}');
 	assert.deepEqual((await scan(blob,signal,()=>{})).ranges,[[1,4]]);
-	page.nodeToolsDesktop = false;
+	page.superToolboxDesktop = false;
 	page.location = new URL("https://example.org/");
 	assert.deepEqual(await Promise.all(["中","?","🍊"].map(query=>searchLargeText("🍊中中",query))),[2,-1,0]);
 	await validateLargeText(input);

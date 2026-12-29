@@ -21,11 +21,11 @@ export function defaultServer(search: string, builtIn = "") {
 	return normalizeServer(params.get("server") ?? builtIn);
 }
 
-export const webServerKey = "node-tools:web-server";
+export const webServerKey = "super-toolbox:web-server";
 export const webServiceId = (origin: string) => "web:" + encodeURIComponent(origin);
 
 export function selectedServer() {
-	if (typeof window === "undefined" || window.nodeToolsDesktop || !window.location) return "";
+	if (typeof window === "undefined" || window.superToolboxDesktop || !window.location) return "";
 	const {pathname, search} = window.location;
 	if (/^\/(?:lan-upload\/?$|lan-receive\/?$|share\/[^/]+)/.test(pathname)) return "";
 	const origin = defaultServer(search, lastServer());
@@ -42,7 +42,7 @@ export function lastServer() {
 
 export function hasSavedSession(server: string) {
 	const origin = normalizeServer(server);
-	if (!origin || window.nodeToolsDesktop) return false;
+	if (!origin || window.superToolboxDesktop) return false;
 	const saved = readCredential(credentialKey(webServiceId(origin)));
 	return !!saved && (saved.expiresAt == null || saved.expiresAt > Date.now());
 }

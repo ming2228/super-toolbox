@@ -99,14 +99,14 @@ pub(super) async fn inspect(
         || !valid_id(id)
         || parts
             .headers
-            .get("x-node-tools-database")
+            .get("x-super-toolbox-database")
             .is_none_or(|v| v != "1")
     {
         return Ok(None);
     }
     let Some(account) = parts
         .headers
-        .get("x-node-tools-account")
+        .get("x-super-toolbox-account")
         .and_then(|v| v.to_str().ok())
         .filter(|v| !v.is_empty())
     else {
@@ -371,11 +371,11 @@ mod tests {
         let store = super::super::Connections::new(dir.path());
         let req = |path: &str, body: Value| {
             Request::post(format!("/databaseManager/connections/42/export{path}"))
-                .header("x-node-tools-account", "account")
-                .header("x-node-tools-database", "1")
+                .header("x-super-toolbox-account", "account")
+                .header("x-super-toolbox-database", "1")
                 .header("content-type", "application/json")
-                .header("x-node-tools-app-query", "0")
-                .header("x-node-tools-export-id", "a".repeat(32))
+                .header("x-super-toolbox-app-query", "0")
+                .header("x-super-toolbox-export-id", "a".repeat(32))
                 .body(Body::from(body.to_string())).unwrap()
         };
         for action in ["cancel", "download", "unretained"] {
@@ -433,8 +433,8 @@ mod tests {
             .to_string();
             let (parts, mut body) =
                 Request::post(format!("/databaseManager/connections/share-1/{op}"))
-                    .header("x-node-tools-account", "account")
-                    .header("x-node-tools-database", "1")
+                    .header("x-super-toolbox-account", "account")
+                    .header("x-super-toolbox-database", "1")
                     .body(Body::from(text.clone()))
                     .unwrap()
                     .into_parts();

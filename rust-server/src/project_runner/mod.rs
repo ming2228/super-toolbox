@@ -217,13 +217,13 @@ pub(crate) fn routes(data: &Path, key: Key, desktop: bool) -> Router {
 
 pub(crate) fn local(req: &Request, desktop: bool) -> bool {
     if req.extensions().get::<Browser>().is_some()
-        || req.headers().contains_key("x-node-tools-service")
+        || req.headers().contains_key("x-super-toolbox-service")
     {
         return false;
     }
     if desktop {
         // Desktop token, Host and Origin already checked by transport().
-        return req.headers().contains_key("x-node-tools-desktop");
+        return req.headers().contains_key("x-super-toolbox-desktop");
     }
     crate::http::local(req)
         && req
@@ -682,12 +682,12 @@ mod tests {
         let mut req = Request::new(axum::body::Body::empty());
         assert!(!local(&req, true));
         req.headers_mut()
-            .insert("x-node-tools-desktop", "fixture".parse().unwrap());
+            .insert("x-super-toolbox-desktop", "fixture".parse().unwrap());
         assert!(local(&req, true));
         req.headers_mut()
-            .insert("x-node-tools-service", "remote".parse().unwrap());
+            .insert("x-super-toolbox-service", "remote".parse().unwrap());
         assert!(!local(&req, true));
-        req.headers_mut().remove("x-node-tools-service");
+        req.headers_mut().remove("x-super-toolbox-service");
         req.extensions_mut()
             .insert(Browser(tokio::sync::watch::channel(()).1));
         assert!(!local(&req, true));

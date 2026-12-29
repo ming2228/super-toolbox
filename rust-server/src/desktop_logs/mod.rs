@@ -125,10 +125,10 @@ impl Logs {
         }
         let headers = req.headers();
         let token = headers
-            .get("x-node-tools-account")
+            .get("x-super-toolbox-account")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        let scope = if let Some(service) = headers.get("x-node-tools-service") {
+        let scope = if let Some(service) = headers.get("x-super-toolbox-service") {
             let user = connections
                 .remote_identity(headers, Some("log-analyzer"))
                 .await?;

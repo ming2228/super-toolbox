@@ -10,7 +10,7 @@ try {
     const page = await browser.newPage();
     page.on("pageerror", error => console.error(error.message));
     await page.addInitScript(({origin, token}) => {
-        if (location.origin === origin) Object.assign(window, {nodeToolsDesktop: true, nodeToolsSession: token});
+        if (location.origin === origin) Object.assign(window, {superToolboxDesktop: true, superToolboxSession: token});
     }, {origin, token});
     const button = (name, scope = page) => scope.getByRole("button", {name: new RegExp([...name].join("\\s*"))});
     const trigger = page.getByRole("button", {name: "服务连接", exact: true});
@@ -95,6 +95,7 @@ try {
     let checkedPending = false;
     await page.route("**/accounts/login", async route => {
         assert.equal(route.request().headers()["x-node-tools-account"], undefined);
+        assert.equal(route.request().headers()["x-super-toolbox-account"], undefined);
         await page.keyboard.press("Escape");
         assert.equal(await dialog.isVisible(), true);
         checkedPending = true;
@@ -113,7 +114,7 @@ try {
 
     // Simulate a failed session request only for the selected remote.
     await page.route("**/accounts/session", route =>
-        route.request().headers()["x-node-tools-service"] === secondId ? route.abort("connectionfailed") : route.continue());
+        route.request().headers()["x-super-toolbox-service"] === secondId ? route.abort("connectionfailed") : route.continue());
     await page.reload();
     await page.getByText("无法启动 Super Toolbox").waitFor();
     await fallback("本地服务");

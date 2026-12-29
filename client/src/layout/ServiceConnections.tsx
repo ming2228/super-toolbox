@@ -21,7 +21,7 @@ type Props = {
 };
 
 export function ServiceConnections(props: Props) {
-	return window.nodeToolsDesktop === true ? <DesktopConnections {...props} /> : null;
+	return window.superToolboxDesktop === true ? <DesktopConnections {...props} /> : null;
 }
 
 function DesktopConnections({username, login, onConnections, onForget}: Props) {

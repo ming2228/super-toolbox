@@ -3,7 +3,7 @@ mod config;
 use std::{env, ffi::OsString};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if node_tools_server::run_if_guardian() {
+    if super_toolbox_server::run_if_guardian() {
         return Ok(());
     }
     if matches!(
@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Remove bootstrap secrets before creating worker threads or starting any subprocess.
     let take = |key: &str| {
-        let value = node_tools_server::config_env::var_os(key);
+        let value = super_toolbox_server::config_env::var_os(key);
         env::remove_var(format!("SUPER_TOOLBOX_{key}"));
         env::remove_var(format!("NODE_TOOLS_{key}"));
         value
@@ -39,7 +39,7 @@ async fn run(
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .map_err(|e| format!("无法监听 {bind}，请检查 config.toml 或 SUPER_TOOLBOX_BIND: {e}"))?;
-    let app = node_tools_server::standalone_router_with_origins(
+    let app = super_toolbox_server::standalone_router_with_origins(
         web,
         data,
         initial,
@@ -69,7 +69,7 @@ async fn run(
         }
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
-        node_tools_server::stop_project_runners();
+        super_toolbox_server::stop_project_runners();
     })
     .await?;
     Ok(())

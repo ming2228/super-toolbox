@@ -6283,6 +6283,7 @@ dependencies = [
  "arboard",
  "axum",
  "block2",
+ "dirs 6.0.0",
  "image",
  "objc2",
  "objc2-app-kit",

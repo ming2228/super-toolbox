@@ -10,7 +10,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {createServer} from "node:http";
 
 test("batch downloads preserve existing files and Git uses isolated repository",async t=>{
-    const dir=await mkdtemp(join(tmpdir(),"node-tools-local-"));
+    const dir=await mkdtemp(join(tmpdir(),"super-toolbox-local-"));
     const repo=join(dir,"repo");
     await mkdir(repo);
     const env={...process.env,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1"};
