@@ -60,7 +60,7 @@ function connection(scope:string) {
 	const {connectionId, db} = parseRedisConnectionScope(scope);
 	const cfg:Config = getRedisAccountForConnect(connectionId);
 	const delimiter = resolveDelimiter(cfg.keyDelimiter);
-	return {delimiter, target:JSON.stringify([cfg.host,cfg.port,cfg.tls,cfg.username,db ?? cfg.db,delimiter])};
+	return {cfg, delimiter, target:JSON.stringify([cfg.host,cfg.port,cfg.tls,cfg.username,db ?? cfg.db,delimiter])};
 }
 
 function newTask(scope:string, input:Input, owner?:string) {
@@ -99,7 +99,7 @@ async function removePage(task:Task, client:Client, keys:string[]) {
 }
 
 export const MAX_DELETE_TASKS = 32;
-export async function deleteTask(scope:string, input:Input, getClient:(scope:string)=>Promise<Client>, owner?:string) {
+export async function deleteTask(scope:string, input:Input, getClient:(scope:string,cfg:Config)=>Promise<Client>, owner?:string) {
 	const now = Date.now();
 	for (const job of active.values()) if (now - job.touched > expiry) finish(job,true);
 	if (input?.action === "start") {
@@ -109,7 +109,14 @@ export async function deleteTask(scope:string, input:Input, getClient:(scope:str
 		// Clients may disappear without sending stop. Clear abandoned records, including
 		// those left by a previous service process, without touching live tasks.
 		db.prepare("DELETE FROM loop_data.redis_delete_run WHERE expires <= ?").run(now);
+		// One connection owns the HTTP and MCP cursors. A worker restart
+		// drops its temp table, so old leases cannot block a fresh task.
+		db.exec("CREATE TEMP TABLE IF NOT EXISTS redis_worker_tasks(task_id TEXT PRIMARY KEY)");
+		db.prepare("DELETE FROM temp.redis_worker_tasks WHERE task_id NOT IN (SELECT task_id FROM loop_data.redis_delete_run)").run();
+		const {n} = db.prepare("SELECT count(*) AS n FROM temp.redis_worker_tasks").get() as {n:number};
+		if (n >= MAX_DELETE_TASKS) invalid("删除任务过多，请先结束已有任务");
 		db.prepare("INSERT INTO loop_data.redis_delete_run(task_id,expires) VALUES(?,?)").run(task.taskId, now + expiry);
+		db.prepare("INSERT INTO temp.redis_worker_tasks VALUES(?)").run(task.taskId);
 		active.set(task.taskId,task);
 		return progress(task);
 	}
@@ -119,11 +126,12 @@ export async function deleteTask(scope:string, input:Input, getClient:(scope:str
 	if (input.action === "stop") return finish(task,true);
 	if (input.action !== "step") invalid("无效的删除操作");
 	try {
-		if (connection(scope).target !== task.target) invalid("连接或分隔符已变化，已停止删除");
+		const {cfg,target} = connection(scope);
+		if (target !== task.target) invalid("连接或分隔符已变化，已停止删除");
 		const lease = getVaultDb().prepare("UPDATE loop_data.redis_delete_run SET expires=? WHERE task_id=? AND expires>?")
 			.run(now + expiry,task.taskId,now);
 		if (!lease.changes) invalid("删除任务已过期，已停止删除");
-		const client = await getClient(scope);
+		const client = await getClient(scope,cfg);
 		if (task.plan.scan) {
 			const [next,keys] = await client.scanForDelete(task.cursor,"MATCH",task.plan.pattern,"COUNT",BATCH);
 			await removePage(task,client,keys);

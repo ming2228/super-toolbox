@@ -368,7 +368,15 @@ test("isolated MySQL and Redis browsing",{timeout:90000},async t=>{
     assert.equal((await api(conn+"ddl/column"+target+"&column=title")).column.name,"title");
     const otherSql=await api("/mcpSettings/keys",{name:"sql-other",permissions:["database.read"]});
     const access=await api("/mcpSettings/keys",{name:"sql",permissions:["database.read"]});
-    const execute=async sql=>(await (await fetch(base+"/mcp",{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+access.token},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"mysql_execute_sql",arguments:{connectionId:mysqlId,database:"fixture",sql}}})})).json()).result;
+    const execute=async (sql,token=access.token)=>(await (await fetch(base+"/mcp",{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+token},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"mysql_execute_sql",arguments:{connectionId:mysqlId,database:"fixture",sql}}})})).json()).result;
+    await t.test("MCP direct relation analysis retains database.read and batch checks",async()=>{
+        const writer=await api("/mcpSettings/keys",{name:"write-only",permissions:["database.update"]});
+        for (const sql of ["SELECT * FROM items","SELECT COUNT(*) FROM fixture.items LIMIT 1"]) {
+            assert.equal((await execute(sql,writer.token)).isError,true);
+            assert.ok((await execute(sql,access.token)).structuredContent);
+        }
+        assert.equal((await execute("SELECT * FROM items; DELETE FROM items")).isError,true);
+    });
     const output=await execute("SELECT * FROM items");
     assert.match(JSON.stringify(output),/sample/);
     assert.equal((await execute("DELETE FROM items")).isError,true);

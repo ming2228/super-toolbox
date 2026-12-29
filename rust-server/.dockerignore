@@ -15,5 +15,11 @@ target/package/*
 !target/package/http.js
 !target/package/storage.js
 !target/package/fonts.js
-!target/package/images.js
+!target/package/schema.json
+!target/package/catalog.json
+!target/package/mysql.js
+!target/package/sqlite.js
+!target/package/postgresql.js
+!target/package/editor.js
+!target/package/java.js
 !target/package/mcp-runtime.cjs

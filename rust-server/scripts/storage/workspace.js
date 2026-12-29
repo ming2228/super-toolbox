@@ -7,8 +7,13 @@ import {VAULT_CANARY_PLAIN, vaultDecrypt, vaultEncrypt} from "./native.js";
 
 // Rust rejects nonempty, unversioned databases before schema initialization.
 // Provision a new workspace or verify the key of an existing account.
-export function initializeWorkspace(){
+export function initializeWorkspace(verified=false){
     const key=host.userDataKey();
+    // Native bootstrap already checked this open connection in a transaction.
+    if(verified && key){
+        setWorkspaceSession(key);
+        return true;
+    }
     const version=getConfigContent("user_data_key_version");
     if(!key && version===null)return false;
     if(!/^[a-fA-F0-9]{64}$/.test(key))throw Error("缺少用户数据密钥");

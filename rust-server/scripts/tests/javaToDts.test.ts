@@ -100,3 +100,44 @@ public class User extends Base {
 		assert.doesNotMatch(dts, /extends Base/);
 	});
 });
+
+describe("Java type token order", () => {
+	it("retains all generic arguments, brackets and map keys in source order", () => {
+		const {dts, errors} = javaSourcesToDts([{content: `
+			class A {
+				@JsonProperty("map") java.util.Map<String, List<Map<Long, User>>> groups;
+				String[][] names;
+				List<?> any;
+				List<? extends User> upper;
+				java.time.Instant date;
+			}
+		`}]);
+		assert.deepEqual(errors, []);
+		assert.equal(dts.split("\n").slice(1).join("\n"), `export interface A {
+  groups: Record<string, Record<number, User>[]>;
+  names: string[][];
+  any: unknown[];
+  upper: User[];
+  date: Instant;
+}`);
+	});
+
+	it("keeps bounds on their declaring class or method and preserves non-property keys", () => {
+		const content = "interface Pair<K,V extends User & Cloneable> { <T extends User> Map<K, T> find(List<? super V> items); }";
+		const {dts, errors} = javaSourcesToDts([{content}]);
+		assert.deepEqual(errors, []);
+		assert.equal(dts.split("\n").slice(1).join("\n"), `export interface Pair<K, V extends User & Cloneable> {
+  find<T extends User>(items: unknown[]): Map<K, T>;
+}`);
+	});
+
+	it("keeps corrected declarations even if another file needs error recovery", () => {
+		const {dts, errors} = javaSourcesToDts([
+			{content: "class Item { Map<String, Integer> costs; }"},
+			{name: "bad.java", content: "class {"}
+		]);
+		assert.match(dts, /costs: Record<string, number>;/);
+		assert.equal(errors.length, 1);
+		assert.equal(errors[0].name, "bad.java");
+	});
+});

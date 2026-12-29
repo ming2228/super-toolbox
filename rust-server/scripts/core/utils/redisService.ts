@@ -1,3 +1,5 @@
+import DELETE_LIST_INDEX from "./redisDeleteList.mjs";
+import {getVaultDb} from "./vaultDb.js";
 import Redis, {idleTimer, cancelIdle} from "../../storage/redis.js";
 import {deleteTask} from "./redisDeleteTask.js";
 import {getRedisAccountForConnect} from "./redisAccountStore.js";
@@ -72,7 +74,9 @@ function buildRedisOptions(cfg: {
 	};
 }
 
-async function getClient(connectionId: string): Promise<Redis> {
+type Config = ReturnType<typeof getRedisAccountForConnect>;
+
+async function getClient(connectionId: string, snapshot?: Config): Promise<Redis> {
 	const key = poolKey(connectionId);
 	const existing = pool.get(key);
 	if (existing) {
@@ -80,7 +84,7 @@ async function getClient(connectionId: string): Promise<Redis> {
 		return existing.client;
 	}
 	const {connectionId: id, db} = parseRedisConnectionScope(connectionId);
-	const cfg = getRedisAccountForConnect(id);
+	const cfg = snapshot ?? getRedisAccountForConnect(id);
 	const client = new Redis(buildRedisOptions({...cfg, db: db ?? cfg.db}));
 	await client.connect();
 	await client.ping();
@@ -417,37 +421,7 @@ export async function pushListItem(connectionId: string, key: string, value: str
 
 // LREM alone would remove the first duplicate. Verify the selected row and
 // reserve a marker before modifying anything, then restore it if LREM fails.
-export const DELETE_LIST_INDEX = `
-local key, index = KEYS[1], tonumber(ARGV[1])
-local item = redis.call("LRANGE", key, index, index)[1]
-if not item or (ARGV[2] and ARGV[2] ~= item) then return 0 end
--- A directional LREM suffices unless this value occurs on both sides.
--- Prefer LPOS, then use the same LRANGE permission as the list viewer
--- when LPOS is unavailable. Bound each Lua allocation.
-local function contains(value, start, stop)
-    if stop and stop < start then return false end
-    local pos = redis.pcall("LPOS", key, value, "RANK", stop and 1 or -1)
-    if type(pos) ~= "table" then return pos and pos >= start and (not stop or pos <= stop) end
-    while not stop or start <= stop do
-        local last = stop and math.min(start + 255, stop) or start + 255
-        local rows = redis.call("LRANGE", key, start, last)
-        for _, v in ipairs(rows) do
-            if v == value then return true end
-        end
-        if #rows < 256 then break end
-        start = last + 1
-    end
-    return false
-end
-if not contains(item, 0, index - 1) then return redis.call("LREM", key, 1, item) end
-if not contains(item, index + 1) then return redis.call("LREM", key, -1, item) end
-local marker = "\\0super-toolbox:" .. redis.sha1hex(key .. ARGV[1])
-if contains(marker, 0, index - 1) then return 0 end
-redis.call("LSET", key, index, marker)
-local result = redis.pcall("LREM", key, 1, marker)
-if result ~= 1 then redis.call("LSET", key, index, item) end
-return result
-`;
+export {DELETE_LIST_INDEX};
 
 export async function removeListItem(client: Pick<Redis, "deleteListIndex" | "lrem">, key: string, opts: {value?: string; index?: number}) {
 	if (opts.index === undefined && typeof opts.value === "string") {
@@ -545,14 +519,33 @@ export type {
 	RedisBatchWriteType
 } from "./redisBatch.js";
 
-function batchClient(scope: string): Promise<BatchRedisClient> {
-	return getClient(scope) as unknown as Promise<BatchRedisClient>;
+// Freeze destinations before the first network operation so a concurrent
+// connection edit cannot redirect later writes. Release SQLite before dialing.
+function batchClient(targets: RedisBatchRequest["targets"]) {
+	type Entry = {cfg:Config} | {error:unknown};
+	let configs: Map<string, Entry> | undefined;
+	return async (scope:string): Promise<BatchRedisClient> => {
+		configs ??= getVaultDb().transaction(() => {
+			const entries = new Map<string, Entry>();
+			for (const target of targets) {
+				const id = target?.connectionId;
+				if (typeof id !== "string" || entries.has(id)) continue;
+				try { entries.set(id, {cfg:getRedisAccountForConnect(id)}); }
+				catch (error) { entries.set(id, {error}); }
+			}
+			return entries;
+		})();
+		const entry = configs.get(getBaseRedisConnectionId(scope));
+		if (!entry) throw new Error("连接不存在");
+		if ("error" in entry) throw entry.error;
+		return await getClient(scope,entry.cfg) as unknown as BatchRedisClient;
+	};
 }
 
 export function executeBatch(body: RedisBatchRequest) {
-	return executeRedisBatch(batchClient, body);
+	return executeRedisBatch(batchClient(body?.targets), body);
 }
 
 export function forceBatch(items: {connectionId: string; db: number; write: RedisBatchWrite}[]) {
-	return forceRedisBatchWrites(batchClient, items);
+	return forceRedisBatchWrites(batchClient(items), items);
 }

@@ -110,7 +110,11 @@ test("portable imports, account workspace edits, password change, restart and ex
     assert.equal((await api("/httpClient/requests/"+saved.id)).auth.token,"fixture-token");
     assert.equal((await api(vars))[0].value,"changed");
     const shareKey=randomUUID();
-    const exportMysql=async()=>openShareInner(await api("/dataShare/export",{categories:["mysql"],shareKey,confirmShareKey:shareKey}),shareKey);
+    const exportMysql=async()=>{
+        const envelope=await api("/dataShare/export",{categories:["mysql"],shareKey,confirmShareKey:shareKey});
+        assert.equal(envelope.format,"super-toolbox-share");
+        return openShareInner(envelope,shareKey);
+    };
     const backup=await exportMysql();
     const basic={id:conn.id,name:"local",host:"127.0.0.1",port:3306,user:"test",password:secret};
     assert.deepEqual(backup.mysql,[{...basic,...advanced}]);

@@ -4,42 +4,6 @@ function toCssUnicode(code: number): string {
 	return code.toString(16).padStart(4, "0");
 }
 
-function buildCssWithFormats(
-	fontName: string,
-	prefix: string,
-	entries: {name: string; code: number}[],
-	formats: {woff2: boolean; woff: boolean}
-): string {
-	const fontUrl = (ext: string) => `url("${fontName}.${ext}")`;
-	const srcList: string[] = [];
-	if (formats.woff2) srcList.push(`${fontUrl("woff2")} format("woff2")`);
-	if (formats.woff) srcList.push(`${fontUrl("woff")} format("woff")`);
-	srcList.push(`${fontUrl("ttf")} format("truetype")`);
-
-	const rules = entries.map(({name, code}) => {
-		const hex = toCssUnicode(code);
-		return `.${prefix}-${name}::before { content: "\\${hex}"; }`;
-	}).join("\n");
-
-	return `@font-face {
-  font-family: "${fontName}";
-  src: ${srcList.join(",\n       ")};
-  font-display: swap;
-}
-
-.${fontName} {
-  font-family: "${fontName}" !important;
-  font-style: normal;
-  font-weight: normal;
-  line-height: 1;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-${rules}
-`;
-}
-
 function buildHtml(
 	fontName: string,
 	prefix: string,
@@ -82,5 +46,5 @@ ${items}
 globalThis.ttf = (svg: string) => new Uint8Array(svg2ttf(svg, {copyright: "Super Toolbox"}).buffer).buffer;
 globalThis.templates = (name: string, prefix: string, list: string) => {
 	const entries = JSON.parse(list);
-	return JSON.stringify([buildCssWithFormats(name, prefix, entries, {woff: true, woff2: true}), buildHtml(name, prefix, entries)]);
+	return buildHtml(name, prefix, entries);
 };

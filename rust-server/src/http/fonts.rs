@@ -1,3 +1,5 @@
+#[path = "iconfont.rs"]
+mod iconfont;
 use axum::{
     extract::{FromRequest, Multipart, Request},
     response::{IntoResponse, Response},
@@ -165,37 +167,7 @@ fn text_svg(p: &Fields, data: &[u8], default: bool) -> Res<Value> {
         json!({"svg":svg,"width":w,"height":h,"viewBox":view,"pathWidth":pw,"pathHeight":ph,"canvasMode":mode,"scale":scale,"fontName":name,"filename":"text-icon.svg","hasDefaultFont":default}),
     )
 }
-fn draw(group: &usvg::Group, d: &mut String, scale: f32, height: f32) -> Res<()> {
-    use usvg::tiny_skia_path::PathSegment::*;
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(g) => draw(g, d, scale, height)?,
-            usvg::Node::Path(p) if p.is_visible() => {
-                let transform = p.abs_transform();
-                let xy = |mut pt: usvg::tiny_skia_path::Point| {
-                    transform.map_point(&mut pt);
-                    format!("{:.3} {:.3}", pt.x * scale, height - pt.y * scale)
-                };
-                for seg in p.data().segments() {
-                    match seg {
-                        MoveTo(a) => write!(d, "M{}", xy(a)),
-                        LineTo(a) => write!(d, "L{}", xy(a)),
-                        QuadTo(a, b) => write!(d, "Q{} {}", xy(a), xy(b)),
-                        CubicTo(a, b, c) => write!(d, "C{} {} {}", xy(a), xy(b), xy(c)),
-                        Close => write!(d, "Z"),
-                    }
-                    .map_err(err)?;
-                    if d.len() > 4 * 1024 * 1024 {
-                        return Err("图标过于复杂".into());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-fn ttf(svg: &str, name: &str, prefix: &str, list: Value) -> Res<(Vec<u8>, String, String)> {
+fn ttf(svg: &str, name: &str, prefix: &str, list: Value) -> Res<(Vec<u8>, String)> {
     let rt = Runtime::new().map_err(err)?;
     rt.set_memory_limit(256 * 1024 * 1024);
     let start = Instant::now();
@@ -205,16 +177,15 @@ fn ttf(svg: &str, name: &str, prefix: &str, list: Value) -> Res<(Vec<u8>, String
             .catch(&ctx)
             .map_err(err)?;
         let render: Function = ctx.globals().get("templates").map_err(err)?;
-        let result: String = render
+        let html: String = render
             .call((name, prefix, list.to_string()))
             .catch(&ctx)
             .map_err(err)?;
-        let [css, html]: [String; 2] = serde_json::from_str(&result).map_err(err)?;
         let f: Function = ctx.globals().get("ttf").map_err(err)?;
         let buf: ArrayBuffer = f.call((svg,)).catch(&ctx).map_err(err)?;
         let bytes = buf.as_bytes().ok_or("字体转换失败")?.to_vec();
         Face::parse(&bytes, 0).map_err(|_| "生成的字体无法读取")?;
-        Ok((bytes, css, html))
+        Ok((bytes, html))
     })
 }
 // Use untransformed OpenType tables for both WOFF containers.
@@ -274,84 +245,22 @@ fn webfonts(ttf: &[u8]) -> Res<(Vec<u8>, Vec<u8>)> {
     }
     Ok((one, two))
 }
-fn build(p: Fields, mut files: Vec<(String, Vec<u8>)>, preview: bool) -> Res<Response> {
-    let name = p.get("fontName").map(String::as_str).unwrap_or("iconfont");
-    let prefix = p.get("prefix").map(String::as_str).unwrap_or("icon");
-    let valid = |s: &str| {
-        !s.is_empty()
-            && s.len() < 160
-            && s.chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-    };
-    if !valid(name) || !valid(prefix) || files.is_empty() || files.len() > 2048 {
-        return Err("字体名称、前缀或数量无效".into());
-    }
-    let code = p
-        .get("startUnicode")
-        .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
-        .unwrap_or(0xe600);
-    let h = p
-        .get("fontHeight")
-        .and_then(|v| v.parse::<u16>().ok())
-        .unwrap_or(1000)
-        .clamp(16, 16384);
-    let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg"><defs><font id="{name}" horiz-adv-x="{h}"><font-face font-family="{name}" units-per-em="{h}" ascent="{h}" descent="0"/><missing-glyph horiz-adv-x="0"/>"#
-    );
-    let mut entries = vec![];
-    let mut codes = json!({});
-    let opts = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..Default::default()
-    };
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    for (i, (filename, data)) in files.into_iter().enumerate() {
-        let path = Path::new(&filename);
-        let stem = path.file_stem().and_then(|v| v.to_str()).unwrap_or("");
-        if !filename.to_ascii_lowercase().ends_with(".svg")
-            || !valid(stem)
-            || codes.get(stem).is_some()
-        {
-            return Err("图标名称无效或重复".into());
-        }
-        let tree =
-            usvg::Tree::from_str(std::str::from_utf8(&data).map_err(err)?, &opts).map_err(err)?;
-        let scale = if p.get("normalize").is_some_and(|v| v == "false") {
-            1.
-        } else {
-            h as f32 / tree.size().height()
-        };
-        let mut d = String::new();
-        draw(tree.root(), &mut d, scale, h as f32)?;
-        if d.is_empty() {
-            return Err(format!("{stem} 缺少矢量路径"));
-        }
-        let u = code
-            .checked_add(i as u32)
-            .filter(|v| char::from_u32(*v).is_some())
-            .ok_or("Unicode 超出范围")?;
-        write!(
-            svg,
-            r#"<glyph glyph-name="{stem}" unicode="&#x{u:x};" horiz-adv-x="{}" d="{d}"/>"#,
-            (tree.size().width() * scale).round()
-        )
-        .map_err(err)?;
-        if svg.len() > 16 * 1024 * 1024 {
-            return Err("图标总大小超限".into());
-        }
-        entries.push(json!({"name":stem,"code":u}));
-        codes[stem] = json!(format!("{u:04x}"));
-    }
-    svg += "</font></defs></svg>";
-    let (ttf, css, html) = ttf(&svg, name, prefix, json!(entries))?;
-    let meta = json!({"fontName":name,"prefix":prefix,"codepoints":codes,"warnings":[]});
-    let extensions = ["svg", "ttf", "woff", "woff2", "css", "html", "json"];
+fn build(p: Fields, files: Vec<(String, Vec<u8>)>, preview: bool) -> Res<Response> {
+    let font = iconfont::prepare(p, files, preview)?;
     if preview {
-        return Ok(crate::ok(json!({"fontName":name,"css":css,"codepoints":codes,"fileList":extensions.map(|ext|format!("{name}.{ext}")),"warnings":[]})).into_response());
+        return Ok(crate::ok(font.preview()).into_response());
     }
+    let iconfont::Font {
+        name,
+        prefix,
+        codes,
+        svg,
+        css,
+        entries,
+    } = font;
+    let (ttf, html) = ttf(&svg, &name, &prefix, Value::Array(entries))?;
+    let meta = json!({"fontName":name,"prefix":prefix,"codepoints":codes,"warnings":[]});
+    let extensions = iconfont::EXTENSIONS;
     let (woff, woff2) = webfonts(&ttf)?;
     let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
     for (ext, data) in extensions.into_iter().zip([
@@ -377,7 +286,10 @@ fn build(p: Fields, mut files: Vec<(String, Vec<u8>)>, preview: bool) -> Res<Res
                 "content-disposition",
                 format!(
                     "attachment; filename*=UTF-8''{}.zip",
-                    percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC)
+                    percent_encoding::utf8_percent_encode(
+                        &name,
+                        percent_encoding::NON_ALPHANUMERIC
+                    )
                 ),
             ),
         ],

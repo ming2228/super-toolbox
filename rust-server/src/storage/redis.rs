@@ -5,9 +5,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod native;
+pub(super) fn primary(input: &Value) -> bool {
+    input["area"] == "redis"
+        || input["op"] == "overview"
+        || input["path"].as_str().is_some_and(|p| {
+            p.starts_with("redis/")
+                || matches!(p, "vault/redis-selected-dbs" | "vault/redis-key-filter")
+        })
+}
+pub(super) fn dispatch(worker: &mut super::Worker, input: &Value) -> Result<Value, String> {
+    match native::execute(worker, input) {
+        Some(packet) => Ok(packet),
+        None => worker.call(input),
+    }
+}
+
 type Error = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Default)]
 pub struct Clients {
+    tasks: RefCell<std::collections::HashMap<String, native::deletion::Task>>,
     connections: RefCell<Vec<MultiplexedConnection>>,
     started: RefCell<Option<Instant>>,
 }
@@ -151,6 +168,13 @@ impl Clients {
         self.started.take();
     }
     pub fn run(&self, id: u32, name: &str, raw: &str) -> Result<Value, String> {
+        self.timed(self.command(id, name, raw))
+    }
+
+    fn timed<T>(
+        &self,
+        command: impl std::future::Future<Output = Result<T, Error>>,
+    ) -> Result<T, String> {
         let elapsed = self
             .started
             .borrow_mut()
@@ -160,39 +184,40 @@ impl Clients {
             .checked_sub(elapsed)
             .ok_or("Redis 操作超时")?;
         tokio::runtime::Handle::current().block_on(async {
-            tokio::time::timeout(
-                left.min(Duration::from_secs(5)),
-                self.command(id, name, raw),
-            )
-            .await
-            .map_err(|_| "Redis 命令超时".to_string())?
-            .map_err(|e| e.to_string())
+            tokio::time::timeout(left.min(Duration::from_secs(5)), command)
+                .await
+                .map_err(|_| "Redis 命令超时".to_string())?
+                .map_err(|e| e.to_string())
         })
+    }
+    async fn connect(cfg: &Value) -> Result<MultiplexedConnection, Error> {
+        let host = cfg["host"].as_str().ok_or("主机无效")?.to_string();
+        let port = u16::try_from(cfg["port"].as_u64().ok_or("端口无效")?)?;
+        let client = redis::Client::open(ConnectionInfo {
+            addr: if cfg["tls"] == true {
+                ConnectionAddr::TcpTls {
+                    host,
+                    port,
+                    insecure: false,
+                    tls_params: None,
+                }
+            } else {
+                ConnectionAddr::Tcp(host, port)
+            },
+            redis: RedisConnectionInfo {
+                db: cfg["db"].as_i64().unwrap_or_default(),
+                username: cfg["username"].as_str().map(str::to_owned),
+                password: cfg["password"].as_str().map(str::to_owned),
+                ..Default::default()
+            },
+        })?;
+        let connection = client.get_multiplexed_async_connection().await?;
+        Ok(connection)
     }
     async fn command(&self, id: u32, name: &str, raw: &str) -> Result<Value, Error> {
         if name == "connect" {
             let cfg: Value = serde_json::from_str(raw)?;
-            let host = cfg["host"].as_str().ok_or("主机无效")?.to_string();
-            let port = u16::try_from(cfg["port"].as_u64().ok_or("端口无效")?)?;
-            let client = redis::Client::open(ConnectionInfo {
-                addr: if cfg["tls"] == true {
-                    ConnectionAddr::TcpTls {
-                        host,
-                        port,
-                        insecure: false,
-                        tls_params: None,
-                    }
-                } else {
-                    ConnectionAddr::Tcp(host, port)
-                },
-                redis: RedisConnectionInfo {
-                    db: cfg["db"].as_i64().unwrap_or_default(),
-                    username: cfg["username"].as_str().map(str::to_owned),
-                    password: cfg["password"].as_str().map(str::to_owned),
-                    ..Default::default()
-                },
-            })?;
-            let connection = client.get_multiplexed_async_connection().await?;
+            let connection = Self::connect(&cfg).await?;
             let mut list = self.connections.borrow_mut();
             list.push(connection);
             return Ok(json!(list.len()));
@@ -212,6 +237,14 @@ impl Clients {
             return value(pipeline.query_async(&mut conn).await?);
         }
         let args: Vec<String> = serde_json::from_str(raw)?;
+        Self::execute(conn, name, args).await
+    }
+
+    async fn execute(
+        mut conn: MultiplexedConnection,
+        name: &str,
+        args: Vec<String>,
+    ) -> Result<Value, Error> {
         if matches!(name, "set" | "setHex") {
             let [key, input, options @ ..] = args.as_slice() else {
                 return Err("缺少 Key 或写入数据".into());
@@ -309,7 +342,9 @@ mod tests {
         assert!(!unknown_unlink(&error(
             "unknown command 'OTHER', with args beginning with: 'UNLINK'"
         )));
-        assert!(!unknown_unlink(&error("NOPERM command 'UNLINK' is not allowed")));
+        assert!(!unknown_unlink(&error(
+            "NOPERM command 'UNLINK' is not allowed"
+        )));
         assert!(!unknown_unlink(&error("UNLINK timeout")));
     }
 
@@ -322,11 +357,19 @@ mod tests {
                     .unwrap_err(),
             )
         };
-        assert!(rejected(b"-ERR unknown command 'EVAL', with args beginning with:\r\n"));
-        assert!(rejected(b"-NOPERM this user has no permissions to run the 'eval' command\r\n"));
-        assert!(!rejected(b"-NOPERM this user has no permissions to run the 'set' command\r\n"));
+        assert!(rejected(
+            b"-ERR unknown command 'EVAL', with args beginning with:\r\n"
+        ));
+        assert!(rejected(
+            b"-NOPERM this user has no permissions to run the 'eval' command\r\n"
+        ));
+        assert!(!rejected(
+            b"-NOPERM this user has no permissions to run the 'set' command\r\n"
+        ));
         assert!(!rejected(b"-ERR Error running script\r\n"));
-        assert!(!rejected(b"-ERR unknown command 'OTHER', with args beginning with: 'EVAL'\r\n"));
+        assert!(!rejected(
+            b"-ERR unknown command 'OTHER', with args beginning with: 'EVAL'\r\n"
+        ));
     }
 
     #[test]
@@ -368,5 +411,101 @@ mod tests {
         invalid.push(0xff);
         assert_eq!(String::from_utf8_lossy(&invalid), "键:\u{fffd}");
         assert!(scan_keys(vec![text, invalid]).is_err());
+    }
+}
+
+// HTTP reads normally use http::redis_client directly. Cover the JS fallback
+// (including encoded segments and trailing slashes) as well as MCP tools.
+pub(super) fn handles(input: &Value) -> bool {
+    if input["op"] == "mcp" {
+        return input["body"]["method"] == "tools/call"
+            && input["body"]["params"]["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("redis_"));
+    }
+    let Some(path) = input["path"].as_str() else {
+        return false;
+    };
+    let mut parts = path
+        .split('/')
+        .map(|s| percent_encoding::percent_decode_str(s).decode_utf8_lossy());
+    if parts.next().as_deref() != Some("redis") {
+        return false;
+    }
+    match parts.next().as_deref() {
+        Some("batch") => true,
+        Some("connections") => {
+            let id = parts.next();
+            id.as_deref() == Some("test")
+                || matches!(parts.next().as_deref(), Some("keys" | "overview" | "test"))
+        }
+        _ => false,
+    }
+}
+
+// One lazy queue per workspace keeps delete-task cursors and mutation order
+// together. Never retry submission, even when a worker exits without a reply.
+pub(super) struct Worker {
+    dir: std::path::PathBuf,
+    key: super::Key,
+    slot: std::sync::Arc<tokio::sync::Mutex<Option<(super::Queue, Instant)>>>,
+}
+
+impl Worker {
+    pub(super) fn new(dir: std::path::PathBuf, key: super::Key) -> Self {
+        Self {
+            dir,
+            key,
+            slot: Default::default(),
+        }
+    }
+
+    pub(super) async fn submit(&self, input: Value) -> Result<Value, String> {
+        // A live folder deletion spans requests. Other operations have no
+        // session state and can release the extra VM after two idle minutes.
+        let task = input["path"].as_str().is_some_and(|p| {
+            percent_encoding::percent_decode_str(p)
+                .decode_utf8_lossy()
+                .trim_end_matches('/')
+                .ends_with("/delete-task")
+        }) || input["body"]["params"]["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("redis_delete_"));
+        let keep = Duration::from_secs(if task { 11 * 60 } else { 120 });
+        let mut slot = self.slot.lock().await;
+        if slot.as_ref().is_none_or(|(q, _)| q.0.is_closed()) {
+            let dir = self.dir.clone();
+            let key = self.key.clone();
+            let queue = tokio::task::spawn_blocking(move || {
+                super::Queue::start(dir, false, Some(key), super::WorkerKind::Redis)
+            })
+            .await
+            .map_err(|_| "Redis 线程启动失败")??;
+            *slot = Some((queue, Instant::now()));
+            let weak = std::sync::Arc::downgrade(&self.slot);
+            tokio::spawn(async move {
+                let idle = Duration::from_secs(60);
+                loop {
+                    tokio::time::sleep(idle).await;
+                    let Some(slot) = weak.upgrade() else { break };
+                    let mut slot = slot.lock().await;
+                    if slot.as_ref().is_none_or(|(q, until)| {
+                        q.0.strong_count() == 1 && Instant::now() >= *until
+                    }) {
+                        *slot = None;
+                        break;
+                    }
+                }
+            });
+        }
+        let (queue, until) = slot.as_mut().unwrap();
+        *until = (*until).max(Instant::now() + keep);
+        let queue = queue.clone();
+        drop(slot);
+        let result = queue.request(input, None, None, Some(queue.clone())).await;
+        if let Some((_, until)) = self.slot.lock().await.as_mut() {
+            *until = (*until).max(Instant::now() + keep);
+        }
+        result.map(|reply| reply.packet)
     }
 }

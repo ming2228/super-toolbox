@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {once} from "node:events";
+import {randomUUID} from "node:crypto";
 import {mkdtemp, rm} from "node:fs/promises";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
@@ -8,23 +9,8 @@ import {DatabaseSync} from "node:sqlite";
 import {test} from "node:test";
 import {startStandalone} from "./standalone.mjs";
 
-// Parse one RESP command at a time, including fragmented or pipelined requests.
-function parseCommand(buffer) {
-    const first = buffer.indexOf("\r\n");
-    if (first < 0) return;
-    const count = Number(buffer.toString("ascii", 1, first));
-    let offset = first + 2;
-    const parts = [];
-    for (let i = 0; i < count; i++) {
-        const end = buffer.indexOf("\r\n", offset);
-        if (end < 0) return;
-        const size = Number(buffer.toString("ascii", offset + 1, end));
-        if (buffer.length < end + 2 + size + 2) return;
-        parts.push(buffer.toString("utf8", end + 2, end + 2 + size));
-        offset = end + 2 + size + 2;
-    }
-    return {parts, offset};
-}
+import {parseCommand} from "./redis-resp.mjs";
+
 const bulk = text => "$" + Buffer.byteLength(text) + "\r\n" + text + "\r\n";
 const page = (cursor, keys) => "*2\r\n" + bulk(cursor) + "*" + keys.length + "\r\n" + keys.map(bulk).join("");
 
@@ -36,6 +22,7 @@ test("folder deletion protects reinserted keys and respects subtree exceptions a
     const data = new Map([renewed, keep, privateKey, nested, last].map(key => [key, "initial"]));
     const cursors = [], removed = [];
     let fallback = false;
+    const listCommands = [];
     const byDb = new Map([[1, []], [2, []]]);
     const largeKeys = Array.from({length:100},(_,i)=>"缓存:"+i+":"+"x".repeat(600));
     function reply(socket, [command, ...args]) {
@@ -43,6 +30,21 @@ test("folder deletion protects reinserted keys and respects subtree exceptions a
             case "CLIENT": return "+OK\r\n";
             case "SELECT": socket.db = Number(args[0]); return "+OK\r\n";
             case "PING": return "+PONG\r\n";
+            case "TYPE": return "+list\r\n";
+            case "EVAL":
+                listCommands.push(["EVAL", ...args.slice(1)]);
+                if (args[2] === "forbidden") return "-NOPERM cannot run the 'lrem' command\r\n";
+                if (args[2] === "stale") return ":0\r\n";
+                return "-ERR unknown command 'EVAL'\r\n";
+            case "WATCH": case "MULTI":
+                listCommands.push([command.toUpperCase(),...args]);
+                return "+OK\r\n";
+            case "LRANGE":
+                return "*4\r\n"+["A","\0super-toolbox:0","A","A"].map(bulk).join("");
+            case "LSET": case "LREM":
+                listCommands.push([command.toUpperCase(),...args]);
+                return "+QUEUED\r\n";
+            case "EXEC": return "*2\r\n+OK\r\n:1\r\n";
             case "SCAN":
                 cursors.push(args[0]);
                 if (args[0] === "77") return page("81",largeKeys);
@@ -97,7 +99,8 @@ test("folder deletion protects reinserted keys and respects subtree exceptions a
     });
     redis.listen(0, host);
     await once(redis, "listening");
-    const standalone = await startStandalone(dir);
+    const password = randomUUID();
+    let standalone = await startStandalone(dir,{password});
     service = standalone.service;
     async function post(path, body) {
         const response = await standalone.request(standalone.base + path, {
@@ -124,6 +127,8 @@ test("folder deletion protects reinserted keys and respects subtree exceptions a
         } finally {db.close();}
     }
     assert.ok(taskId);
+    const progress = await post(root+"/"+id+"%3A%3Adb%3A0/%6beys/delete-task/", {action:"progress",taskId});
+    assert.equal(progress.scanned,0);
     assert.deepEqual(removed, []);
     const first = await task({action:"step", taskId});
     assert.equal(first.done, false);
@@ -247,4 +252,50 @@ test("folder deletion protects reinserted keys and respects subtree exceptions a
     assert.deepEqual(byDb.get(1).sort(),[renewed,nested].sort());
     assert.deepEqual(byDb.get(2).sort(),[renewed,nested,last].sort());
     assert.equal(pending(),0);
+
+    // HTTP and MCP share capacity, but never each other's cursors.
+    const held = [];
+    for (let i = 0; i < 31; i++) held.push((await start()).taskId);
+    await assert.rejects(remove("delete_start",selection), /删除任务过多/);
+    const [mcp] = await remove("delete_start",{...selection,targets:[targets[0]]});
+    await assert.rejects(start(), /删除任务过多/);
+    const dbOne = body => post(root + "/" + id + "::db:1/keys/delete-task",body);
+    await assert.rejects(dbOne({action:"step",taskId:mcp.taskId}), /不属于当前数据库或调用方/);
+    await remove("delete_stop",{tasks:[{...targets[0],taskId:mcp.taskId}]});
+    const {taskId:http} = await dbOne({action:"start",prefixes:["cache"]});
+    assert.ok((await remove("delete_step",{tasks:[{...targets[0],taskId:http}]}))[0].error);
+    await dbOne({action:"stop",taskId:http});
+    for (const taskId of held) await task({action:"stop",taskId});
+    assert.equal(pending(),0);
+
+    const removeIndex = async key => {
+        const response = await standalone.request(standalone.base+root+"/"+id+"/keys/list/item/delete",{
+            method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({key,index:2,value:"A"})
+        });
+        return response.json();
+    };
+    assert.equal((await removeIndex("stale")).code,500);
+    assert.match((await removeIndex("forbidden")).message,/lrem/);
+    assert.equal((await removeIndex("duplicate")).code,200);
+    assert.deepEqual(listCommands,[
+        ["EVAL","1","stale","2","A"],["EVAL","1","forbidden","2","A"],
+        ["EVAL","1","duplicate","2","A"],["WATCH","duplicate"],["MULTI"],
+        ["LSET","duplicate","2","\0super-toolbox:1"],["LREM","duplicate","1","\0super-toolbox:1"]
+    ]);
+
+    // A process restart must drop in-memory cursors even when persisted
+    // leases have not expired. Never continue or replay a previous write.
+    const abandoned = await start();
+    await task({action:"step",taskId:abandoned.taskId});
+    const beforeRestart = removed.slice();
+    const exited = once(service,"exit");
+    service.kill();
+    await exited;
+    standalone = await startStandalone(dir,{password,restart:true});
+    service = standalone.service;
+    await assert.rejects(task({action:"step",taskId:abandoned.taskId}), /已结束、已过期/);
+    const fresh = await start();
+    assert.notEqual(fresh.taskId,abandoned.taskId);
+    await task({action:"stop",taskId:fresh.taskId});
+    assert.deepEqual(removed,beforeRestart);
 });

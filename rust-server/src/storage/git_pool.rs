@@ -253,7 +253,7 @@ impl Pool {
                 let dir = self.dir.clone();
                 let key = self.key.clone();
                 let queue =
-                    tokio::task::spawn_blocking(move || Queue::start(dir, false, key, true))
+                    tokio::task::spawn_blocking(move || Queue::start(dir, false, key, super::WorkerKind::Git))
                         .await
                         .map_err(|_| "Git 线程启动失败")??;
                 *lease._slot = Some((queue, Instant::now()));

@@ -34,7 +34,12 @@ export class MysqlQueryBatch {
 	private offset = 0;
 	private delimiter = ";";
 
-	constructor(private readonly script: string, private readonly options: BatchOptions = {}) {}
+	private readonly script: string;
+	private readonly options: BatchOptions;
+	constructor(script: string, options: BatchOptions = {}) {
+		this.script = script;
+		this.options = options;
+	}
 
 	next(noBackslashEscapes = false, ansiQuotes = false): Statement | undefined {
 		let start = this.offset;

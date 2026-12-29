@@ -1,3 +1,5 @@
+import {listTools} from "./mcpTools.js";
+globalThis.describeTools = listTools;
 import {exportLayout} from "./exportLayout.js";
 import {storage} from "./httpVersions.js";
 import {beforeHttp,publicCall} from "./httpCollab.js";
@@ -56,10 +58,11 @@ async function register(prefix,install,options={}){
     }
     await install(app,{desktop:true,...options});
 }
-globalThis.initialize=async(gitWorker=false)=>{
-    // The primary worker completed migrations before the Git pool was created.
-    ensureVaultDb(gitWorker);
-    workspace=initializeWorkspace();
+globalThis.initialize=async(gitWorker=false,redisWorker=false,schemaReady=false)=>{
+    // The primary worker completed migrations before creating auxiliary workers.
+    ensureVaultDb(schemaReady || gitWorker || redisWorker);
+    workspace=initializeWorkspace(schemaReady);
+    if(redisWorker)return register("redis",redisRoutes);
     if(gitWorker)return register("git",gitRoutes);
     await register("mysqlConn",mysqlConnRoutes);
     await register("dbMigrate",dbMigrateRoutes);

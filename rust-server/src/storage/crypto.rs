@@ -45,12 +45,27 @@ fn machine_id() -> Result<String, String> {
 
 #[derive(Default)]
 pub struct Crypto {
-    // Cache only within one storage operation. Never share keys with the script runtime.
+    // Only the account key may span dispatches during live HTTP loops.
+    pinned: std::cell::Cell<Option<[u8; 32]>>,
     keys: RefCell<Vec<([u8; 32], LessSafeKey)>>,
 }
 impl Crypto {
+    pub(super) fn pin(&self, material: &str) {
+        self.pinned.set(Some(
+            digest::digest(&digest::SHA256, material.as_bytes())
+                .as_ref()
+                .try_into()
+                .unwrap(),
+        ));
+    }
+    pub(super) fn unpin(&self) {
+        self.pinned.set(None);
+        self.clear();
+    }
     pub fn clear(&self) {
-        self.keys.borrow_mut().clear();
+        self.keys
+            .borrow_mut()
+            .retain(|(id, _)| Some(*id) == self.pinned.get());
     }
     pub fn call(&self, op: &str, input: String, material: String) -> Result<String, String> {
         match op {
@@ -130,5 +145,32 @@ impl Crypto {
             .open_in_place(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut bytes)
             .map_err(|_| "解密失败，请检查设备或密钥")?;
         String::from_utf8(plain.to_owned()).map_err(|_| "密文内容错误".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_active_workspace_key_survives_dispatch() {
+        let crypto = Crypto::default();
+        crypto.pin("workspace");
+        let ciphertext = crypto
+            .call("encrypt", "data".into(), "workspace".into())
+            .unwrap();
+        crypto
+            .call("encrypt", "another".into(), "other".into())
+            .unwrap();
+        crypto.clear();
+        assert_eq!(crypto.keys.borrow().len(), 1);
+        assert_eq!(
+            crypto
+                .call("decrypt", ciphertext, "workspace".into())
+                .unwrap(),
+            "data"
+        );
+        assert_eq!(crypto.keys.borrow().len(), 1);
+        crypto.unpin();
+        assert!(crypto.keys.borrow().is_empty());
     }
 }

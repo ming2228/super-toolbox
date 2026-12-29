@@ -16,7 +16,7 @@ export interface JavaToDtsResult {
 	errors: JavaToDtsError[];
 }
 
-type CstElement = CstNode | {image?: string; children?: Record<string, CstElement[]>};
+type CstElement = CstNode | {image?: string; startOffset?: number; children?: Record<string, CstElement[]>};
 
 const PRIMITIVE_MAP: Record<string, string> = {
 	void: "void",
@@ -45,10 +45,10 @@ function isCstNode(node: CstElement): node is CstNode {
 }
 
 function collectTokenImages(node: CstElement): string[] {
-	const out: string[] = [];
+	const out: {image: string; offset: number}[] = [];
 	function walk(n: CstElement) {
 		if (!n || typeof n !== "object") return;
-		if ("image" in n && typeof n.image === "string") out.push(n.image);
+		if ("image" in n && typeof n.image === "string") out.push({image: n.image, offset: n.startOffset ?? 0});
 		if ("children" in n && n.children) {
 			for (const arr of Object.values(n.children)) {
 				if (Array.isArray(arr)) arr.forEach(walk);
@@ -56,7 +56,9 @@ function collectTokenImages(node: CstElement): string[] {
 		}
 	}
 	walk(node);
-	return out;
+	// CST children group tokens by grammar rule, so recurring commas, dots
+	// and array brackets must be put back in lexical order before rendering.
+	return out.sort((a, b) => a.offset - b.offset).map(token => token.image);
 }
 
 function findAll(node: CstElement, name: string): CstNode[] {
@@ -84,6 +86,7 @@ function tokensToText(tokens: string[]): string {
 
 function normalizeTypeSpacing(type: string): string {
 	return type
+		.replace(/\s*\.\s*/g, ".")
 		.replace(/\s*<\s*/g, "<")
 		.replace(/\s*>\s*/g, ">")
 		.replace(/\s*\[\s*\]/g, "[]")
@@ -101,36 +104,25 @@ export function javaTypeToTs(javaType: string): string {
 	const normalized = normalizeTypeSpacing(javaType);
 	if (!normalized) return "any";
 
-	// List<T> / ArrayList<T> -> T[]
-	const listMatch = normalized.match(/^(?:\w+\.)?(?:List|ArrayList|LinkedList|Collection|Iterable)<(.+)>$/);
-	if (listMatch) return `${javaTypeToTs(listMatch[1])}[]`;
+	if (normalized === "?" || normalized.startsWith("? super ")) return "unknown";
+	if (normalized.startsWith("? extends ")) return javaTypeToTs(normalized.slice(10));
+	if (normalized.endsWith("[]")) return javaTypeToTs(normalized.slice(0, -2)) + "[]";
 
-	// Map<K,V> -> Record<K, V>
-	const mapMatch = normalized.match(/^(?:\w+\.)?(?:Map|HashMap|LinkedHashMap|ConcurrentHashMap)<([^,]+),\s*(.+)>$/);
-	if (mapMatch) {
-		return `Record<${javaTypeToTs(mapMatch[1])}, ${javaTypeToTs(mapMatch[2])}>`;
+	const generic = /^([\w.$]+)<(.+)>$/.exec(normalized);
+	if (generic) {
+		const base = generic[1].split(".").pop()!;
+		const args = splitGenericArgs(generic[2]).map(javaTypeToTs);
+		if (args.length === 1 && ["List", "ArrayList", "LinkedList", "Collection", "Iterable"].includes(base)) {
+			return args[0] + "[]";
+		}
+		if (args.length === 1 && ["Set", "HashSet", "LinkedHashSet"].includes(base)) return "Set<" + args[0] + ">";
+		if (args.length === 2 && ["Map", "HashMap", "LinkedHashMap", "ConcurrentHashMap"].includes(base)) {
+			const name = ["string", "number", "any"].includes(args[0]) ? "Record" : "Map";
+			return name + "<" + args.join(", ") + ">";
+		}
+		return mapSimpleType(base) + "<" + args.join(", ") + ">";
 	}
 
-	// Set<T>
-	const setMatch = normalized.match(/^(?:\w+\.)?(?:Set|HashSet|LinkedHashSet)<(.+)>$/);
-	if (setMatch) return `Set<${javaTypeToTs(setMatch[1])}>`;
-
-	// T[]
-	if (normalized.endsWith("[]")) {
-		return `${javaTypeToTs(normalized.slice(0, -2))}[]`;
-	}
-
-	// generics: Foo<A, B>
-	const genericMatch = normalized.match(/^([\w.]+)<(.+)>$/);
-	if (genericMatch) {
-		const base = mapSimpleType(genericMatch[1].split(".").pop()!);
-		const args = splitGenericArgs(genericMatch[2])
-			.map(javaTypeToTs)
-			.join(", ");
-		return `${base}<${args}>`;
-	}
-
-	// array type: String[] already handled; primitive[][] rare
 	const base = normalized.split(".").pop()!;
 	return mapSimpleType(base);
 }
@@ -290,14 +282,7 @@ function convertMethodHeader(header: CstNode, mods: string[]): string | null {
 		parenIdx > 0 ? declTokens.slice(0, parenIdx).join("").trim() : declTokens[0] ?? "";
 	if (!methodName) return null;
 	const params = convertFormalParameters(declarator);
-	return `${formatModifiers(mods)}${methodName}${params}: ${returnType};`;
-}
-
-function convertMethod(methodDecl: CstNode): string | null {
-	const mods = extractModifiers(methodDecl, "methodModifier");
-	const header = findFirst(methodDecl, "methodHeader");
-	if (!header) return null;
-	return convertMethodHeader(header, mods);
+	return `${formatModifiers(mods)}${methodName}${extractTypeParams(header)}${params}: ${returnType};`;
 }
 
 function extractTypeName(decl: CstNode): string {
@@ -310,10 +295,20 @@ function extractTypeName(decl: CstNode): string {
 }
 
 function extractTypeParams(decl: CstNode): string {
-	const tp = findFirst(decl, "typeParameters");
-	if (!tp) return "";
-	const tokens = collectTokenImages(tp);
-	return normalizeTypeSpacing(tokensToText(tokens));
+	// Only direct parameters belong to this declaration, not nested methods.
+	const declaration = decl.children.normalClassDeclaration?.[0] ?? decl.children.normalInterfaceDeclaration?.[0] ?? decl;
+	if (!isCstNode(declaration)) return "";
+	const owner: CstNode = declaration;
+	const tp = owner.children.typeParameters?.[0];
+	if (!tp || !isCstNode(tp)) return "";
+	const params = findAll(tp, "typeParameter").map(param => {
+		const name = extractTypeName(param);
+		const bound = findFirst(param, "typeBound");
+		if (!bound) return name;
+		const types = normalizeTypeSpacing(tokensToText(collectTokenImages(bound).slice(1))).split("&");
+		return name + " extends " + types.map(javaTypeToTs).join(" & ");
+	});
+	return "<" + params.join(", ") + ">";
 }
 
 function splitTopLevelComma(text: string): string[] {
@@ -389,7 +384,10 @@ export class BatchTypeRegistry {
 function filterSuperTypes(refs: string[], packageName: string | null, registry: BatchTypeRegistry): string {
 	return refs
 		.filter((ref) => registry.exists(ref, packageName))
-		.map((ref) => javaTypeToTs(ref))
+		.map(ref => {
+			const base = superTypeBaseName(ref);
+			return base.slice(0, base.lastIndexOf(".") + 1) + javaTypeToTs(ref);
+		})
 		.join(", ");
 }
 

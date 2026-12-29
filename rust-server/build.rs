@@ -9,11 +9,19 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.to_string_lossy());
         let path = PathBuf::from(path);
         std::fs::copy(&path, &out).unwrap();
-        std::fs::copy(
-            path.with_file_name("images.js"),
-            out.with_file_name("images.js"),
-        )
-        .unwrap();
+        for name in [
+            "schema.json",
+            "catalog.json",
+            "mysql.js",
+            "sqlite.js",
+            "postgresql.js",
+            "editor.js",
+            "java.js",
+        ] {
+            let input = path.with_file_name(name);
+            println!("cargo:rerun-if-changed={}", input.display());
+            std::fs::copy(input, out.with_file_name(name)).unwrap();
+        }
         std::fs::copy(
             path.with_file_name("fonts.js"),
             out.with_file_name("fonts.js"),
@@ -30,6 +38,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SUPER_TOOLBOX_DISPLAY_VERSION");
     for path in [
         "scripts",
+        "src/storage/redis/native/delete_list.lua",
         "../shared",
         "../pnpm-lock.yaml",
         "../app-client/src-tauri/tauri.conf.json",
@@ -52,6 +61,7 @@ fn build_mcp(out: &std::path::Path, prebuilt: Option<PathBuf>) {
     if let Some(path) = prebuilt {
         println!("cargo:rerun-if-changed={}", path.display());
         if path.is_file() {
+            println!("cargo:rerun-if-changed={}", quick.display());
             std::fs::copy(path, target).unwrap();
             return;
         }

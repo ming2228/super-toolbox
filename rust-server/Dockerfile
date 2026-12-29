@@ -4,7 +4,13 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY target/package/http.js ./http.js
 COPY target/package/fonts.js ./fonts.js
-COPY target/package/images.js ./images.js
+COPY target/package/schema.json ./schema.json
+COPY target/package/catalog.json ./catalog.json
+COPY target/package/mysql.js ./mysql.js
+COPY target/package/sqlite.js ./sqlite.js
+COPY target/package/postgresql.js ./postgresql.js
+COPY target/package/editor.js ./editor.js
+COPY target/package/java.js ./java.js
 COPY target/package/storage.js ./storage.js
 COPY target/package/mcp-runtime.cjs ./mcp-runtime.cjs
 ENV SUPER_TOOLBOX_HTTP_BUNDLE=/src/http.js
