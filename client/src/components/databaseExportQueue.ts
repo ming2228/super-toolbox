@@ -158,7 +158,11 @@ export class DatabaseExportQueue {
 					rows: progress.rows, totalRows: progress.totalRows ?? (progress.status === "done" ? progress.rows : null),
 					sql: progress.sql || sql, stage: progress.status === "done" ? "downloading" : "running"
 				});
-			});
+			}, {filename, saving:() => update({stage:"saving"})});
+			if (!(blob instanceof Blob)) {
+				update({stage:"success",filename:blob.name,file:{format:options.format,recordId:blob.id}});
+				return;
+			}
 			signal.throwIfAborted();
 			update({stage: "saving"});
 			let record: Pick<DownloadRecord, "id" | "name"> | undefined;

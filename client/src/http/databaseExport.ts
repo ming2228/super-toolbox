@@ -4,6 +4,8 @@ import type {Field, Rule} from "../components/databaseScripts.ts";
 import {processExportBatch, type Batch} from "./databaseExportProcessing.ts";
 import type {DatabaseQuery, DatabaseQueryReplay} from "../../../shared/databaseManager.ts";
 import {apiUrl, isDesktopApp, serviceSocketUrl} from "./apiBase.ts";
+import {isLocalRunnerService} from "./serviceContext.ts";
+import type {DownloadRecord} from "./appDownloads.ts";
 import request from "./defaultInstance.ts";
 import raw from "./rawInstance.ts";
 
@@ -43,7 +45,7 @@ export type ExportProgress = {
 	stopWarning?: string;
 };
 
-const headers = {"X-Node-Tools-Database": "1"};
+const headers = {"X-Super-Toolbox-Database": "1"};
 
 export class ExportCancelError extends Error {
 	readonly retry: () => Promise<void>;
@@ -157,11 +159,12 @@ function processingFor(target:DatabaseExportTarget, plan:ExportPlan, limit?:numb
 
 // One ordered reader, bounded parallel evaluation and one ordered writer.
 // Never wait for a full window before submitting the first completed batch.
-export async function pumpBatches(job:string, plan:ExportPlan, threads:number, signal:AbortSignal, process = processExportBatch) {
+export async function pumpBatches(job:string, plan:ExportPlan, threads:number, signal:AbortSignal, process = processExportBatch, submitNext = false) {
 	const local = new AbortController();
 	const stop = () => local.abort(signal.reason);
 	signal.addEventListener("abort",stop,{once:true});
 	let nextId = 0;
+	let previousBatch: Awaited<ReturnType<typeof process>> | undefined;
 	let done = false;
 	const pending:Promise<void>[] = [];
 	try {
@@ -170,13 +173,21 @@ export async function pumpBatches(job:string, plan:ExportPlan, threads:number, s
 			if (pending.length >= threads) await pending.shift();
 			if (done) break;
 			local.signal.throwIfAborted();
-			const response = await pollExport<Batch | {done:true} | {waiting:true}>(job + "/next", {id:nextId}, local.signal);
+			const body = previousBatch ? {id:nextId,submit:previousBatch} : {id:nextId};
+			const response = await pollExport<Batch | {done:true} | {waiting:true}>(job + "/next", body, local.signal);
+			previousBatch = undefined;
 			if (done) break;
 			if (!response.success || !response.result) throw Error(response.message || "读取导出批次失败");
 			const batch = response.result;
 			if ("done" in batch) break;
 			if ("waiting" in batch) continue;
 			if (batch.id !== nextId++) throw Error("导出批次顺序异常");
+			if (submitNext && threads === 1) {
+				// Keep parallel workers independent. A serial worker can submit the
+				// finished batch and request its successor in one round trip.
+				previousBatch = await process(batch,plan,local.signal);
+				continue;
+			}
 			const previous = pending.at(-1);
 			// A later batch may fail before the previous submit reaches the row limit.
 			const submit = Promise.allSettled([process(batch,plan,local.signal), previous]).then(async ([result]) => {
@@ -205,7 +216,8 @@ export async function pumpBatches(job:string, plan:ExportPlan, threads:number, s
 }
 
 export async function runDatabaseExport(target: DatabaseExportTarget, options: ExportOptions,
-	signal: AbortSignal, onProgress: (value: ExportProgress) => void) {
+	signal: AbortSignal, onProgress: (value: ExportProgress) => void,
+	destination?: {filename:string; saving:()=>void}) {
 	const {format, threads, limit, plan} = options;
 	if (!Number.isInteger(threads) || threads < 1 || threads > 6) throw new Error("最大线程数应为 1 到 6");
 	if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error("行数上限应为正整数");
@@ -213,7 +225,7 @@ export async function runDatabaseExport(target: DatabaseExportTarget, options: E
 	const url = apiUrl(`/databaseManager/connections/${encodeURIComponent(target.connectionId)}/export`);
 	signal.throwIfAborted();
 	// Always collect the job ID so a cancellation during startup can still release the job.
-	const start = await request.post<{jobId: string; retained?:boolean}>(url, {
+	const start = await request.post<{jobId: string; retained?:boolean; localSave?:boolean; submitNext?:boolean}>(url, {
 		...target.input, format, threads, ...(processing ? {processing} : {}),
 		// An empty result has no projection plan to carry the cap. Keep the original LIMIT/OFFSET intact.
 		...(target.manualLimit && !plan && limit !== undefined ? {outputLimit: limit} : {}),
@@ -230,7 +242,8 @@ export async function runDatabaseExport(target: DatabaseExportTarget, options: E
 	try {
 		signal.throwIfAborted();
 		if (plan && !processing?.projection) {
-			void pumpBatches(job,{...plan,source:target.input.source},threads,controller.signal).catch(error => controller.abort(error));
+			void pumpBatches(job,{...plan,source:target.input.source},threads,controller.signal,processExportBatch,start.result.submitNext)
+				.catch(error => controller.abort(error));
 		}
 		while (true) {
 			poll.throwIfAborted();
@@ -245,7 +258,19 @@ export async function runDatabaseExport(target: DatabaseExportTarget, options: E
 			sql ??= progress.sql;
 			onProgress({...progress, sql});
 			signal.throwIfAborted();
-			if (progress.status === "done") return await download(`${job}/download`, signal);
+			if (progress.status === "done") {
+				// JSON remains available for one-click import. Never send a local
+				// filename to a remote service, including a desktop proxy.
+				if (!destination || format === "json" || !start.result.localSave || !isLocalRunnerService())
+					return await download(`${job}/download`, signal);
+				destination.saving();
+				const saved = await request.post<Pick<DownloadRecord, "name" | "id">>(`${job}/download`,
+					{localFile:destination.filename}, {headers,timeout:0});
+				if (!saved.success || !Number.isSafeInteger(saved.result?.id) || !saved.result?.name)
+					throw Error(saved.message || "保存导出文件失败");
+				if (isDesktopApp()) window.dispatchEvent(new CustomEvent("super-toolbox-download",{detail:saved.result}));
+				return saved.result;
+			}
 			if (progress.status === "cancelled") throw new Error("导出已取消");
 			if (progress.status !== "running") throw new Error(progress.message || "导出失败");
 			await waitForPoll(poll);

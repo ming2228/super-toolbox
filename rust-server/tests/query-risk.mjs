@@ -84,8 +84,59 @@ async function fixture(t) {
             user: "root", password, settings});
         return connections + "/" + id;
     };
-    return {create, post, stats, read, request};
+    return {create, post, stats, read, request, base};
 }
+
+test("MySQL serial script batches retry safely and only a direct local browser can request local export", {timeout:90000}, async t => {
+    const {create, request, post, base} = await fixture(t);
+    const route = await create() + "/export";
+    const input = {source:"table",database,table:"items",session:id(),format:"csv",threads:1};
+    const local = async (url,body,headers={},expected=200) => {
+        const response = await request(url,{method:"POST",body:JSON.stringify(body),headers:{
+            "content-type":"application/json", "x-node-tools-database":"1", origin:base, ...headers}});
+        const result = await response.json();
+        assert.equal(result.code,expected,result.message);
+        return result.result;
+    };
+    async function wait(job) {
+        for(let i=0;i<200;i++) {
+            const progress = await post(job+"/progress",{});
+            if (progress.status === "running") { await delay(25); continue; }
+            assert.equal(progress.status,"done",progress.message);
+            return progress.rows;
+        }
+        assert.fail("export timeout");
+    }
+    const start = await local(route,{...input,processing:{
+        sourceColumns:["id","hits"],columns:["identifier"],limitBy:"filtered"}});
+    assert.equal(start.submitNext,true);
+    assert.equal(start.localSave,true);
+    const job = route+"/"+start.jobId;
+    let n=0, submit;
+    for(;;) {
+        const body = {id:n,submit};
+        const batch = await post(job+"/next",body);
+        submit = undefined;
+        if(batch.waiting) continue;
+        if(batch.done) break;
+        assert.equal(batch.id,n++);
+        assert.deepEqual(await post(job+"/next",body),batch);
+        submit = {id:batch.id,rows:batch.rows.map(([id])=>[id]),filterErrors:0,transformErrors:0};
+    }
+    assert.ok(n>1);
+    assert.equal(await wait(job),1001);
+    const response = await request(job+"/download",{method:"POST",body:"{}",headers:{
+        "content-type":"application/json","x-node-tools-database":"1"}});
+    const csv = new TextDecoder("utf-8",{ignoreBOM:true}).decode(await response.arrayBuffer());
+    assert.equal(csv,"\ufeffidentifier\r\n"+Array.from({length:1001},(_,i)=>String(i+1)+"\r\n").join(""));
+    const proxy = {"x-forwarded-host":"localhost"};
+    const remote = await local(route,input,proxy);
+    assert.equal(remote.localSave,false);
+    const second=route+"/"+remote.jobId;
+    assert.equal(await wait(second),1001);
+    // Deliberately invalid name keeps the fixture safe even if access checks regress.
+    await local(second+"/download",{localFile:"invalid:name"},proxy,400);
+});
 
 test("MySQL console checks the entire batch before any write", {timeout: 90000}, async t => {
     const {create, post, stats, read} = await fixture(t);

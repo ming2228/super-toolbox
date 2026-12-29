@@ -131,6 +131,18 @@ test("导出预览与批处理共用跨页下标、其他列过滤和异常策�
 	await assert.rejects(previewExportRule(rows.slice(0,1),batch.offset,plan,{...transform,code:"return ("},signal,load,execute));
 });
 
+test("单线程合并提交与读取，等待下一批时不重复提交", async t=>{
+	const calls = [];
+	t.mock.method(request,"post",async(url,body) => {
+		assert.equal(url,"job/next");
+		calls.push(body);
+		return {success:true,result:calls.length===2 ? {waiting:true} : body.id===2 ? {done:true} : {...batch,id:body.id}};
+	});
+	const response = (id:number) => ({id,rows:[[String(id)]],filterErrors:0,transformErrors:0});
+	await pumpBatches("job",plan,1,signal,async batch => response(batch.id),true);
+	assert.deepEqual(calls,[{id:0},{id:1,submit:response(0)},{id:1},{id:2,submit:response(1)}]);
+});
+
 test("按最大线程数并发，顺序写回，达到上限后停止提交", async t=>{
 	let next=0, active=0, peak=0;
 	const submitted:number[]=[];

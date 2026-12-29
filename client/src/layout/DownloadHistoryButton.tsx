@@ -8,7 +8,7 @@ import {
 	browserDownloadLimit, browserDownloads, browserDownloadsChanged, clearBrowserDownloads, type BrowserDownload,
 } from "../utils/browserDownloads.ts";
 import {copyToClipboard} from "../utils/utils.ts";
-import {mergeDownloads} from "./downloadHistory.ts";
+import {DownloadHistory, pageSize} from "./downloadHistory.ts";
 
 const {Text} = Typography;
 const labels = {download: "下载", export: "导出", batch: "批量下载", image: "图片"};
@@ -59,12 +59,17 @@ function DownloadDetails({record, history = false}: {record: DownloadRecord; his
 export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 	const desktop = isDesktopApp();
 	const {notification, message} = App.useApp();
-	const [visibleCount, setVisibleCount] = useState(50);
+	const [visibleCount, setVisibleCount] = useState(pageSize);
 	const [open, setOpen] = useState(false);
 	const [directory, setDirectory] = useState("");
 	const [records, setRecords] = useState<(DownloadRecord | BrowserDownload)[]>([]);
 	const [error, setError] = useState("");
-	const history = useRef<{records: DownloadRecord[]; cursor?: number}>({records: []});
+	const [moreError, setMoreError] = useState("");
+	const [loadingMore, setLoadingMore] = useState(false);
+	const [hasOlder, setHasOlder] = useState(false);
+	const history = useRef(new DownloadHistory());
+	const batchNoticeId = useRef(0);
+	const retry = useRef<() => void>(() => {});
 
 	useEffect(() => {
 		if (desktop || !open) return;
@@ -82,19 +87,16 @@ export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 		if (!desktop) return;
 		let stopped = false;
 		let timer: number;
-		function receive(incoming: DownloadRecord[], silent = false) {
-			if (!incoming.length) return;
-			const {merged, fresh} = mergeDownloads(history.current.records, incoming);
-			if (!fresh.length) return;
-			history.current.records = merged;
-			setRecords(merged);
-			if (silent) return;
-			const latest = fresh[0];
-			const grouped = fresh.length > 1;
+		let polling = false;
+		function notify(latest: DownloadRecord | undefined, count = 1) {
+			if (!latest) return;
+			const grouped = count > 1;
+			const batch = grouped || latest.kind === "batch" || latest.kind === "image";
+			if (batch) batchNoticeId.current = latest.id;
 			notification.success({
 				...notice,
-				key: grouped || latest.kind === "batch" || latest.kind === "image" ? "download-batch" : "download-" + latest.id,
-				title: grouped ? `已下载 ${fresh.length} 个文件` : latest.kind === "export" ? "导出完成" : "下载完成",
+				key: batch ? "download-batch" : "download-" + latest.id,
+				title: grouped ? `已下载 ${count} 个文件` : latest.kind === "export" ? "导出完成" : "下载完成",
 				description: <>
 					{grouped && <Text type="secondary">最近保存的文件</Text>}
 					<DownloadDetails record={latest} />
@@ -104,24 +106,45 @@ export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 		}
 
 		async function poll() {
+			if (polling || stopped) return;
+			window.clearTimeout(timer);
+			polling = true;
 			const current = history.current;
-			const res = await downloads.list(current.cursor);
-			if (stopped) return;
-			// 清空记录期间发出的旧请求不应恢复已清空的数据。
-			if (current === history.current) {
-				if (res.success) {
-					setError("");
-					setDirectory(res.result.directory);
-					receive(res.result.records, current.cursor === undefined);
-					current.cursor = res.result.cursor;
-				} else {
+			let latest: DownloadRecord | undefined;
+			let count = 0;
+			while (!stopped && current === history.current) {
+				const initial = current.cursor === undefined;
+				const res = await downloads.list(initial ? {limit: pageSize} : {limit: pageSize, after: current.cursor});
+				if (stopped || current !== history.current) break;
+				if (!res.success) {
 					setError(res.message || "读取下载记录失败");
+					break;
 				}
+				setError("");
+				setDirectory(res.result.directory);
+				const fresh = current.applyPage(res.result);
+				if (fresh.length) {
+					count += fresh.length;
+					latest = fresh[0];
+				}
+				setRecords(current.records);
+				if (initial) setHasOlder(current.before !== undefined);
+				if (initial || !res.result.hasMore) break;
 			}
-			if (usesLocalService()) timer = window.setTimeout(poll, 2000);
+			polling = false;
+			if (stopped) return;
+			if (current !== history.current) void poll();
+			else {
+				notify(latest, count);
+				if (usesLocalService()) timer = window.setTimeout(poll, 2000);
+			}
 		}
+		retry.current = poll;
 
-		const completed = (event: Event) => receive([(event as CustomEvent<DownloadRecord>).detail]);
+		const completed = (event: Event) => {
+			notify(history.current.receive([(event as CustomEvent<DownloadRecord>).detail])[0]);
+			setRecords(history.current.records);
+		};
 		const failed = (event: Event) => notification.error({
 			...notice, title: "下载失败", description: (event as CustomEvent<string>).detail,
 		});
@@ -135,6 +158,28 @@ export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 			window.removeEventListener("super-toolbox-download-error", failed);
 		};
 	}, [desktop, notification]);
+
+	async function loadMore() {
+		if (loadingMore) return;
+		const current = history.current;
+		if (!desktop || current.before === undefined || records.length >= visibleCount + pageSize) {
+			setVisibleCount(count => count + pageSize);
+			return;
+		}
+		setLoadingMore(true);
+		const res = await downloads.list({limit: pageSize, before: current.before});
+		if (current !== history.current) return;
+		setLoadingMore(false);
+		if (!res.success) {
+			setMoreError(res.message || "读取更早的下载记录失败");
+			return;
+		}
+		setMoreError("");
+		current.applyPage(res.result, true);
+		setHasOlder(current.before !== undefined);
+		setRecords(current.records);
+		setVisibleCount(count => count + pageSize);
+	}
 
 	async function clear() {
 		if (!desktop) {
@@ -151,10 +196,19 @@ export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 			message.error(res.message || "清空下载记录失败");
 			return;
 		}
-		notification.destroy("download-batch");
-		for (const item of history.current.records) notification.destroy("download-" + item.id);
-		history.current = {records: []};
-		setRecords([]);
+		const cursor = res.result.cursor;
+		if (batchNoticeId.current <= cursor) notification.destroy("download-batch");
+		for (const item of history.current.records) {
+			if (item.id <= cursor) notification.destroy("download-" + item.id);
+		}
+		history.current = history.current.afterClear(cursor);
+		setRecords(history.current.records);
+		setError("");
+		setMoreError("");
+		setHasOlder(false);
+		setLoadingMore(false);
+		setVisibleCount(pageSize);
+		retry.current();
 	}
 
 	return (
@@ -175,7 +229,8 @@ export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 						仅记录本工具在当前浏览器发起的最近 {browserDownloadLimit} 次下载。请在浏览器下载列表中确认文件是否已保存。
 					</Text>}
 					{directory && <Text type="secondary" style={{overflowWrap: "anywhere"}}>下载目录　{directory}</Text>}
-					{error && <Alert type="warning" showIcon title={error} />}
+					{error && <Alert type="warning" showIcon title={error}
+						action={<Button size="small" onClick={() => retry.current()}>重试</Button>} />}
 					{!error && !records.length && <Empty description="暂无下载记录" />}
 					{records.slice(0, visibleCount).map((record, index) => (
 						<div key={"id" in record ? record.id : index} style={{borderTop: "1px solid #ffffff1f", paddingTop: 12}}>
@@ -186,7 +241,9 @@ export function DownloadHistoryButton({collapsed}: {collapsed: boolean}) {
 								</Flex>}
 						</div>
 					))}
-					{records.length > visibleCount && <Button onClick={() => setVisibleCount(count => count + 50)}>显示更多</Button>}
+					{moreError && <Alert type="warning" showIcon title={moreError} />}
+					{(records.length > visibleCount || hasOlder) &&
+						<Button loading={loadingMore} onClick={loadMore}>{moreError ? "重试加载" : "显示更多"}</Button>}
 				</Flex>
 			</Drawer>
 		</>

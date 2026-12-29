@@ -257,6 +257,7 @@ pub(in crate::http) async fn handle(
     op: &str,
     req: Request,
     retain_queries: bool,
+    web_destination: Option<crate::AppDownloads>,
 ) -> Result<Response, Error> {
     if id.is_empty()
         || !req
@@ -270,7 +271,7 @@ pub(in crate::http) async fn handle(
         .and_then(|v| v.to_str().ok())
         .filter(|v| retain_queries && !state.desktop && v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(str::to_owned);
-    let Json(body) = Json::<Value>::from_request(req, &()).await?;
+    let Json(mut body) = Json::<Value>::from_request(req, &()).await?;
     let shares = access.resolve(path, "POST", &body).await?;
     // Never forward submitted result data to the credentials worker.
     let auth_body = if op == "export" { &body } else { &Value::Null };
@@ -292,7 +293,8 @@ pub(in crate::http) async fn handle(
         let key = state
             .sessions
             .start_export(id, cfg, fingerprint, body, statements, retain_queries, remote_id)?;
-        return Ok(crate::ok(json!({"jobId":key,"retained":retain_queries})).into_response());
+        return Ok(crate::ok(json!({"jobId":key,"retained":retain_queries,
+            "localSave":state.desktop || web_destination.is_some(),"submitNext":true})).into_response());
     }
     let (key, action) = op
         .strip_prefix("export/")
@@ -313,7 +315,17 @@ pub(in crate::http) async fn handle(
             job.client.clone().ok_or("该导出不需要客户端处理")?
         };
         let result = if action == "next" {
-            client.next(body["id"].as_u64().ok_or("缺少有效的导出批次序号")?).await?
+            let next = body["id"].as_u64().ok_or("缺少有效的导出批次序号")?;
+            // A serial worker can acknowledge the previous batch in the same
+            // round trip. Both operations already tolerate a lost HTTP reply.
+            if let Some(submit) = body.get_mut("submit") {
+                if submit["id"].as_u64().and_then(|v| v.checked_add(1)) != Some(next) {
+                    return Err("导出批次序号不匹配".into());
+                }
+                let result = client.submit(submit.take())?;
+                if result["done"] == true { return Ok(crate::ok(result).into_response()); }
+            }
+            client.next(next).await?
         } else {
             client.submit(body)?
         };
@@ -336,14 +348,14 @@ pub(in crate::http) async fn handle(
         stop_job(&state.sessions.2, key, &control).await?;
         return Ok(crate::ok(Value::Null).into_response());
     }
-    let mut jobs = state.sessions.2.lock().unwrap();
-    let job = jobs.active
-        .get_mut(key)
-        .filter(|j| authorized(j))
-        .ok_or("导出任务已失效")?;
-    job.last = Instant::now();
-    match action {
-        "progress" => {
+    let file = {
+        let mut jobs = state.sessions.2.lock().unwrap();
+        let job = jobs.active
+            .get_mut(key)
+            .filter(|j| authorized(j))
+            .ok_or("导出任务已失效")?;
+        job.last = Instant::now();
+        if action == "progress" {
             let mut progress = job.progress(body["omitSql"] != true);
             if let Some(watch) = &job.watch {
                 if body["attach"] == true {
@@ -352,22 +364,27 @@ pub(in crate::http) async fn handle(
                     progress["reconnect"] = json!(true);
                 }
             }
-            Ok(crate::ok(progress).into_response())
+            return Ok(crate::ok(progress).into_response());
         }
-        "download" => {
-            let (_, file) = job.result.take().ok_or("文件尚未生成")?;
-            jobs.release(key);
-            let file = file?;
-            let size = file.metadata()?.len();
-            let stream = ReaderStream::new(tokio::fs::File::from_std(file));
-            Ok(Response::builder()
-                .header("content-type", "application/octet-stream")
-                .header("content-length", size)
-                .header("cache-control", "no-store")
-                .body(Body::from_stream(stream))?)
-        }
-        _ => Err("导出操作无效".into()),
+        if action != "download" { return Err("导出操作无效".into()); }
+        let (_, file) = job.result.take().ok_or("文件尚未生成")?;
+        jobs.release(key);
+        file?
+    };
+    if let Some(filename) = body.get("localFile") {
+        let name = filename.as_str().ok_or("缺少文件名")?.to_owned();
+        let desktop = state.desktop;
+        let exports = if desktop { state.exports.clone() } else { web_destination.ok_or("仅限本机数据库导出")? };
+        let record = spawn_blocking(move || exports.save_export(file, &name, desktop)).await??;
+        return Ok(crate::ok(record).into_response());
     }
+    let size = file.metadata()?.len();
+    let stream = ReaderStream::new(tokio::fs::File::from_std(file));
+    Ok(Response::builder()
+        .header("content-type", "application/octet-stream")
+        .header("content-length", size)
+        .header("cache-control", "no-store")
+        .body(Body::from_stream(stream))?)
 }
 
 impl Workbench {

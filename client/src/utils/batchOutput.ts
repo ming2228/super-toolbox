@@ -1,4 +1,4 @@
-import {BlobReader, BlobWriter, ZipWriter} from "@zip.js/zip.js";
+import type {BatchZip} from "./batchZip.ts";
 import {isDesktopApp} from "../http/apiBase.ts";
 import {isLocalRunnerService} from "../http/serviceContext.ts";
 import {isRootAccount} from "./userStorage.ts";
@@ -38,7 +38,7 @@ export class BatchOutput {
  private names = new Map<string, number>();
  private failures: string[] = [];
  private bytes = 0;
- private zip?: ZipWriter<Blob>;
+ private zip?: BatchZip;
  private single?: {name:string; blob:Blob};
  private signal: AbortSignal;
  private label: string;
@@ -77,8 +77,9 @@ export class BatchOutput {
    // Serialize writes while allowing network requests to run concurrently.
    this.pending = this.pending.then(async () => {
     this.signal.throwIfAborted();
-    const zip = this.zip ??= new ZipWriter(new BlobWriter("application/zip"), {level:0, useWebWorkers:false});
-    await zip.add(name, new BlobReader(blob), {signal:this.signal});
+    const zip = this.zip ??= new (await import("./batchZip.ts")).BatchZip();
+    this.signal.throwIfAborted();
+    await zip.add(name, blob, this.signal);
    });
    await this.pending;
   }
@@ -97,7 +98,7 @@ export class BatchOutput {
   if (this.zip) {
    if (this.failures.length) {
     const log = new Blob(["\ufeff", this.failures.join("\r\n")], {type:"text/plain;charset=utf-8"});
-    await this.zip.add(failureFile, new BlobReader(log), {signal:this.signal});
+    await this.zip.add(failureFile, log, this.signal);
    }
    const blob = await this.zip.close();
    this.zip = undefined;

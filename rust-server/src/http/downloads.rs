@@ -1,3 +1,5 @@
+mod urls;
+
 use super::HttpState;
 use serde_json::{json, Value};
 use std::{
@@ -99,11 +101,10 @@ pub(super) async fn handle(
                 .as_str()
                 .filter(|s| s.len() <= 2 * 1024 * 1024)
                 .ok_or("请输入不超过 2 MiB 的链接或 JSON 文本")?;
-            let packet = state.store.call(json!({"op":"urls","body":input})).await?;
-            let urls = packet["response"]["result"]
-                .as_array()
-                .filter(|a| !a.is_empty() && a.len() <= 5000)
-                .ok_or("每批需要 1 至 5000 个有效链接")?;
+            let input = input.to_owned();
+            let urls = tokio::task::spawn_blocking(move || urls::extract(input))
+                .await
+                .map_err(|e| e.to_string())??;
             let files=urls.iter().map(|url|json!({"id":Uuid::new_v4().to_string(),"url":url,"status":"pending","bytes":0})).collect::<Vec<_>>();
             let mut data = json!({"id":Uuid::new_v4().to_string(),"status":"queued","outputDirectory":dir,"concurrency":concurrency,"files":files,"logs":[],"total":files.len(),"processed":0,"succeeded":0,"failed":0,"cancelRequested":false});
             log(&mut data, "info", &format!("已提取 {} 个链接", files.len()));

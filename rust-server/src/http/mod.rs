@@ -283,15 +283,15 @@ async fn handle(
             Err(e) => return error(500, &e).into_response(),
         };
     }
+    let local_database_web = |req: &Request| {
+        req.method() == "POST"
+            && req.extensions().get::<crate::accounts::Authenticated>().is_some()
+            && req.headers().get_all("origin").iter().count() == 1
+            && req.headers().get_all("host").iter().count() == 1
+            && batch_access::direct_web(req)
+    };
     if let Some(action) = req.uri().path().strip_prefix("/databaseManager/localExport/") {
-        if req.method() != "POST"
-            || !matches!(action, "save" | "reveal")
-            || req.extensions().get::<crate::accounts::Authenticated>().is_none()
-            || !req.headers().contains_key("origin")
-            || req.headers().get_all("origin").iter().count() != 1
-            || req.headers().get_all("host").iter().count() != 1
-            || !batch_access::direct_web(&req)
-        {
+        if !matches!(action, "save" | "reveal") || !local_database_web(&req) {
             return error(403, "仅限本机 Web 数据库导出").into_response();
         }
         let save = action == "save";
@@ -300,6 +300,9 @@ async fn handle(
             Err(msg) => error(400, &msg).into_response(),
         };
     }
+    let web_destination = (req.uri().path().starts_with("/databaseManager/connections/")
+        && (req.uri().path().ends_with("/export") || req.uri().path().ends_with("/download"))
+        && local_database_web(&req)).then(|| state.exports.web_exports());
     if browser {
         state.desktop = false;
         state.exports = state.exports.without_directory();
@@ -330,7 +333,7 @@ async fn handle(
         .and_then(|rest| rest.split_once('/'))
     {
         if req.method() == "POST" && (op == "export" || op.starts_with("export/")) {
-            return Box::pin(workbench::export::handle(&state, access, &path, id, op, req, retain_queries))
+            return Box::pin(workbench::export::handle(&state, access, &path, id, op, req, retain_queries, web_destination))
                 .await
                 .unwrap_or_else(|e| error(400, &e.to_string()).into_response());
         }

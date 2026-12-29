@@ -12,7 +12,6 @@ import {assertReadOnlySql,readOnlyStatement,usesSessionVariables,containsIndirec
 import {quickSqlRoutes} from "../core/routes/quickSql.ts";
 import {dbMigrateRoutes} from "../core/routes/dbMigrate.ts";
 import {gitRoutes} from "../core/routes/git.ts";
-import {extractDownloadUrls} from "../../../shared/batchDownload.ts";
 import {mysqlConnRoutes} from "../core/routes/mysqlConn.ts";
 import {progress} from "./progress.js";
 import {registerHttpClientLoadtestRoutes} from "../core/routes/httpClientLoadtest.ts";
@@ -120,7 +119,6 @@ async function dispatch(req){
     }
     if(path==="tencentCos/imageConvertConfig"&&method==="GET")return ok(getImageConvertConfig());
     if(path==="tencentCos/imageConvertConfig"&&method==="PUT")return ok(saveImageConvertConfig(body));
-    if(req.op==="urls")return ok(extractDownloadUrls(body));
     if(req.op==="mock")return ok(mock(req));
     if(req.op==="mcpPoll"){
         const value=waiting.get(req.id);

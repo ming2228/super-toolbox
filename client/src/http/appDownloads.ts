@@ -16,12 +16,14 @@ export type DownloadPage = {
 	directory: string;
 	records: DownloadRecord[];
 	cursor: number;
+	hasMore?: boolean;
 };
 
 export default {
 	directory: () => defaultInstance.get<{directory: string}>(BASE + "/directory"),
-	list: (after?: number) => defaultInstance.get<DownloadPage>(BASE, after === undefined ? undefined : {after}),
+	list: (query?: number | {limit: number; after?: number; before?: number}) =>
+		defaultInstance.get<DownloadPage>(BASE, typeof query === "number" ? {after: query} : query),
 	open: (id: number) => defaultInstance.post(BASE + "/open", {id}),
 	reveal: (id: number) => defaultInstance.post(BASE + "/reveal", {id}),
-	clear: () => defaultInstance.delete(BASE),
+	clear: () => defaultInstance.delete<{cursor: number}>(BASE + "?cursor=1"),
 };

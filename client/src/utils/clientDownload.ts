@@ -60,20 +60,30 @@ export async function clientDownload(input:string, concurrency:number, signal:Ab
     file.totalBytes = length;
     if (length > batchByteLimit - reserved) throw Error(batchLimitMessage);
    }
+   // Account decoded bytes as they arrive, even without a reliable Content-Length.
+   // Let the browser spool the response instead of retaining every ArrayBuffer
+   // alongside a second full copy made by the Blob constructor.
+
+   const parts: Blob[] = [];
    const chunks: BlobPart[] = [];
+   let buffered = 0;
    const reader = response.body?.getReader();
-   if (reader) {
-    while (true) {
-     const {done,value} = await reader.read();
-     if (done) break;
-     if (reserved + value.byteLength > batchByteLimit) throw Error(batchLimitMessage);
-     reserved += value.byteLength;
-     transferred += value.byteLength;
-     file.bytes += value.byteLength;
-     chunks.push(value);
+   while (reader) {
+    const {value,done} = await reader.read();
+    if (done) break;
+    if (reserved + value.byteLength > batchByteLimit) throw Error(batchLimitMessage);
+    reserved += value.byteLength;
+    transferred += value.byteLength;
+    file.bytes += value.byteLength;
+    buffered += value.byteLength;
+    chunks.push(value);
+    if (buffered >= 2 * 1024 * 1024) {
+     parts.push(new Blob(chunks));
+     buffered = 0; chunks.length = 0;
     }
    }
-   return {name:responseName(response,file.url),blob:new Blob(chunks,{type:response.headers.get("content-type") || "application/octet-stream"})};
+   const blob = new Blob([...parts,...chunks],{type:response.headers.get("content-type") || "application/octet-stream"});
+   return {name:responseName(response,file.url),blob};
   } catch (error) {
    if (ctl.signal.aborted) throw Error("下载超时");
    if (error instanceof TypeError) throw Error("无法读取文件，请检查网络或源站的跨域访问权限（CORS）");

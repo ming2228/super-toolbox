@@ -19,7 +19,34 @@ const job = base + "/job%2F1";
 const started = {success: true, result: {jobId: "job/1"}};
 const done = {success: true, result: {status: "done", rows: 123, elapsedMs: 54}};
 const options = {format: "xlsx", threads: 6} as const;
-const headers = {"X-Node-Tools-Database": "1"};
+const headers = {"X-Super-Toolbox-Database": "1"};
+
+test("本机仅在服务支持时直接保存，远端浏览器继续下载二进制文件", async t => {
+	const location = {hostname:"127.0.0.1"};
+	Object.assign(globalThis, {window:{location}});
+	t.after(() => {Reflect.deleteProperty(globalThis,"window");});
+	const post = t.mock.method(request,"post",async url => {
+		if (url === base) return {success:true,result:{jobId:"job/1",localSave:true}};
+		if (url.endsWith("/progress")) return done;
+		return {success:true,result:{name:"t (1).csv",id:42}};
+	});
+	const download = t.mock.method(raw,"post",async () => ({
+		status:200,headers:{"content-type":"application/octet-stream"},data:new Blob(["sample"])}));
+	const save = t.mock.fn(async () => "browser" as const);
+	const queue = new DatabaseExportQueue(save);
+	await queue.start(table,{format:"csv",threads:1},"t.csv");
+	assert.equal(queue.snapshot()[0].filename,"t (1).csv");
+	assert.equal(queue.snapshot()[0].file?.recordId,42);
+	assert.deepEqual(post.mock.calls[2].arguments.slice(0,2), [job+"/download",{localFile:"t.csv"}]);
+	assert.equal(download.mock.callCount(),0);
+	assert.equal(save.mock.callCount(),0);
+	location.hostname="toolbox.test";
+	await queue.start(table,{format:"csv",threads:1},"remote.csv");
+	assert.equal(queue.snapshot()[0].stage,"success");
+	assert.equal(download.mock.callCount(),1);
+	assert.equal(save.mock.callCount(),1);
+	assert.equal(post.mock.callCount(),5);
+});
 
 test("本机网页仅保存一次并按记录定位，导入防重复、失败可重试、清除释放", async t => {
 	Object.assign(globalThis, {window: {location: {hostname: "localhost"}}});
