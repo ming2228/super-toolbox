@@ -108,6 +108,22 @@ fn compare() {
         )
         .unwrap();
     assert_eq!(raw, "{broken");
+    db.execute_batch("UPDATE json_edit SET name='草稿',json_text=id;")
+        .unwrap();
+    let mut overwrite = commit;
+    overwrite["body"]["decisions"][0] = json!({"kind":"json","sourceId":"j","action":"overwrite"});
+    assert!(dispatch(&worker.host, &overwrite).is_none());
+    let response = worker.dispatch(&overwrite, &mut false).unwrap();
+    assert_eq!(response["response"]["code"], 400);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM json_edit WHERE json_text=id",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
 }
 
 #[test]

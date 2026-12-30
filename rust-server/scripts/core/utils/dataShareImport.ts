@@ -292,6 +292,9 @@ function overwriteSqlProject(localId: string, project: InnerSql): void {
 }
 
 function requireLocalId(kind: ShareCategory, name: string): string {
+	if (kind === "json" && listJsonEditFiles().filter(row => row.name === name).length > 1) {
+		throw validationError("有多个同名 JSON 文件，请改名导入或跳过");
+	}
 	const id = localIdByName(kind, name);
 	if (!id) throw validationError("覆盖目标不存在");
 	return id;
@@ -457,7 +460,11 @@ function commitShareInnerTx(inner: ShareInner, decisions: ShareDecision[], onOve
 		}
 
 		const writeName = writeNameFor(item, decision);
-		if (decision.action === "create" || decision.action === "rename") {
+		if (item.kind === "json" && decision.action === "overwrite") {
+			if (claimedNames.has(writeName)) throw validationError("不能多次覆盖同一个 JSON 文件");
+			claimedNames.add(writeName);
+		}
+		if ((decision.action === "create" && item.kind !== "json") || decision.action === "rename") {
 			if (localNames.has(writeName) || claimedNames.has(writeName)) {
 				throw validationError("改名后的名称已存在");
 			}

@@ -76,6 +76,22 @@ async fn index(req: Request) -> Result<Value, String> {
     .map_err(|_| FAILED)?
 }
 
+pub(super) fn index_reader(mut reader: impl std::io::Read) -> Result<Value, String> {
+    let mut scan = Scanner::default();
+    let mut buffer = vec![0; MIB];
+    let mut pending = 0;
+    loop {
+        let n = reader.read(&mut buffer[pending..]).map_err(|_| "读取 JSON 文件失败")?;
+        let end = pending + n;
+        let used = scan.feed(&buffer[..end], n == 0)?;
+        if n == 0 {
+            return Ok(json!(scan.pages.finish(scan.at)));
+        }
+        buffer.copy_within(used..end, 0);
+        pending = end - used;
+    }
+}
+
 #[derive(Deserialize)]
 struct Input {
     op: String,
@@ -161,6 +177,7 @@ struct PageIndex {
     array: bool,
     object: bool,
     ranges: Vec<[usize; 2]>,
+    metrics: Vec<[usize; 2]>,
 }
 
 #[derive(Default)]
@@ -169,6 +186,9 @@ struct Pages {
     start: usize,
     last_comma: Option<usize>,
     count: usize,
+    lines: usize,
+    member_breaks: usize,
+    metrics: Vec<[usize; 2]>,
     oversized: bool,
     ranges: Vec<[usize; 2]>,
     raw_start: usize,
@@ -178,6 +198,8 @@ struct Pages {
 impl Pages {
     fn split(&mut self, at: usize) {
         self.ranges.push([self.start, at]);
+        self.metrics.push([self.count, self.lines]);
+        self.lines = 0;
         self.start = at + 1;
         self.last_comma = None;
         self.count = 0;
@@ -190,6 +212,8 @@ impl Pages {
         }
         self.oversized |= at - self.start > MIB || empty;
         self.count += 1;
+        // Commit only after the possible split at the preceding comma.
+        self.lines += 1 + std::mem::take(&mut self.member_breaks);
         if end || (self.count >= 1000 && at - self.start >= 64 * 1024) {
             self.split(at);
         } else {
@@ -208,6 +232,7 @@ impl Pages {
                 array: self.root == b'[',
                 object: self.root == b'{',
                 ranges: self.ranges,
+                metrics: self.metrics,
             }
         }
     }
@@ -368,6 +393,10 @@ impl Scanner {
                 }
                 if self.stack.len() == 1 {
                     self.pages.separator(at, end, self.empty);
+                } else if !self.empty {
+                    // Nested containers add breaks after opening and before
+                    // closing. Empty containers stay on the same line.
+                    self.pages.member_breaks += if end { 2 } else { 1 };
                 }
                 if end {
                     self.stack.pop();
@@ -393,6 +422,19 @@ impl Scanner {
         }
         Ok(())
     }
+}
+
+pub(crate) fn chunk_metrics(text: &str, array: bool) -> Result<[usize; 2], String> {
+    let mut scan = Scanner::default();
+    scan.feed(if array { b"[" } else { b"{" }, false)?;
+    scan.feed(text.as_bytes(), false)?;
+    scan.feed(if array { b"]" } else { b"}" }, true)?;
+    // Stored pages may be up to 8 MiB, larger than the current split threshold.
+    Ok(scan
+        .pages
+        .metrics
+        .iter()
+        .fold([0, 0], |[n, lines], m| [n + m[0], lines + m[1]]))
 }
 
 fn space(c: u8) -> bool {
@@ -480,10 +522,11 @@ mod tests {
         let pages = scan.pages.finish(scan.at);
         let comma = 4 + (row.len() + 1) * 1000 - 1;
         assert!(pages.array);
+        assert_eq!(pages.metrics, [[1000, 9000], [1, 9]]);
         assert_eq!(pages.ranges, [[4, comma], [comma + 1, source.len() - 1]]);
         let mut scan = Scanner::default();
         let source = format!(
-            r#"{{"a":"{}","b":"{}"}}"#,
+            r#"{{"a":"{}","b":["{}",{{}},[]]}}"#,
             "a".repeat(MIB / 2),
             "b".repeat(MIB / 2)
         );
@@ -491,6 +534,11 @@ mod tests {
         let pages = scan.pages.finish(scan.at);
         assert!(pages.object);
         assert_eq!(pages.ranges.len(), 2);
+        assert_eq!(pages.metrics, [[1, 1], [1, 5]]);
+        assert_eq!(
+            chunk_metrics(&source[1..source.len() - 1], false).unwrap(),
+            [2, 6]
+        );
     }
 
     #[tokio::test]
@@ -502,7 +550,7 @@ mod tests {
             let req = Request::new(Body::from_stream(stream::iter(frames)));
             assert_eq!(
                 index(req).await.unwrap(),
-                json!({"array":false,"object":false,"ranges":[[0,MIB-3],[MIB-3,data.len()]]})
+                json!({"array":false,"object":false,"ranges":[[0,MIB-3],[MIB-3,data.len()]],"metrics":[]})
             );
         }
         data.truncate(MIB - 2);

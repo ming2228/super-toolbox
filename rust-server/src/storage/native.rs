@@ -452,7 +452,9 @@ mod tests {
         );
         let page = "jsonEditor/large/upload/chunks/0";
         let finish = "jsonEditor/large/upload/finish";
+        let metrics = "jsonEditor/large/upload/metrics";
         api("PUT", page, json!({"text":r#""a":9007199254740993"#}), 200);
+        api("GET", metrics, Value::Null, 404);
         api(
             "POST",
             finish,
@@ -462,17 +464,34 @@ mod tests {
         api(
             "POST",
             finish,
-            json!({"name":"page","parts":1,"bytes":0,"array":false,"object":true}),
+            json!({"name":"page","parts":1,"bytes":210763776,"array":false,"object":true}),
             200,
         );
         api("PUT", page, json!({"revision":1,"text":r#""a":,"#}), 400);
         api("PUT", page, json!({"revision":1,"text":r#""b":3"#}), 400);
         assert_eq!(
+            api("GET", metrics, Value::Null, 200),
+            json!({"revision":1,"metrics":[[1,1]]})
+        );
+        assert_eq!(
             api("GET", page, Value::Null, 200)["text"],
             r#""a":9007199254740993"#
         );
-        api("PUT", page, json!({"revision":1,"text":r#""a":2"#}), 200);
+        let expanded = format!(r#""a":"{}""#, "a".repeat(1024 * 1024));
+        let manifest = api("PUT", page, json!({"revision":1,"text":expanded}), 200);
+        assert!(manifest["bytes"].as_u64().unwrap() > 200 * 1024 * 1024);
+        assert_eq!(api("GET", page, Value::Null, 200)["text"], expanded);
         api("PUT", page, json!({"revision":1,"text":r#""a":3"#}), 409);
+        api(
+            "PUT",
+            page,
+            json!({"revision":2,"text":r#""a":[{},[]]"#}),
+            200,
+        );
+        assert_eq!(
+            api("GET", metrics, Value::Null, 200),
+            json!({"revision":3,"metrics":[[1,4]]})
+        );
         api("DELETE", "jsonEditor/files/upload", Value::Null, 200);
         let hash = "a".repeat(32);
         let item = api(
@@ -510,7 +529,20 @@ mod tests {
             "POST",
             "jsonEditor/files",
             json!({"id":"xyz","name":"文档","json_text":"{}"}),
-            400,
+            200,
+        );
+        api(
+            "PUT",
+            "jsonEditor/files/abc/preferences",
+            json!({"prefs":{"history":["$.abc"]}}),
+            200,
+        );
+        assert_eq!(
+            api("GET", "jsonEditor/files/abc/preferences", Value::Null, 200)["prefs"]["history"][0],
+            "$.abc"
+        );
+        assert!(
+            api("GET", "jsonEditor/files/xyz/preferences", Value::Null, 200)["prefs"].is_null()
         );
         api(
             "PUT",
@@ -523,7 +555,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            1
+            2
         );
         api(
             "PUT",

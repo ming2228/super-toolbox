@@ -3359,6 +3359,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "json-preflight"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "jsonptr"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6311,6 +6318,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "image",
+ "json-preflight",
  "libc",
  "lru",
  "md-5",

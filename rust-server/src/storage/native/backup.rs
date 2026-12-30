@@ -110,6 +110,18 @@ fn plan_json<'a>(
             return None;
         }
     }
+    // The portable v1 format only identifies overwrite targets by name.
+    // Delegate ambiguous cases to the adapter for a descriptive error.
+    if db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM json_edit GROUP BY name HAVING count(*)>1)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .ok()?
+    {
+        return None;
+    }
     let mut stmt = db.prepare("SELECT name,id FROM json_edit").ok()?;
     let local = stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
@@ -128,6 +140,9 @@ fn plan_json<'a>(
         let write = match (local.get(name), choice["action"].as_str()?) {
             (Some(_), "skip") => continue,
             (Some(id), "overwrite") => {
+                if !reserved.insert(name.to_owned()) {
+                    return None;
+                }
                 plan.push(Change::Overwrite(id.clone(), text));
                 continue;
             }

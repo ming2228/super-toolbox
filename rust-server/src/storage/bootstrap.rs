@@ -151,3 +151,32 @@ pub(super) fn initialize(host: &Host) -> Result<(), String> {
     }
     db.commit().map_err(|e| e.to_string())
 }
+
+#[test]
+fn json_editor_migration_keeps_old_drafts_and_accepts_duplicate_names() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "ATTACH DATABASE ':memory:' AS loop_data;
+        CREATE TABLE loop_data.loop_run(finished_order INTEGER);
+        CREATE TABLE json_edit(id TEXT PRIMARY KEY,update_at INTEGER,name TEXT,json_text TEXT);
+        CREATE UNIQUE INDEX idx_json_edit_name ON json_edit(name);
+        INSERT INTO json_edit VALUES('old',5,'same','  invalid draft  ');",
+    )
+    .unwrap();
+    migrate(&db).unwrap();
+    db.execute(
+        "INSERT INTO json_edit(id,update_at,name,json_text) VALUES('new',6,'same','[]')",
+        [],
+    )
+    .unwrap();
+    migrate(&db).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT json_text FROM json_edit WHERE id='old' AND prefs IS NULL AND update_at=5",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "  invalid draft  "
+    );
+}

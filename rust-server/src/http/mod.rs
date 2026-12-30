@@ -10,6 +10,9 @@ mod fonts;
 mod images;
 mod imports;
 mod json_compute;
+pub(crate) use json_compute::chunk_metrics;
+mod json_local;
+pub(crate) mod json_result;
 mod mcp_protocol;
 pub(crate) mod mcp_runtime;
 #[cfg(test)]
@@ -287,6 +290,9 @@ async fn handle(
             Err(e) => return error(500, &e).into_response(),
         };
     }
+    if req.uri().path().starts_with("/jsonEditor/local/") {
+        return json_local::handle(state.shared.dir, state.desktop && !browser, query, req).await;
+    }
     let local_database_web = |req: &Request| {
         req.method() == "POST"
             && req.extensions().get::<crate::accounts::Authenticated>().is_some()
@@ -373,10 +379,16 @@ async fn handle(
             .await
             .unwrap_or_else(|e| error(400, &e).into_response());
     }
-    let mut packet = match dispatch(state, path, query, req, access, service_dir).await {
+    let mut output = None;
+    let mut packet = match dispatch(state, path, query, req, access, service_dir, &mut output).await {
         Ok(v) => v,
         Err(e) => return error(400, &e).into_response(),
     };
+    if packet["response"]["result"]["streamed"] == true {
+        if let Some(response) = output.and_then(json_result::Ticket::response) {
+            return response;
+        }
+    }
     let mut response = Json(packet["response"].take()).into_response();
     response
         .headers_mut()
@@ -569,6 +581,7 @@ async fn dispatch(
     req: Request,
     access: shares::Access,
     service_dir: std::path::PathBuf,
+    output: &mut Option<json_result::Ticket>,
 ) -> Result<Value, String> {
     let mcp_host = req
         .extensions()
@@ -667,6 +680,9 @@ async fn dispatch(
             .0
     };
     if method == "POST" {
+        if path.starts_with("jsonEditor/large/") && path.ends_with("/preview") {
+            *output = json_result::Ticket::bind(&mut body);
+        }
         if let Some(packet) = state.imports.restore(&path, session, &mut body) {
             return Ok(packet);
         }

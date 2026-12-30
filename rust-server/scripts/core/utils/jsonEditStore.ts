@@ -18,7 +18,6 @@ const META_COLUMNS = "id, update_at, name, large, octet_length(json_text) AS byt
 
 const NAME_MAX = 255;
 const MIB = 1024 * 1024;
-const EDIT_LIMIT = 200 * MIB;
 const UPLOAD_TTL = 24 * 60 * 60;
 
 function failure(statusCode: number, message: string) {
@@ -82,7 +81,7 @@ export function writeJsonChunk(id: string, index: string, body: {text: string; r
 	const part = partIndex(index);
 	if (!id || id.trim() !== id || typeof body?.text !== "string") throw failure(400, "分块参数无效");
 	const bytes = Buffer.byteLength(body.text);
-	if (bytes > MIB) throw failure(413, "每块不能超过 1 MiB");
+	if (bytes > 8 * MIB) throw failure(413, "每块不能超过 8 MiB");
 	const db = getVaultDb();
 	if (body.revision === undefined) expireUploads();
 	return db.transaction(() => {
@@ -93,13 +92,13 @@ export function writeJsonChunk(id: string, index: string, body: {text: string; r
 				ON CONFLICT(id) DO UPDATE SET touched = excluded.touched`).run(id, unixNow());
 		} else {
 			if (!large || large.revision !== body.revision) throw failure(409, "文件已变更，请重新打开");
-			if (large.bytes > EDIT_LIMIT || pageKind(large) === "raw") throw failure(403, "此文件只读");
+			if (pageKind(large) === "raw") throw failure(403, "此文件只读");
 			if (part >= large.parts) throw failure(400, "分块编号超出范围");
 			const old = db.prepare("SELECT bytes FROM json_edit_chunk WHERE file_id = ? AND part = ?")
 				.get(id, part) as {bytes: number} | undefined;
 			if (!old) throw failure(404, "分块不存在");
 			large.bytes += bytes - old.bytes;
-			if (large.bytes > EDIT_LIMIT) throw failure(413, "编辑后文件不能超过 200 MiB");
+			if (!Number.isSafeInteger(large.bytes)) throw failure(413, "文件大小超出安全范围");
 			if (large.object) assertSameObjectKeys(id, part, body.text);
 			large.revision++;
 		}
@@ -137,7 +136,6 @@ export function finishJsonUpload(id: string, body: JsonUpload): JsonEditFile {
 		if (!db.prepare("DELETE FROM json_edit_upload WHERE id = ?").run(id).changes) {
 			throw failure(409, "上传不存在或已过期");
 		}
-		assertUniqueName(name);
 		const kind = pageKind(body);
 		const stats = db.prepare(`SELECT COUNT(*) AS parts, MAX(part) AS last, SUM(bytes) AS bytes,
 			SUM(kind != ?) AS invalid FROM json_edit_chunk WHERE file_id = ?`).get(kind, id) as
@@ -158,17 +156,6 @@ function normalizeName(name: string): string {
 	if (!n) throw Object.assign(new Error("文件名不能为空"), {statusCode: 400});
 	if (n.length > NAME_MAX) throw Object.assign(new Error("文件名过长"), {statusCode: 400});
 	return n;
-}
-
-function assertUniqueName(name: string, excludeId?: string): void {
-	const row = excludeId
-		? (getVaultDb()
-				.prepare(`SELECT id FROM json_edit WHERE name = ? AND id != ?`)
-				.get(name, excludeId) as {id: string} | undefined)
-		: (getVaultDb()
-				.prepare(`SELECT id FROM json_edit WHERE name = ?`)
-				.get(name) as {id: string} | undefined);
-	if (row) throw Object.assign(new Error("文件名已存在"), {statusCode: 400});
 }
 
 function rowToMeta(row: Omit<Row, "json_text">): JsonEditMeta {
@@ -218,7 +205,6 @@ export function createJsonEditFile(input: {
 		throw Object.assign(new Error("json_text 不能为空"), {statusCode: 400});
 	}
 	const name = normalizeName(input.name);
-	assertUniqueName(name);
 	const now = unixNow();
 	getVaultDb()
 		.prepare(
@@ -244,7 +230,6 @@ export function updateJsonEditFile(
 	let name = row.name;
 	if (patch.name !== undefined) {
 		name = normalizeName(patch.name);
-		assertUniqueName(name, id);
 	}
 	const jsonText = patch.jsonText !== undefined ? patch.jsonText : row.json_text;
 	const now = unixNow();

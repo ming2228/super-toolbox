@@ -10,6 +10,7 @@ debug-channel = []
 name = "super_toolbox_server"
 
 [dependencies]
+json-preflight = {path="../shared/json-index", default-features=false}
 rsa={version="0.9",features=["pem"]}
 russh={version="0.54",default-features=false,features=["ring","rsa"]}
 brotli="8"

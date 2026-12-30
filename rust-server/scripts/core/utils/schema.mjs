@@ -59,7 +59,7 @@ export const schema = `
 			name TEXT NOT NULL,
 			json_text TEXT NOT NULL
 		);
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_json_edit_name ON json_edit(name);
+		DROP INDEX IF EXISTS idx_json_edit_name;
 		CREATE TABLE IF NOT EXISTS json_edit_upload (
 			id TEXT PRIMARY KEY NOT NULL,
 			touched INTEGER NOT NULL
@@ -383,6 +383,7 @@ export const schema = `
 	`;
 export const columns = [
     ["json_edit","large","TEXT"],
+    ["json_edit","prefs","TEXT"],
     ["git_repo","remote_digest","TEXT"],
     ["git_https_account","test_url","TEXT NOT NULL DEFAULT ''"],
     ["git_https_account","verified","INTEGER NOT NULL DEFAULT 0"],

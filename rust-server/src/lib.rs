@@ -8,6 +8,7 @@ pub mod config_env;
 mod guardian;
 pub use guardian::run_if_guardian;
 mod http;
+mod json_preview;
 pub use http::mcp_runtime::run_script_worker_if_requested;
 mod mcp_switch;
 pub use mcp_switch::{mcp_enabled, set_mcp_enabled, subscribe_mcp_changes, McpTray};

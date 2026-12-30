@@ -430,6 +430,7 @@ fn destination(base: &str, uri: &Uri) -> Option<Url> {
         || path.starts_with("/batchDownload/")
         || path.starts_with("/imageTools/")
         || path.starts_with("/jsonEditor/compute/")
+        || path.starts_with("/jsonEditor/local/")
     {
         return None;
     }
@@ -488,6 +489,7 @@ mod tests {
             "/mcp",
             "/appDownloads/file",
             "/jsonEditor/compute/index",
+            "/jsonEditor/local/files",
             "/jsonEditor/compute/text",
             "/serviceConnections",
             "//other.com",

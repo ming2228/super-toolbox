@@ -4,13 +4,15 @@ use std::{
     process::Command,
 };
 
-const INVALID: &str = "请选择本地普通日志文件或文件夹，不能使用链接或网络路径";
-const UNAVAILABLE: &str = "无法访问日志路径，请检查权限或重新选择";
+const INVALID: &str = "请选择本地普通文件或文件夹，不能使用链接或网络路径";
+const UNAVAILABLE: &str = "无法访问文件路径，请检查权限或重新选择";
 
 #[cfg(target_os = "macos")]
-fn dialog(directory: bool) -> Command {
+fn dialog(directory: bool, json: bool) -> Command {
     let choose = if directory {
         r#"choose folder with prompt "请选择文件夹""#
+    } else if json {
+        r#"choose file with prompt "请选择 JSON 文件" of type {"public.json"}"#
     } else {
         r#"choose file with prompt "请选择日志文件" of type {"log", "txt"}"#
     };
@@ -25,10 +27,12 @@ fn dialog(directory: bool) -> Command {
 }
 
 #[cfg(windows)]
-fn dialog(directory: bool) -> Command {
+fn dialog(directory: bool, json: bool) -> Command {
     use std::os::windows::process::CommandExt;
     let setup = if directory {
         "$d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.ShowNewFolderButton = $false; $prop = 'SelectedPath'"
+    } else if json {
+        "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'JSON (*.json)|*.json'; $d.DereferenceLinks = $false; $prop = 'FileName'"
     } else {
         "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Logs (*.log;*.txt)|*.log;*.txt'; $d.DereferenceLinks = $false; $prop = 'FileName'"
     };
@@ -58,10 +62,12 @@ fn dialog(directory: bool) -> Command {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn dialog(directory: bool) -> Command {
+fn dialog(directory: bool, json: bool) -> Command {
     let mut cmd = Command::new("/usr/bin/zenity");
     cmd.arg("--file-selection").arg(if directory {
         "--directory"
+    } else if json {
+        "--file-filter=JSON | *.[Jj][Ss][Oo][Nn]"
     } else {
         "--file-filter=Logs | *.[Ll][Oo][Gg] *.[Tt][Xx][Tt]"
     });
@@ -69,7 +75,32 @@ fn dialog(directory: bool) -> Command {
 }
 
 pub(crate) fn pick(directory: bool) -> Result<Option<PathBuf>, String> {
-    let output = dialog(directory)
+    let path = select(directory, false)?;
+    if let Some(ref root) = path {
+        check_selection(root, directory)?;
+    }
+    Ok(path)
+}
+
+pub(crate) fn pick_json() -> Result<Option<PathBuf>, String> {
+    select(false, true)
+}
+
+pub(crate) fn inspect_json(path: &Path) -> Result<Metadata, String> {
+    let meta = inspect(path)?;
+    if meta.is_file()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
+        Ok(meta)
+    } else {
+        Err("请选择 .json 普通文件".into())
+    }
+}
+
+fn select(directory: bool, json: bool) -> Result<Option<PathBuf>, String> {
+    let output = dialog(directory, json)
         .output()
         .map_err(|_| "无法打开系统文件选择器")?;
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -84,9 +115,7 @@ pub(crate) fn pick(directory: bool) -> Result<Option<PathBuf>, String> {
     if raw.is_empty() {
         return Ok(None);
     }
-    let root = PathBuf::from(raw);
-    check_selection(&root, directory)?;
-    Ok(Some(root))
+    Ok(Some(PathBuf::from(raw)))
 }
 
 #[cfg(windows)]
@@ -265,6 +294,14 @@ pub(super) fn list(root: &Path, directory: bool) -> Result<Vec<(String, PathBuf)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn json_picker_uses_macos_uniform_type() {
+        let command = dialog(false, true);
+        let script = command.get_args().last().unwrap().to_str().unwrap();
+        assert!(script.contains(r#"of type {"public.json"}"#));
+    }
 
     #[test]
     fn lists_only_logs_with_relative_names() {

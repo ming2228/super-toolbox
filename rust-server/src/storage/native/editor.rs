@@ -159,13 +159,6 @@ fn edit(db: &Connection, method: &str, id: &str, b: &Value) -> rusqlite::Result<
         if n.encode_utf16().count() > 255 {
             return Ok(error(400, "文件名过长"));
         }
-        if db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM json_edit WHERE name=? AND id<>?)",
-            [n, id],
-            |r| r.get::<_, bool>(0),
-        )? {
-            return Ok(error(400, "文件名已存在"));
-        }
     }
     if create {
         db.execute(
@@ -189,6 +182,34 @@ fn edit(db: &Connection, method: &str, id: &str, b: &Value) -> rusqlite::Result<
     file(db, id)
 }
 fn run(db: &Connection, method: &str, path: &str, id: &str, b: &Value) -> rusqlite::Result<Value> {
+    if path
+        .strip_prefix("files/")
+        .is_some_and(|key| key.ends_with("/preferences"))
+    {
+        if method == "PUT" {
+            let Some(prefs) = b.get("prefs") else {
+                return Ok(error(400, "缺少偏好设置"));
+            };
+            if db.execute(
+                "UPDATE json_edit SET prefs=? WHERE id=?",
+                params![prefs.to_string(), id],
+            )? == 0
+            {
+                return Ok(error(404, "文件不存在"));
+            }
+            return Ok(success(json!({"prefs":prefs})));
+        }
+        let Some(raw) = db
+            .query_row("SELECT prefs FROM json_edit WHERE id=?", [id], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .optional()?
+        else {
+            return Ok(error(404, "文件不存在"));
+        };
+        let prefs = raw.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        return Ok(success(json!({"prefs":prefs})));
+    }
     match (method, path) {
         ("GET", "files") => {
             let cutoff = db.query_row("SELECT unixepoch()-86400", [], |r| r.get::<_, i64>(0))?;
@@ -262,6 +283,11 @@ pub(super) fn dispatch(db: &Connection, req: &Value) -> Option<Result<Value, Str
         ("GET" | "PUT", "active") | ("GET" | "POST" | "DELETE", "files") => "",
         ("GET" | "PUT" | "DELETE", p) => {
             let key = p.strip_prefix("files/")?;
+            let key = if method != "DELETE" {
+                key.strip_suffix("/preferences").unwrap_or(key)
+            } else {
+                key
+            };
             if key.is_empty() || key.contains(['/', '%']) {
                 return None;
             }
