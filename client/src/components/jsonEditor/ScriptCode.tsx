@@ -38,7 +38,7 @@ const modes = {
 	ruby: legacyMode(ruby)
 };
 
-const scriptColors = syntaxHighlighting(HighlightStyle.define([
+export const scriptColors = syntaxHighlighting(HighlightStyle.define([
 	{tag:[t.name, t.variableName, t.self], color:"#a8d8ff"},
 	{tag:[t.propertyName, t.attributeName], color:"#80e1d4"},
 	{tag:[t.keyword, t.modifier, t.controlKeyword], color:"#d9a6ff", fontWeight:"600"},
@@ -54,7 +54,7 @@ const scriptColors = syntaxHighlighting(HighlightStyle.define([
 ]));
 
 const errorLine = new Compartment();
-const theme = EditorView.theme({
+export const scriptTheme = EditorView.theme({
 	"&": {height: "100%", fontSize: "14px"},
 	".cm-scroller": {overflow: "auto", fontFamily: "Consolas, monospace"},
 	".cm-line.cm-script-error": {backgroundColor: "#ff4d4f33", boxShadow: "inset 3px 0 #ff7875"}
@@ -73,7 +73,7 @@ export default function ScriptCode(props: Props) {
 			parent: container.current!,
 			doc: latest.current.code,
 			extensions: [
-				basicSetup, oneDarkTheme, scriptColors, theme, modes[language], errorLine.of([]),
+				basicSetup, oneDarkTheme, scriptColors, scriptTheme, modes[language], errorLine.of([]),
 				EditorView.contentAttributes.of({"aria-label": "转换脚本"}),
 				EditorState.languageData.of(() => [{autocomplete: completion}]),
 				Prec.high(keymap.of([{key: "Mod-Enter", run() {

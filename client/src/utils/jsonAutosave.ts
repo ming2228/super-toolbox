@@ -7,7 +7,10 @@ export function saveDelay(bytes: number) {
 	return 3000;
 }
 
-export class InvalidDraft extends Error {}
+export class InvalidDraft extends Error {
+	readonly part?: number;
+	constructor(message:string, part?:number) { super(message); this.part=part; }
+}
 
 export type SaveState = {phase:"saved" | "editing" | "saving" | "invalid" | "failed"; detail?:string};
 

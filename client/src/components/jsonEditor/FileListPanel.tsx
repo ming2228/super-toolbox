@@ -8,10 +8,15 @@ import {
 	Modal,
 	Space,
 	Spin,
+	Tooltip,
 	Typography,
 	type MenuProps
 } from "antd";
 import {
+	CloudOutlined,
+	CloudUploadOutlined,
+	HddOutlined,
+	HourglassOutlined,
 	DeleteOutlined,
 	DownloadOutlined,
 	EditOutlined,
@@ -19,6 +24,21 @@ import {
 	UploadOutlined
 } from "@ant-design/icons";
 import type {JsonEditorFile} from "../../utils/jsonFile.ts";
+
+function FileSource({local}: Pick<JsonEditorFile, "local">) {
+	const [Icon, label, color, hint] = local === "memory"
+		? [HourglassOutlined, "临时文件", "#ffc35c", "刷新后丢失，请及时导出或上传云端。"] as const
+		: local
+			? [HddOutlined, "本地文件", "#b2bdc9", local === "handle"
+				? "重新打开需要文件读取权限。拒绝授权或文件丢失将移除本地记录及修改。"
+				: "关联本地原始文件，修改需手动保存。"] as const
+			: [CloudOutlined, "云端文件", "#82baff", "已存储到服务端，支持自动保存。"] as const;
+	return (
+		<Tooltip title={label + " · " + hint}>
+			<Icon aria-label={label} style={{fontSize: 16, color, flexShrink: 0}} />
+		</Tooltip>
+	);
+}
 
 function fileBytes(file: JsonEditorFile) {
 	return file.large?.bytes ?? file.bytes;
@@ -54,10 +74,13 @@ interface Props {
 	importLabel?: string;
 	onSelect: (id: string) => void;
 	onNew: () => void;
+	onPick?: () => void;
 	onImportFiles: (files: FileList | File[]) => void;
 	onRename: (id: string, name: string) => void;
 	onDelete: (id: string) => void;
 	onExport: (id: string) => void;
+	onUpload: (file: JsonEditorFile) => void;
+	uploadingId: string | null;
 	onClearAll: () => void;
 }
 
@@ -69,10 +92,13 @@ export default function FileListPanel({
 	importLabel,
 	onSelect,
 	onNew,
+	onPick,
 	onImportFiles,
 	onRename,
 	onDelete,
 	onExport,
+	onUpload,
+	uploadingId,
 	onClearAll
 }: Props) {
 	const inputRef = useRef<HTMLInputElement>(null);
@@ -93,8 +119,15 @@ export default function FileListPanel({
 	};
 
 	const menuFor = (file: JsonEditorFile): MenuProps["items"] => [
-		{key: "rename", icon: <EditOutlined />, label: "重命名", onClick: () => openRename(file)},
-		{key: "export", icon: <DownloadOutlined />, label: "导出", onClick: () => onExport(file.id)},
+		file.local === "memory" ? {
+			key: "upload", icon: <CloudUploadOutlined />, label: "上传云端", disabled: importing || !!uploadingId,
+			onClick: ({domEvent}) => {
+				domEvent.stopPropagation();
+				onUpload(file);
+			}
+		} : null,
+		file.local ? null : {key: "rename", icon: <EditOutlined />, label: "重命名", onClick: () => openRename(file)},
+		file.local && file.id!==activeFileId ? null : {key: "export", icon: <DownloadOutlined />, label: "导出", onClick: () => onExport(file.id)},
 		{
 			key: "delete",
 			icon: <DeleteOutlined />,
@@ -103,6 +136,7 @@ export default function FileListPanel({
 			onClick: () => {
 				Modal.confirm({
 					title: `删除 ${file.name}？`,
+					content: file.local ? "仅移除本地记录和修改，不会删除原始文件。" : undefined,
 					onOk: () => onDelete(file.id)
 				});
 			}
@@ -134,7 +168,7 @@ export default function FileListPanel({
 					<Button
 						icon={<UploadOutlined />}
 						disabled={importing}
-						onClick={() => inputRef.current?.click()}
+						onClick={onPick ?? (() => inputRef.current?.click())}
 					>
 						导入
 					</Button>
@@ -171,30 +205,31 @@ export default function FileListPanel({
 				>
 					清空全部
 				</Button>
-				<Typography.Text type="secondary" title="仅统计已保存的文件内容，不含数据库及索引等额外磁盘开销">
-					{files.length} 个文件 · 已存内容 {contentSize(totalBytes(files))}
+				<Typography.Text type="secondary" title="文件内容合计，含本地原文件，不代表实际存储占用">
+					{files.length} 个文件 · {files.some(f=>f.local) ? "合计" : "已存内容"} {contentSize(totalBytes(files))}
 				</Typography.Text>
 			</Space>
 			<List
 				className="json-editor-file-list flex-1"
-				dataSource={files}
+				rowKey="id" dataSource={files}
 				renderItem={(file) => (
 					<List.Item
 						className={file.id === activeFileId ? "json-editor-file-item active" : "json-editor-file-item"}
 						onClick={() => onSelect(file.id)}
 					>
 						<Flex align="center" gap="small" style={{width: "100%", minWidth: 0}}>
+							<FileSource local={file.local} />
 							{dirtyIds.has(file.id) && (
 								<span className="json-editor-dirty-dot" title="未保存" />
 							)}
-							<Typography.Text ellipsis title={file.name} style={{flex: 1, minWidth: 0}}>
+							<Typography.Text ellipsis title={file.name + " · " + new Date(file.updatedAt).toLocaleString()} style={{flex: 1, minWidth: 0}}>
 								{file.name}
 							</Typography.Text>
 							<Typography.Text type="secondary" style={{fontSize: 12, whiteSpace: "nowrap"}}>
 								{contentSize(fileBytes(file))}
 							</Typography.Text>
 							<Dropdown menu={{items: menuFor(file)}} trigger={["click"]}>
-								<Button type="text" size="small" onClick={(e) => e.stopPropagation()}>
+								<Button type="text" size="small" loading={uploadingId === file.id} onClick={(e) => e.stopPropagation()}>
 									⋯
 								</Button>
 							</Dropdown>

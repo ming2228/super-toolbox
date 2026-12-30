@@ -2,6 +2,8 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {LuaFactory} from "wasmoon";
 import {runLua} from "./luaRuntime.ts";
+import {pipelineScript} from "../../utils/jsonPipelineScript.ts";
+import {sampleScript} from "../../utils/jsonSampleScript.ts";
 
 const vm = new LuaFactory();
 
@@ -56,4 +58,31 @@ test("Lua rejects invalid or non-finite results without disabling the sandbox", 
 	}
 	assert.equal(await runLua(vm, "return {type(calculate), type(exact), type(floatText), data.a+2}", '{"a":1}', []),
 		'["nil","nil","nil",3]');
+});
+
+test("Lua tryParseJson preserves precision and distinguishes parse failure from JSON null in preview and full runs", async () => {
+	const raw = '[9007199254740993,0.1234567890123456789,null,false,[],{}]';
+	const rows = [raw, 'null', 'false', 'bad', '1\x00bad', 3, null, undefined];
+	const input = JSON.stringify(rows.map((properties,i)=>[i,null,{properties}]));
+	for(const fallback of ["null","nil"]) {
+		const spec = {lang:"lua" as const, filter:"", sort:"", desc:false, transform:`
+			local ok, parsed = tryParseJson(item.properties)
+			if ok then item.properties = parsed else item.properties = ${fallback} end
+			return item`};
+		const output = [`{"properties":${raw}}`, '{"properties":null}', '{"properties":false}',
+			...rows.slice(3).map(()=>fallback==="nil"?"{}":'{"properties":null}')];
+		assert.equal(await runLua(vm,pipelineScript(spec,false,rows.length,true), input, []), "[" + output.join(",") + "]");
+		assert.equal(await runLua(vm,sampleScript(spec,"transform",false,rows.length,100,10000), input, []),
+			"[" + output.map(value=>"[true,"+value+"]").join(",") + "]");
+	}
+});
+
+test("Lua JSON helpers keep host functions private and preview propagates resource failures", async () => {
+	assert.equal(await runLua(vm, "return {type(jsonLiteral),type(load),type(pcall)}", "null", []), '["nil","nil","nil"]');
+	for(const properties of ["[".repeat(129)+"]".repeat(129), "["+"1,".repeat(65535)+"1]"]) {
+		const spec = {lang:"lua" as const, filter:"", sort:"", desc:false, transform:"return tryParseJson(item.properties)"};
+		await assert.rejects(runLua(vm,sampleScript(spec,"transform",false,1,100,10000),
+			JSON.stringify([[0,null,{properties}]]), []), /复杂度限制/);
+	}
+	await assert.rejects(runLua(vm,'while true do tryParseJson("!") end', "null", []), /超时/);
 });

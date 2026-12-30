@@ -21,6 +21,7 @@ export function transferCache(from: LargeJson, to: LargeJson) {
 export function rememberChange(from: LargeJson, to: LargeJson, page: number, text: string) {
 	const cache = caches.get(from);
 	const pages = new Map(cache?.pages);
+	if (pages.size >= 8) pages.delete(pages.keys().next().value!);
 	pages.set(page,new Blob([text]));
 	caches.set(to,{pages,source:cache?.source,loading:new Map()});
 }
@@ -48,6 +49,7 @@ export async function readCachedPage(meta: LargeJson, page: number,
 		}
 		const part = await fetch();
 		if (part.revision !== meta.revision) throw new Error("文件已变更，请重新打开");
+		if (cache.pages.size >= 8) cache.pages.delete(cache.pages.keys().next().value!);
 		cache.pages.set(page,new Blob([part.text]));
 		return part.text;
 	};

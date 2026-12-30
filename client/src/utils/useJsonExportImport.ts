@@ -1,11 +1,9 @@
 import {createContext, createElement, useContext, useLayoutEffect, useMemo, useRef, type ReactNode} from "react";
 import {useNavigate} from "react-router-dom";
 import {message} from "antd";
-import {createFile, displayFile, listEditorFiles, setActiveFileId} from "./jsonEditorStorage.ts";
-import {resolveUniqueFileName, type JsonEditorFile} from "./jsonFile.ts";
-import {randomId} from "./randomId.ts";
-import {pageThreshold} from "./jsonPages.ts";
-import {importLargeJson} from "./largeJson.tsx";
+import {displayFile, listEditorFiles, setActiveFileId} from "./jsonEditorStorage.ts";
+import {type JsonEditorFile} from "./jsonFile.ts";
+import {importLocal} from "./jsonLocal.ts";
 
 type Editor = {
 	flush: () => Promise<void>;
@@ -46,9 +44,7 @@ export function useJsonExportImport() {
 			if (!blob.size) throw new Error("导出文件为空");
 			const existing = await listEditorFiles();
 			await bridge.editor?.flush();
-			const name = resolveUniqueFileName(filename, existing.map(file => file.name));
-			const saved = blob.size > pageThreshold ? await importLargeJson(blob,name)
-				: await createFile({id:randomId(), name, content:await blob.text(), updatedAt:Date.now()});
+			const saved = await importLocal(blob,filename);
 			if (bridge.editor) {
 				await bridge.editor.open(await displayFile(saved), existing);
 			} else {

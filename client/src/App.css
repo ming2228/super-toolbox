@@ -492,8 +492,96 @@ body {
   border: 1px solid #303030;
   border-radius: 6px;
   background: #1f1f1f;
-  padding: 12px;
+  min-width: 0;
 }
+
+.json-editor-panel .jse-menu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  flex-shrink: 0;
+  height: auto;
+  min-height: 32px;
+  justify-content: flex-start;
+}
+
+.json-editor-panel .jse-menu .jse-space { display: none; }
+.json-editor-panel .json-save-progress {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.json-document-actions { display: contents; }
+
+/* The spacer fills only its own row. Wrapped controls start at the left. */
+.json-document-actions::before {
+  content: "";
+  order: 1;
+  flex: 1 0 0;
+}
+
+.json-document-actions > * {
+  order: 2;
+  /* Match the native 32px toolbar row even when only 24px controls wrap. */
+  margin-block: 4px;
+  flex: none;
+  align-self: center;
+}
+
+.json-editor-panel .jse-menu .ant-btn {
+  padding-inline: 5px;
+  font-size: 13px;
+  gap: 4px;
+  color: white;
+  background: transparent;
+  box-shadow: none;
+  border-color: transparent;
+}
+
+.json-editor-panel .jse-menu .ant-btn:disabled { color: #ffffff85; }
+.json-editor-panel .jse-menu .ant-btn:enabled:hover { background: #ffffff26; color: white; }
+.json-editor-panel .jse-menu .json-content-mode,
+.json-editor-panel .jse-menu .json-format-group .ant-btn,
+.json-editor-panel .jse-menu .json-format-group .ant-input-number {
+  border-color: #ffffff99;
+  background: #ffffff0d;
+}
+
+.json-editor-panel .jse-menu .json-content-mode {
+  min-width: 42px;
+  font-family: ui-monospace, monospace;
+  font-weight: 600;
+}
+
+.json-editor-panel .jse-menu .json-format-group .ant-input-number { background: #0002; }
+.json-editor-panel .jse-menu .json-format-group {
+  margin-inline: 3px;
+  align-items: center;
+}
+.json-editor-panel .jse-menu button:focus { outline: none; }
+.json-editor-panel .jse-menu button:focus-visible { background-color: #ffffff40; }
+.json-editor-panel .jse-menu .json-format-group .ant-input-number-focused {
+  box-shadow: none;
+  background: #0004;
+}
+
+.json-file-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.json-document-actions .ant-input-number input { color: white; }
+
+.json-editor-panel .jse-menu .jse-button:not(.jse-group-button) {
+  min-width: 26px;
+  width: 26px;
+  padding-inline: 3px;
+}
+.json-editor-panel .jse-menu .jse-separator { margin-inline: 3px; }
 
 .json-editor-container {
   min-height: 0;

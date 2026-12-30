@@ -153,3 +153,12 @@
 .json-script-api code {
 	white-space: pre-wrap;
 }
+
+/* Keep the tooltip trigger reachable even before a preview enables the button. */
+.json-pipeline-actions > span:has(> button) {
+	display: inline-flex;
+}
+
+.json-pipeline-actions button:disabled {
+	pointer-events: none;
+}

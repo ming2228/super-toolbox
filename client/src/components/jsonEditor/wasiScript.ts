@@ -42,6 +42,16 @@ export function boundedModule(bytes:ArrayBuffer) {
 }
 
 export function wasiScript(program: Awaited<ReturnType<typeof loadProgram>>, bytes:ArrayBuffer, code:string, source:string, logs:string[]) {
+	return wasiSession(program,bytes)(code,source,logs);
+}
+
+export function wasiSession(program:Awaited<ReturnType<typeof loadProgram>>, bytes:ArrayBuffer) {
+	// Share compiled instructions only. Each call owns its memory, files and IO.
+	const module = boundedModule(bytes);
+	return (code:string, source:string, logs:string[] = []) => runWasi(program,module,code,source,logs);
+}
+
+function runWasi(program:Awaited<ReturnType<typeof loadProgram>>, module:WebAssembly.Module, code:string, source:string, logs:string[]) {
 	const {command,name,header,footer} = program;
 	const language = command[0];
 	const body = language === "python" ? JSON.stringify(code) : code;
@@ -71,7 +81,7 @@ export function wasiScript(program: Awaited<ReturnType<typeof loadProgram>>, byt
 		"path_create_directory", "path_link", "path_rename", "path_symlink", "path_unlink_file", "path_remove_directory"]) {
 		api[op] = () => 63;
 	}
-	const instance = new WebAssembly.Instance(boundedModule(bytes), {wasi_snapshot_preview1:wasi.wasiImport});
+	const instance = new WebAssembly.Instance(module, {wasi_snapshot_preview1:wasi.wasiImport});
 	const status = wasi.start(instance as Parameters<WASI["start"]>[0]);
 	const output = stdout.read();
 	const error = stderr.read().trim();

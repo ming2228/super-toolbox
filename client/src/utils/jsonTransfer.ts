@@ -3,7 +3,7 @@ export type TextChange = {from: number; to: number; text: string};
 
 // One contiguous replacement, with UTF-16 offsets matching JS editors.
 // Compare blocks so an edit near the end of a large document stays cheap.
-function difference(old: string, next: string): TextChange {
+export function difference(old: string, next: string): TextChange {
 	let from = 0, to = old.length, end = next.length;
 	const block = 4096;
 	while (from + block <= to && from + block <= end && next.startsWith(old.slice(from, from + block), from)) from += block;

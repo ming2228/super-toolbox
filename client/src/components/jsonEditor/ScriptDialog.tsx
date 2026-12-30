@@ -25,6 +25,8 @@ import DatabaseScriptPreview from "../DatabaseScriptPreview.tsx";
 import type {LoadDatabaseCellText} from "../DatabaseCellPreview.tsx";
 
 interface Props {
+	initialScript?:Script;
+	onScript?:(script:Script)=>void;
 	source: string;
 	onClose: () => void;
 	onApply?: (text: string) => void;
@@ -75,11 +77,11 @@ function LogPreview({text}: {text: string}) {
 	</>;
 }
 
-export default function ScriptDialog({source, onClose, onApply, onCreate, database}: Props) {
+export default function ScriptDialog({source, onClose, onApply, onCreate, database,initialScript,onScript}: Props) {
 	const {message} = App.useApp();
 	const {token} = theme.useToken();
 	const [expanded, setExpanded] = useState(false);
-	const initial = database?.selected;
+	const initial = database?.selected ?? (initialScript && Object.hasOwn(examples,initialScript.language) ? {...initialScript,typed:true} : undefined);
 	const [language, setLanguage] = useState<Language>(initial?.language ?? "javascript");
 	const [drafts, setDrafts] = useState<Partial<Record<Language, string>>>(initial ? {[initial.language]:initial.code} : {});
 	const [typed,setTyped] = useState(initial?.typed ?? true);
@@ -135,6 +137,13 @@ export default function ScriptDialog({source, onClose, onApply, onCreate, databa
 	},[database,showSource,outcome]);
 	const active = useRef<AbortController | null>(null);
 	const currentScript = {language, code};
+	const latest = useRef({onScript,code,language});
+	latest.current = {onScript,code,language};
+	useEffect(()=>()=>{
+		const value = latest.current;
+		if(value.code !== (initialScript?.code ?? identity) || value.language !== (initialScript?.language ?? "javascript"))
+			value.onScript?.({language:value.language,code:value.code});
+	},[]);
 	const result = outcome?.result;
 	const canUse = result !== undefined && !creating;
 
@@ -188,7 +197,8 @@ export default function ScriptDialog({source, onClose, onApply, onCreate, databa
 		setStopped(false);
 		setOutcome(undefined);
 		setTab("result");
-		saveShelf("history", [currentScript, ...library.history.filter(item => !sameScript(item, currentScript))].slice(0, 20));
+		if (onScript) onScript(currentScript);
+		else saveShelf("history", [currentScript, ...library.history.filter(item => !sameScript(item, currentScript))].slice(0, 20));
 		const start = performance.now();
 		const elapsed = () => Math.round(performance.now() - start);
 		try {
@@ -283,7 +293,7 @@ export default function ScriptDialog({source, onClose, onApply, onCreate, databa
 			display: "flex", flexDirection: "column", padding: 16, overflowY: "auto"}, body: {flex: 1, minHeight: 330, display: "flex"}}}
 		mask={{closable: false}} keyboard={!creating} closable={!creating} onCancel={onClose}
 		title={<Flex align="center" gap={8} style={{marginRight: 40}}>
-			<CodeOutlined style={{color: token.colorPrimary}} />{filtering ? "脚本过滤" : "脚本转换"}
+			<CodeOutlined style={{color: token.colorPrimary}} />{!database ? "脚本转换与过滤" : filtering ? "脚本过滤" : "脚本转换"}
 			{field && <Typography.Text ellipsis style={{maxWidth:"60%"}}>{field.name} · {field.type.toUpperCase()}</Typography.Text>}
 			<Button type="text" style={{marginLeft: "auto"}} title={expanded ? "还原" : "最大化"}
 				icon={expanded ? <FullscreenExitOutlined /> : <FullscreenOutlined />} onClick={() => setExpanded(!expanded)} />

@@ -4,6 +4,7 @@ import {saveDownload} from "./saveDownload.ts";
 import {JSON_PREVIEW_INLINE_LIMIT, parseJsonImportAsync} from "./jsonFormatAsync.ts";
 
 export interface JsonEditorFile {
+	local?: "disk" | "handle" | "memory";
 	textVersion?: string;
 	formatted?: boolean;
 	bytes?: number;

@@ -1,0 +1,98 @@
+.large-json-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 2px solid #303030;
+  border-radius: 4px;
+  background: #1e1e1e;
+}
+.continuous-menu-host { flex: none; min-width: 0; }
+/* The menu and placeholder content are siblings inside the active mode.
+   Only the native menu participates in layout, including its wrapped rows. */
+.continuous-menu-host .jse-main,
+.continuous-menu-host .jse-main > :has(> .jse-menu) {
+  height: auto;
+  min-height: 0;
+  border: 0;
+}
+.continuous-menu-host .jse-main :has(> .jse-menu) > :not(.jse-menu) {
+  display: none;
+}
+.continuous-search {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 4px 8px;
+  flex-wrap: wrap;
+  background: #303030;
+  border-bottom: 1px solid #454545;
+  padding-block: 6px;
+}
+.continuous-search .ant-input-affix-wrapper { flex: 1 1 165px; max-width: 380px; }
+.continuous-raw-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-inline: 10px;
+}
+.continuous-json-shell {
+  contain: paint;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  --gutter-width: calc(var(--number-width) + 20px);
+  background: var(--jse-background-color, #1e1e1e);
+}
+.continuous-json-shell .continuous-json .jse-menu { display: none; }
+.continuous-json .jse-main {
+  height: auto;
+  border: none;
+}
+/* CodeMirror observes the outer scrollport and only mounts visible lines. */
+.continuous-json .jse-text-mode,
+.continuous-json .jse-text-mode :is(.jse-contents, .cm-editor, .cm-scroller) {
+  height: auto;
+  flex: none;
+  overflow: visible;
+}
+.continuous-json .cm-content { padding-block: 0; }
+.continuous-json [data-comma="true"] .cm-line:last-child::after {
+  content: ",";
+  user-select: none;
+}
+.continuous-json .jse-tree-mode .jse-root.jse-expanded > :is(.jse-header-outer, .jse-footer-outer) {
+  display: none;
+}
+.continuous-json .jse-tree-mode .jse-contents[data-jsoneditor-scrollable-contents] {
+  padding-block: 0;
+  border: none;
+}
+/* Match the editor and both outer delimiters, including the fold column. */
+.continuous-json .continuous-json-boundary {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  user-select: none;
+}
+.continuous-json .continuous-json-boundary b { font-weight: normal; padding-left: 2px; }
+.continuous-json .cm-lineNumbers .cm-gutterElement,
+.continuous-json .continuous-json-boundary span {
+  width: var(--gutter-width);
+  min-width: var(--gutter-width);
+  box-sizing: border-box;
+  text-align: right;
+  padding-inline: 4px 6px;
+}
+.continuous-json .cm-gutters .cm-foldGutter { width: 16px; }
+.continuous-json .continuous-json-boundary span {
+  color: var(--jse-text-readonly, #a6afbc);
+  width: var(--content-start, calc(var(--gutter-width) + 16px));
+  padding-right: calc(6px + var(--content-start, 0px) - var(--digits-right, 0px));
+  font-family: var(--jse-font-family-mono, monospace);
+  background: var(--jse-panel-background, #333);
+}

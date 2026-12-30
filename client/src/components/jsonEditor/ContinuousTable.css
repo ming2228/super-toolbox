@@ -1,0 +1,66 @@
+.continuous-json-shell {
+  --table-gutter: 92px;
+  --table-field: 180px;
+}
+.continuous-table-header,
+.continuous-json .jse-table-main .jse-table-row {
+  display: grid;
+  grid-template-columns: var(--table-gutter);
+  grid-auto-columns: var(--table-field);
+  grid-auto-flow: column;
+}
+.continuous-table-header {
+  flex: none;
+  height: 30px;
+  overflow: hidden;
+  color: var(--jse-text-readonly, #a6afbc);
+  background: var(--jse-table-header-background, #25282d);
+  font: 14px/30px var(--jse-font-family-mono, monospace);
+}
+.continuous-table-header::before {
+  content: "";
+}
+.continuous-table-header span,
+.continuous-json .jse-table-main td.jse-table-cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.continuous-table-header + .continuous-json > div {
+  min-width: calc(var(--table-gutter) + var(--table-columns, 0) * var(--table-field));
+}
+.continuous-table-header + .continuous-json .jse-main {
+  height: auto;
+  border: none;
+  border-radius: 0;
+}
+.continuous-table-header + .continuous-json .jse-main .jse-table-mode .jse-contents {
+  flex: none;
+  overflow: visible;
+  border: none;
+  scrollbar-gutter: auto;
+}
+.continuous-json .jse-table-main,
+.continuous-json .jse-table-main > tbody,
+.continuous-json .jse-table-main .jse-table-invisible-start-section,
+.continuous-json .jse-table-main .jse-table-invisible-end-section,
+.continuous-json .jse-table-main :is(.jse-table-invisible-start-section, .jse-table-invisible-end-section) td {
+  display: block;
+  width: 100%;
+}
+.continuous-table-header + .continuous-json .jse-main .jse-table-mode table.jse-table-main .jse-table-invisible-end-section td {
+  padding: 0;
+}
+.continuous-json .jse-table-main .jse-table-row-header,
+.continuous-json .jse-table-main .jse-table-row td:not([data-path]) {
+  display: none;
+}
+.continuous-json .jse-table-main .jse-table-cell {
+  grid-row: 1;
+}
+.continuous-json .jse-table-main td.jse-table-cell:has(.jse-selected-value) {
+  overflow: visible;
+  position: relative;
+  z-index: 1;
+}

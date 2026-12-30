@@ -21,6 +21,32 @@ function luaLiteral(value: unknown): string {
 	return String(value);
 }
 
+// Wasmoon's allocator does not cover JS allocations. Bound the shape before
+// parseExact builds any arrays or objects. Only the generated literal crosses
+// back into Lua, using the same escaping and number handling as the input.
+function jsonLiteral(text:string): string | false {
+	let depth=0, nodes=1;
+	for(let i=0;i<text.length;i++) {
+		const c=text[i];
+		if(c==='"') {
+			while(++i<text.length && text[i]!=='"') if(text[i]==="\\") i++;
+		} else if(c==="[" || c==="{") {
+			if(++depth>128) return "";
+			while(/[ \r\n\t]/.test(text[i+1])) i++;
+			if(text[i+1]!=="]" && text[i+1]!=="}") nodes++;
+		} else if(c==="]" || c==="}") {
+			if(--depth<0) return false;
+		} else if(c===",") nodes++;
+		if(nodes>65536) return "";
+	}
+	try {
+		return "return " + luaLiteral(parseExact(text));
+	} catch(error) {
+		if(error instanceof SyntaxError || error instanceof RangeError) return false;
+		throw error;
+	}
+}
+
 const runner = String.raw`
 ${decimalLibrary}
 local null, arrays, active = {}, {}, {}
@@ -93,9 +119,28 @@ local env = {
 	math=copy(math), string=copy(string), table=copy(table), utf8=copy(utf8),
 	null=null, array=array, decimal=decimal
 }
-env.data = assert(load(input, "@input", "t", {array=array, null=null, exact=exact}))()
+local literals = {array=array, null=null, exact=exact}
+env.data = assert(load(input, "@input", "t", literals))()
+local jsonLimit = "JSON 解析超出大小或复杂度限制"
+env.tryParseJson = function(text)
+	if type(text) ~= "string" then return false, nil end
+	if #text > 8388608 then error(jsonLimit) end
+	-- The Wasmoon string bridge would stop at a raw NUL.
+	if text:find("\0", 1, true) or not utf8.len(text) then return false, nil end
+	local literal = jsonLiteral(text)
+	if not literal then return false, nil end
+	if literal == "" then error(jsonLimit) end
+	local build = assert(load(literal, "@json", "t", literals))
+	return true, build()
+end
 -- Keep pcall private. A row exception may hide one record, but resource
 -- exhaustion must invalidate the batch rather than return partial results.
+local function propagateLimit(value)
+	local message = tostring(value)
+	if message:find(jsonLimit, 1, true) or message:find("thread timeout exceeded", 1, true) or message:find("not enough memory", 1, true) then
+		error(value)
+	end
+end
 local batchPrefix = "-- database batch\n"
 if script:sub(1, #batchPrefix) == batchPrefix then
 	env._databaseRows = function(fn, transform)
@@ -107,14 +152,43 @@ if script:sub(1, #batchPrefix) == batchPrefix then
 				ok, value = pcall(encode, value)
 				if not ok then active = {} end
 			end
-			if not ok then
-				local message = tostring(value)
-				if message:find("thread timeout exceeded", 1, true) or message:find("not enough memory", 1, true) then
-					error(value)
-				end
-			end
+			if not ok then propagateLimit(value) end
 			if ok and value ~= nil then rows[i] = transform and {ok=true, literal=value} or {ok=true, value=value}
 			else rows[i] = {ok=false} end
+		end
+		return rows
+	end
+end
+local samplePrefix = "-- json sample\n"
+if script:sub(1, #samplePrefix) == samplePrefix then
+	env._sampleRows = function(fn, stage, quota, budget)
+		env._sampleRows = nil
+		local rows, hits, errors = array(), 0, 0
+		for i, item in ipairs(env.data) do
+			local ok, value = pcall(fn, item)
+			if not ok then
+				propagateLimit(value)
+			elseif stage == "filter" then
+				ok = type(value) == "boolean"
+			elseif stage == "sort" then
+				if not digits[value] and type(value) ~= "string" and
+					(type(value) ~= "number" or not (math.abs(value) < math.huge)) then value = null end
+			else
+				local valid, result = pcall(encode, value)
+				if not valid then
+					active = {}
+					propagateLimit(result)
+					ok = false
+				end
+			end
+			if ok then
+				rows[i] = array{true,value}
+				if stage ~= "filter" or value then hits = hits+1 end
+			else
+				rows[i] = array{false,null}
+				errors = errors+1
+			end
+			if hits >= quota or errors >= budget then break end
 		end
 		return rows
 	end
@@ -130,6 +204,7 @@ export async function runLua(factory:LuaFactory, code: string, source: string, l
 	const vm = lua.global;
 	try {
 		vm.set("calculate", luaMath);
+		vm.set("jsonLiteral", jsonLiteral);
 		vm.set("floatText", luaFloat);
 		const input = parseExact(source);
 		if (code.startsWith("-- database batch\n") && Array.isArray(input)) {

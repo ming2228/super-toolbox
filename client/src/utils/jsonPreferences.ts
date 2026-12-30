@@ -1,0 +1,97 @@
+import {message} from "antd";
+import http from "../http/defaultInstance.ts";
+import {apiUrl} from "../http/apiBase.ts";
+import {getLocalPrefs,isLocalId,setLocalPrefs} from "./jsonLocal.ts";
+import {difference} from "./jsonTransfer.ts";
+import {EditorWrites} from "./editorWrites.ts";
+
+export type JsonPreferences = Record<string,unknown>;
+type Step = {document?:{before:Blob;after:Blob};draft?:boolean; part:number; from:number; before:string; after:string; size:number};
+type Undo = {steps:Step[]; position:number; version?:string};
+const histories = new Map<string,Undo>();
+const values = new Map<string,JsonPreferences>();
+const writes = new EditorWrites();
+const endpoint = (id:string) => apiUrl("/jsonEditor/files/"+encodeURIComponent(id)+"/preferences");
+const notify = (id:string) => window.dispatchEvent(new CustomEvent("json-prefs",{detail:id}));
+
+export const waitPrefs = (id:string) => writes.run(id,async()=>{});
+export async function loadPrefs(id:string) {
+	await waitPrefs(id);
+	if (isLocalId(id)) values.set(id,preferencesOnly(getLocalPrefs(id) ?? {}));
+	else {
+		const res = await http.get<{prefs:JsonPreferences}>(endpoint(id));
+		if (!res.success) throw Error(res.message || "加载偏好失败");
+		values.set(id,preferencesOnly(res.result?.prefs ?? {}));
+	}
+}
+export function prefsFor(id:string):JsonPreferences { return values.get(id) ?? {}; }
+// Legacy preference records can contain text diffs. Never copy them into a new record.
+function preferencesOnly(source:JsonPreferences) {
+	const prefs={...source};
+	delete prefs.undo;
+	return prefs;
+}
+export function cloudPrefs(id:string) {
+	const prefs=preferencesOnly(prefsFor(id));
+	delete prefs.skipOverwriteConfirm;
+	return prefs;
+}
+export function forgetPrefs(id:string) { values.delete(id); histories.delete(id); }
+export function clearPrefs() { values.clear(); histories.clear(); }
+export function savePrefs(id:string, patch:JsonPreferences) {
+	const prefs = preferencesOnly({...prefsFor(id),...patch});
+	values.set(id,prefs);
+	notify(id);
+	return writes.run(id,async ()=>{
+		if (values.get(id)!==prefs) return;
+		if (isLocalId(id)) return setLocalPrefs(id,prefs);
+		const res = await http.put(endpoint(id),{prefs});
+		if (!res.success) throw Error(res.message || "保存偏好失败");
+	});
+}
+export function updatePrefs(id:string, patch:JsonPreferences) {
+	void savePrefs(id,patch).catch(e=>message.warning(e.message));
+}
+export function historyFor(id:string):Undo {
+	return histories.get(id) ?? {steps:[],position:0};
+}
+export function setHistory(id:string,history?:Undo) {
+	if(history) histories.set(id,history);
+	else histories.delete(id);
+	notify(id);
+}
+// History is independent of document content. Keep a bounded chain of inverse edits.
+export function recordEdit(id:string,part:number,old:string,text:string,version?:string,previous?:string) {
+	if (old===text) return;
+	const {from,to,text:after}=difference(old,text);
+	const before=old.slice(from,to);
+	appendStep(id,part,from,before,after,version,previous,false);
+}
+
+// An invalid block cannot be written. Keep it as a redo-only step until the next edit.
+export function recordDraftRedo(id:string,part:number,text:string,revision:number) {
+	appendStep(id,part,0,"",text,String(revision),String(revision),true);
+}
+
+function appendStep(id:string,part:number,from:number,before:string,after:string,version:string|undefined,previous:string|undefined,draft:boolean) {
+	const history=historyFor(id);
+	const steps=history.version===previous ? history.steps.slice(0,history.position) : [];
+	const size=new Blob([JSON.stringify([before,after])]).size;
+	steps.push({part,from,before,after,size,draft});
+	let bytes=steps.reduce((n,x)=>n+x.size,0);
+	while (steps.length>100 || bytes>512*1024) bytes-=steps.shift()!.size;
+	setHistory(id,{steps,position:draft ? Math.max(0,steps.length-1) : steps.length,version});
+}
+export function replay(text:string,step:Step,redo:boolean) {
+	const [expected,replacement]=redo?[step.before,step.after]:[step.after,step.before];
+	if (step.from>text.length || !text.startsWith(expected,step.from)) throw Error("文件已变更，无法应用历史记录");
+	return text.slice(0,step.from)+replacement+text.slice(step.from+expected.length);
+}
+
+
+// Reserve the map entry and allocate the checkpoint before publishing. Keep the
+// previous undo stack visible until the revision-checked replacement succeeds.
+export function prepareDocumentHistory(id:string,before:Blob,after:Blob):Undo {
+	if(!histories.has(id)) histories.set(id,{position:0,steps:[]});
+	return {position:1,version:undefined,steps:[{part:-2,from:0,before:"",after:"",size:0,document:{before,after}}]};
+}

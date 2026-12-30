@@ -53,10 +53,30 @@ const runner = `((write, nativeParse) => {
 })`;
 
 export async function quickScript(language: "javascript" | "typescript", code: string, source: string, logs: string[]): Promise<string> {
-	const body = `(function transform(data) {\n${code}\n})`;
-	const {js, map} = language === "typescript" ? await compileTypeScript(body) : {js:body, map:undefined};
-	const batch = code.startsWith("// database batch\n") ? quickBatchInput(source) : undefined;
+	return (await quickSession(language))(code,source,logs);
+}
+
+// One module per worker job. Never share a runtime, JS handles, globals or
+// pending jobs between batches. Only translated source and maps are reusable.
+export async function quickSession(language: "javascript" | "typescript") {
 	const engine = await newQuickJSWASMModuleFromVariant(variant);
+	const scripts = new Map<string, Awaited<ReturnType<typeof compileTypeScript>>>();
+	return async (code:string, source:string, logs:string[] = []) => {
+		let compiled = scripts.get(code);
+		if (!compiled) {
+			const body = `(function transform(data) {\n${code}\n})`;
+			compiled = language === "typescript" ? await compileTypeScript(body) : {js:body, map:undefined};
+			// One entry per pipeline stage. Preview wrappers can change with the remaining quota.
+			if (scripts.size >= 3) scripts.delete(scripts.keys().next().value!);
+			scripts.set(code, compiled);
+		}
+		return runQuick(engine,compiled,code,source,logs);
+	};
+}
+
+function runQuick(engine:Awaited<ReturnType<typeof newQuickJSWASMModuleFromVariant>>,
+	{js,map}:Awaited<ReturnType<typeof compileTypeScript>>, code:string, source:string, logs:string[]) {
+	const batch = code.startsWith("// database batch\n") ? quickBatchInput(source) : undefined;
 	return Scope.withScope(scope => {
 		const vm = scope.manage(engine.newContext());
 		vm.runtime.setMemoryLimit(64 * 1024 * 1024);

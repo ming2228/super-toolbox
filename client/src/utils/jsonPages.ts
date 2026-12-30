@@ -1,7 +1,6 @@
 export const MiB = 1024 * 1024;
 export const pageThreshold = 10 * MiB;
-export const editLimit = 200 * MiB;
-export type PageIndex = {array: boolean; object: boolean; ranges: [number, number][]};
+export type PageIndex = {array: boolean; object: boolean; ranges: [number, number][]; metrics?: [number,number][]};
 export type LargeJson = Omit<PageIndex, "ranges"> & {parts: number; bytes: number; revision: number};
 
 // Scan UTF-8 bytes so page offsets can be passed directly to Blob.slice.
@@ -9,13 +8,17 @@ export type LargeJson = Omit<PageIndex, "ranges"> & {parts: number; bytes: numbe
 export async function indexJson(blob: Blob, progress: (n: number) => void): Promise<PageIndex> {
 	const invalid = (at: number): never => { throw new Error("JSON 格式错误，字节位置 " + at); };
 	const ranges: PageIndex["ranges"] = [];
+	const metrics: [number,number][] = [];
 	const raw: PageIndex["ranges"] = [];
 	const stack: number[] = [];
 	let expect: "value" | "key" | "colon" | "separator" | "end" = "value";
 	let empty = false, string = false, escape = false, hex = 0, token = "";
 	let root = 0, start = 0, lastComma = -1, count = 0, oversized = false, rawStart = 0;
+	let lines = 0, memberLines = 1;
 	const split = (at: number) => {
 		ranges.push([start, at]);
+		metrics.push([count,lines]);
+		lines = 0;
 		start = at + 1;
 		lastComma = -1;
 		count = 0;
@@ -71,10 +74,13 @@ export async function indexJson(blob: Blob, progress: (n: number) => void): Prom
 				if (stack.length === 1) {
 					if (at - start > MiB && lastComma >= 0) split(lastComma);
 					if (at - start > MiB || empty) oversized = true;
+					lines += memberLines;
+					memberLines = 1;
 					// Avoid thousands of tiny requests for dense arrays of numbers.
 					if ((++count >= 1000 && at - start >= 64 * 1024) || c !== 44) split(at);
 					else lastComma = at;
-				}
+				} else if (c === 44) memberLines++;
+				else if (!empty) memberLines += 2;
 				if (c === 44) {
 					expect = parent === 123 ? "key" : "value";
 					empty = false;
@@ -102,5 +108,5 @@ export async function indexJson(blob: Blob, progress: (n: number) => void): Prom
 		raw.push([rawStart, blob.size]);
 		return {array:false, object:false, ranges:raw};
 	}
-	return {array:root === 91, object:root === 123, ranges};
+	return {array:root === 91, object:root === 123, ranges, metrics};
 }

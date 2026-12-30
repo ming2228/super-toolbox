@@ -1,8 +1,9 @@
 import {exactJson} from "../../utils/exactJson.ts";
 import {copyToClipboard} from "../../utils/utils.ts";
 import {lazy, Suspense, forwardRef, useEffect, useImperativeHandle, useRef, useState} from "react";
-import {Alert, Button, Flex, InputNumber, Space, Typography, message} from "antd";
-import {CopyOutlined, DownloadOutlined, VerticalAlignMiddleOutlined} from "@ant-design/icons";
+import {createPortal} from "react-dom";
+import {Alert, Flex, message} from "antd";
+import JsonDocumentActions from "./JsonDocumentActions.tsx";
 import {
 	Mode,
 	createJSONEditor,
@@ -21,7 +22,6 @@ import {
 	validateJson
 } from "../../utils/jsonFile.ts";
 import {JSON_PREVIEW_INLINE_LIMIT, parseJsonImportAsync} from "../../utils/jsonFormatAsync.ts";
-import {validateLargeText} from "../../utils/jsonCompute.ts";
 import {
 	analyzeJsonEditorContent,
 	convertJsonEditorContent,
@@ -38,15 +38,21 @@ type JsonEditorChangeStatus = {contentErrors?: JsonEditorContentErrors};
 
 export interface JsonEditorPanelHandle {
 	flushInput: () => void;
+	focus: () => void;
 	getContent: () => string;
 	setContent: (content: string) => void;
 }
 
+type DocumentHistory = {canUndo: boolean; canRedo: boolean; travel: (redo: boolean) => void};
+
 interface Props {
+	onReady?:()=>void;
+	onPipeline:(stage:"filter"|"sort",legacy:()=>void)=>void;
+	history: DocumentHistory;
+	prefs?: Record<string,unknown>;
+	onPrefs?: (patch:Record<string,unknown>)=>void;
 	saveStatus?: React.ReactNode;
-	paged?: boolean;
-	pageIndent?: number;
-	onPageFormat?: (space: number) => void;
+	saveActions?: React.ReactNode;
 	fileId: string;
 	fileName: string;
 	initialContent: string;
@@ -76,16 +82,31 @@ function toTextContent(text: string): Content {
 	return {text};
 }
 
-function renderMenuForContent(structured: boolean, open: () => void): OnRenderMenu {
-	return (items, context) => context.modal ? items : restrictJsonViewMenu(items, structured).map(item =>
-		item.type === "button" && item.className === "jse-transform"
-			? {...item, title:"脚本转换", onClick:open} : item);
+function renderMenuForContent(structured: boolean, open: (stage:"filter"|"sort") => void, history: DocumentHistory): OnRenderMenu {
+	return (items, context) => {
+		if (context.modal) return items;
+		return restrictJsonViewMenu(items, structured).map(item => {
+			if (item.type !== "button") return item;
+			if (item.className === "jse-transform") return {...item, title:"脚本转换与过滤", onClick:()=>open("filter")};
+			if (item.className === "jse-sort") return {...item,title:"脚本排序",onClick:()=>open("sort")};
+			if (item.className === "jse-undo" || item.className === "jse-redo") {
+				const redo = item.className === "jse-redo";
+				return {...item, disabled: !(redo ? history.canRedo : history.canUndo),
+					title: redo ? "重做 (Ctrl/⌘+Shift+Z)" : "撤销 (Ctrl/⌘+Z)", onClick: () => history.travel(redo)};
+			}
+			return item;
+		});
+	};
 }
 
 const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEditorPanel(
-	{fileId, fileName, initialContent, initialMode, onChange, onCreate, paged, pageIndent, onPageFormat,saveStatus},
+	{onReady,onPipeline,fileId, fileName, initialContent, initialMode, onChange, onCreate, history, saveStatus, saveActions, prefs,onPrefs},
 	ref
 ) {
+	const travelRef = useRef(history.travel);
+	travelRef.current = history.travel;
+	const {canUndo, canRedo} = history;
+	const [menu, setMenu] = useState<HTMLElement | null>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const editorRef = useRef<JsonEditor | null>(null);
 	const onChangeRef = useRef(onChange);
@@ -93,7 +114,18 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 
 	const modeRef = useRef<Mode>(Mode.text);
 	const [contentState, setContentState] = useState(() => analyzeJsonEditorContent(initialContent));
-	const [indentSpace, setIndentSpace] = useState(pageIndent ?? 2);
+	const [indentSpace, setIndentSpace] = useState(Number(prefs?.indent ?? 2));
+	const viewString = useRef(false);
+	const unwrapped = useRef(false);
+	const toDocument = (text:string) => {
+		if(unwrapped.current) {
+			try { JSON.parse(text); return JSON.stringify(text); } catch { return text; }
+		}
+		if(!viewString.current) return text;
+		try { const inner=JSON.parse(text); if(typeof inner==="string") return inner; } catch { /* pending draft */ }
+		return text;
+	};
+	const lastView = useRef<string|undefined>(undefined);
 	const [scriptSource, setScriptSource] = useState<string>();
 	const [validationError, setValidationError] = useState("");
 
@@ -107,11 +139,16 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		}
 	};
 
-	const openScript = () => {
+	const pipelineRef=useRef(onPipeline);
+	pipelineRef.current=onPipeline;
+	const openScript = (stage:"filter"|"sort") => {
+		editorRef.current?.validate();
 		const current = getContentFromEditor();
 		try {JSON.parse(current);}
 		catch {message.error("请先修正 JSON 格式"); return;}
-		setScriptSource(current);
+		const legacy=()=>setScriptSource(current);
+		if(!analyzeJsonEditorContent(current).structured || unwrapped.current) legacy();
+		else pipelineRef.current(stage,legacy);
 	};
 
 	const setExactTextInEditor = (content: string, preferTextMode = false) => {
@@ -123,37 +160,53 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 			modeRef.current = Mode.text;
 			editor.updateProps({mode: Mode.text});
 		}
+		lastView.current=content;
 		editor.set(toTextContent(content));
 	};
 
 	useImperativeHandle(ref, () => ({
 		// TextMode buffers onChange for 300 ms. validate drains it synchronously.
 		flushInput: () => { editorRef.current?.validate(); },
+		focus: () => editorRef.current?.focus(),
 		getContent: getContentFromEditor,
 		setContent: (content: string) => setExactTextInEditor(content)
 	}));
 
 	useEffect(() => {
 		if (!containerRef.current) return;
-		const startMode = resolveStartMode(initialContent, initialMode);
+		let shown=initialContent;
+		try {
+			if(typeof prefs?.indent==="number" || !shown.includes("\n")) shown=formatJson(shown,indentSpace);
+			if(prefs?.contentMode==="json" && analyzeJsonEditorContent(shown).conversion==="to-json"){
+				shown=convertJsonEditorContent(shown,"to-json",indentSpace);
+				unwrapped.current=true;
+			}
+			if(prefs?.contentMode==="string" && analyzeJsonEditorContent(shown).structured){
+				shown=convertJsonEditorContent(shown,"to-string",0);
+				viewString.current=true;
+			}
+		} catch { /* keep invalid drafts editable */ }
+		lastView.current=shown;
+		const startMode = analyzeJsonEditorContent(shown).structured && prefs?.viewMode==="table" ? Mode.table :
+			resolveStartMode(shown,prefs?.viewMode==="tree" ? "tree" : initialMode);
 		modeRef.current = startMode;
-		const initialState = analyzeJsonEditorContent(initialContent);
+		const initialState = analyzeJsonEditorContent(shown);
 		setContentState(initialState);
 
 		const editor = createJSONEditor({
 			target: containerRef.current,
 			props: {
-				content: toTextContent(initialContent),
+				content: toTextContent(shown),
 				parser: exactJson,
 				mode: startMode,
 				mainMenuBar: true,
 				navigationBar: true,
 				statusBar: true,
 				askToFormat: false,
-				onRenderMenu: renderMenuForContent(initialState.structured, openScript),
+				onRenderMenu: renderMenuForContent(initialState.structured, openScript, {canUndo, canRedo, travel: redo => travelRef.current(redo)}),
 				onChange: (content: Content, _prev: Content, status: JsonEditorChangeStatus) => {
 					const text = contentToText(content);
-					if (!paged) setContentState(analyzeJsonEditorContent(text));
+					setContentState(analyzeJsonEditorContent(text));
 					setValidationError("");
 					const errors = status.contentErrors;
 					if (errors) {
@@ -163,10 +216,14 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 							setValidationError(errors.validationErrors.map((e) => e.message).join("; "));
 						}
 					}
-					onChangeRef.current?.(text);
+					if(text!==lastView.current) {
+						lastView.current=text;
+						onChangeRef.current?.(toDocument(text));
+					}
 				},
 				onChangeMode: (next: Mode) => {
 					modeRef.current = next;
+					onPrefs?.({viewMode:next});
 				},
 				onError: (err: Error) => {
 					message.error(err.message || "编辑器错误");
@@ -174,8 +231,22 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 			}
 		});
 		editorRef.current = editor;
+		onReady?.();
+
+		// The editor replaces its menu when changing view modes.
+		const root = containerRef.current;
+		let current: HTMLElement | null = null;
+		const syncMenu = () => {
+			if (current && root.contains(current)) return;
+			current = root.querySelector<HTMLElement>(".jse-menu");
+			setMenu(current);
+		};
+		syncMenu();
+		const observer = new MutationObserver(syncMenu);
+		observer.observe(root, {childList: true, subtree: true});
 
 		return () => {
+			observer.disconnect();
 			void editor.destroy();
 			editorRef.current = null;
 		};
@@ -185,19 +256,18 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	useEffect(() => {
 		const editor = editorRef.current;
 		if (!editor) return;
-		editor.updateProps({onRenderMenu: renderMenuForContent(contentState.structured, openScript)});
+		editor.updateProps({onRenderMenu: renderMenuForContent(contentState.structured, openScript, {canUndo, canRedo, travel: redo => travelRef.current(redo)})});
 		if (!contentState.structured && modeRef.current !== Mode.text) {
 			modeRef.current = Mode.text;
 			editor.updateProps({mode: Mode.text});
 		}
-	}, [contentState.structured]);
+	}, [contentState.structured, canUndo, canRedo]);
 
 	const runValidate = async () => {
 		const content = getContentFromEditor();
-		if (paged || content.length > JSON_PREVIEW_INLINE_LIMIT) {
+		if (content.length > JSON_PREVIEW_INLINE_LIMIT) {
 			try {
-				if (paged) await validateLargeText(content);
-				else await parseJsonImportAsync(content);
+				await parseJsonImportAsync(content);
 				setValidationError("");
 				message.success("JSON 合法");
 			} catch (e) {
@@ -218,11 +288,11 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	};
 
 	const applyFormat = () => {
-		if (onPageFormat) return onPageFormat(indentSpace);
+		editorRef.current?.validate();
 		try {
 			const next = formatJson(getContentFromEditor(), indentSpace);
 			setExactTextInEditor(next, true);
-			onChange?.(next, {immediate: true});
+			onPrefs?.({indent:indentSpace});
 			setValidationError("");
 		} catch (e) {
 			const msg = e instanceof Error ? e.message : "操作失败";
@@ -232,10 +302,18 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 	};
 
 	const applyConversion = (conversion: JsonEditorConversion) => {
+		editorRef.current?.validate();
 		try {
 			const next = convertJsonEditorContent(getContentFromEditor(), conversion, indentSpace);
 			setExactTextInEditor(next, true);
-			onChangeRef.current?.(next, {immediate: true});
+			if(conversion==="to-string") {
+				viewString.current=!unwrapped.current;
+				unwrapped.current=false;
+			} else {
+				unwrapped.current=!viewString.current;
+				viewString.current=false;
+			}
+			onPrefs?.({contentMode:conversion==="to-string"?"string":"json",indent:indentSpace});
 			setValidationError("");
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "转换失败");
@@ -252,54 +330,34 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		}
 	};
 
+	const conversion = contentState.conversion;
+
 	const handleExport = () => {
 		downloadJsonFile(fileName, getContentFromEditor());
 	};
 
 	return (
 		<Flex vertical className="json-editor-panel flex-1" gap="small">
-			<Flex align="center" justify="space-between" wrap="wrap" gap="small">
-				<Flex gap="small" align="center" wrap>
-					<Typography.Text strong>{fileName}</Typography.Text>
-					{saveStatus}
-				</Flex>
-				<Space wrap>
-					<Button onClick={openScript}>脚本转换</Button>
-					{!paged && contentState.conversion && (
-						<Button onClick={() => applyConversion(contentState.conversion!)}>
-							{contentState.conversion === "to-json" ? "转换成 JSON" : "转换成 JSON 字符串"}
-						</Button>
-					)}
-					<Button onClick={() => void runValidate()}>校验</Button>
-					<Space.Compact>
-						<InputNumber
-							min={0}
-							max={10}
-							value={indentSpace}
-							onChange={(v) => setIndentSpace(typeof v === "number" ? v : 2)}
-							title="缩进空格（0 = 压缩）"
-							style={{width: 64}}
-						/>
-						<Button icon={<VerticalAlignMiddleOutlined />} onClick={applyFormat}>
-							格式化
-						</Button>
-					</Space.Compact>
-					<Button icon={<CopyOutlined />} onClick={() => void handleCopy()}>
-						复制
-					</Button>
-					{!paged && <Button icon={<DownloadOutlined />} onClick={handleExport}>
-						导出
-					</Button>}
-				</Space>
-			</Flex>
+			{menu && createPortal(
+				<JsonDocumentActions status={saveStatus} saveActions={saveActions}
+					mode={conversion ? conversion==="to-string"?"json":"str" : undefined}
+					convert={conversion ? ()=>applyConversion(conversion) : undefined}
+					validate={runValidate} indent={indentSpace} setIndent={setIndentSpace} format={applyFormat}
+					copy={handleCopy} exportFile={handleExport}/>, menu
+			)}
 			{scriptSource !== undefined && <Suspense fallback={<span>正在加载脚本编辑器…</span>}>
-				<ScriptDialog source={scriptSource} onClose={() => setScriptSource(undefined)}
+				<ScriptDialog source={scriptSource}
+					initialScript={prefs?.script as import("./scriptFavorites.ts").Script|undefined}
+					onScript={onPrefs ? script=>onPrefs({script}) : undefined} onClose={() => setScriptSource(undefined)}
 					onCreate={async text => {await onCreate(text); setScriptSource(undefined);}}
 					onApply={text => {
 						if (scriptSource !== getContentFromEditor()) {
 							message.warning("原文档已变化，请新建文档或重新运行");
 							return;
 						}
+						viewString.current=false;
+						unwrapped.current=false;
+						onPrefs?.({contentMode:"json"});
 						setExactTextInEditor(text, true);
 						onChangeRef.current?.(text, {immediate:true});
 						setValidationError("");

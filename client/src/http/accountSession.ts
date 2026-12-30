@@ -133,7 +133,7 @@ export function attachAccountSession(instance: AxiosInstance) {
 				config.fetchOptions = {...config.fetchOptions, mode: url.origin === window.location.origin ? "same-origin" : "cors", redirect: "error"};
 			}
 			if (window.superToolboxSession) config.headers.set("X-Super-Toolbox-Desktop", window.superToolboxSession);
-			if (isDesktopApp() && (url.pathname === "/serviceConnections" || url.pathname.startsWith("/serviceConnections/"))) return config;
+			if (isDesktopApp() && (url.pathname.startsWith("/jsonEditor/local/") || url.pathname === "/serviceConnections" || url.pathname.startsWith("/serviceConnections/"))) return config;
 			if (isDesktopApp() && activeServiceId() !== "local") {
 				config.headers.set("X-Super-Toolbox-Service", activeServiceId());
 				if (url.pathname === "/accounts/session") config.timeout = 12000;

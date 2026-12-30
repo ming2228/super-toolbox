@@ -1,3 +1,5 @@
+import {isLocalId,measureLocal,readLocal,writeLocal} from "./jsonLocal.ts";
+import {recordEdit} from "./jsonPreferences.ts";
 import {Modal, Progress, Typography} from "antd";
 import {apiUrl} from "../http/apiBase.ts";
 import http from "../http/defaultInstance.ts";
@@ -47,7 +49,7 @@ export async function importLargeJson(blob: Blob, name: string): Promise<JsonEdi
 	const {signal,update} = task;
 	let staged = false;
 	try {
-		const {ranges,array,object} = await scan(blob, signal, done => update("正在校验并建立分页", done / blob.size * 20));
+		const {ranges,array,object,metrics} = await scan(blob, signal, done => update("正在校验并建立分页", done / blob.size * 20));
 		await uploadPages(ranges.length, isLocalRunnerService() ? 1 : 3, signal, async (i, stopped) => {
 			const [start,end] = ranges[i];
 			const bytes = await blob.slice(start,end).arrayBuffer();
@@ -59,7 +61,10 @@ export async function importLargeJson(blob: Blob, name: string): Promise<JsonEdi
 		signal.throwIfAborted();
 		update("正在保存",99,true);
 		const file = result(await http.post<JsonEditFileDto>(base(id) + "/finish", {name,parts:ranges.length,bytes:blob.size,array,object}));
-		if (file.large) rememberSource(file.large,blob,ranges);
+		if (file.large) {
+			if (metrics) file.large.metrics = metrics;
+			rememberSource(file.large,blob,ranges);
+		}
 		return {id:file.id,name:file.name,content:"",large:file.large,updatedAt:file.update_at * 1000};
 	} catch (error) {
 		if (staged) await http.delete(base(id));
@@ -74,10 +79,31 @@ export async function getPage(id: string, page: number) {
 }
 
 export function readPage(id: string, meta: LargeJson, page: number) {
+	if (isLocalId(id)) return readLocal(id,page);
 	return readCachedPage(meta,page,() => getPage(id,page));
 }
 
-export async function savePage(id: string, page: number, text: string, revision: number) {
+export async function loadMetrics(id:string,meta:LargeJson):Promise<[number,number][]> {
+	let metrics = meta.metrics;
+	if (!metrics && isLocalId(id)) metrics = await measureLocal(id,meta.revision);
+	if (!metrics) {
+		const data = result(await http.get<{revision:number;metrics:[number,number][]}>(base(id)+"/metrics",undefined,{timeout:0}));
+		if (data.revision !== meta.revision) throw new Error("文件已变更，请重新打开");
+		metrics = data.metrics;
+	}
+	if (!Array.isArray(metrics) || metrics.length !== meta.parts || metrics.some(pair =>
+		!Array.isArray(pair) || pair.length !== 2 || !Number.isSafeInteger(pair[0]) ||
+		!Number.isSafeInteger(pair[1]) || pair[0] < 0 || pair[1] < pair[0])) throw new Error("文件分块统计无效");
+	return metrics.map(([members,lines]) => [members,lines]);
+}
+
+export async function savePage(id: string, page: number, text: string, revision: number, original?:string) {
+	const updated = isLocalId(id) ? (await writeLocal(id,page,text,revision)).large! : await saveCloudPage(id,page,text,revision);
+	if (original!==undefined) recordEdit(id,page,original,text,String(updated.revision),String(revision));
+	return updated;
+}
+
+async function saveCloudPage(id:string,page:number,text:string,revision:number) {
 	const response = await http.put<LargeJson>(chunk(id,page), {text,revision});
 	// A retry after a lost response can see the already committed revision.
 	// Only accept that exact content, never overwrite a concurrent edit.
@@ -108,11 +134,31 @@ export async function exportLargeJson(id: string, name: string, meta: LargeJson)
 			task.update("正在读取",99 * (i + 1) / meta.parts);
 		}
 		task.signal.throwIfAborted();
-		if ((await fetchFile(id)).large?.revision !== meta.revision) throw new Error("文件已变更，请重新打开后再导出");
+		if (!isLocalId(id) && (await fetchFile(id)).large?.revision !== meta.revision) throw new Error("文件已变更，请重新打开后再导出");
 		task.signal.throwIfAborted();
 		task.update("正在保存",99,true);
 		parts.push(close);
 		const blob = new Blob(parts,{type:"application/json;charset=utf-8"});
 		if (await saveDownload(blob,/\.json$/i.test(name) ? name : name + ".json") === "failed") throw new Error("导出失败");
+	} finally { task.close(); }
+}
+
+export async function publishPages(file:JsonEditorFile, meta:LargeJson) {
+	const id=randomId(), task=progressDialog("上传",file.name);
+	try {
+		await uploadPages(meta.parts,2,task.signal,async (i,stopped)=>{
+			const text=await readLocal(file.id,i);
+			if (!stopped()) result(await http.put(chunk(id,i),{text}));
+		},done=>task.update("正在上传",done/meta.parts*98));
+		task.signal.throwIfAborted();
+		task.update("正在保存",99,true);
+		const saved=result(await http.post<JsonEditFileDto>(base(id)+"/finish",{array:meta.array,object:meta.object,bytes:meta.bytes,parts:meta.parts,revision:meta.revision,name:file.name}));
+		// The uploaded ranges match this exact local revision. Reuse their counts
+		// so publishing does not immediately scan the same file on the server.
+		if (saved.large && meta.metrics) saved.large.metrics=meta.metrics;
+		return {id:saved.id,name:saved.name,large:saved.large,content:"",updatedAt:saved.update_at*1000};
+	} catch(e) {
+		await http.delete(base(id)).catch(()=>{});
+		throw e;
 	} finally { task.close(); }
 }
