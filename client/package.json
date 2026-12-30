@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build:json-index": "node ../shared/json-index/build-wasm.mjs --build",
+    "build": "node ../shared/json-index/build-wasm.mjs && tsc -b && vite build",
     "preview": "vite preview"
   },
   "dependencies": {

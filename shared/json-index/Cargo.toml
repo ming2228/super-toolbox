@@ -1,0 +1,17 @@
+[package]
+name = "json-preflight"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib","cdylib"]
+
+[features]
+default = ["precise-serde"]
+precise-serde = ["serde_json/arbitrary_precision"]
+
+[dependencies]
+serde_json = { version = "1", features = ["raw_value"] }
+
+[workspace]
