@@ -193,8 +193,12 @@ async function sourcePart(item:Entry,part:number,opening = false) {
 }
 
 async function changeOf(item:Entry,part:number) {
-	const {id,handle,revision} = item.row;
 	if (item.row.meta.changed && !item.row.meta.changed.includes(part)) return null;
+	return loadChange(item,part);
+}
+
+async function loadChange(item:Entry,part:number) {
+	const {id,handle,revision} = item.row;
 	if (item.memory?.has(part)) return item.memory.get(part)!;
 	if (item.local === "disk") {
 		const url = endpoint(id) + "/changes/" + part;
@@ -243,17 +247,42 @@ export async function localPipelineBlob(id:string,signal:AbortSignal,revision:nu
 		const index = meta.index;
 		// A raw, oversized member may be forwarded to the result via Blob.slice.
 		// Keep that path independent of the lifetime of a mutable source File.
-		if (!index || !(index.array || index.object) || meta.changed?.length !== 0 || item.replacement) return;
+		if (!index || !(index.array || index.object) || !meta.changed || item.replacement) return;
 		const source = await browserSource(item);
 		signal.throwIfAborted();
-		// Reproduce readPage + delimiters without decoding and re-encoding pages.
-		// Slicing drops a possible BOM and whitespace around the root.
+		// Validated page ranges exclude the separating comma. Keep that byte
+		// inside a run, but reconstruct separators at edits and legacy gaps.
+		// The outer delimiters still drop any BOM and whitespace around the root.
 		const parts:BlobPart[] = [index.array ? "[" : "{"];
-		for (const [start,end] of index.ranges) {
-			if (start < 1 || end <= start || end >= source.size) throw new SourceChanged();
+		const changed = new Set(meta.changed);
+		function append(blob:Blob) {
 			if (parts.length > 1) parts.push(",");
-			parts.push(source.slice(start,end));
+			parts.push(blob);
 		}
+		let run = 0, previous = 0;
+		for (let part=0; part<index.ranges.length; part++) {
+			const [start,end] = index.ranges[part];
+			if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+				start <= previous || end <= start || end >= source.size) throw new SourceChanged();
+			const edited = changed.delete(part);
+			if (run && (edited || start !== previous+1)) {
+				append(source.slice(run,previous));
+				run = 0;
+			}
+			if (edited) {
+				const change = await loadChange(item,part);
+				signal.throwIfAborted();
+				if (!change) throw Error("找不到本地修改记录，已停止生成脚本输入");
+				// Read from the same File snapshot as the unedited ranges.
+				const original = change.snapshot ?? new TextDecoder("utf-8",{fatal:true,ignoreBOM:true})
+					.decode(await source.slice(start,end).arrayBuffer());
+				signal.throwIfAborted();
+				append(new Blob([restorePart(original,change)]));
+			} else if (!run) run = start;
+			previous = end;
+		}
+		if (changed.size) throw Error("无效的本地文件分块");
+		if (run) append(source.slice(run,previous));
 		parts.push(index.array ? "]" : "}");
 		return new Blob(parts);
 	});

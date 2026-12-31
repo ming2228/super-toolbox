@@ -5,6 +5,11 @@ import {parse,stringify} from "lossless-json";
 import type {NativeIndex,PipelineSpec,PipelineStats} from "./jsonPipeline.ts";
 import {pipelineScript} from "./jsonPipelineScript.ts";
 
+// Node's file-backed Blob retains more temporary buffers for larger BYOB
+// minimums. Chrome benefits from fewer calls. WASM still sees 128 KiB steps.
+const runtime=globalThis as typeof globalThis & {process?:{versions?:{node?:string}}};
+const scanWindow=runtime.process?.versions?.node ? 128<<10 : 512<<10;
+
 type Sink = ((chunk:Blob) => Promise<void>) & {prepare?:(size:number)=>void;appendBytes?:(bytes:Uint8Array<ArrayBuffer>)=>void|Promise<void>;reset?:()=>Promise<void>;writeAt?:(offset:number,bytes:Uint8Array<ArrayBuffer>)=>void|Promise<void>};
 type Execute = (code:string,input:string) => Promise<string>;
 type IndexExports = {
@@ -136,8 +141,8 @@ export async function processJson(instance:WebAssembly.Instance | NativeIndex, s
 	} else for (const step of [1,3]) {
 		const reader=new BlobWindowReader(source,stats,progress,"scan");
 		try {
-			for(let at=0;at<source.size;at+=512<<10) {
-				const value=await reader.read(at,Math.min(source.size,at+(512<<10)));
+			for(let at=0;at<source.size;at+=scanWindow) {
+				const value=await reader.read(at,Math.min(source.size,at+scanWindow));
 				for (let pos = 0; pos < value.length; pos += 131072) {
 					const n = run(step,value.subarray(pos,pos+131072));
 					if (direct) {
@@ -419,10 +424,13 @@ async function scatter(source:Blob, count:number, length:number, windowAt:Window
 	prepare?.(total+1);
 	const buffers=bucketSizes(offsets,total+1).map(n=>new Uint8Array(n));
 	const used=new Uint32Array(offsets.length);
-	async function flush(run:number) {
-		await write(offsets[run],buffers[run].subarray(0,used[run]));
+	// Synchronous OPFS writes consume the view immediately. Async sinks
+	// must settle before we can reuse that bucket.
+	function flush(run:number) {
+		const pendingWrite=write(offsets[run],buffers[run].subarray(0,used[run]));
 		offsets[run]+=used[run];
 		used[run]=0;
+		return pendingWrite;
 	}
 	const reader=new BlobWindowReader(source,stats,progress,total>=source.size/2?"dense":"sparse");
 	const pending=pages?.needsLines ? new Uint32Array(8192*3) : undefined;
@@ -443,7 +451,7 @@ async function scatter(source:Blob, count:number, length:number, windowAt:Window
 				while(end<n) {
 					if(runOf[base+end]) {
 						const next=spans[end*3+2];
-						if(next-low>(4<<20)) break;
+						if(next-low>(1<<20)) break;
 						high=next;
 					}
 					end++;
@@ -469,7 +477,10 @@ async function scatter(source:Blob, count:number, length:number, windowAt:Window
 						buffer.set(input.subarray(pos,pos+take),used[run]);
 						pos+=take;
 						used[run]+=take;
-						if(used[run]===capacity) await flush(run);
+						if(used[run]===capacity) {
+							const pendingWrite=flush(run);
+							if(pendingWrite) await pendingWrite;
+						}
 					}
 				}
 				if(pending) pages!.measure(input,pending,items);
@@ -479,7 +490,10 @@ async function scatter(source:Blob, count:number, length:number, windowAt:Window
 	} finally {reader.close();}
 	const last=offsets.length-1;
 	buffers[last][used[last]++]=object?125:93;
-	for(let i=0;i<offsets.length;i++) if(used[i]) await flush(i);
+	for(let i=0;i<offsets.length;i++) if(used[i]) {
+		const pendingWrite=flush(i);
+		if(pendingWrite) await pendingWrite;
+	}
 	pages?.finish(count,plan.publish);
 	return true;
 }

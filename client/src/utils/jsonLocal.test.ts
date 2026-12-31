@@ -255,7 +255,7 @@ test("whole document staging preserves original on undo and keeps edits session-
 	await removeLocal(file.id);
 });
 
-test("unchanged large files use page slices and refuse stale or edited source bytes",async()=>{
+test("script input coalesces unchanged pages and encodes only edited ranges",async()=>{
 	const {pipelineIndex}=await import("./jsonPipelineIndex.ts");
 	const {indexJson}=await import("./jsonPages.ts");
 	const rows=Array.from({length:12},(_,i)=>JSON.stringify({i,value:"x".repeat(900000)}));
@@ -265,14 +265,29 @@ test("unchanged large files use page slices and refuse stale or edited source by
 	const file=await importLocal(source,"large.json");
 	const signal=new AbortController().signal;
 	const revision=file.large!.revision;
+	const slices:number[][]=[];
+	const slice=source.slice.bind(source);
+	source.slice=(a,b)=>{slices.push([a!,b!]);return slice(a,b);};
 	const blob=await localPipelineBlob(file.id,signal,revision);
 	assert.ok(blob);
+	assert.deepEqual(slices,[[6,source.size-2]]);
 	assert.equal(await blob.text(),document);
 	await assert.rejects(localPipelineBlob(file.id,AbortSignal.abort(),revision),{name:"AbortError"});
-	const part=await readLocal(file.id,0);
-	const next=await writeLocal(file.id,0,part.replace('"i":0','"i":1'),revision);
+	const part=await readLocal(file.id,4);
+	const next=await writeLocal(file.id,4,part.replace('"i":4','"i":"中🍊"'),revision);
 	await assert.rejects(localPipelineBlob(file.id,signal,revision),/窗口/);
-	assert.equal(await localPipelineBlob(file.id,signal,next.large!.revision),undefined);
+	slices.length=0;
+	const edited=await localPipelineBlob(file.id,signal,next.large!.revision);
+	assert.equal(await edited?.text(),document.replace('"i":4','"i":"中🍊"'));
+	const [start,end]=pipelineIndex.get(source)!.ranges[4];
+	assert.deepEqual(slices,[[6,start-1],[start,end],[end+1,source.size-2]]);
+	const controller=new AbortController();
+	source.slice=(a,b)=>{if(a===start)controller.abort();return slice(a,b);};
+	await assert.rejects(localPipelineBlob(file.id,controller.signal,next.large!.revision),{name:"AbortError"});
+	const restored=await writeLocal(file.id,4,part,next.large!.revision);
+	assert.equal(await (await localPipelineBlob(file.id,signal,restored.large!.revision))?.text(),document);
+	const staged=await stageLocalDocument(file.id,source,String(restored.large!.revision));
+	assert.equal(await localPipelineBlob(file.id,signal,staged.large!.revision),undefined);
 	await removeLocal(file.id);
 });
 
@@ -289,8 +304,15 @@ test("handle-backed script input checks file metadata before reusing slices",asy
 	}});
 	t.after(()=>{ Reflect.deleteProperty(globalThis,"window"); });
 	const [file]=await pickLocal();
-	const read=()=>localPipelineBlob(file.id,new AbortController().signal,file.large!.revision);
+	let revision=file.large!.revision;
+	const read=()=>localPipelineBlob(file.id,new AbortController().signal,revision);
 	assert.equal(await (await read())?.text(),document);
+	for (const part of [0,1,11]) {
+		rows[part]=JSON.stringify(String(part))+':"新"';
+		const edited=await writeLocal(file.id,part,(part?"\n":"")+rows[part],revision);
+		revision=edited.large!.revision;
+	}
+	assert.equal(await (await read())?.text(),"{"+rows.join(",\n")+"}");
 	source=new File([source],source.name,{lastModified:2});
 	await assert.rejects(read,SourceChanged);
 	await removeLocal(file.id);

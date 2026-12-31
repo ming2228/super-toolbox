@@ -558,3 +558,18 @@ test("native line measurement starts after the separator at an exact 65536-row w
 	assert.equal(await output.text(),await input.text());
 	assert.deepEqual(pages,await indexJson(output,()=>{}));
 });
+
+test("sorted write buckets reuse slack without exceeding the pool or single bucket limits",async()=>{
+	const {bucketSizes}=await import("./jsonSortedOutput.ts");
+	for(const sizes of [[5000000,10000000,400000,102400,4000000],
+		Array.from({length:2048},(_,i)=>i%3 ? i+1 : 1000000)]) {
+		let total=0;
+		const offsets=sizes.map(size=>{const at=total;total+=size;return at;});
+		const caps=bucketSizes(offsets,total);
+		assert.ok(caps.every((cap,i)=>cap>0 && cap<=Math.min(sizes[i],2<<20)));
+		assert.ok(caps.reduce((a,b)=>a+b,0)<=4<<20);
+		const writes=caps.reduce((acc,cap,i)=>acc+Math.ceil(sizes[i]/cap),0);
+		// The original continuous allocation needed 19 writes for five runs.
+		if(sizes.length===5) assert.ok(writes<=17);
+	}
+});

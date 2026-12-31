@@ -1,4 +1,4 @@
-import {useLayoutEffect, useRef, useState, type RefObject} from "react";
+import {useEffect, useLayoutEffect, useRef, useState, type RefObject} from "react";
 import {defaultRangeExtractor,useVirtualizer, type Virtualizer} from "@tanstack/react-virtual";
 import {expandAll,expandSelf,createJSONEditor, Mode, isTextContent, type Content, type JsonEditor, type JSONParser} from "vanilla-jsoneditor-cn";
 import {EditorView} from "@codemirror/view";
@@ -73,6 +73,7 @@ type BlockProps = {
 	offset: number;
 	size: number;
 	selected: boolean;
+	enableOverscan?: (enabled:true)=>void;
 	activate: (index:number)=>void;
 	list: Virtualizer<HTMLDivElement, HTMLDivElement>;
 	latest: RefObject<Props>;
@@ -80,7 +81,7 @@ type BlockProps = {
 	handled: RefObject<number | undefined>;
 };
 
-function Block({highlights,foldState,index, offset, size, selected, activate, list, latest, focus, handled}: BlockProps) {
+function Block({highlights,foldState,index, offset, size, selected, enableOverscan, activate, list, latest, focus, handled}: BlockProps) {
 	const container = useRef<HTMLDivElement>(null);
 	const [view, setView] = useState<JsonEditor>();
 	const {mode,parts,editors,array,indent,positions} = latest.current;
@@ -92,6 +93,23 @@ function Block({highlights,foldState,index, offset, size, selected, activate, li
 	useLayoutEffect(()=>{
 		if(selected && (view || source!==undefined || error)) latest.current.onReady?.();
 	},[selected,view,source,error,latest]);
+	// Give the first editor a paint before parsing and mounting hidden rows.
+	// The virtualizer still requests every visible row, even without overscan.
+	useEffect(()=>{
+		if(!enableOverscan || !selected || !view) return;
+		// A browser idle slot may be offered while the modal is closing.
+		// Leave the first keystroke clear; scrolling and search bypass this delay.
+		let idle:number|undefined;
+		const timer=setTimeout(()=>{
+			if(typeof requestIdleCallback==="function") {
+				idle=requestIdleCallback(()=>enableOverscan(true),{timeout:500});
+			} else enableOverscan(true);
+		},350);
+		return ()=>{
+			clearTimeout(timer);
+			if(idle!==undefined) cancelIdleCallback(idle);
+		};
+	},[selected,view,enableOverscan]);
 	useLayoutEffect(() => {
 		let active = true;
 		let editor: JsonEditor | undefined;
@@ -277,6 +295,7 @@ export default function ContinuousJson(props: Props) {
 	const delimiters = !!end && !table;
 	const textMode = props.mode === Mode.text;
 	const [active,setActive] = useState(props.initialPage);
+	const [overscan,setOverscan]=useState(!textMode || !positions || parts<2 || props.initialPage!==0);
 	const latest = useRef(props);
 	useLayoutEffect(() => {latest.current = props;});
 	const scroll = useRef<HTMLDivElement>(null);
@@ -295,7 +314,7 @@ export default function ContinuousJson(props: Props) {
 		},
 		count: collapsed ? 0 : parts, getScrollElement: () => scroll.current,
 		estimateSize: () => Math.min(limit, 22000),
-		paddingStart: delimiters ? line : 0, paddingEnd: delimiters ? line : 0, overscan: 1
+		paddingStart: delimiters ? line : 0, paddingEnd: delimiters ? line : 0, overscan: overscan || focus ? 1 : 0
 	});
 	// A late-loading neighbour can be partially visible above a centred match.
 	list.shouldAdjustScrollPositionOnItemSizeChange = item => {
@@ -373,6 +392,7 @@ export default function ContinuousJson(props: Props) {
 		{table && <ContinuousTable scroll={scroll}/>}
 		<div ref={scroll} className="continuous-json" inert={props.locked}
 		onScroll={({currentTarget: el}) => {
+		if(!overscan && el.scrollTop>0) setOverscan(true);
 		const visible = list.getVirtualItemForOffset(el.scrollTop + (delimiters ? line : 0));
 		if (visible && !collapsed) {
 			latest.current.onVisible(visible.index);
@@ -390,6 +410,7 @@ export default function ContinuousJson(props: Props) {
 			{delimiters && boundary(1,array ? "[" : "{")}
 			{items.map(({index, start, size}) => <div key={index} style={{position: "absolute", top: start, width: "100%"}}>
 				<Block highlights={props.highlights} foldState={props.foldState} index={index} offset={!positions ? 0 : textMode ? positions[index].line : positions[index].member}
+					enableOverscan={overscan ? undefined : setOverscan}
 					selected={active===index} activate={setActive} size={size} list={list} latest={latest} handled={handled}
 					focus={focus?.index === index ? focus : undefined}/>
 			</div>)}

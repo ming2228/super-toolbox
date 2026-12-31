@@ -129,5 +129,23 @@ export function bucketSizes(offsets:number[],total:number) {
 		}
 		if(left===budget) break;
 	}
+	// Reclaim space that cannot save a write (a partially filled tail).
+	// Spend it on the cheapest next whole write, within the same pool.
+	const offers:{i:number;cost:number}[]=[];
+	for(let i=0;i<sizes.length;i++) {
+		const n=Math.ceil(sizes[i]/caps[i]);
+		if(n<=1) continue;
+		const tight=Math.max(2048,Math.ceil(sizes[i]/n));
+		left+=caps[i]-tight;
+		caps[i]=tight;
+		const next=Math.ceil(sizes[i]/(n-1));
+		if(next<=2<<20) offers.push({i,cost:next-tight});
+	}
+	offers.sort((a,b)=>a.cost-b.cost);
+	for(const {i,cost} of offers) {
+		if(cost>left) break;
+		left-=cost;
+		caps[i]+=cost;
+	}
 	return caps;
 }
