@@ -1,3 +1,4 @@
+import {timedIO} from "./jsonPipelineReader.ts";
 import {AxiosError,AxiosHeaders,type AxiosAdapter} from "axios";
 import {receivePipeline,pipelineIndex,temporaryWriter,releasePipelineFile} from "./jsonPipelineIndex.ts";
 import {sparsePreview} from "./jsonSparsePreview.ts";
@@ -46,7 +47,8 @@ export async function documentBlob(file:JsonEditorFile,signal:AbortSignal,reuse=
 	const [open,close]=delimiters(meta);
 	// Undo must survive external edits. Snapshot the actual pages in a
 	// separate leased file, never a slice of the mutable local original.
-	const output=reuse ? undefined : await temporaryWriter(meta.bytes);
+	const output=reuse ? undefined : await temporaryWriter(meta.bytes,signal);
+	const wait=<T>(work:Promise<T>)=>timedIO(work,45000,signal,"创建 JSON 快照超时");
 	const parts:BlobPart[]=[open];
 	let bytes=open.length,written=0;
 	const width=file.local ? 1 : 4;
@@ -54,14 +56,14 @@ export async function documentBlob(file:JsonEditorFile,signal:AbortSignal,reuse=
 		for(let i=0;i<meta.parts;i+=width) {
 			signal.throwIfAborted();
 			const batch=await Promise.all(Array.from({length:Math.min(width,meta.parts-i)},async(_,offset)=>
-				new Blob([await readPage(id,meta,i+offset)])));
+				new Blob([await wait(readPage(id,meta,i+offset))])));
 			for(const [offset,page] of batch.entries()) {
 				if(i+offset>0 && open) {parts.push(",");bytes++;}
 				parts.push(page);
 				bytes+=page.size;
 			}
 			if(output && bytes>=4*MiB) {
-				await output.writer.write(new Blob(parts));
+				await wait(output.writer.write(new Blob(parts)));
 				written+=bytes;
 				parts.length=0;
 				bytes=0;
@@ -70,15 +72,15 @@ export async function documentBlob(file:JsonEditorFile,signal:AbortSignal,reuse=
 		parts.push(close);
 		if(!output) return new Blob(parts);
 		signal.throwIfAborted();
-		await output.writer.write(new Blob(parts));
-		await output.writer.close();
-		const blob=await output.handle.getFile();
+		await wait(output.writer.write(new Blob(parts)));
+		await wait(output.writer.close());
+		const blob=await wait(output.handle.getFile());
 		if(blob.size!==written+bytes+close.length) throw Error("原文快照不完整");
 		signal.throwIfAborted();
 		output.retain(blob);
 		return blob;
 	} catch(error) {
-		await output?.writer.abort().catch(()=>{});
+		void output?.writer.abort().catch(()=>{});
 		output?.release();
 		throw error;
 	}

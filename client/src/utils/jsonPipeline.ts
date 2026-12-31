@@ -81,7 +81,7 @@ export async function runPipeline(source:Blob, spec:PipelineSpec, signal:AbortSi
 			}
 			if(temporary) {
 				progress("准备临时文件");
-				void temporaryOutput(source.size).then(start).catch(reject);
+				void temporaryOutput(source.size,signal).then(start).catch(reject);
 			} else start();
 		});
 		if(output) {output.retain(result);retained=true;}

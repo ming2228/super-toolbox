@@ -302,3 +302,77 @@ test("a temporary file opened after the idle deadline is released without dispat
 		else Reflect.deleteProperty(globalThis,"navigator");
 	}
 });
+
+for(const bytes of [false,true]) test("cancellation interrupts a pending "+(bytes?"BYOB":"default")+" response",async()=>{
+	const controller=new AbortController();
+	let cancelled=0;
+	const input=new ReadableStream<Uint8Array>({
+		...(bytes?{type:"bytes" as const}:{}),
+		cancel(){cancelled++;return new Promise<void>(()=>{});}
+	});
+	const task=receivePipeline(input,controller.signal,false);
+	controller.abort();
+	await assert.rejects(task,{name:"AbortError"});
+	assert.equal(input.locked,false);
+	assert.equal(cancelled,1);
+});
+
+test("a missing EOF times out without publishing or rerunning the transform",async t=>{
+	t.mock.timers.enable({apis:["setTimeout"]});
+	const header=new TextEncoder().encode(JSON.stringify({index,size:7}));
+	const prefix=new Uint8Array(4);
+	new DataView(prefix.buffer).setUint32(0,header.length,true);
+	let calls=0,cancelled=0;
+	const input=new ReadableStream<Uint8Array>({
+		start(controller){
+			controller.enqueue(prefix);
+			controller.enqueue(header);
+			controller.enqueue(new TextEncoder().encode('["茶"]'));
+		},
+		cancel(){cancelled++;return new Promise<void>(()=>{});}
+	});
+	const task=receivePipeline(input,signal,false,async()=>{calls++;return [];});
+	await new Promise(resolve=>setImmediate(resolve));
+	t.mock.timers.tick(45000);
+	await assert.rejects(task,/接收 JSON 结果.*45 秒/);
+	assert.equal(input.locked,false);
+	assert.equal(cancelled,1);
+	assert.equal(calls,1);
+});
+
+test("cancellation during temporary file creation discards even a late writer",async t=>{
+	const before=Object.getOwnPropertyDescriptor(globalThis,"navigator");
+	t.after(()=>{
+		if(before) Object.defineProperty(globalThis,"navigator",before);
+		else Reflect.deleteProperty(globalThis,"navigator");
+	});
+	let start!:()=>void,finish!:()=>void,removed!:()=>void,aborted=0,unlocked=false;
+	const opening=new Promise<void>(resolve=>{start=resolve;});
+	const ready=new Promise<void>(resolve=>{finish=resolve;});
+	const released=new Promise<void>(resolve=>{removed=resolve;});
+	const dir={
+		async getFileHandle(){return {async createWritable(){
+			start();
+			await ready;
+			return {abort(){aborted++;return new Promise<void>(()=>{});}};
+		}};},
+		async removeEntry(){removed();}
+	};
+	Object.defineProperty(globalThis,"navigator",{configurable:true,value:{
+		storage:{async getDirectory(){return {async getDirectoryHandle(){return dir;}};}},
+		locks:{async request(_name:string,use:()=>Promise<void>){await use();unlocked=true;}}
+	}});
+	const controller=new AbortController();
+	const input=stream("",11<<20);
+	const task=receivePipeline(input,controller.signal,true);
+	await opening;
+	controller.abort();
+	await assert.rejects(task,{name:"AbortError"});
+	assert.equal(input.locked,false);
+	await new Promise(resolve=>setImmediate(resolve));
+	assert.equal(unlocked,true,"release lock even if createWritable never settles");
+	await released;
+	finish();
+	await new Promise(resolve=>setImmediate(resolve));
+	assert.equal(aborted,1);
+});

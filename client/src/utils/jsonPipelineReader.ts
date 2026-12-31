@@ -1,14 +1,25 @@
 import type {PipelineStats} from "./jsonPipeline.ts";
 
-class Stall extends Error {}
+export class Stall extends Error {}
 
-async function timed<T>(work:Promise<T>,ms:number):Promise<T> {
+export async function timedIO<T>(work:Promise<T>,ms:number,signal?:AbortSignal,message="源文件读取超时"):Promise<T> {
 	let timer:ReturnType<typeof setTimeout>|undefined;
+	let abort:(()=>void)|undefined;
 	try {
-		return await Promise.race([work,new Promise<never>((_,reject)=>{
-			timer=setTimeout(()=>reject(new Stall("源文件读取超时")),ms);
+		const result=await Promise.race([work,new Promise<never>((_,reject)=>{
+			timer=setTimeout(()=>reject(new Stall(message)),ms);
+			if(signal) {
+				abort=()=>reject(signal.reason);
+				if(signal.aborted) abort();
+				else signal.addEventListener("abort",abort,{once:true});
+			}
 		})]);
-	} finally {clearTimeout(timer);}
+		signal?.throwIfAborted();
+		return result;
+	} finally {
+		clearTimeout(timer);
+		if(abort) signal?.removeEventListener("abort",abort);
+	}
 }
 
 // Only complete windows escape this reader. Retrying a partial BYOB read
@@ -45,7 +56,8 @@ export class BlobWindowReader {
 		}
 	}
 
-	async read(start:number,end:number):Promise<Uint8Array<ArrayBuffer>> {
+	async read(start:number,end:number,signal?:AbortSignal):Promise<Uint8Array<ArrayBuffer>> {
+		signal?.throwIfAborted();
 		this.progress?.(this.mode==="scan"?"扫描原文":"读取输出所需原文");
 		const sparse=this.mode==="sparse";
 		while(!this.fallback && (!sparse || end-start>=128*1024)) {
@@ -67,7 +79,7 @@ export class BlobWindowReader {
 				for(let offset=0;offset<size;) {
 					const view=new Uint8Array(this.buffer,offset,size-offset);
 					const reader=this.reader as {read(v:typeof view,options:{min:number}):Promise<ReadableStreamReadResult<typeof view>>};
-					const {value,done}=await timed(reader.read(view,{min:view.length}),this.timeout);
+					const {value,done}=await timedIO(reader.read(view,{min:view.length}),this.timeout,signal);
 					if(!value?.length || (done && offset+value.length<size)) throw Error("源文件读取不完整");
 					this.buffer=value.buffer;
 					offset+=value.length;
@@ -76,6 +88,7 @@ export class BlobWindowReader {
 				return new Uint8Array(this.buffer,gap,end-start);
 			} catch(error) {
 				this.close();
+				signal?.throwIfAborted();
 				if(!(error instanceof Stall)) throw error;
 				// The abandoned operation may still own the old buffer.
 				this.buffer=new ArrayBuffer(0);
@@ -88,7 +101,7 @@ export class BlobWindowReader {
 			} finally {if(sparse) this.close();}
 		}
 		const part=this.source.slice(start,end);
-		const bytes=await timed(part.arrayBuffer(),this.timeout*5);
+		const bytes=await timedIO(part.arrayBuffer(),this.timeout*5,signal);
 		if(bytes.byteLength!==end-start) throw Error("源文件读取不完整");
 		return new Uint8Array(bytes);
 	}

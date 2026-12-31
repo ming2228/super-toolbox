@@ -1,3 +1,4 @@
+import {Stall,timedIO} from "./jsonPipelineReader.ts";
 import {inlineReplay} from "./jsonInlineReplay.ts";
 import {measureMembers} from "./jsonMetrics.ts";
 import type {PageIndex} from "./jsonPages.ts";
@@ -53,45 +54,80 @@ async function removeTemporary(dir:FileSystemDirectoryHandle,name:string) {
 	}
 }
 
-export async function temporaryOutput(expectedBytes:number) {
+function opening<T>(work:Promise<T>,signal?:AbortSignal) {
+	return timedIO(work,45000,signal,"打开 JSON 临时文件超时");
+}
+
+export async function temporaryOutput(expectedBytes:number,signal?:AbortSignal) {
+	signal?.throwIfAborted();
 	if(expectedBytes<=10*1024*1024) return;
 	if(typeof navigator==="undefined" || !navigator.locks || !navigator.storage?.getDirectory || !crypto.randomUUID) return;
 	// The quota is an estimate, not a reservation. Avoid opening an output
 	// that already exceeds it. Storage can still run out during a write.
-	const estimate=await navigator.storage.estimate?.().catch(()=>undefined);
+	const estimate=await opening(navigator.storage.estimate?.().catch(()=>undefined) ?? Promise.resolve(undefined),signal);
 	if(estimate?.quota!==undefined && estimate.usage!==undefined &&
 		estimate.quota-estimate.usage<expectedBytes+(8<<20)) return;
-	const dir=await navigator.storage.getDirectory().then(root=>root.getDirectoryHandle(directory,{create:true})).catch(()=>undefined);
+	const dir=await opening(navigator.storage.getDirectory().then(root=>root.getDirectoryHandle(directory,{create:true})).catch(()=>undefined),signal);
 	if(!dir) return;
 
 	const name=crypto.randomUUID();
 	let unlock!:()=>void;
 	const done=new Promise<void>(resolve=>{unlock=resolve;});
-	const held=await new Promise<boolean>((resolve,reject)=>{
-		void navigator.locks.request(lock(name),()=>{resolve(true);return done;}).catch(reject);
-	}).catch(()=>false);
-	if(!held) return;
+	try {
+		await opening(new Promise<void>((resolve,reject)=>{
+			void navigator.locks.request(lock(name),()=>{resolve();return done;}).catch(reject);
+		}),signal);
+	} catch(error) {
+		unlock(); // Also covers a lock granted after cancellation.
+		signal?.throwIfAborted();
+		if(error instanceof Stall) throw error;
+		return;
+	}
 	let closed=false;
 	const release=()=>{
 		if(closed) return;
 		closed=true;
-		void removeTemporary(dir,name).finally(unlock);
+		void timedIO(removeTemporary(dir,name),45000).then(unlock,unlock);
 	};
 	try {
-		const handle=await dir.getFileHandle(name,{create:true});
+		const pending=dir.getFileHandle(name,{create:true});
+		let handle:FileSystemFileHandle;
+		try {handle=await opening(pending,signal);}
+		catch(error) {
+			// removeEntry may initially observe NotFound before creation finishes.
+			void pending.then(()=>removeTemporary(dir,name),()=>{});
+			throw error;
+		}
 		if(!handle.createWritable){release();return;}
 		return {handle,release,retain:(blob:Blob)=>{
 			leases.set(blob,release);
 			cleanup?.register(blob,release,blob);
 		}};
-	} catch {release();return;}
+	} catch(error) {
+		release();
+		signal?.throwIfAborted();
+		if(error instanceof Stall) throw error;
+		return;
+	}
 }
 
-export async function temporaryWriter(expectedBytes:number) {
-	const output=await temporaryOutput(expectedBytes);
+export async function temporaryWriter(expectedBytes:number,signal?:AbortSignal) {
+	const output=await temporaryOutput(expectedBytes,signal);
 	if(!output) return;
-	try {return {...output,writer:await output.handle.createWritable()};}
-	catch {output.release();return;}
+	try {
+		signal?.throwIfAborted();
+		const pending=output.handle.createWritable();
+		try {return {...output,writer:await opening(pending,signal)};}
+		catch(error) {
+			void pending.then(writer=>writer.abort()).catch(()=>{});
+			throw error;
+		}
+	} catch(error) {
+		output.release();
+		signal?.throwIfAborted();
+		if(error instanceof Stall) throw error;
+		return;
+	}
 }
 
 // Binary envelope: little-endian metadata length, UTF-8 page index, JSON bytes.
@@ -125,25 +161,23 @@ export async function receivePipeline(stream:ReadableStream<Uint8Array>, signal:
 	}
 	const reader=byob ? undefined : stream.getReader();
 	const active=byob ?? reader!;
+	// A network response cannot be replayed. Bound each wait, including EOF.
+	const waitForIO=<T>(work:Promise<T>)=>timedIO(work,45000,signal,"接收 JSON 结果连续 45 秒无进度");
 	let pending=new Uint8Array(0) as Uint8Array;
 	const take=async(n:number,bytes=new Uint8Array(n))=>{
 		for(let pos=0;pos<n;){
 			signal.throwIfAborted();
 			if(byob) {
-				// Ownership passes to the reader. Older engines can ignore min
-				// and return a short read, so always assemble the entire view.
-				const view=bytes.subarray(pos,n);
-				const part=await (byob as ReadableStreamBYOBReader & {
-					read(v:Uint8Array,options:{min:number}):Promise<ReadableStreamReadResult<Uint8Array>>;
-				}).read(view,{min:view.byteLength});
+				// Resolve on available bytes so slow transfers renew the idle timer.
+				const part=await waitForIO(byob.read(bytes.subarray(pos,n)));
 				if(part.done || !part.value.length) throw Error("JSON 结果不完整");
 				bytes=new Uint8Array(part.value.buffer as ArrayBuffer,0,n);
 				pos+=part.value.length;
 				continue;
 			}
 			if(!pending.length) {
-				const part=await reader!.read();
-				if(part.done) throw Error("JSON 结果不完整");
+				const part=await waitForIO(reader!.read());
+				if(part.done || !part.value.length) throw Error("JSON 结果不完整");
 				pending=part.value;
 			}
 			const count=Math.min(pending.length,n-pos);
@@ -154,7 +188,11 @@ export async function receivePipeline(stream:ReadableStream<Uint8Array>, signal:
 		return bytes;
 	};
 	let output:Awaited<ReturnType<typeof temporaryWriter>>;
-	let writer:FileSystemWritableFileStream|undefined;
+	const discard=(file:typeof output)=>{
+		// A stuck abort must not keep the reader locked or delay cleanup.
+		void file?.writer.abort().catch(()=>{});
+		file?.release();
+	};
 	try {
 		const n=new DataView((await take(4)).buffer).getUint32(0,true);
 		if(n>8*1024*1024) throw Error("JSON 索引过大");
@@ -168,17 +206,18 @@ export async function receivePipeline(stream:ReadableStream<Uint8Array>, signal:
 			throw Error("JSON 结果索引无效");
 		if(!Number.isSafeInteger(inline)||inline<0||inline>2000000||(inline && (patches.length || !replay)))
 			throw Error("JSON 补算表无效");
+		signal.throwIfAborted();
 		const values=inline ? [] : await replay?.(header)??[];
 		if(values.length!==patches.length) throw Error("JSON 补算结果不完整");
 		signal.throwIfAborted();
-		if(temporary) output=await temporaryWriter(size);
-		writer=output?.writer;
+		if(temporary) output=await temporaryWriter(size,signal);
+		const writer=output?.writer;
 		const parts:Blob[]=[];
 		let expected=size,valid=true;
 		if(inline) {
 			const result=await inlineReplay(index,size,inline,signal,take,
 				rows=>replay!({...header,patches:rows}),async bytes=>{
-					if(writer) await writer.write(bytes);
+					if(writer) await waitForIO(writer.write(bytes));
 					else parts.push(new Blob([bytes]));
 				});
 			expected=result.size;
@@ -190,16 +229,17 @@ export async function receivePipeline(stream:ReadableStream<Uint8Array>, signal:
 			for(let left=size;left>0;) {
 				const n=Math.min(left,buffer.byteLength);
 				const bytes=await take(n,buffer.subarray(0,n));
-				if(writer) await writer.write(bytes);
+				if(writer) await waitForIO(writer.write(bytes));
 				else parts.push(new Blob([bytes]));
 				left-=bytes.length;
 				buffer=bytes;
 			}
 		}
-		if(pending.length || !(await (byob ? byob.read(new Uint8Array(1)) : reader!.read())).done) throw Error("JSON 结果长度不匹配");
-		await writer?.close();
 		signal.throwIfAborted();
-		let blob=output ? await output.handle.getFile() : new Blob(parts,{type:"application/json"});
+		if(pending.length || !(await waitForIO(byob ? byob.read(new Uint8Array(1)) : reader!.read())).done) throw Error("JSON 结果长度不匹配");
+		if(writer) await waitForIO(writer.close());
+		signal.throwIfAborted();
+		let blob=output ? await waitForIO(output.handle.getFile()) : new Blob(parts,{type:"application/json"});
 		if(blob.size!==expected) throw Error("JSON 结果不完整");
 		if(patches.length) {
 			// Slice by original offsets before applying byte and line deltas.
@@ -207,20 +247,21 @@ export async function receivePipeline(stream:ReadableStream<Uint8Array>, signal:
 			let last=0;
 			for(const [i,[at]] of patches.entries()) {
 				signal.throwIfAborted();
-				if(await blob.slice(at,at+4).text()!=="null") throw Error("JSON 补算占位不匹配");
+				if(await waitForIO(blob.slice(at,at+4).text())!=="null") throw Error("JSON 补算占位不匹配");
 				pieces.push(blob.slice(last,at),values[i]);
 				last=at+4;
 			}
 			pieces.push(blob.slice(last));
 			blob=new Blob(pieces,{type:"application/json"});
 		}
+		signal.throwIfAborted();
 		if(valid && (!patches.length || rebase(index,patches,values))) pipelineIndex.set(blob,index);
 		output?.retain(blob);
 		return blob;
 	} catch(error) {
-		await writer?.abort().catch(()=>{});
-		output?.release();
-		await active.cancel().catch(()=>{});
+		void active.cancel().catch(()=>{});
+		discard(output);
+		signal.throwIfAborted();
 		throw error;
 	} finally {active.releaseLock();}
 }

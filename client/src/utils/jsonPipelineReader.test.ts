@@ -39,3 +39,19 @@ test("fallback is bounded and rejects a short source",async()=>{
 	source.slice=()=>Object.assign(new Blob(),{arrayBuffer:()=>new Promise<ArrayBuffer>(()=>{})});
 	await assert.rejects(reader.read(0,3),/超时/);
 });
+
+for(const mode of ["dense","sparse"] as const) test("abort interrupts blocked "+mode+" reads without retrying",async()=>{
+	const {source,starts}=stalled(1);
+	if(mode==="sparse") source.slice=()=>{
+		starts.push(0);
+		return Object.assign(new Blob(),{arrayBuffer:()=>new Promise<ArrayBuffer>(()=>{})});
+	};
+	const stats={};
+	const controller=new AbortController();
+	const reader=new BlobWindowReader(source,stats,undefined,mode);
+	const task=reader.read(0,4,controller.signal);
+	controller.abort();
+	await assert.rejects(task,{name:"AbortError"});
+	assert.deepEqual(stats,{});
+	assert.deepEqual(starts,[0]);
+});

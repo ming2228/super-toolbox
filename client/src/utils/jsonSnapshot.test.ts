@@ -23,3 +23,37 @@ test("cancelling a snapshot keeps the abort reason",async()=>{
 	controller.abort();
 	await assert.rejects(verifySnapshot(new Blob(["[]"]),controller.signal),{name:"AbortError"});
 });
+
+test("cancelling a blocked snapshot releases the stream even if cancel stalls",async()=>{
+	const controller=new AbortController();
+	const blob=new Blob(["[]"]);
+	let cancelled=0;
+	const input=new ReadableStream<Uint8Array<ArrayBuffer>>({
+		cancel(){cancelled++;return new Promise<void>(()=>{});}
+	});
+	blob.stream=()=>input;
+	const task=verifySnapshot(blob,controller.signal);
+	controller.abort(Error("stop"));
+	await assert.rejects(task,controller.signal.reason);
+	assert.equal(cancelled,1);
+	assert.equal(input.locked,false);
+});
+
+test("a stalled snapshot resumes at the first unverified byte",async t=>{
+	t.mock.timers.enable({apis:["setTimeout"]});
+	const blob=new Blob(["[123]"]);
+	const input=new ReadableStream<Uint8Array<ArrayBuffer>>({
+		start(controller){controller.enqueue(Uint8Array.of(91,49));},
+		cancel(){return new Promise<void>(()=>{});}
+	});
+	blob.stream=()=>input;
+	const slice=blob.slice.bind(blob);
+	const starts:number[]=[];
+	blob.slice=(start,end)=>{starts.push(start!);return slice(start,end);};
+	const task=verifySnapshot(blob,new AbortController().signal);
+	await new Promise(resolve=>setImmediate(resolve));
+	t.mock.timers.tick(2000);
+	await task;
+	assert.deepEqual(starts,[2]);
+	assert.equal(input.locked,false);
+});
