@@ -7,23 +7,24 @@ export function pipelineScript(spec:PipelineSpec, object:boolean, length:number,
 	const args = object ? "key,value" : "item,index,length";
 	const jsArgs = object ? "k,v" : "v,i," + length;
 	switch (lang) {
+		// Keep the sandbox transport batch out of the row script scope.
 		case "javascript":
 		case "typescript":
-			if (transform) return `function change(${args}) {
+			if (transform) return `const change = ((data) => function change(${args}) {
 ${spec.transform}
-}
+})();
 return data.map(([i,k,v]) => {
 	const x = change(${jsArgs})
 	if (x === undefined || typeof x === "function" || typeof x === "symbol" || typeof x?.then === "function")
 		throw Error("转换脚本需要同步返回 JSON 值")
 	return x
 })`;
-			return `function keep(${args}) {
+			return `const keep = ((data) => function keep(${args}) {
 ${filter || "return true"}
-}
-function field(${args}) {
+})();
+const field = ((data) => function field(${args}) {
 ${sort || "return null"}
-}
+})();
 return data.map(([i,k,v]) => {
 	const ok = keep(${jsArgs})
 	if (typeof ok !== "boolean") throw Error("过滤脚本必须返回布尔值")
@@ -32,7 +33,7 @@ return data.map(([i,k,v]) => {
 })`;
 		case "lua": {
 			const values = object ? "r[2],r[3]" : "r[3],r[1]," + length;
-			if (transform) return `local function change(${args})
+			if (transform) return `local function change(${args},data)
 ${spec.transform}
 end
 local out = array()
@@ -42,10 +43,10 @@ for i,r in ipairs(data) do
 	out[i] = x
 end
 return out`;
-			return `local function keep(${args})
+			return `local function keep(${args},data)
 ${filter || "return true"}
 end
-local function field(${args})
+local function field(${args},data)
 ${sort || "return null"}
 end
 local out = array()

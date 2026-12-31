@@ -65,3 +65,12 @@ test("dense tail page seeks to the real original indices before collecting the s
 	assert.equal(r.scanned,10);
 	assert.deepEqual(JSON.parse(await r.after.text()),numbers.slice(-10));
 });
+
+test("preview compares cached UTF-8 keys stably within the first 100 candidates",async()=>{
+	const keys=["😀","\uE000","A","😀",null];
+	const input=Array.from({length:101},(_,i)=>({id:i,key:i===100?"":keys[i%5]}));
+	const result=await sampleRows({parts:1,counts:[101],structured:true,object:false},
+		{...base,sort:"return item.key"},async()=>JSON.stringify(input).slice(1,-1),execute);
+	const expected=input.slice(0,100).sort((a,b)=>a.key===null?Number(b.key!==null):b.key===null?-1:Buffer.compare(Buffer.from(a.key),Buffer.from(b.key)));
+	assert.deepEqual(JSON.parse(await result.after.text()),expected);
+});

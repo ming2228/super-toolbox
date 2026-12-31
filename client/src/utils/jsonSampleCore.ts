@@ -1,3 +1,4 @@
+import type {sampleDiagnostics} from "./jsonSampleDiagnostics.ts";
 import {compareLosslessNumber,isLosslessNumber,parse,stringify} from "lossless-json";
 import {measureMembers} from "./jsonMetrics.ts";
 import type {PipelineSpec} from "./jsonPipeline.ts";
@@ -67,13 +68,13 @@ function member(text:string,index:number,object:boolean):Row {
 function order(a:unknown,b:unknown,desc:boolean) {
 	const direction=desc?-1:1;
 	if(isLosslessNumber(a) && isLosslessNumber(b)) return direction*compareLosslessNumber(a,b);
-	if(typeof a==="string" && typeof b==="string") {
+	if(a instanceof Uint8Array && b instanceof Uint8Array) {
 		// The full pipeline orders strings by UTF-8 bytes.
-		const x=encoder.encode(a),y=encoder.encode(b);
+		const x=a,y=b;
 		for(let i=0;i<Math.min(x.length,y.length);i++) if(x[i]!==y[i]) return direction*(x[i]-y[i]);
 		return direction*(x.length-y.length);
 	}
-	const rank=(x:unknown)=>isLosslessNumber(x)?0:typeof x==="string"?1:2;
+	const rank=(x:unknown)=>isLosslessNumber(x)?0:x instanceof Uint8Array?1:2;
 	const left=rank(a),right=rank(b);
 	return (left-right)*(left===2||right===2?1:direction);
 }
@@ -86,7 +87,7 @@ function tailStart(spec:PipelineSpec,length:number) {
 	return match?Math.max(0,length-Number(match[1])):0;
 }
 
-export async function sampleRows(source:SampleSource,spec:PipelineSpec,read:(i:number)=>Promise<string>,execute:Execute):Promise<SampleResult> {
+export async function sampleRows(source:SampleSource,spec:PipelineSpec,read:(i:number)=>Promise<string>,execute:Execute,observe?:ReturnType<typeof sampleDiagnostics>["observe"]):Promise<SampleResult> {
 	const startLength=source.counts?.reduce((sum,n)=>sum+n,0)??0;
 	let first=0,offset=0;
 	if(source.counts) {
@@ -113,6 +114,7 @@ export async function sampleRows(source:SampleSource,spec:PipelineSpec,read:(i:n
 		}));
 		const answers=parse(await execute(code,"["+input.join(",")+"]"));
 		if(!Array.isArray(answers)||!answers.length||answers.length>batch.length) throw Error("无效的预览结果");
+		await observe?.(name,input.slice(0,answers.length),object,length);
 		const kept:Row[]=[];
 		for(const [i,answer] of answers.entries()) {
 			if(!Array.isArray(answer)||typeof answer[0]!=="boolean") throw Error("无效的预览记录");
@@ -120,8 +122,11 @@ export async function sampleRows(source:SampleSource,spec:PipelineSpec,read:(i:n
 			const row=batch[i];
 			if(name==="filter" && !answer[1]) continue;
 			if(name==="sort") {
-				if(typeof answer[1]==="string" && encoder.encode(answer[1]).length>4096) {errors++;continue;}
-				row.key=answer[1];
+				// The preview quota applies before sorting. Cache the UTF-8
+				// key once for the first K successful rows only.
+				const key=typeof answer[1]==="string"?encoder.encode(answer[1]):answer[1];
+				if(key instanceof Uint8Array && key.length>4096) {errors++;continue;}
+				row.key=key;
 			}
 			if(name==="transform") row.value=stringify(answer[1])!;
 			// Release decoded page strings between batches. Later stages only

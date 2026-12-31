@@ -12,11 +12,12 @@ export function sampleScript(spec:PipelineSpec,stage:"filter"|"sort"|"transform"
 	const args=object?"key,value":"item,index,length";
 	const values=object?"k,v":"v,i,"+length;
 	switch(spec.lang) {
+		// Keep the sandbox transport batch out of the row script scope.
 		case "javascript":
 		case "typescript":
-			return `function sample(${args}) {
+			return `const sample = ((data) => function sample(${args}) {
 ${code}
-}
+})();
 const out = []
 let hits = 0, errors = 0
 for (const [i,k,v] of data) {
@@ -37,7 +38,7 @@ for (const [i,k,v] of data) {
 return out`;
 		case "lua":
 			return `-- json sample
-local function sample(${args})
+local function sample(${args},data)
 ${code}
 end
 return _sampleRows(function(r) return sample(${object?"r[2],r[3]":"r[3],r[1],"+length}) end, "${stage}", ${quota}, ${errorBudget})`;
