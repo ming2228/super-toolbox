@@ -270,6 +270,13 @@ impl<'a> Parser<'a> {
                     if self.lang == "python" || op == ":" {
                         return None;
                     }
+                    // Do not turn a nullish optional receiver into a caught
+                    // exception. Replay the row to short-circuit the whole chain.
+                    if op == "?."
+                        && !matches!(&e, E::Var(v) if matches!(v.as_str(), "item" | "value"))
+                    {
+                        e = E::Unary("@nonnull".into(), Box::new(e));
+                    }
                     e = E::Get(Box::new(e), Box::new(E::text(k)));
                 }
                 continue;

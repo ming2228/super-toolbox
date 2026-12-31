@@ -187,6 +187,13 @@ impl D {
             _ => None,
         }
     }
+    // JSON serialization loses undefined properties and the runtime
+    // types of BigInt and Decimal. Only allow that at the output boundary.
+    fn can_pack(&self, output: bool, lang: &str) -> bool {
+        output
+            || !matches!(lang, "javascript" | "typescript")
+            || matches!(self, Self::Raw(_) | Self::Int(..))
+    }
     fn string(&self) -> Option<String> {
         serde_json::from_str(self.json()?).ok()
     }
@@ -816,7 +823,7 @@ impl<'a> Env<'a> {
         if self.program.writes && matches!(e,Expr::Var(k) if k==self.root) {
             return finish_edits(self.source?, &self.slots, &self.program.fields.names, out);
         }
-        out.extend_from_slice(self.eval(e)?.json()?.as_bytes());
+        out.extend_from_slice(self.eval_as(e, true)?.json()?.as_bytes());
         Some(())
     }
     fn field(&mut self, id: usize) -> Option<D> {
@@ -851,8 +858,11 @@ impl<'a> Env<'a> {
     }
 
     fn eval(&mut self, e: &'a Expr) -> Option<D> {
+        self.eval_as(e, false)
+    }
+    fn eval_as(&mut self, e: &'a Expr, output: bool) -> Option<D> {
         self.fuel = self.fuel.checked_sub(1)?;
-        let Some(d) = self.inner(e) else {
+        let Some(d) = self.inner(e, output) else {
             #[cfg(any(target_arch = "wasm32", test))]
             if let Some(reason) = self.thrown {
                 crate::sample::fail(reason);
@@ -886,7 +896,7 @@ impl<'a> Env<'a> {
         self.bytes = self.bytes.checked_sub(n)?;
         Some(())
     }
-    fn inner(&mut self, e: &'a Expr) -> Option<D> {
+    fn inner(&mut self, e: &'a Expr, output: bool) -> Option<D> {
         use Expr::*;
         let lang = self.program.lang.as_str();
         match e {
@@ -956,6 +966,7 @@ impl<'a> Env<'a> {
             Unary(op, x) => {
                 let v = self.eval(x)?;
                 match op.as_str() {
+                    "@nonnull" if !matches!(v, D::Missing) && v.json() != Some("null") => Some(v),
                     "!" | "not" => Some(D::boolean(!ops::truth(lang, &v)?)),
                     "-" if !matches!(lang, "javascript" | "typescript") => {
                         ops::binary(lang, "-", &D::int(0), &v)
@@ -1025,7 +1036,10 @@ impl<'a> Env<'a> {
             Array(parts) => {
                 let mut s = String::from("[");
                 for x in parts {
-                    let v = self.eval(x)?;
+                    let v = self.eval_as(x, output)?;
+                    if !v.can_pack(output, lang) {
+                        return None;
+                    }
                     if s.len() > 1 {
                         s.push(',')
                     }
@@ -1050,7 +1064,10 @@ impl<'a> Env<'a> {
                     write!(s, "{}:{}", serde_json::to_string(k).ok()?, raw).ok()
                 };
                 for (name, x) in parts {
-                    let val = self.eval(x)?;
+                    let val = self.eval_as(x, output && name.is_some())?;
+                    if !val.can_pack(output, lang) {
+                        return None;
+                    }
                     if let Some(k) = name {
                         if !matches!(val, D::Missing) {
                             add(k, val.json()?)?
@@ -1062,7 +1079,7 @@ impl<'a> Env<'a> {
                 s.push('}');
                 Some(D::raw(&s))
             }
-            Call(name, receiver, args) => self.invoke(name, receiver.as_deref(), args),
+            Call(name, receiver, args) => self.invoke(name, receiver.as_deref(), args, output),
             Regex(..) | Lambda(..) => None,
         }
     }
@@ -1073,6 +1090,7 @@ impl<'a> Env<'a> {
         args: &'a [Expr],
         join: Option<&str>,
         prefix: Option<(&str, &'a [Expr])>,
+        output: bool,
     ) -> Option<D> {
         let mut entries = array(v.json()?)?;
         let Expr::Lambda(names, body) = args.first()? else {
@@ -1210,6 +1228,9 @@ impl<'a> Env<'a> {
                 }
                 _ => return None,
             };
+            if !item.can_pack(output, lang) {
+                return None;
+            }
             let raw = item.json()?;
             if let Some(sep) = join {
                 // Account for the omitted array as if map had serialized it.
@@ -1284,7 +1305,13 @@ impl<'a> Env<'a> {
             _ => None,
         }
     }
-    fn invoke(&mut self, name: &str, receiver: Option<&'a Expr>, args: &'a [Expr]) -> Option<D> {
+    fn invoke(
+        &mut self,
+        name: &str,
+        receiver: Option<&'a Expr>,
+        args: &'a [Expr],
+        output: bool,
+    ) -> Option<D> {
         let lang = self.program.lang.as_str();
 
         let js = matches!(lang, "javascript" | "typescript");
@@ -1294,7 +1321,7 @@ impl<'a> Env<'a> {
             }
             if name == "@for_of" {
                 let source = self.eval(receiver?)?;
-                return self.sequence("reduce", &source, args, None, None);
+                return self.sequence("reduce", &source, args, None, None, false);
             }
             if let ("@set_array" | "@set_size", None, [arg]) = (name, receiver, args) {
                 if self.program.writes && self.slots.iter().any(|slot| slot.dirty) {
@@ -1322,7 +1349,7 @@ impl<'a> Env<'a> {
                 {
                     self.fuel = self.fuel.checked_sub(1)?;
                     let source = self.eval(input)?;
-                    return self.sequence(name, &source, args, None, Some((kind, head)));
+                    return self.sequence(name, &source, args, None, Some((kind, head)), output);
                 }
             }
         }
@@ -1340,7 +1367,8 @@ impl<'a> Env<'a> {
                     if let Some(sep) = sep {
                         self.fuel = self.fuel.checked_sub(1)?;
                         let source = self.eval(input)?;
-                        let joined = self.sequence(method, &source, params, Some(&sep), None)?;
+                        let joined =
+                            self.sequence(method, &source, params, Some(&sep), None, false)?;
                         if let [arg] = args {
                             self.eval(arg)?;
                         }
@@ -1424,7 +1452,7 @@ impl<'a> Env<'a> {
                     self.thrown = Some("数组方法调用异常");
                     return None;
                 }
-                return self.sequence(name, v, args, None, None);
+                return self.sequence(name, v, args, None, None, output);
             }
         }
         // Unlike arbitrary nested division, floor immediately consumes the
@@ -1456,7 +1484,7 @@ impl<'a> Env<'a> {
             {
                 let (seq, params) = args.split_first()?;
                 let v = self.eval(seq)?;
-                return self.sequence(method, &v, params, None, None);
+                return self.sequence(method, &v, params, None, None, false);
             }
         }
         if lang == "lua" && name == "__guard_parse" {
@@ -1938,6 +1966,34 @@ fn binary(op: &str, a: &D, b: &D) -> Option<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn js_containers_and_optional_access_replay_only_unsafe_rows() {
+        for lang in ["javascript", "typescript"] {
+            let run = |code, row| {
+                compile(lang, code, "UTC", false)
+                    .unwrap()
+                    .result(row, None, 0, 1)
+            };
+            let chain = "try {return item.x?.a ?? 2} catch(e){return 3}";
+            assert_eq!(run(chain, r#"{"x":null}"#), None);
+            assert_eq!(run(chain, r#"{"x":{"a":1}}"#).as_deref(), Some("1"));
+            let ids = r#"{"ids":["1","2"]}"#;
+            assert_eq!(
+                run(
+                    "return item.ids.map(x=>BigInt(x)).filter(x=>x===1n).length",
+                    ids
+                ),
+                None
+            );
+            assert_eq!(
+                run("return item.ids.map(x=>BigInt(x))", ids).as_deref(),
+                Some("[1,2]")
+            );
+            assert_eq!(run("return Object.keys({a:item.a}).length", "{}"), None);
+            assert_eq!(run("return {a:item.a}", "{}").as_deref(), Some("{}"));
+            assert_eq!(run("return typeof [1n][0]", "{}"), None);
+        }
+    }
     #[test]
     fn uncertain_scope_or_intermediate_representation_delegates() {
         for code in [

@@ -51,6 +51,19 @@ async function check(rows:unknown[], options:Options, expectedFallback:number[]|
 }
 
 for (const lang of ["javascript","typescript"] as const) {
+	test(lang+" preserves optional access and intermediate JS types against QuickJS",async () => {
+		const rows = [null,{x:null},{},{x:{a:1}}];
+		await check(rows,{lang,transform:"try {return item?.x.a ?? 2} catch(e){return 3}"},[0]);
+		await check(rows,{lang,transform:"try {const value=item.x;return value?.a ?? 2} catch(e){return 3}"},[0,1,2,3]);
+		await check(rows,{lang,transform:"try {return item.x?.a() ?? 2} catch(e){return 3}"},[0,1,2,3]);
+		await check([{x:null},{x:{a:1}},{}],{lang,transform:"try {return item.x?.a ?? 2} catch(e){return 3}"},[0,2]);
+		await check([{ids:["1","2"]},{ids:[]}],{lang,transform:"return item.ids.map(x=>BigInt(x)).filter(x=>x===1n).length"},[0]);
+		await check([{}, {a:null}],{lang,transform:"return Object.keys({a:item.a}).length"},[0]);
+		await check([{}],{lang,transform:"return typeof [1n][0]"},[0]);
+		await check([{ids:["1","2"]}],{lang,transform:"return item.ids.map(x=>BigInt(x))"});
+		await check([{}],{lang,transform:"return {a:item.a,b:1n}"});
+	});
+
 	test(lang+" converts order times to Unix seconds inside try/catch",async () => {
 		const transform = `try {
 			item.create_time = Math.floor(new Date(item.create_time).getTime()/1000)
