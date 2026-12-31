@@ -1,7 +1,7 @@
 import type {LargeJson, PageIndex} from "./jsonPages.ts";
 
 type Cache = {
-	source?: {blob: Blob; ranges: PageIndex["ranges"]};
+	source?: {blob: Blob; ranges: PageIndex["ranges"]; changed:Uint8Array};
 	pages: Map<number, Blob>;
 	loading: Map<number, Promise<string>>;
 };
@@ -10,7 +10,7 @@ type Cache = {
 const caches = new WeakMap<LargeJson, Cache>();
 
 export function rememberSource(meta: LargeJson, blob: Blob, ranges: PageIndex["ranges"]) {
-	caches.set(meta,{source:{blob,ranges},pages:new Map(),loading:new Map()});
+	caches.set(meta,{source:{blob,ranges,changed:new Uint8Array(Math.ceil(ranges.length/8))},pages:new Map(),loading:new Map()});
 }
 
 export function transferCache(from: LargeJson, to: LargeJson) {
@@ -21,9 +21,18 @@ export function transferCache(from: LargeJson, to: LargeJson) {
 export function rememberChange(from: LargeJson, to: LargeJson, page: number, text: string) {
 	const cache = caches.get(from);
 	const pages = new Map(cache?.pages);
+	// A changed page can leave the eight-entry cache. Never reload it from
+	// the import Blob. Keep earlier revisions independent for in-flight reads.
+	let source=cache?.source;
+	if (source) {
+		const changed=source.changed.slice();
+		changed[page>>>3] |= 1<<(page&7);
+		source={...source,changed};
+	}
+	pages.delete(page);
 	if (pages.size >= 8) pages.delete(pages.keys().next().value!);
 	pages.set(page,new Blob([text]));
-	caches.set(to,{pages,source:cache?.source,loading:new Map()});
+	caches.set(to,{pages,source,loading:new Map()});
 }
 
 export async function readCachedPage(meta: LargeJson, page: number,
@@ -38,7 +47,7 @@ export async function readCachedPage(meta: LargeJson, page: number,
 	const load = async () => {
 		const saved = cache.pages.get(page);
 		const source = cache.source;
-		if (saved || source) {
+		if (saved || (source && !(source.changed[page>>>3] & (1<<(page&7))))) {
 			try {
 				const part = saved ?? source!.blob.slice(...source!.ranges[page]);
 				return new TextDecoder("utf-8",{ignoreBOM:true}).decode(await part.arrayBuffer());

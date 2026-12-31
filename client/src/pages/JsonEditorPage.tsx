@@ -1,8 +1,9 @@
-import {importPipelineResult} from "../utils/jsonPipelineIndex.ts";
+import {verifySnapshot} from "../utils/jsonSnapshot.ts";
+import {releasePipelineFile,importPipelineResult} from "../utils/jsonPipelineIndex.ts";
 import {CloudUploadOutlined, SaveOutlined} from "@ant-design/icons";
 import {preserveLayout} from "../utils/jsonLocalPatch.ts";
 import {formatJsonWhitespace} from "../utils/jsonWhitespace.ts";
-import {SourceChanged,canSaveLocal,localDirty,requestLocalWrite,reloadOriginal,saveOriginal,canPickLocal,importLocal,pickLocal,verifyLocal,readLocal} from "../utils/jsonLocal.ts";
+import {cachedLocalDraft,localLayout,samePageLayout,SourceChanged,canSaveLocal,localDirty,requestLocalWrite,reloadOriginal,saveOriginal,canPickLocal,importLocal,pickLocal,verifyLocal,readLocal} from "../utils/jsonLocal.ts";
 import {prepareDocumentHistory,loadPrefs,cloudPrefs,setHistory,waitPrefs,forgetPrefs,historyFor,prefsFor,recordEdit,replay,savePrefs,updatePrefs} from "../utils/jsonPreferences.ts";
 import type {TextBaseline} from "../utils/jsonTransfer.ts";
 import {EditorWrites} from "../utils/editorWrites.ts";
@@ -418,7 +419,14 @@ export default function JsonEditorPage() {
 		try {
 			let file = files.find((f) => f.id === id);
 			if (!file) return;
-			if(file.local && id!==activeFileId) file=await fetchFile(id);
+			if(file.local && id!==activeFileId) {
+				const draft=cachedLocalDraft(id);
+				if(draft!==undefined) {
+					await downloadJsonFile(file.name,draft);
+					return;
+				}
+				file=await fetchFile(id);
+			}
 			if (file.large) {
 				const meta = id === activeFileId ? await largeRef.current?.flush() : undefined;
 				await exportLargeJson(id,file.name,meta ?? file.large);
@@ -482,12 +490,13 @@ export default function JsonEditorPage() {
 	function showConflict(id:string) {
 		const file=files.find(f=>f.id===id);
 		if(!file?.local) return;
+		const recoverable=!file.large && (activeFileId===id || cachedLocalDraft(id)!==undefined);
 		modal.confirm({
 			title:"原始文件已被其他程序修改",
 			content:<>
 				<p>{file.name}</p>
 				<p>已停止写入。重新加载会放弃此文件在编辑器中的未保存修改。</p>
-				{!file.large && activeFileId===id &&
+				{recoverable &&
 					<Button onClick={()=>void handleExport(id)}>导出当前内容</Button>}
 			</>,
 			cancelText:"取消",okText:"放弃修改并重新加载",okButtonProps:{danger:true},
@@ -526,8 +535,11 @@ export default function JsonEditorPage() {
 				await flushActiveEditor();
 				await waitPrefs(id);
 				if(seq!==loadSeq.current || !localDirty(id)) return;
+				const layout=localLayout(id);
 				const saved=await saveOriginal(id);
-				replaceLocal(saved,false);
+				const reindexed=historyFor(id).steps.some(step=>step.pages) && !samePageLayout(layout,saved.large);
+				replaceLocal(saved,reindexed);
+				if(reindexed) message.warning("保存后分块边界已变化或无法确认，已清除旧的撤销记录");
 				if(skip) {
 					try {await savePrefs(id,{skipOverwriteConfirm:true});}
 					catch {message.warning("原文件已保存，未能记录提醒偏好");}
@@ -638,8 +650,16 @@ export default function JsonEditorPage() {
 					const meta=await largeRef.current?.flush();
 					const file=await fetchFile(activeFile.id);
 					if(!meta || meta.revision!==file.large?.revision) throw Error("文档已变化，请重新打开");
-					const before=await documentBlob(file,new AbortController().signal);
-					if(seq===loadSeq.current) await publishResult(file,new Blob([meta.array?"[]":"{}"]),before);
+					const {signal}=new AbortController();
+					const before=await documentBlob(file,signal);
+					try {
+						await verifySnapshot(before,signal);
+						if(seq!==loadSeq.current) {releasePipelineFile(before);return;}
+					} catch(error) {
+						releasePipelineFile(before);
+						throw error;
+					}
+					await publishResult(file,new Blob([meta.array?"[]":"{}"]),before);
 				} catch(error) {
 					message.error(error instanceof Error?error.message:"无法清空根节点");
 				} finally {setBusy(false);}

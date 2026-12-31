@@ -12,8 +12,8 @@ import ContinuousMenu from "./ContinuousMenu.tsx";
 import {Mode,type JsonEditor,type OnRenderMenu} from "vanilla-jsoneditor-cn";
 import {useJsonNumbering} from "./useJsonNumbering.ts";
 import ContinuousJson from "./ContinuousJson.tsx";
-import {pageChange,restorePage} from "../../utils/largeJsonHistory.ts";
-import {historyFor,recordPages,setHistory} from "../../utils/jsonPreferences.ts";
+import {pageChange} from "../../utils/largeJsonHistory.ts";
+import {historyFor,preparePageRestore,recordPages,setHistory} from "../../utils/jsonPreferences.ts";
 import {useJsonAutosave,type LocalSave} from "./useJsonAutosave.tsx";
 
 export type LargeJsonHandle = {
@@ -177,20 +177,21 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 		return doc.meta;
 	}
 	const pending=useRef(Promise.resolve());
+	const layoutVersion=useRef(0);
 	async function restore(redo:boolean) {
 		const history=historyFor(id);
 		const step=history.steps[history.position-(redo?0:1)];
 		if(!step?.pages) return;
-		if(history.version!==String(doc.meta.revision)) throw Error("文档版本已变化，无法恢复此操作");
-		const pages=new Map<number,string>();
-		for(const change of step.pages) {
-			const text=await restorePage(await doc.page(change.part),change,redo);
-			pages.set(change.part,text);
+		if(history.version!==String(doc.meta.revision)) {
+			setHistory(id);
+			throw Error("文档版本已变化，无法恢复此操作");
 		}
+		const layout=layoutVersion.current;
+		const pages=await preparePageRestore(id,history,redo,doc.meta.parts,index=>doc.page(index));
 		// A save may advance the revision while the Blob is being decoded.
 		// A concurrent edit, on the other hand, must never be overwritten.
 		const live=historyFor(id);
-		if(live.steps!==history.steps || live.position!==history.position || live.version!==String(doc.meta.revision))
+		if(layoutVersion.current!==layout || live.steps!==history.steps || live.position!==history.position || live.version!==String(doc.meta.revision))
 			throw Error("文档有新修改，请重新执行撤销或重做");
 		invalidate();
 		cursorRef.current=undefined;
@@ -222,6 +223,7 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 		setFormatting(true);
 		try {
 			await doc.reformat(space);
+			layoutVersion.current++;
 			numbering.resetLayout();
 			if (doc.dirty) queue.edit(doc.meta.bytes);
 			setCount(undefined);

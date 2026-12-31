@@ -440,6 +440,29 @@ export async function pickLocal():Promise<JsonEditorFile[]> {
 	}
 }
 
+// Only offer a recovery copy when the whole draft can be reconstructed
+// without reading the changed file or using a different persisted revision.
+export function cachedLocalDraft(id:string):string|undefined {
+	const item=entries.get(id);
+	if(!item || item.row.meta.index || item.source===undefined || !localDirty(id)) return;
+	const patch=item.memory?.get(0);
+	if(!patch && (!item.replacement || item.row.meta.changed?.length)) return;
+	return restorePart(item.source,patch??null);
+}
+
+// Capture the actual edited page counts after flushing pending input. The
+// React file list may still refer to the revision before that flush.
+export function localLayout(id:string) {
+	return fileOf(entry(id)).large;
+}
+
+export function samePageLayout(a:JsonEditorFile["large"],b:JsonEditorFile["large"]) {
+	if(!a || !b) return a===b;
+	return a.array===b.array && a.object===b.object && a.parts===b.parts &&
+		a.metrics?.length===a.parts && b.metrics?.length===b.parts &&
+		a.metrics.every(([count],i)=>count===b.metrics![i][0]);
+}
+
 export function localDirty(id:string):boolean {
 	const item = entries.get(id);
 	if (!item) return false;

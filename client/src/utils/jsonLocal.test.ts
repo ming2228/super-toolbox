@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {restorePart,updatePart,type LocalChange} from "./jsonLocalPatch.ts";
-import {localPipelineBlob,stageLocalDocument,canSaveLocal,localDirty,saveOriginal,reloadOriginal,requestLocalWrite,SourceChanged,getLocalPrefs,importLocal,isLocalId,listLocal,openLocal,pickLocal,readLocal,removeLocal,setLocalPrefs,verifyLocal,writeLocal} from "./jsonLocal.ts";
+import {cachedLocalDraft,samePageLayout,localPipelineBlob,stageLocalDocument,canSaveLocal,localDirty,saveOriginal,reloadOriginal,requestLocalWrite,SourceChanged,getLocalPrefs,importLocal,isLocalId,listLocal,openLocal,pickLocal,readLocal,removeLocal,setLocalPrefs,verifyLocal,writeLocal} from "./jsonLocal.ts";
 import http from "../http/defaultInstance.ts";
 
 test("UTF-16 edits replay exactly, compact and reset to the original",() => {
@@ -63,6 +63,8 @@ test("unavailable IndexedDB degrades to memory, changed source pauses and denied
 	assert.equal((await openLocal(file.id)).content,"false");
 	mtime++;
 	await assert.rejects(openLocal(file.id),/变化/);
+	assert.equal(cachedLocalDraft(file.id),"false");
+	assert.equal(localDirty(file.id),true);
 	assert.ok(isLocalId(file.id));
 	state = "denied";
 	await assert.rejects(openLocal(file.id),/内存草稿/);
@@ -316,4 +318,12 @@ test("handle-backed script input checks file metadata before reusing slices",asy
 	source=new File([source],source.name,{lastModified:2});
 	await assert.rejects(read,SourceChanged);
 	await removeLocal(file.id);
+});
+
+test("saving must preserve page membership even for identical neighbouring records",()=>{
+	const meta={array:true,object:false,parts:2,bytes:11000000,revision:1,metrics:[[1001,3003],[999,2997]] as [number,number][]};
+	assert.equal(samePageLayout(meta,{...meta,revision:2,metrics:[[1001,5005],[999,2997]]}),true);
+	assert.equal(samePageLayout(meta,{...meta,metrics:[[1000,3000],[1000,3000]]}),false);
+	assert.equal(samePageLayout(meta,{...meta,metrics:undefined}),false);
+	assert.equal(samePageLayout(meta,undefined),false);
 });

@@ -1,4 +1,4 @@
-import {historyLimit,packChanges,type PageChange} from "./largeJsonHistory.ts";
+import {historyLimit,packChanges,restorePage,StalePageChange,type PageChange} from "./largeJsonHistory.ts";
 import {clearScriptSessions,forgetScriptSession} from "./jsonScriptHistory.ts";
 import {message} from "antd";
 import http from "../http/defaultInstance.ts";
@@ -79,6 +79,27 @@ export function recordPages(id:string,pages:PageChange[],revision:number) {
 		setHistory(id);
 		message.warning("无法记录本次编辑，已清除不再匹配的撤销历史，请先导出备份");
 	}
+}
+
+// Stage all pages before applying any. Drop only the unreachable side of
+// the stack, and never invalidate a newer edit or a transient read failure.
+export async function preparePageRestore(id:string,history:Undo,redo:boolean,parts:number,read:(part:number)=>Promise<string>) {
+	const pages=new Map<number,string>();
+	const step=history.steps[history.position-(redo?0:1)];
+	try {
+		for(const change of step.pages!) {
+			if(change.part>=parts) throw new StalePageChange();
+			pages.set(change.part,await restorePage(await read(change.part),change,redo));
+		}
+	} catch(error) {
+		const live=historyFor(id);
+		if(error instanceof StalePageChange && live.steps===history.steps && live.position===history.position) {
+			const steps=redo ? live.steps.slice(0,live.position) : live.steps.slice(live.position);
+			setHistory(id,{...live,steps,position:redo ? live.position : 0});
+		}
+		throw error;
+	}
+	return pages;
 }
 
 function appendStep(id:string,step:Step,version?:string,previous?:string) {
