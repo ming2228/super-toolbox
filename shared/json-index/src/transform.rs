@@ -13,8 +13,14 @@ use serde_json::value::RawValue;
 mod catch_dialects;
 #[path = "field_edits.rs"]
 mod field_edits;
+#[path = "ir.rs"]
+pub(crate) mod ir;
 #[path = "parse_field.rs"]
 mod parse_field;
+#[path = "serialize.rs"]
+mod serialize;
+#[path = "serialize_plan.rs"]
+mod serialize_plan;
 use std::{borrow::Cow, collections::HashMap, io::Write, str::from_utf8};
 
 #[derive(Default)]
@@ -24,39 +30,131 @@ struct Selector {
 }
 
 enum Output {
+    Guarded(Box<crate::templates::Template>, usize, Option<usize>),
     Token(usize),
     Literal(Vec<u8>),
     Sequence(Vec<Output>),
+    Serialize(Box<serialize_plan::Call>, Box<Output>),
     Compute(Expr),
     If(Expr, Box<Output>, Box<Output>),
     Default(usize, Box<Output>),
 }
 
 pub struct TransformPlan {
+    program: Option<ir::Program>,
     object: bool,
     selectors: Vec<Selector>,
     compute: bool,
     js: bool,
     result: Output,
-    parse_field: Option<String>,
+    serialization: Option<serialize_plan::Assignment>,
+    parse_field: Option<(String, parse_field::DecodeCache)>,
     edits: Vec<field_edits::Edit>,
 }
 
+fn js_number(mut token: &str) -> &str {
+    if token.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+        && token.ends_with('0')
+        && token.contains('.')
+        && !token.contains(['e', 'E'])
+    {
+        token = token.trim_end_matches('0').trim_end_matches('.');
+    }
+    if token == "-0" {
+        "0"
+    } else {
+        token
+    }
+}
+
 impl TransformPlan {
+    /// Cumulative IR conversion-cache hits, eligible lookups and whether
+    /// straight-line register instructions are enabled for this plan.
+    pub fn execution_stats(&self) -> (usize, usize, bool) {
+        self.program
+            .as_ref()
+            .map_or((0, 0, false), ir::Program::execution_stats)
+    }
+
+    // A field already extracted for the filter can be emitted without
+    // scanning the row twice. Container metadata is not an original token.
+    pub(super) fn projected_scalar<'a>(
+        &self,
+        fields: &'a crate::projection::Projection,
+    ) -> Option<&'a str> {
+        if self.selectors.len() != 2 || self.rewrites_member() {
+            return None;
+        }
+        match &self.result {
+            Output::Token(1) => {}
+            Output::Guarded(t, 1, None) if matches!(t.op, crate::templates::Op::Read) => {}
+            _ => return None,
+        }
+        let name = self.selectors[0].fields.keys().next()?;
+        let id = fields.field(fields.root()?, name)?;
+        let s = fields.original_scalar(id)?;
+        Some(if self.js { js_number(s) } else { s })
+    }
+
     pub fn rewrites_member(&self) -> bool {
-        self.parse_field.is_some() || !self.edits.is_empty()
+        self.program.is_some()
+            || self.serialization.is_some()
+            || self.parse_field.is_some()
+            || !self.edits.is_empty()
     }
 
     pub fn compile(lang: &str, code: &str, object: bool) -> Option<Self> {
+        Self::compile_with_zone(lang, code, object, "")
+    }
+    pub fn compile_with_zone(lang: &str, code: &str, object: bool, tz: &str) -> Option<Self> {
+        // A Lua logical expression can yield an operand (including 0),
+        // while the older predicate plan only handles boolean results.
+        let prefer_ir = lang == "lua"
+            && code
+                .trim()
+                .strip_prefix("return ")
+                .and_then(|s| crate::templates::parse(lang, s))
+                .is_none()
+            && code
+                .split_whitespace()
+                .any(|word| matches!(word, "and" | "or"));
+        let expression = || {
+            let program = ir::compile(lang, code, tz, false)?;
+            Some(Self {
+                program: Some(program),
+                object,
+                selectors: vec![],
+                compute: false,
+                js: matches!(lang, "javascript" | "typescript"),
+                result: Output::Token(0),
+                serialization: None,
+                parse_field: None,
+                edits: vec![],
+            })
+        };
+        if prefer_ir {
+            expression().or_else(|| Self::legacy(lang, code, object))
+        } else {
+            Self::legacy(lang, code, object).or_else(expression)
+        }
+    }
+    fn legacy(lang: &str, code: &str, object: bool) -> Option<Self> {
+        let normalized = crate::multiline::normalize(lang, code);
+        let code = normalized.as_ref();
         let mut plan = Self {
+            program: None,
             object,
             selectors: vec![Selector::default()],
             compute: false,
             js: matches!(lang, "javascript" | "typescript"),
             result: Output::Token(0),
+            serialization: serialize_plan::Assignment::compile(lang, code, object),
             parse_field: None,
             edits: Vec::new(),
         };
+        if plan.serialization.is_some() {
+            return Some(plan);
+        }
         let guarded = if plan.js && code.trim_start().starts_with("try") {
             Some(parse_field::compile(code, object)?)
         } else if !plan.js {
@@ -66,7 +164,7 @@ impl TransformPlan {
         };
         if let Some((target, source, body)) = guarded {
             if plan.js && target == source && body.is_empty() {
-                plan.parse_field = Some(target);
+                plan.parse_field = Some((target, Default::default()));
             } else {
                 plan.edits.push(field_edits::Edit::parse(
                     lang, target, source, &body, object,
@@ -120,10 +218,25 @@ impl TransformPlan {
         if lang == "lua" && source == "null" {
             return Some(Output::Literal(b"null".to_vec()));
         }
+        if let Some((call, inner)) = serialize_plan::Call::parse(lang, source) {
+            let arg = self.parse(lang, inner, depth + 1)?;
+            if !matches!(arg, Output::Token(_) | Output::Sequence(_)) {
+                return None;
+            }
+            return Some(Output::Serialize(Box::new(call), Box::new(arg)));
+        }
         let expression = |s: &str| {
             let end = if lang == "php" { ";" } else { "" };
             expr::parse(lang, &format!("return {}{end}", s.trim())).ok()
         };
+        if let Some(mut t) = crate::templates::parse(lang, source) {
+            if t.object != self.object {
+                return None;
+            }
+            let first = self.insert(std::mem::take(&mut t.path));
+            let other = t.other.take().map(|p| self.insert(p));
+            return Some(Output::Guarded(Box::new(t), first, other));
+        }
         if let Some(e) = expression(source) {
             return match e.into_path(self.object) {
                 Ok(steps) => Some(Output::Token(self.insert(steps))),
@@ -313,8 +426,15 @@ impl TransformPlan {
         if raw.is_empty() {
             return None;
         }
-        if let Some(field) = &self.parse_field {
-            return parse_field::rewrite(raw, field, out);
+        if let Some(plan) = &self.program {
+            let key = key.map(serde_json::from_str::<String>).transpose().ok()?;
+            return plan.append(raw, key.as_deref(), index, length, out);
+        }
+        if let Some(plan) = &self.serialization {
+            return plan.write(raw, out);
+        }
+        if let Some((field, cache)) = &self.parse_field {
+            return parse_field::rewrite(raw, field, cache, out);
         }
         if !self.edits.is_empty() {
             return field_edits::rewrite(raw, &self.edits, out);
@@ -332,16 +452,7 @@ impl TransformPlan {
             for token in slots.iter_mut().flatten() {
                 // Match JS JSON output for redundant fractional zeros without
                 // a float conversion, even on arbitrary precision numbers.
-                if token.starts_with(|c: char| c.is_ascii_digit() || c == '-')
-                    && token.ends_with('0')
-                    && token.contains('.')
-                    && !token.contains(['e', 'E'])
-                {
-                    *token = token.trim_end_matches('0').trim_end_matches('.');
-                }
-                if *token == "-0" {
-                    *token = "0";
-                }
+                *token = js_number(token);
             }
         }
         let (item, key) = if self.compute {
@@ -355,6 +466,7 @@ impl TransformPlan {
         let row = item.as_ref().map(|item| Row {
             item,
             projected: false,
+            scalar: None,
             key: key.as_deref(),
             index,
             length,
@@ -386,11 +498,8 @@ impl TransformPlan {
                 out.push(b',');
             }
             if !self.apply(data.get(..size)?, index, length, out) {
-                // Terminal rewrites have independent, pure per-row
-                // semantics. Preserve whole-batch fallback for other plans.
-                if !self.rewrites_member() {
-                    return None;
-                }
+                // apply rolled back the entire member, including its key.
+                // Reuse successful projections even when adjacent rows fail.
                 holes.extend([position as u32, out.len() as u32]);
             }
             if out.len() > MAX_BYTES * 4 {
@@ -411,7 +520,43 @@ impl Output {
         limit: usize,
     ) -> Option<()> {
         match self {
+            Self::Guarded(t, id, other) => {
+                if matches!(t.op, crate::templates::Op::Read) {
+                    out.extend_from_slice(slots[*id].unwrap_or("null").as_bytes())
+                } else {
+                    // Keep raw number spelling, notably PHP's ExactDecimal
+                    // string cast. Parsing through serde_json normalizes exponents.
+                    let mut text = String::new();
+                    let mut other_text = String::new();
+                    let first = crate::templates::token(slots[*id], &mut text)?;
+                    let second = match other {
+                        Some(i) => Some(crate::templates::token(slots[*i], &mut other_text)?),
+                        None => None,
+                    };
+                    let mut buffer = String::new();
+                    match t.eval(first, second, &mut buffer)? {
+                        Value::Bool(b) => write!(&mut *out, "{b}").ok()?,
+                        Value::Num(n) => write!(&mut *out, "{n}").ok()?,
+                        Value::Exact(n) => out.extend_from_slice(n.as_bytes()),
+                        Value::Str(s) => serde_json::to_writer(&mut *out, s).ok()?,
+                        Value::Other => out.extend_from_slice(b"null"),
+                        Value::Invalid => return None,
+                    }
+                }
+            }
             Self::Token(id) => out.extend_from_slice(slots[*id]?.as_bytes()),
+            Self::Serialize(call, arg) => {
+                let mut temp = Vec::new();
+                let token = if let Self::Token(id) = **arg {
+                    slots[id]?
+                } else {
+                    arg.emit(slots, row, &mut temp, MAX_BYTES)?;
+                    from_utf8(&temp).ok()?
+                };
+                if !call.write(token, out)? {
+                    return None;
+                }
+            }
             Self::Literal(s) => out.extend_from_slice(s),
             Self::Sequence(list) => {
                 for part in list {
@@ -532,6 +677,32 @@ fn split<'a>(s: &'a str, sep: &str) -> Option<Vec<&'a str>> {
 mod tests {
     use super::*;
     #[test]
+    fn execution_stats_count_only_eligible_runtime_lookups() {
+        let plan = TransformPlan::compile("javascript", "return JSON.parse(item.p).length", false)
+            .unwrap();
+        assert_eq!(plan.execution_stats(), (0, 0, false));
+        let mut out = Vec::new();
+        for i in 0..3 {
+            assert!(plan.apply(br#"{"p":"[1,2]"}"#, i, 3, &mut out));
+        }
+        assert_eq!(plan.execution_stats(), (2, 3, false));
+        for _ in 0..2 {
+            assert!(!plan.apply(br#"{"p":"bad"}"#, 0, 1, &mut out));
+        }
+        assert_eq!(plan.execution_stats(), (2, 5, false));
+        let row = format!(r#"{{"p":"[{}]"}}"#, " ".repeat(1024));
+        assert!(plan.apply(row.as_bytes(), 0, 1, &mut out));
+        assert_eq!(plan.execution_stats(), (2, 5, false));
+        let compiled = TransformPlan::compile(
+            "javascript",
+            "item.quantity+=index; item.amount=item.quantity+2; return [item.id,item.amount]",
+            false,
+        )
+        .unwrap();
+        assert_eq!(compiled.execution_stats(), (0, 0, true));
+    }
+
+    #[test]
     fn saved_projection_and_batch() {
         let code = "return {\n order_id: item.order_id,\n dish_name: item.dish_name,\n price: item.price,\n quantity: item.quantity,\n amount: item.amount\n}";
         let plan = TransformPlan::compile("javascript", code, false).unwrap();
@@ -618,7 +789,7 @@ mod tests {
         for code in [
             "return {a:item.id,a:1}",
             "return\n{a:1}",
-            "return item[item.key]",
+            "return item[item.key] = 1",
             "return {__proto__: item}",
             "return new Date()",
             "returnitem",

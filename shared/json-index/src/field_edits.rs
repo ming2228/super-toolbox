@@ -20,6 +20,7 @@ enum Op {
         source: String,
         lang: String,
         failure: Vec<Edit>,
+        cache: parse_field::DecodeCache,
     },
 }
 
@@ -56,12 +57,13 @@ impl Edit {
                 source,
                 lang: lang.into(),
                 failure,
+                cache: Default::default(),
             },
         })
     }
 }
 
-fn field<'a>(lang: &str, root: &str, t: &[&'a str]) -> Option<&'a str> {
+pub(super) fn field<'a>(lang: &str, root: &str, t: &[&'a str]) -> Option<&'a str> {
     let name = match (lang, t) {
         ("javascript" | "typescript" | "lua", [r, ".", name]) if *r == root => {
             if lang == "lua" && super::property(lang, name).is_none() {
@@ -85,7 +87,7 @@ fn quoted(s: &str) -> Option<&str> {
     }
     s.get(1..s.len() - 1)
 }
-fn safe(name: &str) -> Option<&str> {
+pub(super) fn safe(name: &str) -> Option<&str> {
     if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         || matches!(
@@ -236,7 +238,7 @@ enum Effect<'a> {
     Write(Cow<'a, str>),
 }
 
-fn fields<'a>(
+pub(super) fn fields<'a>(
     raw: &'a str,
     mut visit: impl FnMut(&str, &str, &'a str) -> Option<()>,
 ) -> Option<()> {
@@ -248,10 +250,22 @@ fn fields<'a>(
         } else {
             Cow::Borrowed(&quoted[1..quoted.len() - 1])
         };
-        let mut reader = serde_json::Deserializer::from_str(rest).into_iter::<&RawValue>();
-        let value = reader.next()?.ok()?.get();
+        // The outer row is already validated. Skip scalar values without
+        // constructing a deserializer for every field of every member.
+        let size = match rest.as_bytes().first()? {
+            b'"' => parse_field::quoted_len(rest)?.0,
+            b'[' | b'{' => {
+                let mut reader = serde_json::Deserializer::from_str(rest).into_iter::<&RawValue>();
+                reader.next()?.ok()?.get().len()
+            }
+            _ => rest
+                .bytes()
+                .take_while(|b| !b.is_ascii_whitespace() && *b != b',')
+                .count(),
+        };
+        let (value, remaining) = rest.split_at(size);
         visit(&name, quoted, value)?;
-        text = rest[reader.byte_offset()..].trim_start();
+        text = remaining.trim_start();
         if !text.is_empty() {
             text = text.strip_prefix(',')?.trim_start();
         }
@@ -259,7 +273,74 @@ fn fields<'a>(
     Some(())
 }
 
+// A guarded in-place decode needs no source lookup or materialized effects.
+// Stream has already rejected duplicate keys. Keep all unselected values as
+// raw tokens, including whitespace within nested arrays and precision tokens.
+fn rewrite_same_field(
+    raw: &str,
+    field: &str,
+    lang: &str,
+    failure: &[Edit],
+    cache: &parse_field::DecodeCache,
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    let start = out.len();
+    let mut success = false;
+    out.push(b'{');
+    fields(raw, |name, key, value| {
+        if out.len() > start + 1 {
+            out.push(b',');
+        }
+        out.extend_from_slice(key.as_bytes());
+        out.push(b':');
+        if name != field {
+            out.extend_from_slice(value.as_bytes());
+        } else if value.starts_with('"') {
+            success = cache.append(value, out, |buf| parse_field::decode_into(value, lang, buf))?;
+        } else if matches!(lang, "javascript" | "typescript") {
+            if value.starts_with(['[', '{']) {
+                #[cfg(any(target_arch = "wasm32", test))]
+                crate::sample::fail("JSON 解析需要原语言处理数组或对象的类型转换");
+                return None;
+            }
+            out.extend_from_slice(value.as_bytes());
+            success = true;
+        } else if lang == "php" && value != "null" {
+            return None;
+        }
+        Some(())
+    })?;
+    if success {
+        out.push(b'}');
+    } else {
+        out.truncate(start);
+        #[cfg(any(target_arch = "wasm32", test))]
+        crate::sample::handled();
+        if failure.is_empty() {
+            out.extend_from_slice(raw.as_bytes());
+        } else {
+            return rewrite(raw, failure, out);
+        }
+    }
+    Some(())
+}
+
 pub(super) fn rewrite(raw: &str, edits: &[Edit], out: &mut Vec<u8>) -> Option<()> {
+    if let [Edit {
+        target,
+        op:
+            Op::Parse {
+                source,
+                lang,
+                failure,
+                cache,
+            },
+    }] = edits
+    {
+        if source == target {
+            return rewrite_same_field(raw, target, lang, failure, cache, out);
+        }
+    }
     let mut sources = [None; 16];
     if edits
         .iter()
@@ -283,7 +364,11 @@ pub(super) fn rewrite(raw: &str, edits: &[Edit], out: &mut Vec<u8>) -> Option<()
                 None => match missing {
                     Missing::Omit => Effect::Omit,
                     Missing::Null => Effect::Write(Cow::Borrowed("null")),
-                    Missing::Raise => return None,
+                    Missing::Raise => {
+                        #[cfg(any(target_arch = "wasm32", test))]
+                        crate::sample::fail("读取的字段不存在");
+                        return None;
+                    }
                 },
                 Some(v)
                     if *falsy
@@ -303,6 +388,8 @@ pub(super) fn rewrite(raw: &str, edits: &[Edit], out: &mut Vec<u8>) -> Option<()
                     Some(v) if v.starts_with('"') => parse_field::decode(v, lang)?.map(Cow::Owned),
                     Some(v) if matches!(lang.as_str(), "javascript" | "typescript") => {
                         if v.starts_with(['[', '{']) {
+                            #[cfg(any(target_arch = "wasm32", test))]
+                            crate::sample::fail("JSON 解析需要原语言处理数组或对象的类型转换");
                             return None;
                         }
                         Some(Cow::Borrowed(v))
@@ -310,6 +397,10 @@ pub(super) fn rewrite(raw: &str, edits: &[Edit], out: &mut Vec<u8>) -> Option<()
                     Some(v) if lang == "php" && v != "null" => return None,
                     _ => None,
                 };
+                #[cfg(any(target_arch = "wasm32", test))]
+                if parsed.is_none() {
+                    crate::sample::handled();
+                }
                 if let Some(value) = parsed {
                     Effect::Write(value)
                 } else if failure.is_empty() {

@@ -96,6 +96,14 @@ impl Projection {
     pub fn index(&self, parent: usize, index: usize) -> Option<usize> {
         self.nodes[parent].indices.get(&index).copied()
     }
+    pub fn extend(&mut self, id: usize, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() > super::stream::MAX_BYTES - self.bytes {
+            return Err("单条成员选取的字段合计超过 8 MiB".into());
+        }
+        self.nodes[id].value.extend_from_slice(bytes);
+        self.bytes += bytes.len();
+        Ok(())
+    }
     pub fn push(&mut self, id: usize, b: u8) -> Result<(), String> {
         if self.bytes == super::stream::MAX_BYTES {
             return Err("单条成员选取的字段合计超过 8 MiB".into());
@@ -113,6 +121,38 @@ impl Projection {
     }
     // Construct only the queried scalars and compact container metadata. The
     // validated unselected fields never need decoding or an intermediate DOM.
+    pub fn scalar_only(&self) -> bool {
+        self.nodes.iter().all(|node| {
+            !node.queried
+                || matches!(
+                    node.value.first(),
+                    None | Some(b'-' | b'0'..=b'9' | b'n' | b'f' | b't')
+                )
+        })
+    }
+    // Only return original JSON scalar tokens, never the arrays used for
+    // compact string length / container metadata.
+    pub fn original_scalar(&self, id: usize) -> Option<&str> {
+        let bytes = &self.nodes.get(id)?.value;
+        if bytes.is_empty() || bytes[0] == b'[' {
+            return None;
+        }
+        std::str::from_utf8(bytes).ok()
+    }
+    pub fn token(&self, steps: &[Step]) -> Option<&str> {
+        let mut id = self.root()?;
+        for step in steps {
+            id = match step {
+                Step::Field(key) => self.field(id, key)?,
+                Step::Index(i) => self.index(id, *i)?,
+            };
+        }
+        let node = &self.nodes[id];
+        if !node.queried || node.value.is_empty() {
+            return None;
+        }
+        std::str::from_utf8(&node.value).ok()
+    }
     pub fn row(&self) -> Result<row::Json, String> {
         let mut result = row::Json::Object(Default::default());
         let row::Json::Object(ref mut fields) = result else {
@@ -179,11 +219,11 @@ mod tests {
             "const id = item.id; return id",
         )
         .unwrap();
-        assert_eq!(job.spans[0], [2, 2, 2 + member.len() as u32]);
+        assert_eq!(job.spans.get(0).unwrap(), [2, 2, 2 + member.len() as u32]);
         assert_eq!(job.finish().unwrap(), [1, 0]);
         let source = format!(r#"{{ "茶\u1234" : {} , "a": {{"ok":true}} }}"#, member);
         let mut job = run(&source, "javascript", "return value.ok", "return key").unwrap();
-        let [key, start, end] = job.spans[0].map(|n| n as usize);
+        let [key, start, end] = job.spans.get(0).unwrap().map(|n| n as usize);
         assert_eq!(&source[key..start], r#""茶\u1234" : "#);
         assert_eq!(&source[start..end], member);
         assert_eq!(job.finish().unwrap(), [1, 0]);

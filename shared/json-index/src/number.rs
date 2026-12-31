@@ -8,6 +8,33 @@ pub struct Decimal {
     digits: Box<str>,
 }
 impl Decimal {
+    pub fn cmp_integer(&self, value: i64) -> Ordering {
+        let sign = value.signum() as i8;
+        let order = self.sign.cmp(&sign);
+        if !order.is_eq() || sign == 0 {
+            return order;
+        }
+        let mut n = value.unsigned_abs();
+        let power = n.ilog10() as i64 + 1;
+        let order = self.power.cmp(&power).then_with(|| {
+            let mut buf = [0; 19];
+            for digit in buf[..power as usize].iter_mut().rev() {
+                *digit = b'0' + (n % 10) as u8;
+                n /= 10;
+            }
+            let mut len = power as usize;
+            while buf[len - 1] == b'0' {
+                len -= 1;
+            }
+            self.digits.as_bytes().cmp(&buf[..len])
+        });
+        if sign < 0 {
+            order.reverse()
+        } else {
+            order
+        }
+    }
+
     pub fn parse(s: &str) -> Result<Self, String> {
         let (negative, s) = s.strip_prefix('-').map_or((false, s), |x| (true, x));
         let (mantissa, exp) = s.split_once(['e', 'E']).unwrap_or((s, "0"));

@@ -76,12 +76,14 @@ async fn index(req: Request) -> Result<Value, String> {
     .map_err(|_| FAILED)?
 }
 
-pub(super) fn index_reader(mut reader: impl std::io::Read) -> Result<Value, String> {
+pub(crate) fn index_reader(mut reader: impl std::io::Read) -> Result<Value, String> {
     let mut scan = Scanner::default();
     let mut buffer = vec![0; MIB];
     let mut pending = 0;
     loop {
-        let n = reader.read(&mut buffer[pending..]).map_err(|_| "读取 JSON 文件失败")?;
+        let n = reader
+            .read(&mut buffer[pending..])
+            .map_err(|_| "读取 JSON 文件失败")?;
         let end = pending + n;
         let used = scan.feed(&buffer[..end], n == 0)?;
         if n == 0 {
@@ -236,6 +238,156 @@ impl Pages {
             }
         }
     }
+}
+
+// The input is already validated. Skip eight bytes at a time until a
+// quote or escape. A borrow can mark a later byte, never an earlier one.
+#[inline]
+fn after_quote(mut bytes: &[u8]) -> Option<&[u8]> {
+    const ONES: u64 = 0x0101010101010101;
+    const HIGH: u64 = ONES * 0x80;
+    loop {
+        if let Some(word) = bytes.first_chunk::<8>() {
+            let w = u64::from_le_bytes(*word);
+            let q = w ^ (ONES * b'"' as u64);
+            let e = w ^ (ONES * b'\\' as u64);
+            let flags = ((q.wrapping_sub(ONES) & !q) | (e.wrapping_sub(ONES) & !e)) & HIGH;
+            bytes = &bytes[(flags.trailing_zeros() / 8) as usize..];
+            if flags == 0 {
+                continue;
+            }
+        }
+        match bytes.first()? {
+            b'"' => return Some(&bytes[1..]),
+            b'\\' => bytes = bytes.get(2..)?,
+            _ => bytes = &bytes[1..],
+        }
+    }
+}
+
+// The preflight engine has already validated the source, and projection emits
+// complete JSON members. Count only structural punctuation outside strings while
+// each result is still hot. A member excludes its root separator (and for an
+// object includes its quoted key). Return None to use full raw-page scanning.
+pub(crate) fn projected_breaks(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() || bytes.len() > MIB {
+        return None;
+    }
+    let mut stack = [0u8; 128];
+    let mut depth = 0;
+    let mut empty = true;
+    let mut breaks = 0;
+    let mut input = bytes;
+    while let Some((&c, rest)) = input.split_first() {
+        input = rest;
+        match c {
+            b'"' => input = after_quote(input)?,
+            b'[' | b'{' => {
+                *stack.get_mut(depth)? = c + 2;
+                depth += 1;
+                empty = true;
+                continue;
+            }
+            b']' | b'}' => {
+                if depth == 0 || stack[depth - 1] != c {
+                    return None;
+                }
+                depth -= 1;
+                if !empty {
+                    breaks += 2;
+                }
+            }
+            b',' if depth == 0 => return None,
+            b',' => breaks += 1,
+            b' ' | b'\t' | b'\n' | b'\r' => continue,
+            _ => {}
+        }
+        empty = false;
+    }
+    (depth == 0 && !empty).then_some(breaks)
+}
+
+// Reuse Scanner's split policy. Member lengths include the preceding '[' /
+// '{' or comma. Their prefix sum points at the *next* comma or root close.
+// Keep both split policies when there are enough rows to exhaust the fine
+// page budget. This permits single-pass ordered output without row metadata.
+pub(crate) struct ProjectedIndex {
+    fine: Option<Pages>,
+    coarse: Option<Pages>,
+    at: usize,
+    remaining: usize,
+}
+
+impl ProjectedIndex {
+    const MAX_PAGES: usize = 16_384;
+
+    pub(crate) fn new(root: u8, count: usize) -> Self {
+        let pages = || Pages {
+            root,
+            start: 1,
+            ..Pages::default()
+        };
+        Self {
+            fine: (count != 0).then(pages),
+            coarse: (count > Self::MAX_PAGES).then(pages),
+            remaining: count,
+            at: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, bytes: u32, breaks: u32) {
+        const TARGET: usize = 128 << 10;
+        const ROWS: usize = 192;
+        self.remaining -= 1;
+        let next = self.at + bytes as usize;
+        for (compact, candidate) in [(true, &mut self.fine), (false, &mut self.coarse)] {
+            let Some(pages) = candidate else { continue };
+            if compact && pages.count > 0 && next - pages.start > TARGET {
+                pages.split(self.at);
+            }
+            pages.member_breaks = breaks as usize;
+            pages.separator(
+                next,
+                self.remaining == 0 || (compact && pages.count + 1 == ROWS),
+                false,
+            );
+            if pages.oversized || pages.ranges.len() > Self::MAX_PAGES {
+                *candidate = None;
+            }
+        }
+        self.at = next;
+    }
+
+    // A single-pass selection knows its last row only after validation.
+    pub(crate) fn finish_stream(mut self) -> Option<Value> {
+        if self.at == 0 {
+            return None;
+        }
+        for pages in [&mut self.fine, &mut self.coarse].into_iter().flatten() {
+            if pages.count != 0 {
+                pages.split(self.at)
+            }
+        }
+        self.fine = self.fine.filter(|p| p.ranges.len() <= Self::MAX_PAGES);
+        self.coarse = self.coarse.filter(|p| p.ranges.len() <= Self::MAX_PAGES);
+        self.remaining = 0;
+        self.finish()
+    }
+
+    pub(crate) fn finish(self) -> Option<Value> {
+        debug_assert_eq!(self.remaining, 0);
+        let pages = self.fine.or(self.coarse)?;
+        Some(json!(pages.finish(self.at + 1)))
+    }
+}
+
+#[cfg(test)]
+fn projected_index(root: u8, members: impl ExactSizeIterator<Item = (u32, u32)>) -> Option<Value> {
+    let mut index = ProjectedIndex::new(root, members.len());
+    for (bytes, breaks) in members {
+        index.push(bytes, breaks);
+    }
+    index.finish()
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -455,6 +607,26 @@ mod tests {
             space: Some(space),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn compact_index_caps_page_count_without_rereading_members() {
+        // Each member fills a compact page. The legacy grouping fits within budget.
+        let index = projected_index(b'[', std::iter::repeat_n((128 * 1024, 0), 16_385)).unwrap();
+        assert_eq!(index["ranges"].as_array().unwrap().len(), 2049);
+        assert_eq!(index["metrics"][0], json!([8, 8]));
+    }
+
+    #[test]
+    fn compact_index_bounds_bytes_and_count_without_splitting_a_large_member() {
+        let index = projected_index(b'[', std::iter::repeat_n((2, 0), 193)).unwrap();
+        assert_eq!(index["metrics"], json!([[192, 192], [1, 1]]));
+        let index = projected_index(b'[', [(2, 0), (200_000, 2), (2, 0)].into_iter()).unwrap();
+        assert_eq!(
+            index["ranges"],
+            json!([[1, 2], [3, 200002], [200003, 200004]])
+        );
+        assert_eq!(index["metrics"], json!([[1, 1], [1, 3], [1, 1]]));
     }
 
     #[test]

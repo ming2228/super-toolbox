@@ -1,9 +1,10 @@
 //! Bounded, side-effect-free subset of six return-expression syntaxes.
 //! A missing path, unsupported coercion or unsafe operation requires fallback.
-use crate::row::{Json, Number};
+use crate::row::Json;
 pub struct Row<'a> {
     pub item: &'a Json,
     pub projected: bool,
+    pub scalar: Option<&'a crate::projection::Projection>,
     pub key: Option<&'a str>,
     pub index: usize,
     pub length: usize,
@@ -69,6 +70,7 @@ enum Unary {
 }
 #[derive(Debug)]
 enum Node {
+    Guarded(Box<crate::templates::Template>),
     Path { object: bool, steps: Vec<Step> },
     Key,
     Index,
@@ -122,6 +124,12 @@ impl Expr {
         fn walk(node: &Node, visit: &mut impl FnMut(&[Step], bool)) {
             match node {
                 Node::Path { steps, .. } => visit(steps, true),
+                Node::Guarded(t) => {
+                    visit(&t.path, true);
+                    if let Some(p) = &t.other {
+                        visit(p, true);
+                    }
+                }
                 Node::Unary(Unary::Guard(_) | Unary::Size | Unary::Strlen, a) => {
                     if let Node::Path { steps, .. } = a.as_ref() {
                         visit(steps, false);
@@ -142,10 +150,31 @@ impl Expr {
     pub fn needs_length(&self) -> bool {
         self.root.needs_length()
     }
+    pub fn eval_buffer<'a>(&'a self, row: &Row<'a>, buffer: &'a mut String) -> Value<'a> {
+        if let Node::Guarded(t) = &self.root {
+            if t.object != row.key.is_some() {
+                return Value::Invalid;
+            }
+            let read = |steps: &'a [Step]| Node::lookup(steps, row, self.lang);
+            let first = read(&t.path);
+            if self.lang == Php
+                && matches!(t.op, crate::templates::Op::Stringify)
+                && row.scalar.is_none()
+                && matches!(first,Data::Raw(n) if n.contains(['e','E']))
+            {
+                // A decoded row may have already normalized its exponent.
+                return Value::Invalid;
+            }
+            return t
+                .eval(first, t.other.as_deref().map(read), buffer)
+                .unwrap_or(Value::Invalid);
+        }
+        self.eval(row)
+    }
     pub fn eval<'a>(&'a self, row: &Row<'a>) -> Value<'a> {
         use Data::*;
         match self.root.eval(row, self.lang) {
-            Raw(n) => Value::Exact(n.as_str()),
+            Raw(n) => Value::Exact(n),
             Num(x, _) => Value::Num(x),
             Bool(b) => Value::Bool(b),
             Str(s) => Value::Str(s),
@@ -158,8 +187,8 @@ impl Expr {
 // Keep JSON numbers borrowed until an operation actually needs arithmetic.
 // The integer flag preserves distinctions required by PHP and Ruby.
 #[derive(Clone, Copy)]
-enum Data<'a> {
-    Raw(&'a Number),
+pub(crate) enum Data<'a> {
+    Raw(&'a str),
     Num(f64, bool),
     Bool(bool),
     Str(&'a str),
@@ -199,7 +228,7 @@ impl<'a> Data<'a> {
         match v {
             Json::Bool(v) => Self::Bool(*v),
             Json::String(s) => Self::Str(s),
-            Json::Number(n) => Self::Raw(n),
+            Json::Number(n) => Self::Raw(n.as_str()),
             Json::Array(a) => Self::Array(a.len(), a.iter().any(Json::is_null)),
             Json::Object(o) => Self::Object(o.len()),
             Json::Null => Self::Null,
@@ -208,7 +237,7 @@ impl<'a> Data<'a> {
     fn number(self, lang: Lang) -> Self {
         let (n, int) = match self {
             Self::Raw(raw) => {
-                let Some(value) = checked_number(raw.as_str()) else {
+                let Some(value) = checked_number(raw) else {
                     return Self::Invalid;
                 };
                 // The existing decoders materialise JSON decimal tokens as
@@ -348,6 +377,64 @@ impl<'a> Data<'a> {
 }
 
 impl Node {
+    fn lookup<'a>(steps: &[Step], row: &Row<'a>, lang: Lang) -> Data<'a> {
+        use Data::*;
+        if let Some(fields) = row.scalar {
+            return match fields.token(steps) {
+                None => Invalid,
+                Some("null") => Null,
+                Some("true") => Bool(true),
+                Some("false") => Bool(false),
+                Some(n) => Raw(n),
+            };
+        }
+        if row.projected {
+            let lookup = |steps: &[Step]| match row.item.get(&crate::projection::path(steps)) {
+                Some(Json::Array(meta)) if meta[0].is_null() => {
+                    let unit = match lang {
+                        Lua | Php => 1,
+                        Python | Ruby => 2,
+                        Js => 3,
+                    };
+                    TextLength(meta[unit].as_u64().unwrap() as usize)
+                }
+                Some(Json::Array(meta)) => {
+                    let count = meta[1].as_u64().unwrap() as usize;
+                    if meta[0] == true {
+                        Array(count, meta[2] == true)
+                    } else {
+                        Object(count)
+                    }
+                }
+                Some(value) => Data::from_json(value),
+                None => Invalid,
+            };
+            let result = lookup(steps);
+            if lang == Js
+                && matches!(result, Invalid)
+                && matches!(steps.last(), Some(Step::Field(k)) if k == "length")
+            {
+                return lookup(&steps[..steps.len() - 1]).unary(lang, Unary::Size);
+            }
+            return result;
+        }
+        let mut v = row.item;
+        for (pos, step) in steps.iter().enumerate() {
+            let next = match (v, step) {
+                (Json::Object(map), Step::Field(name)) => map.get(name),
+                (Json::Array(a), Step::Index(i)) => a.get(*i),
+                (Json::Array(_) | Json::String(_), Step::Field(key))
+                    if lang == Js && key == "length" && pos + 1 == steps.len() =>
+                {
+                    return Data::from_json(v).unary(lang, Unary::Size)
+                }
+                _ => None,
+            };
+            let Some(found) = next else { return Invalid };
+            v = found;
+        }
+        Data::from_json(v)
+    }
     fn needs_length(&self) -> bool {
         match self {
             Node::Length => true,
@@ -360,53 +447,7 @@ impl Node {
         use Data::*;
         match self {
             Node::Path { object, steps } if *object == row.key.is_some() => {
-                if row.projected {
-                    let lookup =
-                        |steps: &[Step]| match row.item.get(&crate::projection::path(steps)) {
-                            Some(Json::Array(meta)) if meta[0].is_null() => {
-                                let unit = match lang {
-                                    Lua | Php => 1,
-                                    Python | Ruby => 2,
-                                    Js => 3,
-                                };
-                                TextLength(meta[unit].as_u64().unwrap() as usize)
-                            }
-                            Some(Json::Array(meta)) => {
-                                let count = meta[1].as_u64().unwrap() as usize;
-                                if meta[0] == true {
-                                    Array(count, meta[2] == true)
-                                } else {
-                                    Object(count)
-                                }
-                            }
-                            Some(value) => Data::from_json(value),
-                            None => Invalid,
-                        };
-                    let result = lookup(steps);
-                    if lang == Js
-                        && matches!(result, Invalid)
-                        && matches!(steps.last(), Some(Step::Field(k)) if k == "length")
-                    {
-                        return lookup(&steps[..steps.len() - 1]).unary(lang, Unary::Size);
-                    }
-                    return result;
-                }
-                let mut v = row.item;
-                for (pos, step) in steps.iter().enumerate() {
-                    let next = match (v, step) {
-                        (Json::Object(map), Step::Field(name)) => map.get(name),
-                        (Json::Array(a), Step::Index(i)) => a.get(*i),
-                        (Json::Array(_) | Json::String(_), Step::Field(key))
-                            if lang == Js && key == "length" && pos + 1 == steps.len() =>
-                        {
-                            return Data::from_json(v).unary(lang, Unary::Size)
-                        }
-                        _ => None,
-                    };
-                    let Some(found) = next else { return Invalid };
-                    v = found;
-                }
-                Data::from_json(v)
+                Self::lookup(steps, row, lang)
             }
             Node::Key => row.key.map_or(Invalid, Str),
             Node::Index if row.key.is_none() => Num(row.index as f64, true),
@@ -503,6 +544,7 @@ struct Parser<'a> {
 }
 
 pub fn parse(lang: &str, source: &str) -> Result<Expr, String> {
+    let dialect = lang;
     let lang = match lang {
         "javascript" | "typescript" => Js,
         "python" => Python,
@@ -514,6 +556,19 @@ pub fn parse(lang: &str, source: &str) -> Result<Expr, String> {
     let source = source.trim_matches([' ', '\t', '\r', '\n']);
     if source.len() > 4096 || source.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
         return Err("expected short single-line return".into());
+    }
+    if let Some(body) = source.strip_prefix("return ") {
+        let body = if lang == Php {
+            body.strip_suffix(';')
+        } else {
+            Some(body)
+        };
+        if let Some(template) = body.and_then(|s| crate::templates::parse(dialect, s)) {
+            return Ok(Expr {
+                lang,
+                root: Node::Guarded(Box::new(template)),
+            });
+        }
     }
     let tokens = lex(source)?;
     // Whitespace can turn a Ruby subscript into a method argument.
@@ -839,6 +894,7 @@ mod tests {
                 key,
                 index: 1,
                 projected: false,
+                scalar: None,
                 length: 3
             }),
             expected,

@@ -10,7 +10,7 @@ mod fonts;
 mod images;
 mod imports;
 mod json_compute;
-pub(crate) use json_compute::chunk_metrics;
+pub(crate) use json_compute::{chunk_metrics, index_reader, projected_breaks, ProjectedIndex};
 mod json_local;
 pub(crate) mod json_result;
 mod mcp_protocol;
@@ -681,7 +681,7 @@ async fn dispatch(
     };
     if method == "POST" {
         if path.starts_with("jsonEditor/large/") && path.ends_with("/preview") {
-            *output = json_result::Ticket::bind(&mut body);
+            *output = json_result::Ticket::bind(&mut body, &path, session, &service_dir);
         }
         if let Some(packet) = state.imports.restore(&path, session, &mut body) {
             return Ok(packet);
