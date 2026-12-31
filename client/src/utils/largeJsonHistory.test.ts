@@ -1,0 +1,32 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {historyLimit,pageChange,restorePage} from "./largeJsonHistory.ts";
+import {historyFor,recordPages,setHistory} from "./jsonPreferences.ts";
+
+test("large page changes stay reversible beyond the previous cap and across revision updates",async t=>{
+	Object.defineProperty(globalThis,"window",{configurable:true,value:new EventTarget()});
+	t.after(()=>Reflect.deleteProperty(globalThis,"window"));
+	const id="test-page-history";
+	const before='["a","'+ "x".repeat(550000)+'","😀"]';
+	const after='["a","😀"]';
+	recordPages(id,[pageChange(2,before,after)],1);
+	assert.equal(await restorePage(after,historyFor(id).steps[0].pages![0],false),before);
+	setHistory(id,{...historyFor(id),version:"2"});
+	recordPages(id,[pageChange(2,after,'["a"]')],2);
+	assert.equal(historyFor(id).position,2);
+	setHistory(id,{...historyFor(id),position:1});
+	recordPages(id,[pageChange(2,after,'["😀"]')],2);
+	const h=historyFor(id);
+	assert.equal(h.steps.length,2);
+	assert.equal(await restorePage(after,h.steps[1].pages![0],true),'["😀"]');
+	await assert.rejects(restorePage("[]",h.steps[1].pages![0],false));
+	for(let i=0;i<110;i++) recordPages(id,[pageChange(1,"a","b")],2);
+	assert.equal(historyFor(id).steps.length,100);
+	const huge="a".repeat(historyLimit/2+1)+"\ud800";
+	recordPages(id,[pageChange(1,huge,"")],2);
+	const step=historyFor(id).steps[0].pages![0];
+	assert.equal(historyFor(id).steps.length,1);
+	assert.ok(step.before instanceof Blob);
+	assert.equal(await restorePage("",step,false),huge);
+	assert.equal(await restorePage(huge,step,true),"");
+});

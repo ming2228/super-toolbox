@@ -6,7 +6,7 @@ import {test} from "node:test";
 import {LuaFactory} from "wasmoon";
 import {batchInputs,batchTokens} from "../databaseScripts.ts";
 import {batchSource} from "./databaseBatch.ts";
-import {crossFieldFilter,variables,variableInfo,type Context} from "./databaseVariables.ts";
+import {databaseHintSamples,crossFieldFilter,variables,variableInfo,type Context} from "./databaseVariables.ts";
 import {quickScript} from "./quickScript.ts";
 import {runLua} from "./luaRuntime.ts";
 import {runtimes} from "./scriptRuntimes.ts";
@@ -134,3 +134,13 @@ for (const language of ["javascript","typescript","lua","python","php","ruby"] a
 		}
 	});
 }
+
+test("hover samples reflect mapping, row scope and export offsets without fetching cells",()=>{
+	const ctx=context("javascript");
+	const result=databaseHintSamples({...ctx,mode:"transform",scope:new Set([ctx.rows[1]]),exportOffset:5});
+	assert.equal(String(result.index[0]),"6");
+	assert.equal(String((result.data[0] as {id:unknown}).id),"9007199254740993");
+	assert.equal(result.raw[0],ctx.rows[1].cells[0]);
+	assert.deepEqual(databaseHintSamples({...ctx,typed:false}).data,[null,ctx.rows[1].cells[0]]);
+	assert.deepEqual(databaseHintSamples({...ctx,rows:[{cells:[{kind:"truncated",text:"x"},"ok"]}]}),{});
+});

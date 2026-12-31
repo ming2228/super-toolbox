@@ -55,30 +55,40 @@ local function array(t)
 	arrays[t] = true
 	return t
 end
-local function quote(s)
+local jsonLimit = "JSON 解析超出大小或复杂度限制"
+local escapes = {['"']='\\"', ['\\']='\\\\', ['\b']='\\b', ['\f']='\\f', ['\n']='\\n', ['\r']='\\r', ['\t']='\\t'}
+local function quote(s, compact)
 	assert(utf8.len(s), "结果字符串不是有效的 UTF-8")
 	return '"' .. s:gsub('[%z\1-\31\\"]', function(ch)
-		return string.format("\\u%04x", ch:byte())
+		return (compact and escapes[ch]) or string.format("\\u%04x", ch:byte())
 	end) .. '"'
 end
-local function encode(v)
+-- Keep the public helper's traversal state isolated from the default result
+-- encoder. A caught row error must not leave later rows marked as cyclic.
+local function encode(v, ctx, depth)
+	if ctx then
+		ctx.nodes = ctx.nodes + 1
+		if ctx.nodes > 65536 then error(jsonLimit) end
+	end
 	if digits[v] then return digits[v] end
 	if v == null then return "null" end
 	local kind = type(v)
-	if kind == "string" then return quote(v) end
+	if kind == "string" then return quote(v, ctx) end
 	if kind == "boolean" then return tostring(v) end
 	if kind == "number" then
 		assert(math.abs(v) < math.huge, "结果包含非有限数字")
 		return math.type(v) == "integer" and tostring(v) or floatText(v)
 	end
 	assert(kind == "table", "请用 return 返回可转换为 JSON 的值")
-	assert(not active[v], "结果存在循环引用")
-	active[v] = true
+	if ctx and depth >= 128 then error(jsonLimit) end
+	local seen = ctx and ctx.seen or active
+	assert(not seen[v], "结果存在循环引用")
+	seen[v] = true
 	local parts, count, numeric = {}, 0, false
 	for k, item in pairs(v) do
 		count = count + 1
 		if type(k) == "string" then
-			parts[#parts+1] = quote(k) .. ":" .. encode(item)
+			parts[#parts+1] = ctx and k or quote(k) .. ":" .. encode(item)
 		else
 			assert(math.type(k) == "integer" and k > 0, "数组下标必须为正整数")
 			numeric = true
@@ -89,13 +99,20 @@ local function encode(v)
 		assert(#parts == 0, "数组不能同时包含对象键")
 		for i = 1, count do
 			assert(v[i] ~= nil, "数组下标必须从 1 开始且连续")
-			parts[i] = encode(v[i])
+			parts[i] = encode(v[i], ctx, ctx and depth + 1)
 		end
 		result = "[" .. table.concat(parts, ",") .. "]"
 	else
+		if ctx then
+			-- Wasmoon's C locale orders strings bytewise, including NULs.
+			table.sort(parts)
+			for i, k in ipairs(parts) do
+				parts[i] = quote(k, true) .. ":" .. encode(v[k], ctx, depth + 1)
+			end
+		end
 		result = "{" .. table.concat(parts, ",") .. "}"
 	end
-	active[v] = nil
+	seen[v] = nil
 	return result
 end
 
@@ -113,15 +130,28 @@ local function copy(lib)
 	for k, v in pairs(lib) do t[k] = v end
 	return t
 end
+-- Expose only the clock functions. Bound format expansion before entering
+-- strftime, where the Lua instruction timeout cannot interrupt the call.
+local function date(format, timestamp)
+	if type(format) == "string" and (#format > 256 or format:find("\0", 1, true)) then
+		error("日期格式不能超过 256 字节或包含 NUL", 2)
+	end
+	return os.date(format, timestamp)
+end
 local env = {
 	assert=assert, error=error, ipairs=ipairs, pairs=pairs, next=next, select=select,
 	tonumber=tonumber, tostring=tostring, type=type, print=log,
 	math=copy(math), string=copy(string), table=copy(table), utf8=copy(utf8),
+	os={date=date, time=os.time, difftime=os.difftime},
 	null=null, array=array, decimal=decimal
 }
 local literals = {array=array, null=null, exact=exact}
 env.data = assert(load(input, "@input", "t", literals))()
-local jsonLimit = "JSON 解析超出大小或复杂度限制"
+env.stringifyJson = function(value)
+	local text = encode(value, {seen={},nodes=0}, 0)
+	if #text > 8388608 then error(jsonLimit) end
+	return text
+end
 env.tryParseJson = function(text)
 	if type(text) ~= "string" then return false, nil end
 	if #text > 8388608 then error(jsonLimit) end
@@ -195,7 +225,7 @@ if script:sub(1, #samplePrefix) == samplePrefix then
 end
 local transform, message = load(script, "@transform.lua", "t", env)
 if not transform then return false, message, "[]" end
-local ok, value = pcall(function() return encode(transform()) end)
+local ok, value = pcall(function() return encode((transform())) end)
 return ok, tostring(value), "[" .. table.concat(logs, ",") .. "]"
 `;
 

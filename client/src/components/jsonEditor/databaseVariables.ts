@@ -162,3 +162,24 @@ function examples(ctx:Context, name:Variable, data:unknown) {
 	}
 	return list;
 }
+
+// Keep hover samples local and bounded. Skip incomplete records instead of
+// fetching truncated cells or treating them as SQL NULL.
+export function databaseHintSamples(ctx:Context) {
+	const result:Record<string,unknown[]>={};
+	let budget=32768;
+	for(const [offset,row] of ctx.rows.slice(0,128).entries()) {
+		if(ctx.mode!=="filter" && !ctx.scope.has(row)) continue;
+		if(row.cells.some(cell=>cell!==null && typeof cell==="object")) continue;
+		const size=row.cells.reduce<number>((total,cell)=>total+(typeof cell==="string"?cell.length:1),0);
+		if(size>budget) continue;
+		try {
+			const record=sample({...ctx,rows:[row],exportOffset:(ctx.exportOffset??0)+offset});
+			if(!record) continue;
+			for(const key of variables) (result[key]??=[]).push(record.values[key]);
+			budget-=size;
+			if(result.data.length>=32 || !budget) break;
+		} catch { /* Non-mappable cells cannot provide a reliable example. */ }
+	}
+	return result;
+}

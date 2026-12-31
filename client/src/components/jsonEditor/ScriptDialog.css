@@ -50,17 +50,6 @@
 	margin-left: auto;
 }
 
-.json-script-viewer.jse-theme-dark {
-	--jse-background-color: #282c34;
-	--jse-text-color: #d6dce7;
-	--jse-key-color: #80e1d4;
-	--jse-value-color-string: #a8db91;
-	--jse-value-color-url: #a8db91;
-	--jse-value-color-number: #ffb574;
-	--jse-value-color-boolean: #ff92ad;
-	--jse-value-color-null: #d9a6ff;
-}
-
 .json-script-viewer,
 .json-script-code {
 	flex: 1;
@@ -162,3 +151,34 @@
 .json-pipeline-actions button:disabled {
 	pointer-events: none;
 }
+
+.pipeline-inputs .json-script-dependencies {
+	padding: 4px 8px;
+	border-radius: 6px;
+}
+
+.pipeline-inputs > .ant-flex:first-child {
+	padding-inline: 8px;
+}
+
+.script-lint-bar {
+	display:flex;
+	align-items:center;
+	justify-content:space-between;
+	gap:8px;
+	padding:3px 8px;
+	background:#21252b;
+	color:#b4bcc9;
+	font-size:12px;
+}
+.script-lint-bar > button:first-child {
+	border:none;
+	padding:0;
+	background:none;
+	font:inherit;
+	cursor:pointer;
+	text-overflow:ellipsis;
+	white-space:nowrap;
+	overflow:hidden;
+}
+.script-lint-bar > button:last-child { flex:none; }

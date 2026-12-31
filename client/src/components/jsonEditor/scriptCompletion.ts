@@ -1,13 +1,14 @@
 import type {Completion, CompletionContext} from "@codemirror/autocomplete";
 import {syntaxTree} from "@codemirror/language";
+import {pipelineFields,type LoadFields} from "./pipelineFields.ts";
 import {scriptDependencies} from "./scriptApis.ts";
 import type {Language} from "./scriptEngine.ts";
 
 type Node = ReturnType<typeof syntaxTree>["topNode"];
 
 const globals: Record<Language, string> = {
-	javascript: "data return const let function if else for of true false null undefined JSON Object Array Math Number String Boolean Set Map",
-	typescript: "data return const let function if else for of true false null undefined JSON Object Array Math Number String Boolean Set Map interface type as string number boolean unknown",
+	javascript: "data return const let function if else for of true false null undefined Date JSON Object Array Math Number String Boolean Set Map",
+	typescript: "data return const let function if else for of true false null undefined Date JSON Object Array Math Number String Boolean Set Map interface type as string number boolean unknown",
 	python: "data return for in if else elif def lambda True False None len list dict str int float map filter sorted sum zip enumerate range",
 	lua: "data return local function end for in do if then else true false nil pairs ipairs table string tonumber tostring type",
 	php: "$data return foreach as if else function fn true false null array_map array_filter array_values array_keys array_column array_reduce count json_encode json_decode",
@@ -16,6 +17,7 @@ const globals: Record<Language, string> = {
 
 const builtins: Record<string, string> = {
 	decimal: "gte lte abs round toString toNumber",
+	Date: "now parse UTC",
 	Object: "entries keys values fromEntries assign hasOwn",
 	Array: "isArray from of",
 	Math: "round floor ceil min max abs trunc pow sqrt",
@@ -30,10 +32,10 @@ function methods(name: string): Completion[] {
 }
 
 // Follow only JSON members and a few array operations whose result shape is known.
-function samples(ctx: CompletionContext, node: Node | null, root: unknown, depth = 0): unknown[] {
+function samples(ctx: CompletionContext, node: Node | null, root: unknown, input?:ReturnType<typeof pipelineFields>, depth = 0): unknown[] {
 	if (!node || depth > 32) return [];
 	const read = (n: Node) => ctx.state.sliceDoc(n.from, n.to);
-	const resolve = (n: Node | null) => samples(ctx, n, root, depth + 1);
+	const resolve = (n: Node | null) => samples(ctx, n, root, input, depth + 1);
 	if (node.name === "VariableName") {
 		const name = read(node);
 		for (let scope = node.parent; scope; scope = scope.parent) {
@@ -47,6 +49,13 @@ function samples(ctx: CompletionContext, node: Node | null, root: unknown, depth
 			if (!method || !/^(map|filter|find|findIndex|forEach|some|every|flatMap|reduce|sort)$/.test(method)) return [];
 			if (method === "reduce" ? index !== 1 : index > (method === "sort" ? 1 : 0)) return [];
 			return resolve(target.firstChild).flatMap(value => Array.isArray(value) ? value.slice(0, 32) : []).slice(0, 32);
+		}
+		if(input) {
+			if(name!==input.variables[0]) return [];
+			const rows=input.rows();
+			if(depth!==0) return rows;
+			const keys=input.added(ctx,node.from);
+			return keys.length?[...rows,Object.fromEntries(keys.map(key=>[key,null]))]:rows;
 		}
 		return name === "data" ? [root] : [];
 	}
@@ -65,16 +74,16 @@ function samples(ctx: CompletionContext, node: Node | null, root: unknown, depth
 	});
 }
 
-function memberOptions(ctx: CompletionContext, member: Node, root: unknown) {
+function memberOptions(ctx: CompletionContext, member: Node, root: unknown, input?:ReturnType<typeof pipelineFields>) {
 	const target = member.firstChild!;
 	const options = new Map<string, Completion>();
 	if (target.name === "VariableName") {
 		const name = ctx.state.sliceDoc(target.from, target.to);
-		if (["Object", "Array", "Math"].includes(name)) return methods(name);
+		if (["Object", "Array", "Math", "Date"].includes(name)) return methods(name);
 	}
 	if (target.name === "CallExpression" && target.firstChild?.name === "VariableName" &&
 		ctx.state.sliceDoc(target.firstChild.from, target.firstChild.to) === "decimal") return methods("decimal");
-	for (const value of samples(ctx, target, root)) {
+	for (const value of samples(ctx, target, root, input)) {
 		if (value == null) continue;
 		if (Array.isArray(value) || typeof value !== "object") {
 			for (const item of methods(Array.isArray(value) ? "array" : typeof value)) options.set(item.label, item);
@@ -129,17 +138,20 @@ function apiMembers(ctx: CompletionContext, from:number, receivers: Map<string,C
 	const match = /(?:^|[^$\w.:>])([a-zA-Z_]\w*)(\([^()]*\))?((?:(?:->|\.|:)\w+\([^()]*\))*)(->|\.|:)$/.exec(before);
 	if (!match) return;
 	const [,name,called,chain,operator] = match;
+	if (name==="dayjs" && chain.startsWith(".unix(")) return receivers.get("dayjs().");
 	if (chain && !called) return;
 	return receivers.get(name + (called ? "()" : "") + operator);
 }
 
-export function scriptCompletion(language: Language, source: string, fields?: readonly {name:string}[]) {
+export function scriptCompletion(language: Language, source: string, fields?: readonly {name:string}[], pipeline=false,loadFields?:LoadFields) {
+	const input = pipeline ? pipelineFields(language,source,loadFields) : undefined;
 	const js = language === "javascript" || language === "typescript";
 	const {names, receivers} = apiCompletions(language);
-	const words: Completion[] = globals[language].split(" ").filter(label => !names.has(label)).map(label => ({
+	const words: Completion[] = globals[language].split(" ").filter(label => !names.has(label) && !(input && (label==="data" || label==="$data"))).map(label => ({
 		label, type: label === "data" || label === "$data" ? "variable" : "keyword"
 	}));
-	words.push(...names.values());
+	for(const option of names.values()) words.push(fields?option:{...option,detail:"预置库 · "+option.detail});
+	if (input) for(const label of input.variables) words.push({label,type:"variable",detail:"输入变量 · 禁止重新绑定",boost:10});
 	if (fields) for (const name of ["raw","row","rawRow","column","index","columnType"]) {
 		words.push({label:language === "php" ? "$"+name : name,type:"variable"});
 	}
@@ -147,7 +159,9 @@ export function scriptCompletion(language: Language, source: string, fields?: re
 	let root: unknown;
 	return (ctx: CompletionContext) => {
 		const token = syntaxTree(ctx.state).resolveInner(ctx.pos, -1);
-		if (/Comment|String/.test(token.name)) return null;
+		const direct = input?.members(ctx);
+		if (direct) return direct;
+		if (/comment|string/i.test(token.name)) return null;
 		const word = ctx.matchBefore(/[$_\p{ID_Continue}]+/u);
 		const from = word?.from ?? ctx.pos;
 		if (fields && /(?:^|\W)(?:\$?row|\$?rawRow)(?:\.|\?\.|->)$/.test(ctx.state.sliceDoc(Math.max(0,from-20),from))) {
@@ -156,7 +170,7 @@ export function scriptCompletion(language: Language, source: string, fields?: re
 		const suggestions = apiMembers(ctx, from, receivers);
 		if (suggestions) return {from, options:suggestions};
 		if (js && token.parent?.name === "MemberExpression" && [".", "?.", "PropertyName"].includes(token.name)) {
-			if (!parsed) {
+			if (!parsed && !input) {
 				parsed = true;
 				try {
 					root = JSON.parse(source);
@@ -166,7 +180,7 @@ export function scriptCompletion(language: Language, source: string, fields?: re
 					}
 				} catch { /* Keep language completions for incomplete JSON. */ }
 			}
-			const options = memberOptions(ctx, token.parent, root);
+			const options = memberOptions(ctx, token.parent, root, input);
 			return options.length ? {from, options} : null;
 		}
 		return word || ctx.explicit ? {from, options: words} : null;

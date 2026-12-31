@@ -51,7 +51,7 @@ export default function PipelinePreview({text,truncated,result,sorting}:Props) {
 		{result && <Typography.Text type="secondary" className="json-script-note">
 			已检查 {result.scanned.toLocaleString()} 条
 			{result.matched!==undefined && " · 命中 "+result.matched+" 条"}
-			{" · 异常 "+result.errors.toLocaleString()+" 次"}
+			{" · 预览跳过 "+result.errors.toLocaleString()+" 条"}
 			{sorting && " · 仅对样本排序"}
 			{result.matched!==undefined && result.scanned===10000 && " · 已达检查上限"}
 		</Typography.Text>}

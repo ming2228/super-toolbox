@@ -1,3 +1,4 @@
+import {restorePage} from "./largeJsonHistory.ts";
 import {test, type TestContext} from "node:test";
 import assert from "node:assert/strict";
 import http from "../http/defaultInstance.ts";
@@ -103,7 +104,9 @@ test("reverse navigation wraps and single replacement uses the selected UTF-16 o
 	assert.deepEqual(await doc.find("x",first,()=>{},true),last);
 	assert.deepEqual(await doc.find("x",last,()=>{}),first);
 	const result=await doc.replace("x","$&",last,()=>{});
-	assert.deepEqual(result,{count:1,pages:new Map([[1,doc.wrap('"😀x$&"')]])});
+	assert.equal(result.count,1);
+	assert.deepEqual(result.pages,new Map([[1,doc.wrap('"😀x$&"')]]));
+	assert.equal(await restorePage(result.pages.get(1)!,result.changes[0],false),doc.wrap('"😀xx"'));
 	await assert.rejects(doc.replace("x","",last,()=>{}),/重新查找/);
 	assert.equal(await doc.inner(1),'"😀x$&"');
 });
@@ -166,4 +169,48 @@ test("a cancellation during final validation leaves a clean document clean",asyn
 	await assert.rejects(doc.replace("2","3",undefined,()=>{if(cancelled) throw Error("取消");}),/取消/);
 	assert.equal(doc.dirty,false);
 	assert.equal(await doc.inner(1),"2");
+});
+
+test("search starts at a cursor, honors case and Unicode word boundaries, and counts visible matches", async t=>{
+	const doc=fixture(t);
+	doc.edit(0,doc.wrap('"Name NAME Name1"'));
+	doc.edit(1,doc.wrap('"姓名 姓名单独"'));
+	const whole={caseSensitive:false,regexp:false,wholeWord:true};
+	const cursor={index:0,offset:5,length:0};
+	assert.deepEqual(await doc.find("name",cursor,()=>{},false,whole),{index:0,offset:6,length:4});
+	assert.deepEqual(await doc.find("name",cursor,()=>{},true,whole),{index:0,offset:1,length:4});
+	assert.equal(await doc.count("name",()=>{},whole),2);
+	assert.equal(await doc.count("姓名",()=>{},whole),1);
+	assert.equal(await doc.count("name",()=>{},{...whole,caseSensitive:true}),0);
+	assert.deepEqual(await doc.highlights(0,await doc.inner(0),"Name",whole),[{offset:1,length:4},{offset:6,length:4}]);
+});
+
+test("root delimiters, comma and literal multi-page matches are searchable but protected", async t=>{
+	const doc=fixture(t);
+	assert.deepEqual(await doc.find("[",undefined,()=>{}),{index:-1,offset:0,length:1});
+	assert.deepEqual(await doc.find("]",undefined,()=>{},true),{index:2,offset:0,length:1});
+	const q="1,\n  2";
+	const found=await doc.find(q,undefined,()=>{});
+	assert.deepEqual(found,{index:0,offset:2,length:6,protected:true});
+	assert.equal(await doc.count(",",()=>{}),1);
+	assert.equal(await doc.count(q,()=>{}),1);
+	await assert.rejects(doc.replace(q,"0",found,()=>{}),/分隔符/);
+	assert.equal(doc.dirty,false);
+});
+
+test("regular expressions return the matched UTF-16 length, handle groups, and skip empty matches",async t=>{
+	const doc=fixture(t);
+	doc.edit(0,doc.wrap('"😀ID:123"'));
+	doc.edit(1,doc.wrap('"id:9"'));
+	const re={caseSensitive:false,regexp:true,wholeWord:false};
+	const q="id:(\\d+)";
+	const hit=await doc.find(q,undefined,()=>{},false,re);
+	assert.deepEqual(hit,{index:0,offset:3,length:6});
+	assert.equal(await doc.count("(?=.)",()=>{},re),0);
+	assert.equal(await doc.count(q,()=>{},re),2);
+	await doc.replace(q,"No.$1",hit,()=>{},re);
+	assert.equal(await doc.inner(0),'"😀No.123"');
+	await doc.replace("id:(?<n>\\d+)","No.$<n>",undefined,()=>{},re);
+	assert.equal(await doc.inner(1),'"No.9"');
+	await assert.rejects(doc.count("(",()=>{},re),SyntaxError);
 });

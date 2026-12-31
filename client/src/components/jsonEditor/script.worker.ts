@@ -1,10 +1,9 @@
 import {formatPreview} from "./previewFormat.ts";
-import type {WorkerInput, ScriptOutcome} from "./scriptEngine.ts";
+import type {ScriptInput, ScriptOutcome} from "./scriptEngine.ts";
 
-async function execute(input:WorkerInput):Promise<ScriptOutcome> {
+async function execute(input:ScriptInput):Promise<ScriptOutcome> {
 	const logs:string[] = [];
 	try {
-		if ("formatOnly" in input) return {result:formatPreview(input.source),logs};
 		const {code,source} = input;
 		// Validate syntax only. Each target receives the original number tokens.
 		if ("bytes" in input) JSON.parse(source);
@@ -27,4 +26,4 @@ async function execute(input:WorkerInput):Promise<ScriptOutcome> {
 		return {error:error?.message || "脚本执行失败",line:error?.line,logs};
 	}
 }
-self.onmessage = async ({data}:MessageEvent<WorkerInput>) => self.postMessage(await execute(data));
+self.onmessage = async ({data}:MessageEvent<ScriptInput>) => self.postMessage(await execute(data));

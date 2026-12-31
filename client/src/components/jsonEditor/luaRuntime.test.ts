@@ -7,6 +7,26 @@ import {sampleScript} from "../../utils/jsonSampleScript.ts";
 
 const vm = new LuaFactory();
 
+test("Lua exposes only the three time functions, with UTC and local time support", async () => {
+	const code = `
+		local names = {}
+		for k in pairs(os) do table.insert(names, k) end
+		table.sort(names)
+		local t = os.time({year=2026, month=1, day=15, hour=12, min=30, sec=1})
+		return {names, os.date("!%Y-%m-%d %H:%M:%S", data), os.date("!%Y", 4102444800),
+			os.date("%Y-%m-%d %H:%M:%S", t), os.difftime(t, t + 90), type(os.time()), type(os.date())}
+	`;
+	assert.deepEqual(JSON.parse(await runLua(vm, code, "0", [])), [
+		["date", "difftime", "time"], "1970-01-01 00:00:00", "2100", "2026-01-15 12:30:01", -90, "number", "string"
+	]);
+});
+
+test("Lua rejects oversized or NUL-containing date formats", async () => {
+	for (const format of ["!".padEnd(257,"x"), "!%Y\0%m"]) {
+		await assert.rejects(runLua(vm, "return os.date(data, 0)", JSON.stringify(format), []), /日期格式/);
+	}
+});
+
 test("Lua exact numbers compare safely with null in either order", async () => {
 	const input = '{"id":9007199254740993,"value":0.1234567890123456789,"missing":null}';
 	const code = "return {data.id ~= null, null == data.value, data.missing == null, data.id == decimal('9007199254740993')}";
@@ -85,4 +105,34 @@ test("Lua JSON helpers keep host functions private and preview propagates resour
 			JSON.stringify([[0,null,{properties}]]), []), /复杂度限制/);
 	}
 	await assert.rejects(runLua(vm,'while true do tryParseJson("!") end', "null", []), /超时/);
+});
+
+test("stringifyJson produces deterministic compact JSON while preserving exact values", async () => {
+	const input = '{"茶":[null,false,{},[],9007199254740993,0.1234567890123456789],"b":"a b","a":0}';
+	const expected = '{"a":0,"b":"a b","茶":[null,false,{},[],9007199254740993,0.1234567890123456789]}';
+	assert.equal(JSON.parse(await runLua(vm, "return stringifyJson(data)", input, [])),expected);
+	const controls = Array.from({length:32},(_,i)=>String.fromCharCode(i)).join("")+'"\\/ 💚';
+	const keys = ["a","a\0a","a\0z","b","茶","💚"];
+	const ordered = Object.fromEntries(keys.map(key=>[key,controls]));
+	assert.equal(JSON.parse(await runLua(vm, "return stringifyJson(data)",JSON.stringify(ordered),[])),JSON.stringify(ordered));
+	assert.equal(await runLua(vm, 'return "\\n"', "null", []),'"\\u000a"');
+});
+
+test("stringifyJson round trip matches preview and full transform",async()=>{
+	const properties='[{ "z":"tea with milk", "a": 1 }]';
+	const input=JSON.stringify([[0,null,{properties}],[1,null,{properties:"!"}]]);
+	const spec={lang:"lua" as const, filter:"",sort:"",desc:false,transform:`
+		local ok, parsed = tryParseJson(item.properties)
+		if ok then item.propertiesCopy = stringifyJson(parsed) end
+		return item`};
+	const expected=[{properties,propertiesCopy:'[{"a":1,"z":"tea with milk"}]'},{properties:"!"}];
+	assert.deepEqual(JSON.parse(await runLua(vm,pipelineScript(spec,false,2,true),input,[])),expected);
+	assert.deepEqual(JSON.parse(await runLua(vm,sampleScript(spec,"transform",false,2,100,10000),input,[])),
+		expected.map(row=>[true,row]));
+});
+
+test("stringifyJson rejects cycles, excessive depth and invalid arrays",async()=>{
+	await assert.rejects(runLua(vm,"local a={} a.a=a return stringifyJson(a)","null",[]),/循环引用/);
+	await assert.rejects(runLua(vm,"return stringifyJson({[2]=1})","null",[]),/连续/);
+	await assert.rejects(runLua(vm,"local a={} for i=1,128 do a={a} end return stringifyJson(a)","null",[]),/复杂度限制/);
 });

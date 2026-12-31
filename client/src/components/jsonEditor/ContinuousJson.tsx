@@ -1,14 +1,21 @@
 import {useLayoutEffect, useRef, useState, type RefObject} from "react";
-import {useVirtualizer, type Virtualizer} from "@tanstack/react-virtual";
-import {expandAll,expandSelf,createJSONEditor, Mode, SelectionType, isTextContent, type Content, type JsonEditor, type JSONParser} from "vanilla-jsoneditor-cn";
+import {defaultRangeExtractor,useVirtualizer, type Virtualizer} from "@tanstack/react-virtual";
+import {expandAll,expandSelf,createJSONEditor, Mode, isTextContent, type Content, type JsonEditor, type JSONParser} from "vanilla-jsoneditor-cn";
+import {EditorView} from "@codemirror/view";
+import {difference} from "../../utils/jsonTransfer.ts";
+import {StateEffect,Transaction} from "@codemirror/state";
 import {message} from "antd";
 import {exactJson} from "../../utils/exactJson.ts";
 import type {Position} from "./useJsonNumbering.ts";
 import {globalGutters} from "./globalGutters.ts";
 import ContinuousTable from "./ContinuousTable.tsx";
+import {installMarks,reveal,textView,type Highlight,type Hit} from "./continuousText.ts";
 import "./ContinuousJson.css";
 
 type Props = {
+	highlights?: Highlight;
+	cursorRef?:RefObject<(Hit & {index:number})|undefined>;
+	onClearRoot?:()=>void;
 	onReady?:()=>void;
 	foldState?:{expanded:boolean};
 	parts: number;
@@ -16,7 +23,8 @@ type Props = {
 	positions?: Position[];
 	array: boolean;
 	load: (index: number) => Promise<string>;
-	onEdit: (index: number, page: string) => void;
+	onEdit: (index: number, page: string, previous:string) => void;
+	patchers:Map<number,(text:string)=>void>;
 	mode: Mode;
 	onMode: (mode: Mode) => void;
 	editors: Map<number,JsonEditor>;
@@ -59,6 +67,7 @@ function RawText({text,focus,handled}:{text:string;focus:Props["focus"];handled:
 }
 
 type BlockProps = {
+	highlights?:Highlight;
 	foldState:Props["foldState"];
 	index: number;
 	offset: number;
@@ -71,7 +80,7 @@ type BlockProps = {
 	handled: RefObject<number | undefined>;
 };
 
-function Block({foldState,index, offset, size, selected, activate, list, latest, focus, handled}: BlockProps) {
+function Block({highlights,foldState,index, offset, size, selected, activate, list, latest, focus, handled}: BlockProps) {
 	const container = useRef<HTMLDivElement>(null);
 	const [view, setView] = useState<JsonEditor>();
 	const {mode,parts,editors,array,indent,positions} = latest.current;
@@ -99,6 +108,7 @@ function Block({foldState,index, offset, size, selected, activate, list, latest,
 				observer.observe(parent);
 				return;
 			}
+			let current=doc;
 			const change = (mode:Mode)=>latest.current.onMode(mode);
 			editor = createJSONEditor({
 				target:parent,
@@ -106,6 +116,12 @@ function Block({foldState,index, offset, size, selected, activate, list, latest,
 					content:textMode ? {text:doc} : {json:exactJson.parse(doc,null,true)}, mode, indentation:indent,
 					maxDocumentSizeTextMode:Math.max(10*1024*1024,doc.length+1),
 					onChangeMode:change,
+					onSelect:(selection:import("vanilla-jsoneditor-cn").JSONEditorSelection|undefined)=>{
+						const cursor=latest.current.cursorRef;
+						if(!cursor || !selection || selection.type!=="text" || !parent.contains(document.activeElement)) return;
+						const range=selection.ranges[selection.main];
+						if(range) cursor.current={index,offset:Math.min(range.anchor,range.head),length:Math.abs(range.head-range.anchor)};
+					},
 					parser:textMode ? memberParser(array) : exactJson,
 					mainMenuBar:true, navigationBar:false, statusBar:false, askToFormat:false,
 					// Keep native commands that depend on a specific block or selection.
@@ -120,12 +136,34 @@ function Block({foldState,index, offset, size, selected, activate, list, latest,
 							message.warning("请保留最外层"+(array ? "数组" : "对象"));
 							return;
 						}
-						latest.current.onEdit(index,value);
+						if(current===value) return;
+						const old=current;
+						current=value;
+						latest.current.onEdit(index,value,old);
 					},
 					onError:(e:Error)=>message.error(e.message)
 				}
 			});
 			editors.set(index,editor);
+			latest.current.patchers.set(index,text=>{
+				if(cm) {
+					const {from,to,text:insert}=difference(cm.state.doc.toString(),text);
+					current=text;
+					cm.dispatch({changes:{from,to,insert},annotations:Transaction.addToHistory.of(false)});
+					editor?.validate();
+				} else {
+					const content=textMode ? {text} : {json:exactJson.parse(text,null,true)};
+					current=text;
+					editor?.update(content);
+				}
+			});
+			// The text editor debounces change events. Commit each deletion
+			// before another command can merge it into the same undo step.
+			const cm=textMode && textView(parent);
+			if(cm) cm.dispatch({effects:StateEffect.appendConfig.of(EditorView.updateListener.of(update=>{
+				if(update.docChanged && update.transactions.some(t=>t.isUserEvent("delete")))
+					queueMicrotask(()=>{if(active) editor?.validate();});
+			}))});
 			setView(editor);
 			observer.observe(parent);
 		}).catch(e => {
@@ -142,6 +180,7 @@ function Block({foldState,index, offset, size, selected, activate, list, latest,
 				const focused = document.activeElement;
 				if (!textMode && focused instanceof HTMLElement && parent.contains(focused)) focused.blur();
 				editor.validate();
+				latest.current.patchers.delete(index);
 				editors.delete(index);
 				void editor.destroy();
 			}
@@ -194,17 +233,28 @@ function Block({foldState,index, offset, size, selected, activate, list, latest,
 		if (!focus || handled.current === focus.seq) return;
 		if (error) handled.current = focus.seq;
 		if (!view) return;
-		// Wait for the block to replace its placeholder and acquire its true height.
-		const frame = requestAnimationFrame(() => {
-			const anchor = focus.offset;
-			handled.current = focus.seq;
-			view.focus();
-			view.select({type:SelectionType.text,ranges:[{anchor,head:anchor+focus.length}],main:0});
+		let stop:(()=>void)|undefined;
+		const frame=requestAnimationFrame(()=>{
+			const cm=textView(container.current!);
+			if(cm) stop=reveal(cm,focus,()=>{handled.current=focus.seq;});
 		});
-		return () => cancelAnimationFrame(frame);
+		return ()=>{cancelAnimationFrame(frame);stop?.();};
 	}, [view, focus, handled, error]);
 
+	useLayoutEffect(()=>{
+		if(!view || !highlights || !textMode) return;
+		const cm=textView(container.current!);
+		if(cm) return installMarks(cm,index,highlights);
+	},[view,index,textMode,highlights]);
+
 	const loaded = view || source!==undefined;
+	// A recycled row can return before ResizeObserver reports a change.
+	// Its cached size may already have been capped to the offscreen estimate.
+	useLayoutEffect(()=>{
+		if(!loaded) return;
+		const height=container.current?.parentElement?.offsetHeight;
+		if(height && height!==size) list.resizeItem(index,height);
+	},[loaded,size,index,list]);
 	return <div data-index={index} data-active={selected} data-comma={!raw && textMode && index+1<parts}
 		onFocusCapture={()=>activate(index)} onPointerDownCapture={()=>activate(index)} style={{height: loaded ? undefined : size}}>
 		<div ref={container}>{source!==undefined && <RawText text={source} focus={focus} handled={handled}/>}</div>
@@ -215,8 +265,14 @@ function Block({foldState,index, offset, size, selected, activate, list, latest,
 }
 
 export default function ContinuousJson(props: Props) {
-	const {parts, array, focus, positions} = props;
+	const {parts, array, positions} = props;
 	const table = props.mode===Mode.table;
+	const [edge,setEdge]=useState<Props["focus"]>();
+	const [collapsed,setCollapsed]=useState(!table && !!positions && props.foldState?.expanded===false);
+	const focus=edge ?? props.focus;
+	useLayoutEffect(()=>{setEdge(undefined);if(props.focus) setCollapsed(false);},[props.focus]);
+	useLayoutEffect(()=>{if(!table && props.foldState) setCollapsed(!props.foldState.expanded);},[props.foldState,table]);
+	useLayoutEffect(()=>{if(collapsed) props.onReady?.();},[collapsed,props.onReady]);
 	const end = positions?.[parts];
 	const delimiters = !!end && !table;
 	const textMode = props.mode === Mode.text;
@@ -229,18 +285,30 @@ export default function ContinuousJson(props: Props) {
 	// large document to 7M px. Reserve room for the visible block and neighbours.
 	const limit = Math.max(1, Math.floor(6000000 / parts));
 	const list = useVirtualizer<HTMLDivElement, HTMLDivElement>({
-		count: parts, getScrollElement: () => scroll.current,
+		rangeExtractor:range=>{
+			const indices=defaultRangeExtractor(range);
+			// Keep a pending destination mounted while previous blocks shrink
+			// and the real heights of the destination and neighbours arrive.
+			if(!collapsed && focus && focus.seq!==handled.current && focus.index>=0 && focus.index<parts && !indices.includes(focus.index))
+				indices.push(focus.index);
+			return indices;
+		},
+		count: collapsed ? 0 : parts, getScrollElement: () => scroll.current,
 		estimateSize: () => Math.min(limit, 22000),
 		paddingStart: delimiters ? line : 0, paddingEnd: delimiters ? line : 0, overscan: 1
 	});
 	// A late-loading neighbour can be partially visible above a centred match.
 	list.shouldAdjustScrollPositionOnItemSizeChange = item => {
+		if(focus && handled.current!==focus.seq) return false;
 		const el = scroll.current!;
-		return item.end <= el.scrollTop + el.clientHeight / 2;
+		return item.end <= el.scrollTop;
 	};
 	const initialPage = useRef(props.initialPage);
 	useLayoutEffect(() => {
-		if (initialPage.current) list.scrollToIndex(initialPage.current, {align:"start"});
+		// scrollToIndex keeps correcting its target after measurement, which can
+		// override a user scroll or a search immediately after reformatting.
+		const item=list.measurementsCache[initialPage.current];
+		if (initialPage.current && item && scroll.current) scroll.current.scrollTop=item.start;
 	}, [list]);
 	const atEnd = useRef(false);
 	const total = list.getTotalSize();
@@ -257,33 +325,63 @@ export default function ContinuousJson(props: Props) {
 		previous.current = visible;
 	}, [items, limit, list]);
 	useLayoutEffect(() => {
-		if (!focus || focus.seq === handled.current) return;
+		if (!focus || collapsed || focus.seq === handled.current) return;
+		if(focus.index<0 || focus.index===parts) {
+			const el=scroll.current!.querySelector<HTMLElement>(focus.index<0?".root-start b":".root-end b");
+			el?.scrollIntoView({block:"center"});
+			el?.focus({preventScroll:true});
+			handled.current=focus.seq;
+			return;
+		}
 		const target = list.measurementsCache[focus.index];
 		atEnd.current = false;
-		if (target) {
+		if (target && !props.editors.has(focus.index)) {
 			scroll.current!.scrollTop = target.start;
 			setActive(focus.index);
 		}
-	}, [focus?.seq, list, items]);
+	}, [focus?.seq, list, collapsed, parts]);
 
-	const boundary = (number:number,delimiter:string) => <div className="continuous-json-boundary"
-		style={{height:line,position:"absolute",bottom:number===1 ? undefined : 0}}>
-		{textMode && <span>{number}</span>}<b>{delimiter}</b>
-	</div>;
+	const clicks=useRef(0);
+	function editEdge(first:boolean) {
+		if(!textMode) return;
+		setCollapsed(false);
+		setEdge({index:first?0:parts-1,offset:first?0:Number.MAX_SAFE_INTEGER,length:0,seq:--clicks.current});
+	}
+	const boundary = (number:number,delimiter:string) => {
+		const first=number===1;
+		const label=first?"编辑根节点开头":"编辑根节点末尾";
+		const toggle=()=>setCollapsed(v=>!v);
+		return <div className={"continuous-json-boundary "+(first?"root-start":"root-end")}
+			style={{height:line,position:"absolute",bottom:first ? undefined : 0}}>
+			{textMode && <span>{number}</span>}
+			{first && <button type="button" className="root-fold" aria-expanded={!collapsed}
+				title={collapsed?"展开根节点":"折叠根节点"} onClick={toggle}>{collapsed?"›":"⌄"}</button>}
+			<b tabIndex={0} className={focus?.index===(first?-1:parts)?"root-match":""}
+				title={textMode?label:undefined} onClick={()=>textMode?editEdge(first):toggle()}
+				onKeyDown={event=>{
+					if(event.key==="Enter" || event.key===(first?"ArrowDown":"ArrowUp")){
+						event.preventDefault();editEdge(first);
+					}
+				}}>{delimiter}</b>
+			{collapsed && <button type="button" className="root-summary" onClick={toggle}>… {end?.member.toLocaleString()} 项 {array?"]":"}"}</button>}
+			{first && props.onClearRoot && <button type="button" className="root-clear" onClick={props.onClearRoot}>清空根节点</button>}
+		</div>;
+	};
+
 	return <div className="continuous-json-shell jse-theme-dark"
 		style={{"--number-width":Math.max(4,String((end?.line ?? 0)+1).length)+"ch"} as React.CSSProperties}>
 		{table && <ContinuousTable scroll={scroll}/>}
 		<div ref={scroll} className="continuous-json" inert={props.locked}
 		onScroll={({currentTarget: el}) => {
 		const visible = list.getVirtualItemForOffset(el.scrollTop + (delimiters ? line : 0));
-		if (visible) {
+		if (visible && !collapsed) {
 			latest.current.onVisible(visible.index);
 			setActive(prev=>{
 				const block = list.measurementsCache[prev];
 				return block && block.start < el.scrollTop+el.clientHeight && block.end > el.scrollTop ? prev : visible.index;
 			});
 		}
-		atEnd.current = el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+		atEnd.current = (!focus || handled.current===focus.seq) && el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
 	}} style={{
 		flex: 1, minWidth: 0, minHeight: 0, overflow: "auto", overflowAnchor: "none",
 		color: "var(--jse-text-color)", font: "14px/22px Consolas, monospace"
@@ -291,11 +389,11 @@ export default function ContinuousJson(props: Props) {
 		<div style={{height: total, position: "relative"}}>
 			{delimiters && boundary(1,array ? "[" : "{")}
 			{items.map(({index, start, size}) => <div key={index} style={{position: "absolute", top: start, width: "100%"}}>
-				<Block foldState={props.foldState} index={index} offset={!positions ? 0 : textMode ? positions[index].line : positions[index].member}
+				<Block highlights={props.highlights} foldState={props.foldState} index={index} offset={!positions ? 0 : textMode ? positions[index].line : positions[index].member}
 					selected={active===index} activate={setActive} size={size} list={list} latest={latest} handled={handled}
 					focus={focus?.index === index ? focus : undefined}/>
 			</div>)}
-			{delimiters && boundary(end.line+1,array ? "]" : "}")}
+			{delimiters && !collapsed && boundary(end.line+1,array ? "]" : "}")}
 		</div>
 	</div></div>;
 }

@@ -1,5 +1,4 @@
 import {isLocalId,measureLocal,readLocal,writeLocal} from "./jsonLocal.ts";
-import {recordEdit} from "./jsonPreferences.ts";
 import {Modal, Progress, Typography} from "antd";
 import {apiUrl} from "../http/apiBase.ts";
 import http from "../http/defaultInstance.ts";
@@ -97,9 +96,8 @@ export async function loadMetrics(id:string,meta:LargeJson):Promise<[number,numb
 	return metrics.map(([members,lines]) => [members,lines]);
 }
 
-export async function savePage(id: string, page: number, text: string, revision: number, original?:string) {
+export async function savePage(id: string, page: number, text: string, revision: number) {
 	const updated = isLocalId(id) ? (await writeLocal(id,page,text,revision)).large! : await saveCloudPage(id,page,text,revision);
-	if (original!==undefined) recordEdit(id,page,original,text,String(updated.revision),String(revision));
 	return updated;
 }
 

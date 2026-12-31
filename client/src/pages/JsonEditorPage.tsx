@@ -19,7 +19,7 @@ import {showImportDraft} from "../utils/showImportDraft.tsx";
 import {App, Button, Checkbox, Flex, Spin, Typography, message} from "antd";
 import FileListPanel from "../components/jsonEditor/FileListPanel.tsx";
 import LargeJsonPanel, {type LargeJsonHandle} from "../components/jsonEditor/LargeJsonPanel.tsx";
-import {exportLargeJson, publishPages,readPage,savePage} from "../utils/largeJson.tsx";
+import {exportLargeJson, publishPages} from "../utils/largeJson.tsx";
 import {MiB,pageThreshold} from "../utils/jsonPages.ts";
 import {transferCache} from "../utils/jsonPageCache.ts";
 import JsonEditorPanel, {type JsonEditorPanelHandle} from "../components/jsonEditor/JsonEditorPanel.tsx";
@@ -43,7 +43,7 @@ import {
 
 import type {Stage} from "../components/jsonEditor/PipelineDialog.tsx";
 import type {PipelineSpec} from "../utils/jsonPipeline.ts";
-import {documentVersion,replaceDocument} from "../utils/jsonDocumentPipeline.ts";
+import {documentBlob,documentVersion,replaceDocument} from "../utils/jsonDocumentPipeline.ts";
 const PipelineDialog=lazy(()=>import("../components/jsonEditor/PipelineDialog.tsx"));
 
 export default function JsonEditorPage() {
@@ -72,7 +72,7 @@ export default function JsonEditorPage() {
 	const saves = useRef(new Map<string,{content:string; baseline:TextBaseline}>());
 	const [uploadingId,setUploadingId]=useState<string | null>(null);
 	const uploading=uploadingId!==null;
-	const [pipeline,setPipeline]=useState<{file:JsonEditorFile;stage:Stage;legacy?:()=>void;seq:number}>();
+	const [pipeline,setPipeline]=useState<{file:JsonEditorFile;stage:Stage;seq:number}>();
 	const [epoch,setEpoch]=useState(0);
 	// Keep the source dialog mounted across a successful switch to the result.
 	const pendingView=useRef<{id:string;epoch:number;resolve:()=>void} | null>(null);
@@ -338,7 +338,7 @@ export default function JsonEditorPage() {
 		setImportLabel("");
 	};
 
-	const handleEditorChange = (content: string, options?: {immediate?: boolean; replaying?: boolean}) => {
+	const handleEditorChange = (content: string, options?: {replaying?: boolean}) => {
 		if (!activeFile) return;
 		const {id} = activeFile;
 		const pending = saves.current.get(id);
@@ -362,7 +362,6 @@ export default function JsonEditorPage() {
 		const bytes = content.length * 3 <= MiB || (content.length > MiB && content.length * 3 <= pageThreshold)
 			? content.length : new Blob([content]).size;
 		queue.edit(bytes);
-		if (options?.immediate) void queue.flush().catch(()=>{});
 	};
 
 	const handleRename = async (id: string, name: string) => {
@@ -472,7 +471,7 @@ export default function JsonEditorPage() {
 		}
 		saves.current.delete(id);
 		markDirty(id,false);
-		if(discard || ((file.large || activeFile?.large) && !historyFor(id).steps.some(step=>step.document))) setHistory(id);
+		if(discard || (!!file.large!==!!activeFile?.large && !historyFor(id).steps.some(step=>step.document))) setHistory(id);
 		else {
 			const history=historyFor(id);
 			if(history.steps.length) setHistory(id,{...history,version:documentVersion(file)});
@@ -566,7 +565,8 @@ export default function JsonEditorPage() {
 		const selected=id===activeFileId;
 		setUploadingId(id);
 		try {
-			// Leaving a document already flushes its draft. Never read another file's editor.
+			// Reopen inactive sources on the user gesture to request read access and verify the original.
+			if(!selected && file.local!=="memory") file=await fetchFile(id);
 			const meta=selected ? await largeRef.current?.flush() : file.large;
 			if(selected && !meta) await queue.flush();
 			await waitPrefs(id);
@@ -602,7 +602,7 @@ export default function JsonEditorPage() {
 		}
 	},[epoch]);
 
-	async function openPipeline(stage:Stage,legacy?:()=>void) {
+	async function openPipeline(stage:Stage) {
 		if(!activeFile || busy || uploading || importing || lock.current) return;
 		const seq=++loadSeq.current;
 		setBusy(true);
@@ -619,9 +619,32 @@ export default function JsonEditorPage() {
 				transferCache(meta,file.large);
 				file.large.metrics??=meta.metrics;
 			}
-			setPipeline({file,stage,legacy,seq});
+			setPipeline({file,stage,seq});
 		} catch(e){message.error(e instanceof Error ? e.message:"打开脚本失败");}
 		finally {setBusy(false);}
+	}
+
+	function clearRoot() {
+		if(!activeFile?.large || busy || uploading || importing || lock.current) return;
+		const seq=loadSeq.current;
+		modal.confirm({
+			title:"清空根节点中的所有成员？",
+			content:"将保留最外层括号。清空前会建立撤销快照，并替换之前的编辑历史。云端文档会同步更新。",
+			okText:"清空",cancelText:"取消",okButtonProps:{danger:true},
+			async onOk() {
+				if(seq!==loadSeq.current || lock.current) return;
+				setBusy(true);
+				try {
+					const meta=await largeRef.current?.flush();
+					const file=await fetchFile(activeFile.id);
+					if(!meta || meta.revision!==file.large?.revision) throw Error("文档已变化，请重新打开");
+					const before=await documentBlob(file,new AbortController().signal);
+					if(seq===loadSeq.current) await publishResult(file,new Blob([meta.array?"[]":"{}"]),before);
+				} catch(error) {
+					message.error(error instanceof Error?error.message:"无法清空根节点");
+				} finally {setBusy(false);}
+			}
+		});
 	}
 
 	async function publishResult(file:JsonEditorFile,after:Blob,before?:Blob,redo=false) {
@@ -645,6 +668,7 @@ export default function JsonEditorPage() {
 	const travel=async (redo:boolean)=>{
 		if(!activeFile || busy || lock.current || uploading || importing) return;
 		const {id}=activeFile;
+		largeRef.current?.syncInput();
 		const checkpoint=historyFor(id);
 		const snapshot=checkpoint.steps[checkpoint.position-(redo?0:1)]?.document;
 		if(snapshot) {
@@ -680,35 +704,8 @@ export default function JsonEditorPage() {
 			} catch(e) {message.error(e instanceof Error ? e.message:"恢复失败");}
 			return;
 		}
-		setBusy(true);
-		try {
-			try {
-				await flushActiveEditor();
-			} catch(error) {
-				if(redo || !(error instanceof InvalidDraft) || error.part===undefined) throw error;
-				await largeRef.current?.undoDraft(error.part);
-				return;
-			}
-			const history=historyFor(id);
-			const step=history.steps[history.position-(redo?0:1)];
-			if(!step) return;
-			if(step.draft) {
-				if(redo) largeRef.current?.redoDraft(step.part,step.after);
-				return;
-			}
-			const file=await fetchFile(id);
-			if(!file.large || step.part<0 || history.version!==String(file.large.revision))
-				throw Error("文档版本已变化，无法恢复此操作，请重新打开文件");
-			const old=await readPage(id,file.large,step.part);
-			file.large=await savePage(id,step.part,replay(old,step,redo),file.large.revision);
-			setFiles(prev=>prev.map(f=>f.id===id?file:f));
-			setHistory(id,{...history,version:String(file.large.revision),position:history.position+(redo?1:-1)});
-			focusAfterTravel.current=true;
-			updatePrefs(id,{currentPage:step.part+1});
-			if(file.local) markDirty(id,localDirty(id));
-			setEpoch(v=>v+1);
-		} catch(e){message.error(e instanceof Error ? e.message:"恢复失败");}
-		finally {setBusy(false);}
+		try { await largeRef.current?.travel(redo); }
+		catch(e) {message.error(e instanceof Error ? e.message:"恢复失败");}
 	};
 	const id=activeFile?.id ?? "";
 	useEffect(()=>{if(pendingView.current && pendingView.current.id!==id) {
@@ -727,7 +724,7 @@ export default function JsonEditorPage() {
 		if(!root) return;
 		function dispatch(event:Event,redo:boolean) {
 			const target=event.target;
-			if(!(target instanceof HTMLElement) || target.closest("input,textarea,.cm-search,.jse-search,.ant-modal") ||
+			if(!(target instanceof HTMLElement) || target.closest("input:not(.jse-hidden-input),textarea,.cm-search,.jse-search,.ant-modal") ||
 				(target!==root && !target.closest(".json-editor-container,.large-json-workspace"))) return;
 			event.preventDefault();
 			event.stopPropagation();
@@ -762,7 +759,6 @@ export default function JsonEditorPage() {
 		<div ref={pageRef} tabIndex={-1} className="json-editor-page" inert={uploading || busy || writing || lock.current || !!pipeline}>
 			{pipeline && (pipeline.file.id===id || pendingView.current?.id===id) && <Suspense fallback={<Spin/>}>
 				<PipelineDialog key={pipeline.file.id} file={pipeline.file} start={pipeline.stage} initial={prefs.pipeline as PipelineSpec|undefined}
-					onLegacy={pipeline.legacy && (()=>{setPipeline(undefined);pipeline.legacy?.();})}
 					onClose={()=>setPipeline(undefined)} onCreate={createFromScript}
 					onApply={async(before,after)=>{
 						if(loadSeq.current!==pipeline.seq) throw Error("文件已切换，请重新预览");
@@ -788,7 +784,7 @@ export default function JsonEditorPage() {
 					onClearAll={() => void handleClearAll()}
 				/>
 				{activeFile?.large ? (
-					<LargeJsonPanel onReady={viewReady} onPipeline={stage=>void openPipeline(stage)} key={id+epoch} local={local} uploading={uploadingId===id}
+					<LargeJsonPanel onClearRoot={clearRoot} onReady={viewReady} onPipeline={stage=>void openPipeline(stage)} key={id+epoch} local={local} uploading={uploadingId===id}
 						onUpload={()=>void upload()} prefs={prefs} onPrefs={onPrefs} history={{canUndo:undo.position>0,canRedo:undo.position<undo.steps.length,travel}} ref={largeRef} id={activeFile.id}
 						meta={activeFile.large} onExport={() => void handleExport(activeFile.id)}
 						onChange={(dirty,large) => {
@@ -796,7 +792,7 @@ export default function JsonEditorPage() {
 							markDirty(id,dirty || (!!activeFile.local && localDirty(id)));
 						}}/>
 				) : activeFile ? (
-					<JsonEditorPanel onReady={viewReady} onPipeline={(stage,legacy)=>void openPipeline(stage,legacy)}
+					<JsonEditorPanel onReady={viewReady} onPipeline={stage=>void openPipeline(stage)}
 						ref={editorRef}
 						key={id+epoch} prefs={prefs} onPrefs={onPrefs}
 						fileId={activeFile.id}
@@ -813,7 +809,7 @@ export default function JsonEditorPage() {
 						initialContent={saves.current.get(id)?.content ?? activeFile.content}
 						initialMode="text"
 						onChange={handleEditorChange}
-						onCreate={createFromScript}
+
 					/>
 				) : (
 					<Flex align="center" justify="center" className="flex-1">

@@ -27,6 +27,10 @@ const javascript: ScriptDependency[] = [
 		apis:[
 			["dayjs(value).format(pattern)", "格式化日期", 'return dayjs("2026-12-27 12:30:00").format("YYYY-MM-DD")'],
 			["dayjs.unix(seconds)", "解析秒级时间戳", 'return dayjs.unix(1798369299).format("YYYY-MM-DD HH:mm:ss")'],
+			["dayjs(value).unix()", "转换为秒级时间戳", 'return dayjs("2026-12-27 12:30:00").unix()'],
+			["dayjs(value).valueOf()", "转换为毫秒时间戳", 'return dayjs("2026-12-27 12:30:00").valueOf()'],
+			["dayjs(value).isValid()", "判断日期是否有效", 'return dayjs("2026-12-27").isValid()'],
+			["dayjs(value).toISOString()", "转换为 UTC 时间字符串", 'return dayjs("2026-12-27 12:30:00").toISOString()'],
 			["dayjs(value).add(count, unit)", "增加时间", 'return dayjs("2026-12-27").add(7, "day").format("YYYY-MM-DD")']
 		]
 	},
@@ -43,7 +47,7 @@ const javascript: ScriptDependency[] = [
 	},
 	{
 		name:"lossless-json",
-		intro:"已接入沙箱的 JSON 对象。超出安全范围的整数读为 bigint，无法安全表示的小数读为 Decimal。data 和 return 自动转换，手动处理 JSON 文本时可用以下方法。",
+		intro:"已接入沙箱的 JSON 对象。超出安全范围的整数读为 bigint，无法安全表示的小数读为 Decimal。输入和返回值自动转换，手动处理 JSON 文本时可用以下方法。",
 		apis:[
 			["JSON.parse(text)", "解析 JSON 文本", "return JSON.parse('[9007199254740993]')[0] + 1n"],
 			["JSON.stringify(value)", "序列化为字符串", "return JSON.stringify({id: 9007199254740993n})"],
@@ -55,9 +59,18 @@ const javascript: ScriptDependency[] = [
 export const scriptDependencies: Record<Language,ScriptDependency[]> = {
 	javascript, typescript: javascript,
 	lua: [
+		{name:"JSON", intro:"解析 JSON 字符串或输出紧凑字符串。序列化时按 UTF-8 字节顺序排列对象键，数组保留原顺序。", apis:[
+			["tryParseJson(text)", "返回解析是否成功和解析结果", 'local ok, value = tryParseJson("[1,2]")\nif ok then return value end\nreturn null'],
+			["stringifyJson(value)", "将值序列化为 JSON 字符串", 'return stringifyJson({b=2, a=1})']
+		]},
 		{name:"decimal（JS 桥接）", intro:"Lua 的 decimal() 通过 Wasmoon 调用 JavaScript 的 decimal.js。高精度数字以文本传递，运算默认保留 80 位有效数字。Lua 原生整数为有符号 64 位，溢出会回绕。大整数和小数请在运算前用字符串创建 decimal，直接返回即可输出 JSON 数字。", apis: [
 			...decimalApis(":"),
 			["decimal(value):plus(1)", "跨过原生整数上限", 'return decimal("9223372036854775807"):plus(1)']
+		]},
+		{name:"os", intro:"仅开放日期与时间函数。时间戳以秒为单位，毫秒值可用 math.floor(ms / 1000) 转换。格式以 ! 开头使用 UTC，否则使用运行环境的本地时区。", apis:[
+			["os.date(format, timestamp)", "格式化日期，格式最多 256 字节。省略时间戳时使用当前时间", 'return os.date("!%Y-%m-%d %H:%M:%S", 1700000000)'],
+			["os.time([table])", "获取当前时间戳，或将本地日期表转换为时间戳", "return os.time({year=2026, month=1, day=1, hour=0, min=0, sec=0})"],
+			["os.difftime(t2, t1)", "计算两个时间戳之差，单位为秒", "return os.difftime(1700003600, 1700000000)"]
 		]},
 		{name:"math", intro:"Lua 标准数学库，处理普通数字。", apis:[
 			["math.floor(x)", "向下取整", "return math.floor(1.9)"],
@@ -99,7 +112,7 @@ export const scriptDependencies: Record<Language,ScriptDependency[]> = {
 			["BigDecimal(value).round(digits)", "按小数位舍入", 'return BigDecimal("1.238").round(2)'],
 			["BigDecimal(value).abs", "绝对值", 'return BigDecimal("-1.2").abs']
 		]},
-		{name:"json", intro:"Ruby 标准 JSON 库。精确小数建议直接使用 data 中的 BigDecimal 并返回运算结果。", apis:[
+		{name:"json", intro:"Ruby 标准 JSON 库。精确小数建议直接使用输入中的 BigDecimal 并返回运算结果。", apis:[
 			["JSON.parse(text)", "解析普通 JSON 文本", 'return JSON.parse("[1,2]")'],
 			["JSON.generate(value)", "序列化普通 JSON 值", 'return JSON.generate([1, 2])']
 		]}
@@ -111,9 +124,9 @@ export const scriptDependencies: Record<Language,ScriptDependency[]> = {
 			["decimal($value)->sub($other)", "减法", "return decimal('1.23')->sub(1);"],
 			["decimal($value)->mul($other)", "乘法", "return decimal('1.2')->mul('3.4');"]
 		]},
-		{name:"JSON", intro:"工具提供的精确 JSON 函数。对象字段使用 -> 读取，处理当前文档直接使用 $data 即可。", apis:[
+		{name:"JSON", intro:"工具提供的精确 JSON 函数。对象字段使用 -> 读取。", apis:[
 			["json_decode_exact($text)", "解析 JSON 文本", "return json_decode_exact('[0.1]');"],
-			["json_encode_exact($value)", "序列化为字符串", "return json_encode_exact($data);"]
+			["json_encode_exact($value)", "序列化为字符串", "return json_encode_exact([1, 2]);"]
 		]}
 	]
 };

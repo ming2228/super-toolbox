@@ -1,3 +1,5 @@
+import {historyLimit,packChanges,type PageChange} from "./largeJsonHistory.ts";
+import {clearScriptSessions,forgetScriptSession} from "./jsonScriptHistory.ts";
 import {message} from "antd";
 import http from "../http/defaultInstance.ts";
 import {apiUrl} from "../http/apiBase.ts";
@@ -6,7 +8,7 @@ import {difference} from "./jsonTransfer.ts";
 import {EditorWrites} from "./editorWrites.ts";
 
 export type JsonPreferences = Record<string,unknown>;
-type Step = {document?:{before:Blob;after:Blob};draft?:boolean; part:number; from:number; before:string; after:string; size:number};
+type Step = {document?:{before:Blob;after:Blob};pages?:PageChange[]; part:number; from:number; before:string; after:string; size:number};
 type Undo = {steps:Step[]; position:number; version?:string};
 const histories = new Map<string,Undo>();
 const values = new Map<string,JsonPreferences>();
@@ -36,8 +38,8 @@ export function cloudPrefs(id:string) {
 	delete prefs.skipOverwriteConfirm;
 	return prefs;
 }
-export function forgetPrefs(id:string) { values.delete(id); histories.delete(id); }
-export function clearPrefs() { values.clear(); histories.clear(); }
+export function forgetPrefs(id:string) { values.delete(id); histories.delete(id); forgetScriptSession(id); }
+export function clearPrefs() { values.clear(); histories.clear(); clearScriptSessions(); }
 export function savePrefs(id:string, patch:JsonPreferences) {
 	const prefs = preferencesOnly({...prefsFor(id),...patch});
 	values.set(id,prefs);
@@ -65,22 +67,29 @@ export function recordEdit(id:string,part:number,old:string,text:string,version?
 	if (old===text) return;
 	const {from,to,text:after}=difference(old,text);
 	const before=old.slice(from,to);
-	appendStep(id,part,from,before,after,version,previous,false);
+	appendStep(id,{part,from,before,after,size:new Blob([JSON.stringify([before,after])]).size},version,previous);
 }
 
-// An invalid block cannot be written. Keep it as a redo-only step until the next edit.
-export function recordDraftRedo(id:string,part:number,text:string,revision:number) {
-	appendStep(id,part,0,"",text,String(revision),String(revision),true);
+export function recordPages(id:string,pages:PageChange[],revision:number) {
+	if(!pages.length) return;
+	try {
+		const size=packChanges(pages);
+		appendStep(id,{pages,part:pages[0].part,from:0,before:"",after:"",size},String(revision),String(revision));
+	} catch {
+		setHistory(id);
+		message.warning("无法记录本次编辑，已清除不再匹配的撤销历史，请先导出备份");
+	}
 }
 
-function appendStep(id:string,part:number,from:number,before:string,after:string,version:string|undefined,previous:string|undefined,draft:boolean) {
+function appendStep(id:string,step:Step,version?:string,previous?:string) {
 	const history=historyFor(id);
 	const steps=history.version===previous ? history.steps.slice(0,history.position) : [];
-	const size=new Blob([JSON.stringify([before,after])]).size;
-	steps.push({part,from,before,after,size,draft});
+	steps.push(step);
 	let bytes=steps.reduce((n,x)=>n+x.size,0);
-	while (steps.length>100 || bytes>512*1024) bytes-=steps.shift()!.size;
-	setHistory(id,{steps,position:draft ? Math.max(0,steps.length-1) : steps.length,version});
+	// Allow a single oversized Blob-backed operation to remain reversible.
+	const budget=step.pages ? historyLimit : 512*1024;
+	while (steps.length>100 || (bytes>budget && steps.length>(step.pages?1:0))) bytes-=steps.shift()!.size;
+	setHistory(id,{steps,position:steps.length,version});
 }
 export function replay(text:string,step:Step,redo:boolean) {
 	const [expected,replacement]=redo?[step.before,step.after]:[step.after,step.before];

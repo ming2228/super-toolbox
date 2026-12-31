@@ -96,3 +96,29 @@
   font-family: var(--jse-font-family-mono, monospace);
   background: var(--jse-panel-background, #333);
 }
+.continuous-json-boundary button {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  padding: 0 4px;
+}
+.continuous-json-boundary span + .root-fold {
+  margin-left: -16px;
+  width: 16px;
+}
+.continuous-json-boundary .root-fold { color: #999; }
+.continuous-json-boundary .root-clear {
+  visibility: hidden;
+  color: #ff938e;
+  margin-left: 12px;
+  font: 12px sans-serif;
+}
+.continuous-json-boundary:is(:hover,:focus-within) .root-clear { visibility: visible; }
+.continuous-json-boundary b { cursor: text; }
+.continuous-json-boundary button:hover { background: #ffffff18; }
+.continuous-json .json-global-hit, .continuous-json-boundary .root-match { background: #96640e; }
+.continuous-json .cm-content ::selection { background: #3669ad; color: white; }
+.continuous-json [data-comma="true"].comma-hit .cm-line:last-child::after { background: #96640e; }
+.continuous-json [data-comma="true"].comma-selected .cm-line:last-child::after { background: #3669ad; }

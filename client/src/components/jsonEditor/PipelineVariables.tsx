@@ -63,7 +63,7 @@ export function InsertExample({disabled,code,onInsert,...ctx}:Context & {disable
 			destroyOnHidden content={<div style={{width:"min(370px,76vw)"}}>{open && <ExampleList {...ctx} choose={choose}/>}</div>}>
 			<Button size="small" disabled={disabled}>插入示例 <DownOutlined/></Button>
 		</Popover>
-		<Modal open={!!pending} centered title="替换当前步骤的脚本？" okText="替换" cancelText="取消"
+		<Modal focusTriggerAfterClose={false} open={!!pending} centered title="替换当前步骤的脚本？" okText="替换" cancelText="取消"
 			onCancel={()=>setPending("")} onOk={()=>{onInsert(pending);setPending("");}}>
 			<Typography.Paragraph>当前步骤已有内容，确认后将替换为以下示例。</Typography.Paragraph>
 			<pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:"30vh",overflow:"auto"}}>{pending}</pre>

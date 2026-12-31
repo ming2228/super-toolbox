@@ -1,6 +1,7 @@
+import {bindSelectionSearch} from "./selectionSearch.ts";
 import {exactJson} from "../../utils/exactJson.ts";
 import {copyToClipboard} from "../../utils/utils.ts";
-import {lazy, Suspense, forwardRef, useEffect, useImperativeHandle, useRef, useState} from "react";
+import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import {Alert, Flex, message} from "antd";
 import JsonDocumentActions from "./JsonDocumentActions.tsx";
@@ -29,8 +30,6 @@ import {
 	type JsonEditorConversion
 } from "../../utils/jsonEditorContent.ts";
 
-const ScriptDialog = lazy(() => import("./ScriptDialog.tsx"));
-
 export type EditorViewMode = "tree" | "text";
 
 type JsonEditorContentErrors = NonNullable<ReturnType<JsonEditor["validate"]>>;
@@ -47,7 +46,7 @@ type DocumentHistory = {canUndo: boolean; canRedo: boolean; travel: (redo: boole
 
 interface Props {
 	onReady?:()=>void;
-	onPipeline:(stage:"filter"|"sort",legacy:()=>void)=>void;
+	onPipeline:(stage:"filter"|"sort")=>void;
 	history: DocumentHistory;
 	prefs?: Record<string,unknown>;
 	onPrefs?: (patch:Record<string,unknown>)=>void;
@@ -57,8 +56,7 @@ interface Props {
 	fileName: string;
 	initialContent: string;
 	initialMode?: EditorViewMode;
-	onCreate: (content:string) => Promise<void>;
-	onChange?: (content: string, options?: {immediate?: boolean}) => void;
+	onChange?: (content: string) => void;
 }
 
 function resolveStartMode(content: string, initialMode?: EditorViewMode): Mode {
@@ -100,7 +98,7 @@ function renderMenuForContent(structured: boolean, open: (stage:"filter"|"sort")
 }
 
 const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEditorPanel(
-	{onReady,onPipeline,fileId, fileName, initialContent, initialMode, onChange, onCreate, history, saveStatus, saveActions, prefs,onPrefs},
+	{onReady,onPipeline,fileId, fileName, initialContent, initialMode, onChange, history, saveStatus, saveActions, prefs,onPrefs},
 	ref
 ) {
 	const travelRef = useRef(history.travel);
@@ -126,7 +124,6 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		return text;
 	};
 	const lastView = useRef<string|undefined>(undefined);
-	const [scriptSource, setScriptSource] = useState<string>();
 	const [validationError, setValidationError] = useState("");
 
 	const getContentFromEditor = (): string => {
@@ -146,9 +143,11 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		const current = getContentFromEditor();
 		try {JSON.parse(current);}
 		catch {message.error("请先修正 JSON 格式"); return;}
-		const legacy=()=>setScriptSource(current);
-		if(!analyzeJsonEditorContent(current).structured || unwrapped.current) legacy();
-		else pipelineRef.current(stage,legacy);
+		if (unwrapped.current || !analyzeJsonEditorContent(current).structured) {
+			message.warning("逐项处理仅支持根节点为数组或对象的 JSON");
+			return;
+		}
+		pipelineRef.current(stage);
 	};
 
 	const setExactTextInEditor = (content: string, preferTextMode = false) => {
@@ -235,6 +234,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 
 		// The editor replaces its menu when changing view modes.
 		const root = containerRef.current;
+		const detachSearch=bindSelectionSearch(root);
 		let current: HTMLElement | null = null;
 		const syncMenu = () => {
 			if (current && root.contains(current)) return;
@@ -246,6 +246,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		observer.observe(root, {childList: true, subtree: true});
 
 		return () => {
+			detachSearch();
 			observer.disconnect();
 			void editor.destroy();
 			editorRef.current = null;
@@ -345,25 +346,6 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 					validate={runValidate} indent={indentSpace} setIndent={setIndentSpace} format={applyFormat}
 					copy={handleCopy} exportFile={handleExport}/>, menu
 			)}
-			{scriptSource !== undefined && <Suspense fallback={<span>正在加载脚本编辑器…</span>}>
-				<ScriptDialog source={scriptSource}
-					initialScript={prefs?.script as import("./scriptFavorites.ts").Script|undefined}
-					onScript={onPrefs ? script=>onPrefs({script}) : undefined} onClose={() => setScriptSource(undefined)}
-					onCreate={async text => {await onCreate(text); setScriptSource(undefined);}}
-					onApply={text => {
-						if (scriptSource !== getContentFromEditor()) {
-							message.warning("原文档已变化，请新建文档或重新运行");
-							return;
-						}
-						viewString.current=false;
-						unwrapped.current=false;
-						onPrefs?.({contentMode:"json"});
-						setExactTextInEditor(text, true);
-						onChangeRef.current?.(text, {immediate:true});
-						setValidationError("");
-						setScriptSource(undefined);
-					}}/>
-			</Suspense>}
 			{validationError && <Alert type="error" showIcon message={validationError} />}
 			<div ref={containerRef} className="json-editor-container jse-theme-dark flex-1" />
 		</Flex>

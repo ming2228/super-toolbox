@@ -119,7 +119,7 @@ export default function FileListPanel({
 	};
 
 	const menuFor = (file: JsonEditorFile): MenuProps["items"] => [
-		file.local === "memory" ? {
+		file.local ? {
 			key: "upload", icon: <CloudUploadOutlined />, label: "上传云端", disabled: importing || !!uploadingId,
 			onClick: ({domEvent}) => {
 				domEvent.stopPropagation();
@@ -127,7 +127,7 @@ export default function FileListPanel({
 			}
 		} : null,
 		file.local ? null : {key: "rename", icon: <EditOutlined />, label: "重命名", onClick: () => openRename(file)},
-		file.local && file.id!==activeFileId ? null : {key: "export", icon: <DownloadOutlined />, label: "导出", onClick: () => onExport(file.id)},
+		{key: "export", icon: <DownloadOutlined />, label: "导出", onClick: () => onExport(file.id)},
 		{
 			key: "delete",
 			icon: <DeleteOutlined />,

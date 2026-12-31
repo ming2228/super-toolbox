@@ -56,6 +56,9 @@ test("each runtime suggests the APIs shown in its dependency list", () => {
 	assert.ok(suggest('decimal("1"):|', "lua").includes("plus"));
 	assert.ok(suggest('decimal("1"):plus("2"):|', "lua").includes("times"));
 	assert.ok(suggest('math.|', "lua").includes("floor"));
+	assert.deepEqual(suggest("os.|", "lua"), ["date","time","difftime"]);
+	assert.ok(suggest("str|", "lua").includes("stringifyJson"));
+	assert.ok(suggest("try|", "lua").includes("tryParseJson"));
 	assert.ok(suggest("decimal($data->price)->ad|", "php").includes("add"));
 	assert.ok(suggest("decimal('1')->sub(1)->|", "php").includes("mul"));
 	assert.ok(suggest("json_de|", "php").includes("json_decode_exact"));
@@ -66,4 +69,41 @@ test("each runtime suggests the APIs shown in its dependency list", () => {
 	assert.ok(!suggest("JSON.|", "ruby").includes("stringify"));
 	assert.ok(suggest("decimal('1').plus('2').|").includes("div"));
 	assert.deepEqual(suggest("data.JSON.|", "javascript", '{"JSON":{"custom":true}}'),["custom"]);
+});
+
+const sample = '[{"shop":{"id":1},"a-b":2,"lines":[{"sku":"a"}]},{"shop":{"商品名":"b"}},{"later":"incomplete';
+function pipeline(code:string, language:Language="javascript", json=sample) {
+	const pos=code.indexOf("|");
+	const state=EditorState.create({
+		doc:code.replace("|",""),
+		extensions:language==="javascript" || language==="typescript" ? [javascript({typescript:language==="typescript"})] : []
+	});
+	const result=scriptCompletion(language,json,undefined,true)(new CompletionContext(state,pos,false));
+	return result?.options.map(item=>item.label) ?? [];
+}
+
+test("pipeline suggests document fields across heterogeneous and incomplete samples",()=>{
+	for(const [language,code] of [
+		["javascript","item.shop.|"],["typescript","item?.shop.|"],["python",'item.get("shop").get("|")'],
+		["php","$item->shop->|"],["ruby",'item["shop"]["|"]'],["lua","item.shop.|"]
+	] as const) {
+		assert.deepEqual(pipeline(code,language),["id","商品名"],language);
+		const variables=pipeline("i|",language);
+		for(const variable of ["item","index","length"]) assert.ok(variables.includes(language==="php"?"$"+variable:variable));
+		assert.ok(!variables.includes(language==="php"?"$data":"data"));
+	}
+	assert.deepEqual(pipeline("item.|"),["shop","a-b","lines","later"]);
+	assert.deepEqual(pipeline("item.lines.map(x=>x.|)"),["sku"]);
+	assert.deepEqual(pipeline("item.lines[1].|","lua"),["sku"]);
+	assert.deepEqual(pipeline('item["lines"][0]["|"]'),["sku"]);
+	assert.deepEqual(pipeline("// item.|"),[]);
+});
+
+test("object pipelines suggest value fields and expose key without index",()=>{
+	const object='{"one":{"name":"one"},"two":{"price":2}}';
+	assert.deepEqual(pipeline("value.|","javascript",object),["name","price"]);
+	const php=pipeline("$|","php",object);
+	assert.ok(php.includes("$value") && php.includes("$key") && !php.includes("$index"));
+	assert.ok(pipeline("dayjs(item.created).|").includes("unix"));
+	assert.ok(pipeline("dayjs.unix(123).|").includes("format"));
 });

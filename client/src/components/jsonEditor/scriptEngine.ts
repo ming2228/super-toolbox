@@ -11,7 +11,6 @@ export function isBuiltin(language:Language): language is BuiltinLanguage {
 export type ScriptInput = {code: string; source: string} & (
 	{language: OptionalLanguage; bytes: ArrayBuffer} | {language: BuiltinLanguage}
 );
-export type WorkerInput = ScriptInput | {formatOnly:true; source:string};
 export type ScriptOutcome = {logs:string[]} & ({result:string} | {error:string; line?:number});
 
 export async function runScript(language:Language, code:string, source:string, signal:AbortSignal) {
@@ -21,12 +20,7 @@ export async function runScript(language:Language, code:string, source:string, s
 	return runWorker(input,signal);
 }
 
-export async function formatSource(source:string, signal:AbortSignal) {
-	const {result} = await runWorker({formatOnly:true,source}, signal);
-	return result;
-}
-
-async function runWorker(input:WorkerInput, signal:AbortSignal) {
+async function runWorker(input:ScriptInput, signal:AbortSignal) {
 	signal.throwIfAborted();
 	const worker = new Worker(new URL("./script.worker.ts", import.meta.url), {type:"module"});
 	let timeout: ReturnType<typeof setTimeout> | undefined;

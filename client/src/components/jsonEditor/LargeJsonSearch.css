@@ -1,0 +1,41 @@
+.large-json-workspace .continuous-search {
+  display: block;
+  position: relative;
+  padding: 3px 26px 3px 4px;
+  line-height: 1.5;
+  font-size: 12px;
+  color: #ddd;
+}
+.continuous-search .search-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin-block: 1px;
+}
+.continuous-search .search-line input[type=text] {
+  font: inherit;
+  width: 13em;
+  max-width: 100%;
+  padding: 0 3px;
+  border: 1px solid #555;
+  border-radius: 2px;
+  color: inherit;
+  background: #1e1e1e;
+}
+.continuous-search button {
+  border: none;
+  background: transparent;
+  font: inherit;
+  padding: 1px 6px;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 2px;
+}
+.continuous-search button:hover:enabled { background: #494949; }
+.continuous-search button:disabled { color: #888; cursor: default; }
+.continuous-search label { display: inline-flex; align-items: center; margin-inline: 3px; white-space: nowrap; }
+.continuous-search label input { margin: 0 3px 0 0; }
+.continuous-search .search-close { position: absolute; inset: 3px 0 auto auto; }
+.continuous-search output { margin-left: 5px; }
+.continuous-search [role=alert] { color: #ffab91; }

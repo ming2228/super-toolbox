@@ -1,5 +1,8 @@
-import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from "react";
-import {Alert, Button, Input, type InputRef, Spin, message} from "antd";
+import {editorSelection,queryForSelection} from "./selectionSearch.ts";
+import {forwardRef, useLayoutEffect, useEffect, useImperativeHandle, useMemo, useRef, useState} from "react";
+import {Alert, Button, Spin, message} from "antd";
+import {pattern,type SearchOptions} from "../../utils/largeJsonSearch.ts";
+import "./LargeJsonSearch.css";
 import JsonDocumentActions from "./JsonDocumentActions.tsx";
 import {type LargeJson} from "../../utils/jsonPages.ts";
 import {CloudUploadOutlined, SaveOutlined, CloseOutlined} from "@ant-design/icons";
@@ -9,15 +12,17 @@ import ContinuousMenu from "./ContinuousMenu.tsx";
 import {Mode,type JsonEditor,type OnRenderMenu} from "vanilla-jsoneditor-cn";
 import {useJsonNumbering} from "./useJsonNumbering.ts";
 import ContinuousJson from "./ContinuousJson.tsx";
-import {recordDraftRedo} from "../../utils/jsonPreferences.ts";
+import {pageChange,restorePage} from "../../utils/largeJsonHistory.ts";
+import {historyFor,recordPages,setHistory} from "../../utils/jsonPreferences.ts";
 import {useJsonAutosave,type LocalSave} from "./useJsonAutosave.tsx";
 
 export type LargeJsonHandle = {
 	flush: () => Promise<LargeJson>;
-	undoDraft: (part:number)=>Promise<void>;
-	redoDraft: (part:number,text:string)=>void;
+	syncInput:()=>void;
+	travel:(redo:boolean)=>Promise<void>;
 };
 type Props = {
+	onClearRoot?:()=>void;
 	onReady?:()=>void;
 	onPipeline:(stage:"filter"|"sort")=>void;
 	id: string; meta: LargeJson;
@@ -32,7 +37,7 @@ type Props = {
 };
 
 export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
-	id,meta,onReady,onPipeline,onChange,onExport,local,uploading,onUpload,prefs,onPrefs,history
+	id,meta,onClearRoot,onReady,onPipeline,onChange,onExport,local,uploading,onUpload,prefs,onPrefs,history
 },ref) {
 	const [doc] = useState(() => {
 		const model = new LargeJsonDocument(id,meta);
@@ -45,7 +50,11 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 	useEffect(()=>{if(numbering.error) onReady?.();},[numbering.error,onReady]);
 	const [foldState,setFoldState]=useState(()=>typeof prefs.expanded==="boolean" ? {expanded:prefs.expanded} : undefined);
 	const active = useKeepAliveActive();
-	const input = useRef<InputRef>(null);
+	const input = useRef<HTMLInputElement>(null);
+	const workspace=useRef<HTMLDivElement>(null);
+	const cursorRef=useRef<Match|undefined>(undefined);
+	const [options,setOptions]=useState<SearchOptions>({caseSensitive:false,regexp:false,wholeWord:false});
+	const [count,setCount]=useState<number>();
 	const [searchOpen,setSearchOpen] = useState(false);
 	const [replacement,setReplacement] = useState("");
 	const [page,setPage] = useState(() => {
@@ -54,6 +63,7 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 	});
 	const [mode,setMode] = useState(() => !readOnly && prefs.viewMode===Mode.tree ? Mode.tree :
 		prefs.viewMode===Mode.table && meta.array ? Mode.table : Mode.text);
+	const [patchers]=useState(()=>new Map<number,(text:string)=>void>());
 	const [editors] = useState(()=>new Map<number,JsonEditor>());
 	function syncInput() {
 		for (const editor of editors.values()) editor.validate();
@@ -75,11 +85,23 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 	const [replacing,setReplacing] = useState(false);
 	const [formatting,setFormatting] = useState(false);
 	const {queue,status,saving,canSave} = useJsonAutosave(readOnly ? undefined : id,async () => {
-		await doc.writeChanges(updated => onChange(doc.dirty,updated));
+		await doc.writeChanges(updated => {
+			const current=historyFor(id);
+			if(current.steps.length && current.version!==String(updated.revision))
+				setHistory(id,{...current,version:String(updated.revision)});
+			onChange(doc.dirty,updated);
+		});
 	},syncInput,local);
 	const [indent,setIndent] = useState(doc.space);
 	const [query,setQuery] = useState("");
 	const [focus,setFocus] = useState<Match & {seq:number}>();
+	const expression = options.regexp ? query : query.replace(/\\([nrt\\])/g,(_,key:string)=>key==="n"?"\n":key==="r"?"\r":key==="t"?"\t":"\\");
+	const invalid=useMemo(()=>{
+		try { pattern(expression,options); }
+		catch { return "正则表达式无效"; }
+	},[expression,options]);
+	const highlights=useMemo(()=>!searchOpen || !expression || invalid ? undefined :
+		(index:number,text:string)=>doc.highlights(index,text,expression,options),[doc,expression,invalid,options,searchOpen]);
 	const [progress,setProgress] = useState("");
 	const operation = useRef(0);
 	useEffect(() => () => { ++operation.current; },[]);
@@ -87,14 +109,32 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 		operation.current++;
 		setProgress("");
 	}
+	function invalidate() {
+		cancel();
+		setCount(undefined);
+		setFocus(undefined);
+	}
 	function closeSearch() {
 		cancel();
 		setFocus(undefined);
 		setSearchOpen(false);
 	}
+	function selectSearch() {
+		input.current?.focus();
+		input.current?.select();
+	}
+	const [searchRequest,setSearchRequest]=useState(0);
+	useLayoutEffect(()=>{if(searchOpen) selectSearch();},[searchOpen,searchRequest]);
 	function openSearch() {
+		if(replacing) return;
+		const root=workspace.current?.querySelector<HTMLElement>(".continuous-json");
+		const selected=root && queryForSelection(editorSelection(root),options.regexp);
+		if(selected) {
+			invalidate();
+			setQuery(selected);
+		}
+		setSearchRequest(n=>n+1);
 		setSearchOpen(true);
-		requestAnimationFrame(()=>input.current?.focus({cursor:"all"}));
 	}
 	useEffect(()=>{
 		if (!active) return;
@@ -102,7 +142,11 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 			if (event.isComposing || document.querySelector(".ant-modal-wrap:not([style*='display: none'])")) return;
 			const mod=event.ctrlKey || event.metaKey;
 			const letter=event.key.toLowerCase();
-			if (mod && (letter==="f" || letter==="h" || letter==="g")) {
+			if(searchOpen && ((mod && letter==="g") || event.key==="F3")) {
+				event.preventDefault();
+				event.stopPropagation();
+				void run(event.shiftKey ? "previous" : "next");
+			} else if (mod && (letter==="f" || letter==="h" || letter==="g")) {
 				event.preventDefault();
 				event.stopPropagation();
 				openSearch();
@@ -114,9 +158,11 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 		};
 		window.addEventListener("keydown",key,true);
 		return ()=>window.removeEventListener("keydown",key,true);
-	},[active,searchOpen]);
+	});
 
-	function edit(index:number,text:string) {
+	function edit(index:number,text:string,previous:string) {
+		recordPages(id,[pageChange(index,previous,text)],doc.meta.revision);
+		setCount(undefined);
 		const dirty = doc.dirty;
 		doc.edit(index,text);
 		numbering.update([[index,text]]);
@@ -130,27 +176,43 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 		await queue.flush();
 		return doc.meta;
 	}
-	function showDraft(part:number) {
-		setMode(Mode.text);
-		setPage(part);
-		setFocus(undefined);
-		setRetry(n=>n+1);
+	const pending=useRef(Promise.resolve());
+	async function restore(redo:boolean) {
+		const history=historyFor(id);
+		const step=history.steps[history.position-(redo?0:1)];
+		if(!step?.pages) return;
+		if(history.version!==String(doc.meta.revision)) throw Error("文档版本已变化，无法恢复此操作");
+		const pages=new Map<number,string>();
+		for(const change of step.pages) {
+			const text=await restorePage(await doc.page(change.part),change,redo);
+			pages.set(change.part,text);
+		}
+		// A save may advance the revision while the Blob is being decoded.
+		// A concurrent edit, on the other hand, must never be overwritten.
+		const live=historyFor(id);
+		if(live.steps!==history.steps || live.position!==history.position || live.version!==String(doc.meta.revision))
+			throw Error("文档有新修改，请重新执行撤销或重做");
+		invalidate();
+		cursorRef.current=undefined;
+		for(const [index,text] of pages) doc.edit(index,text);
+		numbering.update(pages);
+		setHistory(id,{...live,position:live.position+(redo?1:-1)});
+		queue.edit(doc.meta.bytes);
+		onChange(true);
+		if(mode!==Mode.text && !doc.validDrafts()) {
+			setMode(Mode.text);
+			setPage(step.part);
+			return;
+		}
+		for(const [index,text] of pages)
+			patchers.get(index)?.(mode===Mode.text ? doc.members(text) : text);
 	}
 	useImperativeHandle(ref, () => ({
-		flush,
-		async undoDraft(part) {
-			const change=await doc.undoDraft(part);
-			if(!change) return;
-			recordDraftRedo(id,part,change.text,doc.meta.revision);
-			queue.reset();
-			if(doc.dirty) queue.edit(doc.meta.bytes);
-			onChange(doc.dirty);
-			numbering.update([[part,change.original]]);
-			showDraft(part);
-		},
-		redoDraft(part,text) {
-			edit(part,text);
-			showDraft(part);
+		flush,syncInput,
+		travel(redo) {
+			const next=pending.current.then(()=>restore(redo));
+			pending.current=next.catch(()=>{});
+			return next;
 		}
 	}));
 
@@ -162,6 +224,8 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 			await doc.reformat(space);
 			numbering.resetLayout();
 			if (doc.dirty) queue.edit(doc.meta.bytes);
+			setCount(undefined);
+			cursorRef.current=undefined;
 			setIndent(space);
 			onPrefs({indent:space});
 			setFocus(undefined);
@@ -171,9 +235,9 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 			message.error(e instanceof Error ? e.message : "格式化失败");
 		} finally { setFormatting(false); }
 	}
-	type Action = "validate" | "next" | "previous" | "replace" | "all";
+	type Action = "count" | "validate" | "next" | "previous" | "replace" | "all";
 	async function run(action:Action) {
-		if (disabled || (action!=="validate" && !query)) return;
+		if (disabled || (action!=="validate" && (!expression || invalid))) return;
 		syncInput();
 		const seq = ++operation.current;
 		const replacing = action==="replace" || action==="all";
@@ -192,26 +256,34 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 				if (seq===operation.current) message.success("全文校验通过");
 				return;
 			}
+			if(action==="count") {
+				const total=await doc.count(expression,report,options);
+				if(seq===operation.current) setCount(total);
+				return;
+			}
 			if (replacing) {
 				if (readOnly || (action==="replace" && !focus)) return;
 				setReplacing(true);
-				const {count,pages}=await doc.replace(query,replacement,action==="all" ? undefined : focus,report);
+				const {count,pages,changes}=await doc.replace(expression,replacement,action==="all" ? undefined : focus,report,options);
 				if (!count) {
 					if (seq===operation.current) message.info("没有需要替换的内容");
 					return;
 				}
+				setCount(undefined);
+				cursorRef.current=undefined;
+				recordPages(id,changes,doc.meta.revision);
 				numbering.update(pages);
 				queue.edit(doc.meta.bytes);
 				onChange(true);
-				setPage(focus?.index ?? visiblePage.current);
+				setPage(focus && focus.index>=0 && focus.index<meta.parts ? focus.index : visiblePage.current);
 				setFocus(undefined);
 				setRetry(n=>n+1);
 				message.success("已替换 "+count+" 处");
 				return;
 			}
-			const match = await doc.find(query,focus,report,action==="previous");
+			const match = await doc.find(expression,focus??cursorRef.current,report,action==="previous",options);
 			if (seq!==operation.current) return;
-			if (!match) {message.info("未找到匹配文本"); return;}
+			if (!match) {setCount(0);message.info("未找到匹配文本"); return;}
 			if (mode!==Mode.text) changeMode(Mode.text);
 			setFocus({...match,seq});
 		} catch (e) {
@@ -226,6 +298,8 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 		onPrefs({expanded});
 	}
 	const disabled = !!progress || replacing || saving || formatting || uploading || (!readOnly && !numbering.positions);
+	const cannotFind=disabled||!expression||!!invalid;
+	const protectedMatch=!focus || !!focus.protected || focus.index<0 || focus.index>=meta.parts;
 	const renderMenu:OnRenderMenu=(items)=>items.map(item=>{
 		if(item.type!=="button") return item;
 		if(item.className?.includes("jse-group-button")) {
@@ -254,15 +328,19 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 			case "jse-undo":
 			case "jse-redo": {
 				const redo=item.className==="jse-redo";
-				return {...item,title:redo?"重做":"撤销",disabled:redo?doc.dirty||!history.canRedo:!doc.dirty&&!history.canUndo,
-					onClick:()=>history.travel(redo)};
+				return {...item,title:redo?"重做":"撤销",disabled:disabled && !saving || (redo?!history.canRedo:!history.canUndo),
+					onClick:()=>{
+						// A disabled last-step button loses focus and would swallow the next shortcut.
+						workspace.current?.closest<HTMLElement>(".json-editor-page")?.focus({preventScroll:true});
+						history.travel(redo);
+					}};
 			}
 			default:
 				// Selection-specific commands cannot operate on the empty menu host.
 				return {...item,disabled:true};
 		}
 	});
-	return <div className="large-json-workspace json-editor-panel">
+	return <div ref={workspace} className="large-json-workspace json-editor-panel">
 			<ContinuousMenu mode={mode} render={renderMenu}>
 				{readOnly && <span title="当前文件无法按完整成员切分">只读</span>}
 				<JsonDocumentActions large mode="json" status={!readOnly && status}
@@ -279,25 +357,36 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 				{progress && <Button size="small" onClick={cancel}>取消{progress}</Button>}
 			</ContinuousMenu>
 			{searchOpen && <div className="continuous-search" role="search">
-				<Input ref={input} placeholder="查找内容" title="区分大小写，按文本查找" disabled={!!progress} value={query} allowClear
-					onChange={e=>{cancel();setQuery(e.target.value);setFocus(undefined);}}
-					onPressEnter={e=>void run(e.shiftKey ? "previous" : "next")}/>
-				<Button disabled={!query || disabled} onClick={()=>void run("previous")}>上一个</Button>
-				<Button disabled={!query || disabled} onClick={()=>void run("next")}>下一个</Button>
-				{!readOnly && <>
-					<Input placeholder="替换为" value={replacement} allowClear disabled={!!progress}
-						onChange={e=>setReplacement(e.target.value)} onPressEnter={()=>void run("replace")}/>
-					<Button disabled={!focus || disabled} onClick={()=>void run("replace")}>替换</Button>
-					<Button disabled={!query || disabled} onClick={()=>void run("all")}>全部替换</Button>
-				</>}
-				<Button type="text" aria-label="关闭查找" icon={<CloseOutlined/>} onClick={closeSearch}/>
+				<div className="search-line">
+					<input type="text" ref={input} placeholder="查找内容" aria-label="查找内容" value={query}
+						title="可用 \n 匹配换行" disabled={replacing}
+						onChange={e=>{invalidate();setQuery(e.target.value);}}
+						onKeyDown={e=>{if(e.key==="Enter" && !e.nativeEvent.isComposing) void run(e.shiftKey ? "previous" : "next");}}/>
+					<button disabled={cannotFind} onClick={()=>void run("next")}>下一个</button>
+					<button disabled={cannotFind} onClick={()=>void run("previous")}>上一个</button>
+					<button disabled={cannotFind} title="统计全文，在每个可见分块高亮前 10,000 处" onClick={()=>void run("count")}>全部</button>
+					{(["caseSensitive","regexp","wholeWord"] as const).map(key=>
+						<label key={key}><input type="checkbox" checked={options[key]} disabled={replacing}
+							onChange={e=>{invalidate();setOptions({...options,[key]:e.target.checked});}}/>
+							{{caseSensitive:"区分大小写",regexp:"正则表达式",wholeWord:"全词匹配"}[key]}</label>)}
+					{invalid ? <span role="alert">{invalid}</span> : count!==undefined && <output>共 {count.toLocaleString()} 处</output>}
+				</div>
+				{!readOnly && <div className="search-line">
+					<input type="text" placeholder="替换为" aria-label="替换为" value={replacement} disabled={!!progress}
+						onChange={e=>setReplacement(e.target.value)}
+						onKeyDown={e=>{if(e.key==="Enter" && !e.nativeEvent.isComposing && !protectedMatch) void run("replace");}}/>
+					<button disabled={protectedMatch || cannotFind} onClick={()=>void run("replace")}>替换</button>
+					<button disabled={cannotFind} onClick={()=>void run("all")}>全部替换</button>
+					{focus?.protected ? <span>跨段分隔符受保护</span> : options.regexp && <span>仅匹配段内非空文本，替换支持 $1 等捕获组</span>}
+				</div>}
+				<button className="search-close" aria-label="关闭查找" onClick={closeSearch}><CloseOutlined/></button>
 			</div>}
 			{numbering.error ? <Alert type="error" title={numbering.error} action={<Button onClick={numbering.retry}>重试</Button>}/> :
 				!readOnly && !numbering.positions ? <Spin/> :
-				<ContinuousJson onReady={onReady} foldState={foldState} locked={formatting || replacing} positions={numbering.positions} key={retry+"-"+mode} parts={meta.parts} array={meta.array} mode={mode}
+				<ContinuousJson onClearRoot={onClearRoot} cursorRef={cursorRef} highlights={highlights} onReady={onReady} foldState={foldState} locked={formatting || replacing} positions={numbering.positions} key={retry+"-"+mode} parts={meta.parts} array={meta.array} mode={mode}
 					editors={editors} indent={doc.space} onMode={changeMode}
 					load={index=>mode===Mode.text ? doc.inner(index) : doc.page(index)}
 					initialPage={page} onVisible={index=>{visiblePage.current=index;}}
-					onEdit={(index,text)=>edit(index,mode===Mode.text ? doc.wrap(text) : text)} focus={focus}/>}
+					patchers={patchers} onEdit={(index,text,old)=>edit(index,mode===Mode.text ? doc.wrap(text) : text,mode===Mode.text ? doc.wrap(old) : old)} focus={focus}/>}
 	</div>;
 });
