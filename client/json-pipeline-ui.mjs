@@ -33,10 +33,26 @@ async function seedOrders(){
 	await send("/finish","POST",{name:"timing.json",parts:500,bytes,array:true,object:false});
 	console.log("Seeded 500000 synthetic orders, 400 MiB, 500 cloud chunks");
 }
+async function seedReplay(){
+	const url=base+"/jsonEditor/large/"+randomUUID();
+	const send=async(path,method,data)=>{
+		const result=await (await request(url+path,{method,headers:{"content-type":"application/json"},body:JSON.stringify(data)})).json();
+		assert.equal(result.code,200,result.message);
+	};
+	let bytes=1;
+	for(let i=0;i<12;i++){
+		const row={n:i===0?"bad":i<4?i:0,value:i===2?[7]:i,pad:"x".repeat(900000)};
+		const text=JSON.stringify(row);
+		bytes+=text.length+1;
+		await send("/chunks/"+i,"PUT",{text});
+	}
+	await send("/finish","POST",{name:"replay.json",parts:12,bytes,array:true,object:false});
+}
 let browser,page;
 try {
 	await cp(process.env.TEST_DIST || join(packaged,"web"),join(dir,"web"),{recursive:true});
 	if(process.env.TEST_TIMING) await seedOrders();
+	if(process.env.TEST_AST_REPLAY) await seedReplay();
 	const remote=!!process.env.TEST_REMOTE_WEB;
 	const origin=remote ? base.replace("127.0.0.1","toolbox.test") : base;
 	browser=await chromium.launch({channel:"chrome",headless:true,args:["--no-proxy-server","--unsafely-treat-insecure-origin-as-secure="+origin,"--host-resolver-rules=MAP toolbox.test 127.0.0.1"]});
@@ -53,12 +69,12 @@ try {
 	await page.getByText("JSON 编辑器",{exact:true}).first().click();
 	const panel=page.locator(".json-editor-file-panel");
 	await panel.waitFor();
-	const drop=async(name,large=false)=>panel.evaluate((target,{name,large})=>{
+	const drop=async(name,large=false,fixture)=>panel.evaluate((target,{name,large,fixture})=>{
 		const dataTransfer=new DataTransfer();
-		const data=large ? ['[{"id":2,"pad":"',"x".repeat(11*1024*1024),'"},{"id":1}]'] : ['[{"id":2},{"id":1},{"id":3}]'];
+		const data=fixture ? [JSON.stringify(fixture)] : large ? ['[{"id":2,"pad":"',"x".repeat(11*1024*1024),'"},{"id":1}]'] : ['[{"id":2},{"id":1},{"id":3}]'];
 		dataTransfer.items.add(new File(data,name,{type:"application/json"}));
 		target.dispatchEvent(new DragEvent("drop",{dataTransfer,bubbles:true}));
-	},{name,large});
+	},{name,large,fixture});
 	const dialog=page.locator(".ant-modal:visible");
 	const code=async text=>{
 		await dialog.locator(".json-script-code .cm-content").click();
@@ -68,6 +84,7 @@ try {
 	const open=async()=>{
 		await page.locator('button[title="脚本转换与过滤"]:visible').first().click();
 		await dialog.getByText(process.env.TEST_BASELINE?"过滤、排序与转换":"过滤、排序、转换").waitFor();
+		if (!process.env.TEST_BASELINE) assert.equal(await dialog.getByText(/整篇脚本/).count(),0);
 	};
 	const preview=dialog.locator(".json-script-viewer .cm-content");
 	const formatted=async expected=>{
@@ -75,8 +92,21 @@ try {
 		assert.equal((await preview.locator(".cm-line").allTextContents()).join("\n"),JSON.stringify(expected,null,2));
 		assert(await preview.locator(".cm-line span").count()>0);
 	};
+	// Short runs can finish between Playwright polls. Observe the rendered timer.
+	const observeTimer=async()=>dialog.evaluate(modal=>{
+		const observer=new MutationObserver(()=>{
+			const label=modal.textContent.match(/数据处理中 · \d+\.\d秒/);
+			if(label) {
+				window.lastTimer=label[0];
+				observer.disconnect();
+			}
+		});
+		window.lastTimer="";
+		observer.observe(modal,{subtree:true,childList:true,characterData:true});
+	});
+	const checkTimer=async action=>assert(await page.evaluate(()=>window.lastTimer),action+" 未显示运行计时");
 	const run=async expected=>{
-		await dialog.getByText("运行预览").click();
+		await dialog.getByText("运行预览",{exact:true}).click();
 		await dialog.getByText(/只读预览/).waitFor();
 		await formatted(expected);
 	};
@@ -91,7 +121,7 @@ try {
 		await tip.waitFor({state:"hidden"});
 		assert.equal((await confirm.innerText()).includes("内存不足"),large);
 		if(large) assert((await confirm.innerText()).includes("建议优先选择「应用到新文档」"));
-		assert(!await dialog.getByText(/应用到当前文档中/).isVisible());
+		assert(!await dialog.getByText(/数据处理中 ·/).isVisible());
 	};
 	const apply=async(large=false)=>{
 		if(process.env.TEST_BASELINE) await dialog.getByText("应用到当前文档").click();
@@ -116,9 +146,11 @@ try {
 			if(large) assert(await page.locator(".continuous-toolbar").isVisible());
 			else await check([{id:2},{id:1},{id:3}]);
 			await ask(large);
+			await observeTimer();
 			await confirm.locator(".ant-btn-primary").click();
 		}
 		await dialog.waitFor({state:"hidden"});
+		if(!process.env.TEST_BASELINE) await checkTimer("应用到当前文档");
 	};
 	const check=async expected=>{
 		await page.waitForFunction(want=>{
@@ -126,7 +158,428 @@ try {
 			try{return JSON.stringify(JSON.parse([...lines].map(l=>l.textContent).join("")))===want;}catch{return false;}
 		},JSON.stringify(expected));
 	};
-	if(process.env.TEST_TEMP_RESULT) {
+	const riskModal=page.locator(".ant-modal:visible").filter({hasText:"全文执行可能"});
+	if(process.env.TEST_DIAGNOSIS_MESSAGE) {
+		for(const [index,action] of ["应用到新文档","应用到当前文档","应用到新文档"].entries()) {
+			await drop("diagnosis-"+index+".json");
+			await check([{id:2},{id:1},{id:3}]);
+			await open();
+			await code("return item.id > 1");
+			await run([{id:2},{id:3}]);
+			await dialog.getByText(action,{exact:true}).click();
+			if(index===1) await confirm.locator(".ant-btn-primary").click();
+			const link=page.locator(".ant-message-notice").getByText("查看诊断",{exact:true});
+			await link.waitFor();
+			if(index===2) {
+				const start=Date.now();
+				await link.waitFor({state:"hidden",timeout:9000});
+				assert(Date.now()-start>6000);
+			} else {
+				await link.click();
+				await link.waitFor({state:"hidden",timeout:1500});
+				await dialog.locator(".ant-modal-confirm-title").filter({hasText:"AST 执行诊断"}).waitFor();
+				await dialog.locator(".ant-modal-confirm-btns .ant-btn-primary").click();
+				await dialog.waitFor({state:"hidden"});
+			}
+			console.log(action,index===2?"auto dismissed":"opened diagnosis and dismissed");
+		}
+	} else if(process.env.TEST_SELECTION_SEARCH) {
+		await drop("selection.json",false,[{name:"alpha",desc:"beta"}]);
+		const editor=page.locator(".json-editor-container");
+		async function checkSearch(root) {
+			const content=root.locator(".cm-content");
+			const find=root.locator(".cm-search [main-field]");
+			const replace=root.locator(".cm-search input[name=replace]");
+			async function select(word,shortcut) {
+				const token=content.getByText(word,{exact:false}).first();
+				await token.dblclick();
+				assert.equal(await page.evaluate(()=>getSelection().toString()),word);
+				await page.keyboard.press(shortcut);
+				await find.waitFor();
+				assert.equal(await find.inputValue(),word);
+				assert(await find.evaluate(el=>el===document.activeElement && el.selectionStart===0 && el.selectionEnd===el.value.length));
+			}
+			await select("alpha","ControlOrMeta+f");
+			await replace.fill("unchanged");
+			await select("beta","ControlOrMeta+h");
+			assert.equal(await replace.inputValue(),"unchanged");
+			await content.click();
+			await page.keyboard.press("ControlOrMeta+f");
+			assert.equal(await find.inputValue(),"beta");
+			await find.press("Escape");
+			await find.waitFor({state:"hidden"});
+		}
+		await checkSearch(editor);
+		console.log("Small JSON search prefill passed");
+		await open();
+		await code("return item.alpha + item.beta");
+		await checkSearch(dialog.locator(".json-script-code"));
+		console.log("Script search prefill passed");
+	} else if(process.env.TEST_SCRIPT_HISTORY) {
+		await drop("history.json");
+		await check([{id:2},{id:1},{id:3}]);
+		await open();
+		const editor=dialog.locator(".json-script-code .cm-content");
+		const content=()=>editor.locator(".cm-line").allTextContents().then(lines=>lines.join("\n"));
+		const waitCode=async value=>{
+			await page.waitForFunction(value=>[...document.querySelectorAll(".json-script-code .cm-content .cm-line")].map(line=>line.textContent).join("\n")===value,value);
+		};
+		const language=async name=>{
+			await dialog.locator(".ant-select").first().click();
+			await page.locator(".ant-select-dropdown:visible").getByText(name,{exact:true}).click();
+		};
+		const undo=()=>page.keyboard.press("ControlOrMeta+z");
+		const redo=()=>page.keyboard.press("ControlOrMeta+Shift+z");
+		const close=async()=>{
+			await dialog.locator(".ant-modal-close").click();
+			await dialog.waitFor({state:"hidden"});
+		};
+		await dialog.getByText("1 过滤").click();
+		await code("return item.id > 1");
+		await dialog.getByText("清空此步骤").click();
+		await waitCode("");
+		await undo();
+		await waitCode("return item.id > 1");
+		await redo();
+		await waitCode("");
+		await dialog.getByText(/插入示例/).click();
+		await page.locator(".ant-popover:visible button.ant-btn-text").first().click();
+		await editor.locator(".cm-line").first().filter({hasText:/./}).waitFor();
+		const example=await content();
+		await undo();
+		await waitCode("");
+		await redo();
+		await waitCode(example);
+		await dialog.getByText(/插入示例/).click();
+		await page.locator(".ant-popover:visible button.ant-btn-text").nth(1).click();
+		await dialog.filter({hasText:"替换当前步骤的脚本"}).locator(".ant-btn-primary").click();
+		await page.locator(".ant-modal:visible").filter({hasText:"替换当前步骤的脚本"}).waitFor({state:"hidden"});
+		await undo();
+		await waitCode(example);
+		await dialog.getByText("2 排序").click();
+		await waitCode("");
+		await code("return item.id");
+		await dialog.getByText("3 转换").click();
+		await waitCode("");
+		await code("return item");
+		await language("TypeScript");
+		await waitCode("");
+		await code("return item.id + 1");
+		await dialog.getByText("清空此步骤").click();
+		await language("JavaScript");
+		await waitCode("return item");
+		await dialog.getByText("2 排序").click();
+		await waitCode("return item.id");
+		await editor.focus();
+		await undo();
+		await waitCode("");
+		await dialog.getByText("1 过滤").click();
+		await waitCode(example);
+		await editor.focus();
+		await undo();
+		await waitCode("");
+		await redo();
+		await waitCode(example);
+		await dialog.getByText("保存配置",{exact:true}).click();
+		await page.getByText("配置已保存").waitFor();
+		await close();
+		await open();
+		await dialog.getByText("2 排序").click();
+		await waitCode("");
+		await editor.focus();
+		await redo();
+		await waitCode("return item.id");
+		await language("TypeScript");
+		await dialog.getByText("3 转换").click();
+		await editor.focus();
+		await undo();
+		await waitCode("return item.id + 1");
+		await close();
+		await drop("second-history.json",false,[{id:55}]);
+		await check([{id:55}]);
+		await open();
+		await waitCode("");
+		await editor.focus();
+		await undo();
+		assert.equal(await content(),"");
+		await close();
+		await panel.getByText("history.json",{exact:true}).click();
+		await check([{id:2},{id:1},{id:3}]);
+		await open();
+		await dialog.getByText("3 转换").click();
+		await waitCode("return item.id + 1");
+		console.log("Script history preserved across clear, insert, stage, language, save, reopen and document switch");
+	} else if(process.env.TEST_APPLY_CHECK) {
+		const rows=[{unit_id:"3"},{unit_id:["bad"]}];
+		await drop("risk.json",false,rows);
+		await check(rows);
+		await open();
+		await dialog.getByText("3 转换").click();
+		const create=dialog.getByRole("button",{name:"应用到新文档",exact:true});
+		const overwrite=dialog.getByRole("button",{name:"应用到当前文档",exact:true});
+		await code("try { item.unit_id = BigInt(unit_id); } catch (_) {}\nreturn item;");
+		await dialog.getByText(/未声明/).first().waitFor();
+		await run(rows);
+		assert(await create.isDisabled() && await overwrite.isDisabled());
+		await dialog.getByText("1 过滤").click();
+		assert(await create.isDisabled() && await overwrite.isDisabled());
+		await dialog.getByText("定位错误").click();
+		await page.waitForFunction(()=>window.getSelection()?.toString().includes("BigInt(unit_id)"));
+		await code("try {\n  item.unit_id=JSON.parse(item.unit_id);\n  item.done=true;\n} catch (_) {}\nreturn item;");
+		const expected=[{unit_id:3,done:true},rows[1]];
+		await run(expected);
+		await create.click();
+		await riskModal.getByText(/解析前先检查/).waitFor();
+		assert((await riskModal.innerText()).includes("回退 1 条"));
+		await riskModal.getByText("返回优化脚本").click();
+		await riskModal.waitFor({state:"hidden"});
+		await page.waitForFunction(()=>window.getSelection()?.toString().includes("JSON.parse(item.unit_id)"));
+		await overwrite.click();
+		await riskModal.getByText("执行结果将覆盖当前文档").waitFor();
+		assert.equal(await page.locator(".ant-popconfirm:visible").count(),0);
+		await riskModal.getByText("返回优化脚本").click();
+		await riskModal.waitFor({state:"hidden"});
+		await create.click();
+		await riskModal.getByText("仍然执行",{exact:true}).click();
+		await dialog.filter({hasText:"过滤、排序、转换"}).waitFor({state:"hidden"});
+		await check(expected);
+		console.log("Caught undeclared name blocked both writes, preview and jump passed, combined confirmation passed");
+	} else if(process.env.TEST_SAMPLE_AST) {
+		const fixture=["43","bad",""].map(unit_id=>({properties:"[1,2]",unit_id,custom_printer_text:["a"],unit_price:125,price:1000,amount:500}));
+		await drop("orders.json",false,fixture);
+		await check(fixture);
+		await open();
+		await dialog.getByText("3 转换").click();
+		await code("item.propertiesCopy = null;\ntry {\n  item.propertiesCopy = JSON.parse(item.properties);\n  item.propertiesCopyString = JSON.stringify(item.propertiesCopy);\n  item.custom_printer_text =    typeof item.custom_printer_text === \"object\"      ? JSON.stringify(item.custom_printer_text)      : null;\n  item.unit_id = JSON.parse(item.unit_id);\n} catch (error) {}\n\nconst d_100 = decimal(100);\nitem.unit_price = decimal(item.unit_price).div(d_100);\nitem.price = decimal(item.price).div(d_100);\nitem.amount = decimal(item.amount).div(d_100);\n\nreturn item;");
+		await dialog.getByText("静态检查通过").waitFor();
+		await dialog.getByText("运行预览",{exact:true}).click();
+		await dialog.getByText(/只读预览/).waitFor();
+		assert.equal(await dialog.getByText(/样本回退至原语言执行/).count(),0);
+		await dialog.getByText("AST 执行诊断",{exact:true}).click();
+		const pop=page.locator(".ant-popover:visible");
+		await pop.getByText("样本实际检测").waitFor();
+		console.log(await pop.innerText());
+		await pop.getByText(/已处理异常 2 条/).waitFor();
+		await pop.getByText("第 6 行",{exact:true}).click();
+		await page.waitForFunction(()=>window.getSelection()?.toString().includes("JSON.parse(item.unit_id)"));
+		await code("return item;");
+		await dialog.getByText(/样本回退至原语言执行/).waitFor({state:"hidden"});
+		await dialog.getByText("AST 执行诊断",{exact:true}).click();
+		await pop.getByText(/AST 3 .* 3 条/).waitFor();
+		console.log("Handled exceptions without replay, line selection and invalidation passed");
+	} else if(process.env.TEST_MULTILINE) {
+		const row={properties:'[1,2]',custom_printer_text:["a"],unit_price:125,price:1000,amount:500};
+		await drop("orders.json",false,[row]);
+		await check([row]);
+		await open();
+		await dialog.getByText("3 转换").click();
+		const editor=dialog.locator(".json-script-code .cm-content");
+		const bar=dialog.locator(".script-lint-bar");
+		await code("item.propertiesCopy = null;\nreturn item.");
+		await page.keyboard.type("propertiesC");
+		await page.locator(".cm-tooltip-autocomplete:visible").getByText("propertiesCopy",{exact:true}).waitFor();
+		await page.keyboard.press("Escape");
+		await code("item.propertiesCopy = null;\ntry {\n  item.propertiesCopy = JSON.parse(item.properties);\n  item.propertiesCopyString = JSON.stringify(item.propertiesCopy);\n  item.custom_printer_text =    typeof item.custom_printer_text === \"object\"      ? JSON.stringify(item.custom_printer_text)      : null;\n} catch (error) {}\n\nconst d_100 = decimal(100);\nitem.unit_price = decimal(item.unit_price).div(d_100);\nitem.price = decimal(item.price).div(d_100);\nitem.amount = decimal(item.amount).div(d_100);\n\nreturn item;");
+		const diagnose=dialog.getByText("AST 执行诊断",{exact:true});
+		const diagnosis=page.locator(".ant-popover:visible").getByText(/转换 · 可使用 AST/);
+		for(const format of [false,true]) {
+			if(format) {
+				await bar.getByText("格式化",{exact:true}).click();
+				await editor.locator(".cm-line").filter({hasText:/^\s*: null;/}).waitFor();
+			}
+			await bar.getByText("静态检查通过").waitFor();
+			await diagnose.click();
+			await diagnosis.waitFor();
+			await diagnose.click();
+			await diagnosis.waitFor({state:"hidden"});
+		}
+		await dialog.getByText("应用到新文档",{exact:true}).click();
+		await dialog.waitFor({state:"hidden"});
+		await check([{...row,custom_printer_text:'["a"]',unit_price:1.25,price:10,amount:5,propertiesCopy:[1,2],propertiesCopyString:'[1,2]'}]);
+		console.log("Field completion, valid lint, AST before/after format and new document passed");
+	} else if(process.env.TEST_SCRIPT_EDIT) {
+		await drop("edit.json");
+		await check([{id:2},{id:1},{id:3}]);
+		await open();
+		const editor=dialog.locator(".json-script-code .cm-content");
+		const lines=editor.locator(".cm-line");
+		const content=async()=>(await lines.allTextContents()).join("\n");
+		const menu=page.locator(".ant-dropdown:visible");
+		const action=async(target,label)=>{
+			await target.click({button:"right"});
+			await menu.getByText(label,{exact:true}).click();
+			await menu.waitFor({state:"hidden"});
+		};
+		const source="const a=1;\nconst b=2;\nconst c=3;\nreturn item.id>a+b-c";
+		await code(source);
+		const keywords=editor.getByText("const",{exact:true});
+		const start=await keywords.first().boundingBox(),end=await keywords.last().boundingBox();
+		await page.mouse.move(start.x+1,start.y+start.height/2);
+		await page.mouse.down({button:"middle"});
+		await page.mouse.move(start.x+1,end.y+end.height/2,{steps:6});
+		await page.mouse.up({button:"middle"});
+		await page.keyboard.type("//");
+		assert.equal(await content(),source.replaceAll("const","//const"));
+		await page.keyboard.press("ControlOrMeta+z");
+		assert.equal(await content(),source);
+		await action(lines.nth(1).getByText("b",{exact:true}),"重命名变量");
+		const menuInput=page.getByPlaceholder("新变量名");
+		assert.equal(await menuInput.inputValue(),"b");
+		await menuInput.press("Escape");
+		await menuInput.waitFor({state:"hidden"});
+
+		await dialog.getByText("3 转换").click();
+		await code("const amount=item.id;\nreturn amount+1 * 1");
+		const usage=lines.nth(1).getByText("amount",{exact:true});
+		await usage.click();
+		await editor.locator(".cm-script-reference").nth(1).waitFor();
+		assert.deepEqual(await editor.locator(".cm-script-reference").allTextContents(),["amount","amount"]);
+		await usage.click({modifiers:["ControlOrMeta"]});
+		assert(await lines.first().evaluate(line=>line.contains(window.getSelection().focusNode)),"未跳转到变量声明行");
+		await page.keyboard.press("F2");
+		const rename=page.getByPlaceholder("新变量名");
+		await rename.fill("total");
+		await rename.press("Enter");
+		await rename.waitFor({state:"hidden"});
+		assert.equal(await content(),"const total=item.id;\nreturn total+1 * 1");
+		const field=editor.getByText("id",{exact:true});
+		await field.hover();
+		await page.locator(".cm-script-hover").filter({hasText:/样本.*缺失.*null/}).waitFor();
+		await lines.nth(1).getByText("total",{exact:true}).click();
+		await page.keyboard.press("End");
+		for(let i=0;i<4;i++) await page.keyboard.press("ArrowLeft");
+		for(let i=0;i<"total+1".length;i++) await page.keyboard.press("Shift+ArrowLeft");
+		await action(lines.nth(1).getByText("total",{exact:true}),"格式化选中代码");
+		await lines.nth(1).filter({hasText:"total + 1"}).waitFor();
+		assert.equal(await content(),"const total=item.id;\nreturn total + 1 * 1");
+		await field.click();
+		await action(field,"格式化代码");
+		await lines.first().filter({hasText:"total = item.id"}).waitFor();
+		assert.equal(await content(),"const total = item.id;\nreturn total + 1 * 1;");
+		await dialog.locator(".script-lint-bar").getByText("静态检查通过").waitFor();
+		await action(field,"运行预览");
+		await dialog.getByText(/只读预览/).waitFor();
+		await formatted([3,2,4]);
+		console.log("Script multi-cursor undo, references, jump, rename, hover and context menu passed");
+	} else if(process.env.TEST_SCRIPT_LINT) {
+		await drop("lint.json");
+		await check([{id:2},{id:1},{id:3}]);
+		await open();
+		const bar=dialog.locator(".script-lint-bar");
+		const editor=dialog.locator(".json-script-code .cm-content");
+		const button=dialog.getByRole("button",{name:"运行预览"});
+		const content=()=>editor.locator(".cm-line").allTextContents().then(lines=>lines.join("\n"));
+		await code("const dayjs=1; return item");
+		await bar.getByText(/预置变量/).waitFor();
+		assert(await button.isDisabled());
+		await dialog.getByText("3 转换").click();
+		await dialog.getByText("请先修复过滤脚本错误").click();
+		await dialog.getByText("清空此步骤").click();
+		await dialog.getByText("3 转换").click();
+		await code("item.copy=null; try {item.copy=JSON.parse(item.id)} catch(error){} return item");
+		await bar.getByText("静态检查通过").waitFor();
+		assert(await button.isEnabled());
+		await code("try {item.copy=JSON.parse(properties)} catch(e){} return item");
+		await editor.locator(".cm-lintRange-error").waitFor();
+		assert(await button.isEnabled());
+		await code("return (");
+		await bar.getByText(/错误/).waitFor();
+		assert(await button.isDisabled());
+		for(const [name,bad,good] of [
+			["TypeScript","const item=0","return item.id+1"],
+			["Lua","local os=1","return item.id+1"],
+			["Python","Decimal=1",'return item["id"]+1'],
+			["PHP","$item=1;","return $item->id+1;"],
+			["Ruby","item=1",'return item["id"]+1'],
+			["JavaScript","item=1","return item.id+1"]
+		]){
+			await dialog.locator(".ant-select").first().click();
+			await page.locator(".ant-select-dropdown:visible").getByText(name,{exact:true}).click();
+			await code(bad);
+			await bar.getByText(/错误/).waitFor();
+			assert(await button.isDisabled(),name);
+			await code(good);
+			await bar.getByText("静态检查通过").waitFor();
+			await page.keyboard.press("ControlOrMeta+Alt+l");
+			await editor.getByText(/\+ 1/).first().waitFor();
+			await page.keyboard.press("ControlOrMeta+z");
+			assert.equal(await content(),good);
+			console.log(name,"lint, format and undo passed");
+		}
+		await code("return item.id+1 * 1");
+		await page.keyboard.press("End");
+		for(let i=0;i<4;i++) await page.keyboard.press("ArrowLeft");
+		for(let i=0;i<9;i++) await page.keyboard.press("Shift+ArrowLeft");
+		await bar.getByText("格式化",{exact:true}).click();
+		await editor.getByText(/\+ 1/).first().waitFor();
+		assert.equal(await content(),"return item.id + 1 * 1");
+		await run([3,2,4]);
+		console.log("Selection formatting and preview passed");
+	} else if(process.env.TEST_AST_REPLAY) {
+		await panel.locator(".json-editor-file-item").filter({hasText:"replay.json"}).click();
+		await page.locator(".continuous-json .cm-content").first().waitFor();
+		await open();
+		await code("return item.n * 2 > 0");
+		await dialog.getByText("2 排序").click();
+		await code("return -item.n");
+		await dialog.getByText("3 转换").click();
+		await code("return item.value * 2");
+		const diagnose=dialog.getByText("AST 执行诊断",{exact:true});
+		const diagnosis=page.locator(".ant-popover:visible").getByText(/转换 · 可使用 AST/);
+		await diagnose.click();
+		await diagnosis.waitFor();
+		await formatted([6,14,2]);
+		await diagnose.click();
+		await diagnosis.waitFor({state:"hidden"});
+		const elapsed=await dialog.getByText(/预览耗时/).innerText();
+		await diagnose.click();
+		await diagnosis.waitFor();
+		assert.equal(await dialog.getByText(/预览耗时/).innerText(),elapsed);
+		await diagnose.click();
+		await diagnosis.waitFor({state:"hidden"});
+		await dialog.getByText("应用到当前文档",{exact:true}).click();
+		await riskModal.getByText(/内存不足/).waitFor();
+		await riskModal.getByText("返回优化脚本").click();
+		await riskModal.waitFor({state:"hidden"});
+		await dialog.getByText("应用到新文档",{exact:true}).click();
+		await riskModal.getByText("仍然执行",{exact:true}).click();
+		await dialog.filter({hasText:"过滤、排序、转换"}).waitFor({state:"hidden"});
+		await check([6,14,2]);
+		await page.getByText("查看诊断",{exact:true}).click();
+		await dialog.getByText(/全文实际执行/).waitFor();
+		console.log(await dialog.innerText());
+		assert.equal(calls.filter(path=>path.endsWith("/preview")).length,2);
+		assert((await dialog.innerText()).includes("转换 · AST 2 条 · 原语言 1 条"));
+	} else if(process.env.TEST_SCRIPT_LIMITS) {
+		await drop("limits.json");
+		await check([{id:2},{id:1},{id:3}]);
+		await open();
+		await dialog.getByText("3 转换").click();
+		await code("item.id=item.id+1;".repeat(128)+"return item");
+		await run([{id:130},{id:129},{id:131}]);
+		const create=dialog.getByText("应用到新文档",{exact:true});
+		const prompt=riskModal;
+		await create.click();
+		await prompt.getByText(/128 条语句/).waitFor();
+		assert((await prompt.innerText()).includes("分批处理"));
+		await prompt.locator(".ant-btn-default").click();
+		await prompt.waitFor({state:"hidden"});
+		await dialog.getByText("应用到当前文档",{exact:true}).click();
+		await prompt.getByText(/128 条语句/).waitFor();
+		assert((await prompt.innerText()).includes("分批处理"));
+		await prompt.getByText("执行结果将覆盖当前文档").waitFor();
+		await prompt.locator(".ant-btn-default").click();
+		await prompt.waitFor({state:"hidden"});
+		await check([{id:2},{id:1},{id:3}]);
+		await code("/*"+"汉".repeat(1400)+"*/return item.id");
+		await run([2,1,3]);
+		await create.click();
+		await prompt.getByText(/4096 字节/).waitFor();
+		await prompt.locator(".ant-btn-primary").click();
+		await dialog.filter({hasText:"过滤、排序、转换"}).waitFor({state:"hidden"});
+		await check([2,1,3]);
+		console.log("Script limits, cancel, combined overwrite warning and confirmed creation passed");
+	} else if(process.env.TEST_TEMP_RESULT) {
 		const initial=calls.length;
 		await panel.evaluate(target=>{
 			const dataTransfer=new DataTransfer();
@@ -139,7 +592,7 @@ try {
 		await code("return item.id >= 1;");
 		await dialog.getByText("2 排序").click();
 		await code("return -item.id;");
-		await dialog.getByText("运行预览").click();
+		await dialog.getByText("运行预览",{exact:true}).click();
 		await dialog.getByText(/只读预览/).waitFor();
 		await dialog.getByText("应用到新文档",{exact:true}).click();
 		await dialog.waitFor({state:"hidden",timeout:60000});
@@ -204,7 +657,7 @@ try {
 				await dialog.getByText("3 转换").click();
 				await code("return {order_id:item.id,dish_name:item.dish_name,price:item.price,quantity:item.quantity,amount:item.price*item.quantity}");
 				const start=performance.now();
-				await dialog.getByText("运行预览").click();
+				await dialog.getByText("运行预览",{exact:true}).click();
 				await dialog.getByText("样本 100 条").waitFor();
 				await preview.filter({hasText:"order_id"}).waitFor();
 				if(process.env.TEST_SAMPLE_IMAGE) await dialog.screenshot({path:process.env.TEST_SAMPLE_IMAGE});
@@ -213,7 +666,7 @@ try {
 				await dialog.getByText("清空此步骤").click();
 				await dialog.getByText("1 过滤").click();
 				await code("return false");
-				await dialog.getByText("运行预览").click();
+				await dialog.getByText("运行预览",{exact:true}).click();
 				await dialog.getByText(/已检查 10,000 条，未命中/).waitFor();
 				assert(!calls.slice(first).some(p=>p.endsWith("/preview")));
 				assert(calls.slice(first).filter(p=>p.includes("/chunks/")).length<=9);
@@ -229,7 +682,7 @@ try {
 				requestAnimationFrame(frame);
 			},marker);
 			await measure("preview",async()=>{
-				await dialog.getByText("运行预览").click();
+				await dialog.getByText("运行预览",{exact:true}).click();
 
 				await dialog.getByText(/只读预览/).waitFor();
 				await preview.filter({hasText:marker}).waitFor();
@@ -253,7 +706,7 @@ try {
 				if(overwrite) await confirm.locator(".ant-btn-primary").click();
 				else await dialog.getByText(action,{exact:true}).click();
 				if(!process.env.TEST_BASELINE) {
-					await dialog.getByText(new RegExp(action+"中 [1-9]\\d*\\.\\d 秒")).waitFor({timeout:12000});
+					await dialog.getByText(/数据处理中 · \d+\.\d秒/).waitFor({timeout:12000});
 					const toast=page.locator(".ant-message").getByText(new RegExp("已"+action+"，耗时 \\d+\\.\\d 秒"));
 					console.log(await toast.innerText({timeout:30000}));
 				}
@@ -370,6 +823,29 @@ try {
 	await check([{id:2},{id:1},{id:3}]);
 	await open();
 	await formatted([{id:2},{id:1},{id:3}]);
+	if(!process.env.TEST_BASELINE) {
+		const viewport=page.viewportSize();
+		for(const width of [viewport.width,640]) {
+			await page.setViewportSize({...viewport,width});
+			const inputs=await dialog.getByText("输入变量",{exact:true}).boundingBox();
+			const libraries=await dialog.getByText("已引入",{exact:true}).boundingBox();
+			const last=await dialog.getByTitle("查看 lossless-json 用法").boundingBox();
+			assert(libraries.y>=inputs.y+inputs.height && Math.abs(inputs.x-libraries.x)<2);
+			assert(last.x+last.width<=width);
+		}
+		await page.setViewportSize(viewport);
+		await dialog.getByTitle("查看 dayjs 用法").click();
+		const api=page.locator(".ant-modal:visible").filter({hasText:"dayjs(value).unix()"});
+		await api.getByText("dayjs(value).unix()",{exact:true}).waitFor();
+		await api.locator(".ant-modal-close").click();
+		await api.waitFor({state:"hidden"});
+		await code("return item");
+		await page.keyboard.type(".");
+		await dialog.locator(".cm-tooltip-autocomplete .cm-completionLabel").filter({hasText:/^id$/}).first().waitFor();
+		await page.keyboard.press("Escape");
+		await dialog.getByText("清空此步骤").click();
+		console.log("Document field suggestions and dependency examples passed");
+	}
 	await dialog.getByTitle("查看 item 用法").click();
 	const help=page.locator(".ant-modal:visible").filter({hasText:"item · 变量用法"});
 	await help.getByText("return item.id === 2").waitFor();
@@ -382,7 +858,9 @@ try {
 		await menu.getByText(title,{exact:true}).click();
 	};
 	await insert("id 等于 2");
+	if(!process.env.TEST_BASELINE) await observeTimer();
 	await run([{id:2}]);
+	if(!process.env.TEST_BASELINE) await checkTimer("运行预览");
 	await insert("id 大于 1");
 	const replace=page.locator(".ant-modal:visible").filter({hasText:"替换当前步骤的脚本"});
 	await replace.locator(".ant-btn-default").click();
@@ -393,7 +871,7 @@ try {
 	await replace.waitFor({state:"hidden"});
 	await run([{id:2},{id:3}]);
 	await code("while(true) {}");
-	await dialog.getByText("运行预览").click();
+	await dialog.getByText("运行预览",{exact:true}).click();
 	await dialog.getByText("停止").click();
 	await dialog.getByText("运行预览").waitFor();
 	assert(await dialog.getByText("应用到当前文档").isDisabled());
@@ -425,6 +903,11 @@ try {
 	await run([{id:1}]);
 	if(process.env.TEST_PREVIEW) await dialog.screenshot({path:process.env.TEST_PREVIEW});
 	await dialog.getByText("保存配置").click();
+	await page.getByText("配置已保存",{exact:true}).waitFor();
+	assert(await dialog.isVisible());
+	assert.equal(await dialog.locator(".json-script-code .cm-content").textContent(),"return item.id === 1;");
+	await formatted([{id:1}]);
+	await dialog.locator(".ant-modal-close").click();
 	await dialog.waitFor({state:"hidden"});
 	if(remote) assert(!calls.some(p=>p.includes("/compute/")||p.endsWith("/preview")||p.includes("/chunks/")));
 	await page.getByRole("button",{name:"上传云端"}).last().click();
@@ -457,8 +940,10 @@ try {
 		await create.click();
 		await dialog.getByText("模拟全文处理失败").waitFor();
 		assert.deepEqual(await prefs(),previous);
+		await observeTimer();
 		await create.click();
 		await dialog.waitFor({state:"hidden"});
+		await checkTimer("应用到新文档");
 		await check([{id:1}]);
 		assert.equal((await prefs()).filter,filter);
 		assert((await read()).large);

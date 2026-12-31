@@ -1,6 +1,6 @@
 // Run after pnpm run build with SUPER_TOOLBOX_TEST_BIN set to the release server.
 import {createRequire} from "node:module";
-import {mkdtemp, cp, stat, open, readFile} from "node:fs/promises";
+import {mkdtemp, rm, cp, stat, open, readFile} from "node:fs/promises";
 import {resolve,join} from "node:path";
 import {randomUUID} from "node:crypto";
 import assert from "node:assert/strict";
@@ -110,6 +110,80 @@ try {
 	const secondRight = await digitRight(lineLabel(0));
 	assert.ok(Math.abs(firstRight-secondRight)<=1, "Misaligned line numbers: "+firstRight+" vs "+secondRight);
 	assert.equal(await localScroll.locator(".block-label").count(),0);
+	if(process.env.TEST_ROOT_SEARCH) {
+		const first=localScroll.locator(".root-start");
+		await first.locator(".root-fold").click();
+		await localFirst.waitFor({state:"detached"});
+		await first.getByText(/100,000/).waitFor();
+		await first.locator("b").click();
+		await localScroll.locator('.cm-content:focus').waitFor();
+		await page.keyboard.insertText('{"id":"start"},');
+		await localFirst.filter({hasText:"start"}).waitFor();
+		await localScroll.evaluate(el=>el.scrollTop=el.scrollHeight);
+		const last=localScroll.locator(".root-end b");
+		await last.click();
+		await localScroll.locator('[data-index="99"] .cm-content:focus').waitFor();
+		await page.keyboard.insertText(',{"id":"atEnd"}');
+		await localScroll.locator('[data-index="99"] .cm-content').filter({hasText:"atEnd"}).waitFor();
+		await page.keyboard.press("Meta+f");
+		const field=page.getByPlaceholder("查找内容");
+		await field.fill("匹配");
+		await button("全部").click();
+		await page.locator(".continuous-search output").filter({hasText:"共 3 处"}).waitFor({timeout:60000});
+		await button("下一个").click();
+		await page.waitForFunction(()=>getSelection().toString()==="匹配");
+		await page.waitForTimeout(550);
+		const inside=await localScroll.evaluate(el=>{
+			const hit=getSelection().getRangeAt(0).getBoundingClientRect(),view=el.getBoundingClientRect();
+			return hit.top>=view.top && hit.bottom<=view.bottom;
+		});
+		assert(inside);
+		await localScroll.locator(".json-global-hit").first().waitFor();
+		await page.getByLabel("正则表达式").check();
+		await field.fill("atE.d");
+		await button("下一个").click();
+		await page.waitForFunction(()=>getSelection().toString()==="atEnd");
+		await page.getByLabel("正则表达式").uncheck();
+		await field.fill("[");
+		await button("下一个").click();
+		await first.locator("b.root-match").waitFor();
+		await field.press("Escape");
+		await first.hover();
+		await first.locator(".root-clear").click();
+		await page.locator(".ant-modal-confirm .ant-btn-dangerous").click();
+		await localScroll.waitFor({state:"detached"});
+		await page.locator(".cm-content:visible").first().focus();
+		await page.keyboard.press("Meta+z");
+		await localFirst.filter({hasText:"start"}).waitFor({timeout:60000});
+		console.log("Fold, edit edges, find, regex, root, clear and undo passed");
+		await localScroll.evaluate(el=>el.scrollTop=0);
+		await localMenu.locator(".jse-collapse-all").click();
+		await first.locator('[aria-expanded=false]').waitFor();
+		await localMenu.getByTitle("全文查找").click();
+		await field.fill("匹配");
+		await button("下一个").click();
+		await page.waitForFunction(()=>getSelection().toString()==="匹配");
+		await field.press("Escape");
+		await page.locator(".json-editor-file-panel").evaluate(target=>{
+			const dataTransfer=new DataTransfer();
+			const values=Array.from({length:21000},(_,i)=>'"key'+i+'":{"value":"'+(i===17550?'deep-needle':'x'.repeat(550))+'"}');
+			dataTransfer.items.add(new File(['{',values.join(','),'}'],"root-object.json",{type:"application/json"}));
+			target.dispatchEvent(new DragEvent("drop",{dataTransfer,bubbles:true}));
+		});
+		await first.locator("b").filter({hasText:"{"}).waitFor();
+		await first.locator(".root-fold").click();
+		await first.locator(".root-summary").waitFor();
+		await localMenu.getByTitle("全文查找").click();
+		await field.fill("deep-needle");
+		await button("下一个").click();
+		await page.waitForFunction(()=>getSelection().toString()==="deep-needle");
+		await page.waitForTimeout(700);
+		assert(await localScroll.evaluate(el=>{
+			const hit=getSelection().getRangeAt(0).getBoundingClientRect(),view=el.getBoundingClientRect();
+			return hit.top>=view.top && hit.bottom<=view.bottom;
+		}));
+		console.log("Folded nested match and deep object jump passed");
+	} else {
 	await localFirst.focus();
 	await page.keyboard.press("ControlOrMeta+a");
 	await page.keyboard.insertText('{"id":1234567890123456789,"name":"before-edit"}');
@@ -165,6 +239,7 @@ try {
 	const query = page.getByPlaceholder("查找内容",{exact:true});
 	const replacement = page.getByPlaceholder("替换为",{exact:true});
 	const search = async (direction,index,text) => {
+		console.log("Searching",direction,index,text);
 		await button(direction).click();
 		await page.waitForFunction(({index,text})=>{
 			const editor = document.querySelector('.continuous-json [data-index="'+index+'"] .cm-content:focus');
@@ -321,10 +396,19 @@ try {
 	if (remote) assert.equal(calls.filter(x=>x.includes("/compute/")).length,0);
 	// Hold one save response so the in-flight state is observable, then fail it.
 	const failed = Promise.withResolvers();
-	await page.route("**"+chunkPath(0),async route => {
+	const interceptWrite = async (index,handler)=>{
+		const pattern="**"+chunkPath(index);
+		const routePut=async route=>{
+			if(route.request().method()!=="PUT") return route.continue();
+			await handler(route);
+			await page.unroute(pattern,routePut);
+		};
+		await page.route(pattern,routePut);
+	};
+	await interceptWrite(0,async route => {
 		await failed.promise;
 		await route.fulfill({json:{code:500,success:false,message:"模拟保存失败"}});
-	},{times:1});
+	});
 	await replace(firstBlock,'{"retry":true}');
 	try {
 		await immediateWrite(0,()=>page.keyboard.press("ControlOrMeta+s"));
@@ -367,13 +451,13 @@ try {
 	assert.equal((await read(1)).text,'{"pending":true}');
 	// Save immediately, before the text editor's internal change debounce.
 	// Drop the successful response to force a revision conflict on retry.
-	await page.route("**"+chunkPath(1),async route=>{
+	await interceptWrite(1,async route=>{
 		const actual = await request(base+chunkPath(1),{
 			method:"PUT",headers:{"content-type":"application/json"},body:route.request().postData()
 		});
 		assert.ok((await actual.json()).success);
 		await route.abort("failed");
-	},{times:1});
+	});
 	await secondBlock.focus();
 	await page.keyboard.press("ControlOrMeta+a");
 	await page.keyboard.insertText('{"committed":true}');
@@ -607,7 +691,8 @@ try {
 	assert.deepEqual(JSON.parse(uploadedText),{fromMenu:true});
 	console.log("Active and inactive memory file menu uploads passed");
 	console.log("Large JSON UI passed");
+	}
 } catch(e) {
 	console.error((await page?.locator("body").innerText())?.slice(0,420),await page?.locator("button:visible").allTextContents());
 	throw e;
-} finally { await browser?.close(); service.kill(); }
+} finally { await browser?.close(); service.kill(); await rm(dir,{recursive:true,force:true}); }
