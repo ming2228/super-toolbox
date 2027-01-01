@@ -7,6 +7,21 @@ import type {PipelineSpec} from "./jsonPipeline.ts";
 const base:PipelineSpec={lang:"javascript",filter:"",sort:"",transform:"",desc:false};
 const execute=(code:string,text:string)=>quickScript("javascript",code,text,[]);
 const numbers=Array.from({length:12000},(_,i)=>i);
+test("preview rejects duplicate keys by decoded name, including equal values across page splits",async()=>{
+	const spec={...base,transform:"return item.a"};
+	for(const doc of ['[{"a":1,"a":2}]','[{"a":[{"b":1,"\\u0062":1}]}]','{"x":{"a":1},"\\u0078":{"a":2}}']) {
+		const pages=[doc.slice(0,-5),doc.slice(-5)];
+		await assert.rejects(sampleRows({parts:2,structured:false,object:false},spec,async i=>pages[i],execute),/重复字段名/);
+	}
+	const doc=JSON.stringify([{a:[{x:1},{x:2}],x:'"}{"x":'}]);
+	const result=await sampleRows({parts:1,structured:false,object:false},spec,async()=>doc,execute);
+	assert.equal(await result.after.text(),'[[{"x":1},{"x":2}]]');
+	const ahead='['+'0,'.repeat(101)+'{"a":1,"a":2}]';
+	const limited=await sampleRows({parts:1,structured:false,object:false},{...base,filter:"return index>0"},async()=>ahead,execute);
+	assert.equal(limited.scanned,101);
+	assert.equal(limited.count,100);
+});
+
 async function sample(patch:Partial<PipelineSpec>,lastPage:number) {
 	const reads:number[]=[];
 	const result=await sampleRows({parts:12,counts:Array(12).fill(1000),structured:true,object:false},{...base,...patch},async i=>{
@@ -65,6 +80,16 @@ test("dense tail page seeks to the real original indices before collecting the s
 	assert.equal(r.scanned,10);
 	assert.deepEqual(JSON.parse(await r.after.text()),numbers.slice(-10));
 });
+
+for (const lang of ["javascript","typescript"] as const) {
+	test(lang+" inline preview exposes the actual length through arguments",async()=>{
+		const spec={...base,lang,transform:"return arguments[2]"};
+		const result=await sampleRows({parts:1,structured:false,object:false},spec,async()=>"[2,3,1]",
+			(code,text)=>quickScript(lang,code,text,[]));
+		assert.equal(await result.after.text(),"[3,3,3]");
+		await assert.rejects(sampleRows({parts:2,structured:false,object:false},spec,async()=>"[2,",execute),/计数索引/);
+	});
+}
 
 test("preview compares cached UTF-8 keys stably within the first 100 candidates",async()=>{
 	const keys=["😀","\uE000","A","😀",null];
