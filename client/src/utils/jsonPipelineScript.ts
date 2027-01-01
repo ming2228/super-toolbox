@@ -1,5 +1,14 @@
 import type {PipelineSpec} from "./jsonPipeline.ts";
 
+// Normalize sort keys before JSON serialization, using the same policy for
+// the sample and the full document. Unsupported values sort last.
+export const sortKeyGuard = {
+	js:'if (typeof x !== "string" && typeof x !== "bigint" && !Number.isFinite(x) && !(Decimal.isDecimal(x) && x.isFinite())) x = null',
+	python:'if type(x) not in (int,float,Decimal,str) or (isinstance(x,(float,Decimal)) and not Decimal(x).is_finite()): x = None',
+	ruby:'x = nil unless x.is_a?(String) || x.is_a?(Integer) || ((x.is_a?(BigDecimal) || x.is_a?(Float)) && x.finite?)',
+	php:'if (!is_string($x) && !is_int($x) && !(is_float($x) && is_finite($x)) && !($x instanceof ExactDecimal)) $x = null;'
+};
+
 // Every sandbox receives [originalIndex, key, value] rows as JSON. Never
 // interpolate user data into executable source or round numbers in the host.
 export function pipelineScript(spec:PipelineSpec, object:boolean, length:number, transform:boolean) {
@@ -28,8 +37,9 @@ ${sort || "return null"}
 return data.map(([i,k,v]) => {
 	const ok = keep(${jsArgs})
 	if (typeof ok !== "boolean") throw Error("过滤脚本必须返回布尔值")
-	const x = ok ? field(${jsArgs}) : null
-	return [ok, typeof x === "number" || typeof x === "bigint" || typeof x === "string" || Decimal.isDecimal(x) ? x : null]
+	let x = ok ? field(${jsArgs}) : null
+	${sortKeyGuard.js}
+	return [ok, x]
 })`;
 		case "lua": {
 			const values = object ? "r[2],r[3]" : "r[3],r[1]," + length;
@@ -55,6 +65,7 @@ for i,r in ipairs(data) do
 	assert(type(ok) == "boolean", "过滤脚本必须返回布尔值")
 	local k = null
 	if ok then k = field(${values}) end
+	if type(k) == "number" and not (math.abs(k) < math.huge) then k = null end
 	out[i] = array{ok,k or null}
 end
 return out`;
@@ -68,7 +79,9 @@ out = []
 for i,k,v in data:
     ok = keep(${jsArgs})
     if type(ok) is not bool: raise ValueError("过滤脚本必须返回布尔值")
-    out.append([ok, field(${jsArgs}) if ok else None])
+    x = field(${jsArgs}) if ok else None
+    ${sortKeyGuard.python}
+    out.append([ok, x])
 return out`;
 		case "ruby":
 			if (transform) return `def change(${args})
@@ -84,7 +97,9 @@ end
 return data.map do |i,k,v|
 	ok = keep(${jsArgs})
 	raise "过滤脚本必须返回布尔值" unless ok == true || ok == false
-	[ok, ok ? field(${jsArgs}) : nil]
+	x = ok ? field(${jsArgs}) : nil
+	${sortKeyGuard.ruby}
+	[ok, x]
 end`;
 		case "php": {
 			const params = args.split(",").map(name => "$"+name).join(",");
@@ -105,7 +120,9 @@ $out = [];
 foreach ($data as $r) {
 	$ok = $keep(${values});
 	if (!is_bool($ok)) throw new Exception("过滤脚本必须返回布尔值");
-	$out[] = [$ok, $ok ? $field(${values}) : null];
+	$x = $ok ? $field(${values}) : null;
+	${sortKeyGuard.php}
+	$out[] = [$ok, $x];
 }
 return $out;`;
 		}

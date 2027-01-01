@@ -59,6 +59,14 @@ test("rejects invalid JSON, invalid script output and cancellation",async () => 
 });
 
 for (const lang of ["javascript","typescript"] as const) {
+	test(lang+" sorts non-finite fallback keys last in both directions",async () => {
+		const input='[{"x":"bad"},{"x":2},{"x":0},{"x":"Infinity"}]';
+		const sort="return Number(item.x)";
+		assert.equal(await run('[{"x":0},{"x":1}]',{lang,sort:"return decimal(item.x).div(item.x)"},1),'[{"x":1},{"x":0}]');
+		assert.equal(await run(input,{lang,sort},1),'[{"x":0},{"x":2},{"x":"bad"},{"x":"Infinity"}]');
+		assert.equal(await run(input,{lang,sort,desc:true},1),'[{"x":2},{"x":0},{"x":"bad"},{"x":"Infinity"}]');
+	});
+
 	test(lang+" accelerates escaped literals, computed keys and primitive Set operations",async () => {
 		const input = '[{"name":"a\\"b","active":true,"tags":["z","z",false,0,1,"1"]},{"name":"x"}]';
 		const filter = 'return typeof item.name === "string" && item.name.includes("a\\"b");';

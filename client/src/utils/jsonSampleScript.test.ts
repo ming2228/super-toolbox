@@ -10,6 +10,7 @@ import {runtimes} from "../components/jsonEditor/scriptRuntimes.ts";
 import {loadProgram,wasiScript} from "../components/jsonEditor/wasiScript.ts";
 import type {PipelineSpec} from "./jsonPipeline.ts";
 import {sampleScript} from "./jsonSampleScript.ts";
+import {pipelineScript} from "./jsonPipelineScript.ts";
 
 const dir=process.env.SUPER_TOOLBOX_WASI_DIR;
 const javascript=[
@@ -50,7 +51,23 @@ async function run(lang:PipelineSpec["lang"],code:string,input:string) {
 	return wasiScript(await loadProgram(lang),Uint8Array.from(bytes).buffer,code,input,[]);
 }
 
+const nonFinite = {
+	javascript:"return item / 0",
+	typescript:"return item / 0",
+	python:'return float("nan") if item == 0 else float("inf")',
+	php:"return $item == 0 ? NAN : INF;",
+	ruby:"return item == 0 ? Float::NAN : Float::INFINITY",
+	lua:"return item / 0"
+};
 for(const lang of Object.keys(scripts) as PipelineSpec["lang"][]) {
+	test(lang+" preview and full sort normalize non-finite keys before serialization",{skip:lang in runtimes && !dir},async()=>{
+		const spec={lang,filter:"",sort:nonFinite[lang],transform:"",desc:false};
+		const batch="[[0,null,0],[1,null,1]]";
+		for(const code of [sampleScript(spec,"sort",false,2,100,10001),pipelineScript(spec,false,2,false)]) {
+			assert.deepEqual(JSON.parse(await run(lang,code,batch)),[[true,null],[true,null]]);
+		}
+	});
+
 	test(lang+" preview stops on hit and error budgets, preserving failed attempts",{skip:lang in runtimes && !dir},async()=>{
 		const [filter,sort,transform]=scripts[lang];
 		const spec={lang,filter,sort,transform,desc:false};
