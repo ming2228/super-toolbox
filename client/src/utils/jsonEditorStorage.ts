@@ -1,5 +1,5 @@
 import {isLocalId, listLocal, openLocal, removeLocal, writeLocal} from "./jsonLocal.ts";
-import {clearPrefs,forgetPrefs,loadPrefs} from "./jsonPreferences.ts";
+import {clearPrefs,forgetPrefs,loadPrefs,waitPrefs} from "./jsonPreferences.ts";
 import {message} from "antd";
 import jsonEditorApi, {type JsonEditFileDto, type JsonEditMetaDto} from "../http/jsonEditor.ts";
 import type {JsonEditorFile} from "./jsonFile.ts";
@@ -98,8 +98,12 @@ export async function deleteFile(id: string): Promise<void> {
 	forgetPrefs(id);
 }
 
-export async function clearAll(): Promise<void> {
-	for(const file of await listLocal()) await deleteFile(file.id);
+export async function clearAll(removed:(id:string)=>void): Promise<void> {
+	for(const {id} of await listLocal()) {
+		await waitPrefs(id);
+		await deleteFile(id);
+		removed(id);
+	}
 	unwrap(await jsonEditorApi.clearFiles(), "清空失败");
 	clearPrefs();
 }

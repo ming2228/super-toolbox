@@ -401,8 +401,8 @@ export default function JsonEditorPage() {
 		try {
 			let file = files.find((f) => f.id === id);
 			if (!file) return;
-			if(file.local && id!==activeFileId) {
-				const draft=cachedLocalDraft(id);
+			if(id!==activeFileId) {
+				const draft=file.local ? cachedLocalDraft(id) : undefined;
 				if(draft!==undefined) {
 					await downloadJsonFile(file.name,draft);
 					return;
@@ -416,8 +416,6 @@ export default function JsonEditorPage() {
 			}
 			if (id === activeFileId && editorRef.current) {
 				file = {...file, content: editorRef.current.getContent()};
-			} else if(!file.local) {
-				file = await fetchFile(id);
 			}
 			await downloadJsonFile(file.name, file.content);
 		} catch (e) {
@@ -427,15 +425,31 @@ export default function JsonEditorPage() {
 
 	const handleClearAll = async () => {
 		++loadSeq.current;
+		setBusy(true);
+		const removed = new Set<string>();
 		try {
-			await clearAll();
+			await clearAll(id=>removed.add(id));
 			queue.reset();
 			saves.current.clear();
 			setFiles([]);
 			setActiveId(null);
 			setDirtyIds(new Set());
 		} catch (e) {
-			message.error(e instanceof Error ? e.message : "清空失败");
+			// Local records and cloud files cannot be deleted in one transaction.
+			// Retain pending edits for every file that was not removed.
+			if (removed.size) {
+				for (const id of removed) saves.current.delete(id);
+				if (activeFileId && removed.has(activeFileId)) {
+					queue.reset();
+					setActiveId(null);
+				}
+				setFiles(prev=>prev.filter(file=>!removed.has(file.id)));
+				setDirtyIds(prev=>new Set([...prev].filter(id=>!removed.has(id))));
+			}
+			const reason=e instanceof Error ? e.message : "清空失败";
+			message.error(removed.size ? `已移除 ${removed.size} 个本地记录，未能全部清空：${reason}` : reason);
+		} finally {
+			setBusy(false);
 		}
 	};
 
