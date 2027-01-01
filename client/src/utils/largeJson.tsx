@@ -82,11 +82,15 @@ export function readPage(id: string, meta: LargeJson, page: number) {
 	return readCachedPage(meta,page,() => getPage(id,page));
 }
 
-export async function loadMetrics(id:string,meta:LargeJson):Promise<[number,number][]> {
+export async function loadMetrics(id:string,meta:LargeJson,signal?:AbortSignal):Promise<[number,number][]> {
+	signal?.throwIfAborted();
 	let metrics = meta.metrics;
 	if (!metrics && isLocalId(id)) metrics = await measureLocal(id,meta.revision);
+	signal?.throwIfAborted();
 	if (!metrics) {
-		const data = result(await http.get<{revision:number;metrics:[number,number][]}>(base(id)+"/metrics",undefined,{timeout:0}));
+		const packet = await http.get<{revision:number;metrics:[number,number][]}>(base(id)+"/metrics",undefined,{signal,timeout:60_000});
+		signal?.throwIfAborted();
+		const data = result(packet);
 		if (data.revision !== meta.revision) throw new Error("文件已变更，请重新打开");
 		metrics = data.metrics;
 	}

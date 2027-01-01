@@ -169,7 +169,7 @@ export async function previewDocument(file:JsonEditorFile,spec:PipelineSpec,sign
 	// Local files may disappear or change, so snapshot them during preview.
 	const meta=file.large;
 	if(index && !file.local && meta && (meta.array || meta.object) && !spec.transform && index.ids.length<=16384) {
-		const metrics=await loadMetrics(id,meta);
+		const metrics=await loadMetrics(id,meta,signal);
 		const after=await sparsePreview(index,metrics,page=>readPage(id,meta,page),signal);
 		if(after) return {after,before:undefined};
 	}

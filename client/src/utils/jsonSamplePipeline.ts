@@ -15,7 +15,7 @@ export async function samplePipeline(file:JsonEditorFile,spec:PipelineSpec,signa
 	const meta=file.large;
 	const source:SampleSource={parts:meta?.parts??1,structured:!!(meta?.array||meta?.object),object:meta?!!meta.object:file.content.trimStart().startsWith("{")};
 	if(meta?.array) {
-		const counts=meta.metrics??await loadMetrics(file.id,meta);
+		const counts=meta.metrics??await loadMetrics(file.id,meta,signal);
 		source.counts=counts.map(pair=>pair[0]);
 	}
 	signal.throwIfAborted();

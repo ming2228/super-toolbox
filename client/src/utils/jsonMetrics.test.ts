@@ -5,6 +5,25 @@ import {indexJson,MiB} from "./jsonPages.ts";
 import {formatJsonWhitespace} from "./jsonWhitespace.ts";
 import {loadMetrics} from "./largeJson.tsx";
 import http from "../http/defaultInstance.ts";
+import {samplePipeline} from "./jsonSamplePipeline.ts";
+
+test("stopping preview cancels bounded cloud metrics lookup before starting the worker",async t=>{
+	const controller=new AbortController();
+	const file={id:"a",content:"",name:"a.json",updatedAt:1,large:{parts:2,array:true,object:false,bytes:20,revision:7}};
+	const request=t.mock.method(http,"get",async(url:string,_args:unknown,config:{signal:AbortSignal;timeout:number})=>{
+		assert.match(url,/\/metrics$/);
+		assert.equal(config.signal,controller.signal);
+		assert.ok(config.timeout>0 && Number.isFinite(config.timeout));
+		await new Promise(resolve=>config.signal.addEventListener("abort",resolve,{once:true}));
+		return {success:false,message:"canceled"};
+	});
+	const preview=()=>samplePipeline(file,{lang:"javascript",filter:"return true",sort:"",transform:"",desc:false},controller.signal);
+	const pending=preview();
+	controller.abort(Error("已停止预览"));
+	await assert.rejects(pending,/已停止预览/);
+	await assert.rejects(preview(),/已停止预览/);
+	assert.equal(request.mock.callCount(),1);
+});
 
 test("member counts preserve duplicate keys, escaped punctuation and empty containers",async()=>{
 	assert.deepEqual(measureMembers(" \t\r\n"),[0,0]);
