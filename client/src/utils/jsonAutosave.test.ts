@@ -4,6 +4,46 @@ import {setImmediate} from "node:timers/promises";
 import {JsonAutosave, InvalidDraft, saveDelay} from "./jsonAutosave.ts";
 import {MiB} from "./jsonPages.ts";
 
+test("cell input stays unsaved through idle time and Escape leaves the prior queue intact",async t=>{
+	t.mock.timers.enable({apis:["setTimeout"]});
+	let writes=0;
+	const queue=new JsonAutosave(async()=>{writes++;});
+	const cancel=queue.holdCell(()=>assert.fail("idle timers must not blur a cell"));
+	t.mock.timers.tick(4000);
+	await setImmediate();
+	assert.deepEqual(queue.snapshot(),{phase:"editing",buffered:true});
+	cancel();
+	assert.equal(queue.snapshot().phase,"saved");
+	assert.equal(writes,0);
+	queue.edit(12);
+	const leave=queue.holdCell(()=>assert.fail("saving the last edit must not blur a new cell"));
+	t.mock.timers.tick(500);
+	await setImmediate();
+	assert.equal(writes,1);
+	assert.equal(queue.snapshot().phase,"editing");
+	leave();
+	assert.equal(queue.snapshot().phase,"saved");
+});
+
+test("explicit saves commit the active cell and stale cleanup cannot cancel a newer cell",async()=>{
+	let writes=0;
+	const queue=new JsonAutosave(async()=>{writes++;});
+	const stale=queue.holdCell(()=>assert.fail("stale cell"));
+	const release=queue.holdCell(()=>{
+		queue.edit(12);
+		release();
+	});
+	stale();
+	await queue.flush();
+	assert.equal(writes,1);
+	assert.equal(queue.snapshot().phase,"saved");
+	const cancel=queue.holdCell(()=>{});
+	await assert.rejects(queue.flush(),/单元格/);
+	assert.equal(queue.snapshot().phase,"editing");
+	cancel();
+	assert.equal(queue.snapshot().phase,"saved");
+});
+
 test("uses the four byte tiers and resets idle time after each input",async t=>{
 	t.mock.timers.enable({apis:["setTimeout"]});
 	let writes=0;
@@ -86,4 +126,28 @@ test("invalid syntax pauses, a network error is retryable, reset cancels timers"
 	t.mock.timers.tick(3000);
 	await setImmediate();
 	assert.equal(attempts,3);
+});
+
+test("a buffered keystroke guards the document before CodeMirror delivers the change",async t=>{
+	t.mock.timers.enable({apis:["setTimeout"]});
+	let buffered=true,writes=0;
+	const queue=new JsonAutosave(async()=>{writes++;},()=>{
+		if(buffered) {buffered=false;queue.edit(15*MiB);}
+	});
+	queue.bufferInput();
+	assert.equal(queue.snapshot().buffered,true);
+	assert.equal(queue.snapshot().phase,"editing");
+	t.mock.timers.tick(300);
+	queue.bufferInput();
+	t.mock.timers.tick(500);
+	await setImmediate();
+	assert(!queue.snapshot().buffered);
+	assert.equal(writes,0);
+	t.mock.timers.tick(2000);
+	await setImmediate();
+	assert.equal(writes,1);
+	assert.equal(queue.snapshot().phase,"saved");
+	queue.bufferInput();
+	await queue.flush();
+	assert.equal(queue.snapshot().phase,"saved");
 });

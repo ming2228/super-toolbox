@@ -84,7 +84,7 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 	const [retry,setRetry] = useState(0);
 	const [replacing,setReplacing] = useState(false);
 	const [formatting,setFormatting] = useState(false);
-	const {queue,status,saving,canSave} = useJsonAutosave(readOnly ? undefined : id,async () => {
+	const {queue,status,saving,canSave,buffered} = useJsonAutosave(readOnly ? undefined : id,async () => {
 		await doc.writeChanges(updated => {
 			const current=historyFor(id);
 			if(current.steps.length && current.version!==String(updated.revision))
@@ -364,7 +364,7 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 			case "jse-undo":
 			case "jse-redo": {
 				const redo=item.className==="jse-redo";
-				return {...item,title:redo?"重做":"撤销",disabled:disabled && !saving || (redo?!history.canRedo:!history.canUndo),
+				return {...item,title:redo?"重做":"撤销",disabled:disabled && !saving || (redo ? buffered || !history.canRedo : !buffered && !history.canUndo),
 					onClick:()=>{
 						// A disabled last-step button loses focus and would swallow the next shortcut.
 						workspace.current?.closest<HTMLElement>(".json-editor-page")?.focus({preventScroll:true});
@@ -424,7 +424,7 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 			{numbering.error ? <Alert type="error" title={numbering.error} action={<Button onClick={numbering.retry}>重试</Button>}/> :
 				!readOnly && !numbering.positions ? <Spin/> :
 				<ContinuousJson onClearRoot={onClearRoot} cursorRef={cursorRef} highlights={highlights} onReady={onReady} foldState={foldState} locked={formatting || replacing} positions={numbering.positions} key={retry+"-"+mode} parts={meta.parts} array={meta.array} mode={mode}
-					editors={editors} indent={doc.space} onMode={changeMode}
+					editors={editors} onBuffered={queue.bufferInput} onCell={queue.holdCell} indent={doc.space} onMode={changeMode}
 					load={index=>mode===Mode.text ? doc.inner(index) : doc.page(index)}
 					initialPage={page} onVisible={index=>{visiblePage.current=index;}}
 					patchers={patchers} onEdit={(index,text,old)=>edit(index,mode===Mode.text ? doc.wrap(text) : text,mode===Mode.text ? doc.wrap(old) : old)} focus={focus}/>}

@@ -56,12 +56,9 @@ export default function JsonEditorPage() {
 	const [activeFileId, setActiveId] = useState<string | null>(null);
 	const [dirtyIds, setDirtyIds] = useState<Set<string>>(new Set());
 	useEffect(() => guardDraft(() => dirtyIds.size > 0), [dirtyIds]);
-	useEffect(()=>{
-		if(!files.some(file=>file.local==="memory")) return;
-		const warn=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue=true;};
-		window.addEventListener("beforeunload",warn);
-		return ()=>window.removeEventListener("beforeunload",warn);
-	},[files]);
+	const temporary=files.some(file=>file.local==="memory");
+	useEffect(()=>temporary ? guardDraft(()=>true,
+		"JSON 编辑器有临时文档，请先上传，或导出后移除。") : undefined,[temporary]);
 	const [importing, setImporting] = useState(false);
 	const [importLabel, setImportLabel] = useState("");
 
@@ -130,7 +127,7 @@ export default function JsonEditorPage() {
 			window.removeEventListener("json-prefs",prefs);
 		};
 	},[]);
-	const {queue,status,saving,canSave} = useJsonAutosave(activeFile?.large ? undefined : activeFile?.id,async () => {
+	const {queue,status,saving,canSave,buffered} = useJsonAutosave(activeFile?.large ? undefined : activeFile?.id,async () => {
 		if (!activeFile) return;
 		const {id} = activeFile;
 		const draft = saves.current.get(id);
@@ -689,6 +686,7 @@ export default function JsonEditorPage() {
 		if(!activeFile || busy || lock.current || uploading || importing) return;
 		const {id}=activeFile;
 		largeRef.current?.syncInput();
+		editorRef.current?.flushInput();
 		const checkpoint=historyFor(id);
 		const snapshot=checkpoint.steps[checkpoint.position-(redo?0:1)]?.document;
 		if(snapshot) {
@@ -704,7 +702,6 @@ export default function JsonEditorPage() {
 			return;
 		}
 		if(!activeFile.large) {
-			editorRef.current?.flushInput();
 			const history=historyFor(id);
 			const step=history.steps[history.position-(redo?0:1)];
 			if(!step) return;
@@ -812,12 +809,12 @@ export default function JsonEditorPage() {
 							markDirty(id,dirty || (!!activeFile.local && localDirty(id)));
 						}}/>
 				) : activeFile ? (
-					<JsonEditorPanel onReady={viewReady} onPipeline={stage=>void openPipeline(stage)}
+					<JsonEditorPanel onBuffered={queue.bufferInput} onCell={queue.holdCell} onReady={viewReady} onPipeline={stage=>void openPipeline(stage)}
 						ref={editorRef}
 						key={id+epoch} prefs={prefs} onPrefs={onPrefs}
 						fileId={activeFile.id}
 						fileName={activeFile.name}
-						history={{canUndo: undo.position > 0, canRedo: undo.position < undo.steps.length, travel}}
+						history={{canUndo: buffered || undo.position > 0, canRedo: !buffered && undo.position < undo.steps.length, travel}}
 						saveStatus={status}
 						saveActions={<>
 							{activeFile.local && <Button icon={<CloudUploadOutlined />} title="上传云端" aria-label="上传云端"

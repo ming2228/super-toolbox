@@ -21,3 +21,13 @@ it("guards account changes before navigation while any editor still has a draft"
 	assert.equal(accountChangeWarning(), "");
 	assert.equal(page.dispatchEvent(new Event("beforeunload", {cancelable: true})), true);
 });
+
+it("a temporary document blocks session changes before navigation, even when clean",t=>{
+	const page=new EventTarget();
+	Object.assign(globalThis,{window:page});
+	t.after(()=>Reflect.deleteProperty(globalThis,"window"));
+	const release=guardDraft(()=>true,"请先上传或移除临时文档");
+	assert.equal(accountChangeWarning(),"请先上传或移除临时文档");
+	release();
+	assert.equal(accountChangeWarning(),"");
+});

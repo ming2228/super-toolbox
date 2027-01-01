@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useRef, useSyncExternalStore} from "react";
 import {Button, Flex, Tooltip, Typography} from "antd";
 import {useKeepAliveActive} from "../../layout/keepAliveActive.ts";
+import {guardDraft} from "../../utils/draftGuard.ts";
 import {JsonAutosave} from "../../utils/jsonAutosave.ts";
 
 const labels = {
@@ -15,18 +16,21 @@ export type LocalSave = {
 
 // For local documents this queue only validates edits and stages in-memory patches.
 // Only the explicit save action has access to the original-file writer.
-export function useJsonAutosave(id:string | undefined, write:()=>Promise<void>, syncInput:()=>void, local?:LocalSave) {
+export function useJsonAutosave(id:string | undefined, write:()=>Promise<void>, syncInput:()=>void, local?:LocalSave, beforeFlush?:()=>void) {
 	const active = useKeepAliveActive();
-	const handler = useRef({id,write,syncInput,local});
-	handler.current = {id,write,syncInput,local};
+	const handler = useRef({id,write,syncInput,local,beforeFlush});
+	handler.current = {id,write,syncInput,local,beforeFlush};
 	const queue = useMemo(() => new JsonAutosave(async () => {
 		if (handler.current.id === id) await handler.current.write();
 	},() => {
 		if (handler.current.id === id) handler.current.syncInput();
+	},() => {
+		if(handler.current.id===id) handler.current.beforeFlush?.();
 	}),[id]);
 	const state = useSyncExternalStore(queue.subscribe,queue.snapshot);
 
 	useEffect(() => queue.reset,[queue]);
+	useEffect(() => guardDraft(() => queue.snapshot().phase !== "saved"),[queue]);
 	useEffect(() => {
 		if (!id || !active) return;
 		const save = (event:KeyboardEvent) => {
@@ -63,7 +67,7 @@ export function useJsonAutosave(id:string | undefined, write:()=>Promise<void>, 
 	const saving = local ? local.writing : state.phase === "saving";
 	// After the queue drains, local edits may still need an explicit disk write.
 	const canSave = !saving && !invalid && (local
-		? !!local.save && local.dirty
+		? !!local.save && (local.dirty || !!state.buffered)
 		: state.phase === "editing" || failed);
-	return {queue,status,saving,canSave};
+	return {queue,status,saving,canSave,buffered:!!state.buffered};
 }

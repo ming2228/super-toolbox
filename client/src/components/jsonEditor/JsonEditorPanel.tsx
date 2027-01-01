@@ -1,4 +1,9 @@
+import {StateEffect} from "@codemirror/state";
+import {EditorView} from "@codemirror/view";
+import {textView} from "./continuousText.ts";
 import {bindSelectionSearch} from "./selectionSearch.ts";
+import {bindCellInput} from "./cellInput.ts";
+import type {JsonAutosave} from "../../utils/jsonAutosave.ts";
 import {exactJson} from "../../utils/exactJson.ts";
 import {copyToClipboard} from "../../utils/utils.ts";
 import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from "react";
@@ -46,6 +51,8 @@ type DocumentHistory = {canUndo: boolean; canRedo: boolean; travel: (redo: boole
 
 interface Props {
 	onReady?:()=>void;
+	onBuffered:()=>void;
+	onCell:JsonAutosave["holdCell"];
 	onPipeline:(stage:"filter"|"sort")=>void;
 	history: DocumentHistory;
 	prefs?: Record<string,unknown>;
@@ -98,7 +105,7 @@ function renderMenuForContent(structured: boolean, open: (stage:"filter"|"sort")
 }
 
 const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEditorPanel(
-	{onReady,onPipeline,fileId, fileName, initialContent, initialMode, onChange, history, saveStatus, saveActions, prefs,onPrefs},
+	{onReady,onBuffered,onCell,onPipeline,fileId, fileName, initialContent, initialMode, onChange, history, saveStatus, saveActions, prefs,onPrefs},
 	ref
 ) {
 	const travelRef = useRef(history.travel);
@@ -192,12 +199,14 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		const initialState = analyzeJsonEditorContent(shown);
 		setContentState(initialState);
 
+		const cells=bindCellInput(containerRef.current,onCell);
 		const editor = createJSONEditor({
 			target: containerRef.current,
 			props: {
 				content: toTextContent(shown),
 				parser: exactJson,
 				mode: startMode,
+				onSelect:cells.select,
 				mainMenuBar: true,
 				navigationBar: true,
 				statusBar: true,
@@ -236,7 +245,17 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		const root = containerRef.current;
 		const detachSearch=bindSelectionSearch(root);
 		let current: HTMLElement | null = null;
+		let attached: EditorView | undefined;
+		const buffered = EditorView.updateListener.of(update=>{
+			if(update.docChanged && update.transactions.some(t=>t.isUserEvent("input") || t.isUserEvent("delete") || t.isUserEvent("move")))
+				onBuffered();
+		});
 		const syncMenu = () => {
+			// Switching back from the tree/table view creates a new CodeMirror.
+			if (!attached || !root.contains(attached.dom)) {
+				attached = textView(root) ?? undefined;
+				if (attached) attached.dispatch({effects: StateEffect.appendConfig.of(buffered)});
+			}
 			if (current && root.contains(current)) return;
 			current = root.querySelector<HTMLElement>(".jse-menu");
 			setMenu(current);
@@ -246,6 +265,7 @@ const JsonEditorPanel = forwardRef<JsonEditorPanelHandle, Props>(function JsonEd
 		observer.observe(root, {childList: true, subtree: true});
 
 		return () => {
+			cells.detach();
 			detachSearch();
 			observer.disconnect();
 			void editor.destroy();

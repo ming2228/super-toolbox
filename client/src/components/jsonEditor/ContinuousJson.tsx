@@ -9,6 +9,8 @@ import {exactJson} from "../../utils/exactJson.ts";
 import type {Position} from "./useJsonNumbering.ts";
 import {globalGutters} from "./globalGutters.ts";
 import ContinuousTable from "./ContinuousTable.tsx";
+import {bindCellInput} from "./cellInput.ts";
+import type {JsonAutosave} from "../../utils/jsonAutosave.ts";
 import {installMarks,reveal,textView,type Highlight,type Hit} from "./continuousText.ts";
 import "./ContinuousJson.css";
 
@@ -23,6 +25,8 @@ type Props = {
 	positions?: Position[];
 	array: boolean;
 	load: (index: number) => Promise<string>;
+	onBuffered: () => void;
+	onCell: JsonAutosave["holdCell"];
 	onEdit: (index: number, page: string, previous:string) => void;
 	patchers:Map<number,(text:string)=>void>;
 	mode: Mode;
@@ -144,6 +148,7 @@ function Block({highlights,foldState,index, offset, size, selected, enableOversc
 	useLayoutEffect(() => {
 		let active = true;
 		let editor: JsonEditor | undefined;
+		let cells: ReturnType<typeof bindCellInput> | undefined;
 		const parent = container.current!;
 		const measure = () => {
 			if (!active || !parent.offsetHeight) return;
@@ -158,14 +163,18 @@ function Block({highlights,foldState,index, offset, size, selected, enableOversc
 				return;
 			}
 			let current=doc;
+			if(!textMode) cells=bindCellInput(parent,latest.current.onCell);
 			const change = (mode:Mode)=>latest.current.onMode(mode);
 			editor = createJSONEditor({
 				target:parent,
 				props:{
-					content:textMode ? {text:doc} : {json:exactJson.parse(doc,null,true)}, mode, indentation:indent,
+					content:textMode ? {text:doc} : {json:exactJson.parse(doc,null,true)}, mode,
+					// Compact output has no spacing, but CodeMirror requires a nonempty indent unit.
+					indentation:textMode ? indent || 2 : indent,
 					maxDocumentSizeTextMode:Math.max(10*1024*1024,doc.length+1),
 					onChangeMode:change,
 					onSelect:(selection:import("vanilla-jsoneditor-cn").JSONEditorSelection|undefined)=>{
+						cells?.select(selection);
 						const cursor=latest.current.cursorRef;
 						if(!cursor || !selection || selection.type!=="text" || !parent.contains(document.activeElement)) return;
 						const range=selection.ranges[selection.main];
@@ -210,7 +219,10 @@ function Block({highlights,foldState,index, offset, size, selected, enableOversc
 			// before another command can merge it into the same undo step.
 			const cm=textMode && textView(parent);
 			if(cm) cm.dispatch({effects:StateEffect.appendConfig.of(EditorView.updateListener.of(update=>{
-				if(update.docChanged && update.transactions.some(t=>t.isUserEvent("delete")))
+				if(!update.docChanged) return;
+				if(update.transactions.some(t=>t.isUserEvent("input") || t.isUserEvent("delete") || t.isUserEvent("move")))
+					latest.current.onBuffered();
+				if(update.transactions.some(t=>t.isUserEvent("delete")))
 					queueMicrotask(()=>{if(active) editor?.validate();});
 			}))});
 			setView(editor);
@@ -224,6 +236,7 @@ function Block({highlights,foldState,index, offset, size, selected, enableOversc
 		return () => {
 			active = false;
 			observer.disconnect();
+			cells?.detach();
 			if (editor) {
 				// TextMode buffers changes. Drain them before the virtual row is recycled.
 				const focused = document.activeElement;
