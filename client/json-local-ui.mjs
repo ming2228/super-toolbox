@@ -126,7 +126,7 @@ try {
 		assert.equal(await smallMenu.getByText("same.json").count(),0);
 	}
 	await smallMenu.locator(".jse-transform").click();
-	await page.locator(".ant-modal-title").filter({hasText:"脚本转换与过滤"}).waitFor();
+	await page.locator(".ant-modal-title").filter({hasText:"过滤、排序、转换"}).waitFor();
 	await page.locator(".ant-modal-close").click();
 	await btn("转换成 JSON 字符串").click();
 	assert.equal(await btn("转换成 JSON").innerText(),"str");
