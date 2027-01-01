@@ -65,6 +65,8 @@ export default function JsonEditorPage() {
 	const activeFile = files.find((f) => f.id === activeFileId) ?? null;
 
 	const loadSeq = useRef(0);
+	const currentSelection=useRef(activeFileId);
+	currentSelection.current=activeFileId;
 	const writes = useRef(new EditorWrites());
 	const setActiveFileId = (id: string | null) => writes.current.run("selection", () => storeActiveId(id));
 	const saves = useRef(new Map<string,{content:string; baseline:TextBaseline}>());
@@ -244,7 +246,8 @@ export default function JsonEditorPage() {
 		void restoreEditor(file?.id,file).finally(() => { initial.current = undefined; });
 	}, [restoreEditor, initial]);
 
-	const activateFile = async (id: string) => {
+	const activateFile = async (id: string, afterDelete=false) => {
+		if(uploading) return;
 		const seq = ++loadSeq.current;
 		if (id === activeFileId) return;
 		try {
@@ -252,7 +255,7 @@ export default function JsonEditorPage() {
 			const previous = files.find(f => f.id === id)?.large;
 			if (previous && full.large) transferCache(previous,full.large);
 			if (seq !== loadSeq.current) return;
-			await latestFlush.current();
+			if(!afterDelete) await latestFlush.current();
 			if (seq !== loadSeq.current) return;
 			setFiles(prev => prev.map(f => f.id === id ? full : f.local && f.content ? {...f,content:""} : f));
 			const version=full.large ? String(full.large.revision) : full.textVersion;
@@ -376,37 +379,19 @@ export default function JsonEditorPage() {
 	};
 
 	const handleDelete = async (id: string) => {
-		++loadSeq.current;
+		const seq=++loadSeq.current;
 		try {
 			await waitPrefs(id);
 			await deleteFile(id);
-			if (activeFileId === id) queue.reset();
 			saves.current.delete(id);
-			setDirtyIds(prev => { const next = new Set(prev); next.delete(id); return next; });
-			const next = files.filter((f) => f.id !== id);
+			markDirty(id,false);
 			setFiles(prev => prev.filter(f => f.id !== id));
-			if (activeFileId === id) {
-				const nextId = next.find(f=>!f.local)?.id ?? null;
-				if (nextId) {
-					try {
-						await setActiveFileId(nextId);
-						const full = await displayFile(await fetchFile(nextId));
-						setFiles((prev) => prev.map((f) => (f.id === nextId ? full : f)));
-						setActiveId(nextId);
-					} catch (e) {
-						message.error(e instanceof Error ? e.message : "打开失败");
-						try {
-							await setActiveFileId(null);
-						} catch {
-							/* best-effort rollback; deleted file cannot be restored */
-						}
-						setActiveId(null);
-					}
-				} else {
-					setActiveId(null);
-					await setActiveFileId(null);
-				}
-			}
+			setActiveId(prev=>prev===id ? null : prev);
+			if (seq!==loadSeq.current || activeFileId!==id) return;
+			queue.reset();
+			const next=files.find(f=>f.id!==id && !f.local);
+			await setActiveFileId(null).catch(()=>message.warning("清除文件选择失败"));
+			if(next && seq===loadSeq.current) await activateFile(next.id,true);
 		} catch (e) {
 			message.error(e instanceof Error ? e.message : "删除失败");
 		}
@@ -570,6 +555,9 @@ export default function JsonEditorPage() {
 
 	const upload = async (file=activeFile)=>{
 		if(!file?.local || uploading || importing || busy || lock.current) return;
+		// Upload replaces a local ID. Invalidate an earlier selection even if
+		// it has already fetched the target and is waiting on the editor flush.
+		++loadSeq.current;
 		const {id,name}=file;
 		const selected=id===activeFileId;
 		setUploadingId(id);
@@ -588,7 +576,7 @@ export default function JsonEditorPage() {
 			}
 			catch(e){await deleteFile(saved.id);throw e;}
 			setFiles(prev=>[saved,...prev]);
-			if(selected) {
+			if(currentSelection.current===id) {
 				setActiveId(saved.id);
 				await setActiveFileId(saved.id).catch(()=>message.warning("未能保存当前文件选择"));
 			}
