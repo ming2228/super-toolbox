@@ -51,6 +51,11 @@ async function check(rows:unknown[], options:Options, expectedFallback:number[]|
 }
 
 for (const lang of ["javascript","typescript"] as const) {
+	test(lang+" replays rounded powers without losing the exact integer fast path",async () => {
+		await check([{x:0.3},{x:2},{x:-3}],{lang,filter:"return item.x ** 3 < 0.027",transform:"return item"},[0]);
+		await check([3,2],{lang,transform:"return item ** -2"},[0,1]);
+	});
+
 	test(lang+" preserves optional access and intermediate JS types against QuickJS",async () => {
 		const rows = [null,{x:null},{},{x:{a:1}}];
 		await check(rows,{lang,transform:"try {return item?.x.a ?? 2} catch(e){return 3}"},[0]);

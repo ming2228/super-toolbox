@@ -1958,7 +1958,10 @@ fn binary(op: &str, a: &D, b: &D) -> Option<D> {
         "*" => x * y,
         "/" => x / y,
         "%" => x % y,
-        "**" if y.fract() == 0. && y.abs() <= 16. => x.powi(y as i32),
+        // powi can round differently from QuickJS (e.g. 0.3 ** 3). Only
+        // accelerate integral powers whose result passes D::numeric's safe
+        // integer bound. Other rows must replay before any comparison.
+        "**" if x.fract() == 0. && y.fract() == 0. && (0.0..=16.0).contains(&y) => x.powi(y as i32),
         _ => return None,
     })
 }
@@ -1966,6 +1969,16 @@ fn binary(op: &str, a: &D, b: &D) -> Option<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn js_replays_powers_that_require_rounding() {
+        for lang in ["javascript", "typescript"] {
+            let cube = compile(lang, "return item ** 3 < 0.027", "UTC", false).unwrap();
+            assert_eq!(cube.result("0.3", None, 0, 1), None);
+            assert_eq!(cube.result("-2", None, 0, 1).as_deref(), Some("true"));
+            assert_eq!(cube.result("1000000", None, 0, 1), None);
+            assert!(binary("**", &D::int(3), &D::int(-2)).is_none());
+        }
+    }
     #[test]
     fn js_containers_and_optional_access_replay_only_unsafe_rows() {
         for lang in ["javascript", "typescript"] {
