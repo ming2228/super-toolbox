@@ -136,6 +136,107 @@ test("invalid, cancelled and concurrent replacements never commit the first page
 	assert.equal(await doc.inner(1),"42");
 });
 
+test("structured search follows global non-overlapping hits across pages and from a caret",async t=>{
+	const doc=fixture(t);
+	doc.edit(0,doc.wrap('"aaaa"'));
+	const cursor={index:0,offset:2,length:0};
+	for(const regexp of [false,true]) {
+		const options={regexp,caseSensitive:true,wholeWord:false};
+		assert.deepEqual(await doc.find("aa",cursor,()=>{},false,options),{index:0,offset:3,length:2});
+	}
+	doc.setSpace(0);
+	doc.edit(0,"[1]");
+	doc.edit(1,"[1,1,1]");
+	assert.equal(await doc.count("1,1",()=>{}),2);
+	assert.deepEqual(await doc.find("1,1",undefined,()=>{},true),{index:1,offset:2,length:3});
+	assert.deepEqual(await doc.highlights(1,"1,1,1","1,1",{regexp:false,caseSensitive:true,wholeWord:false}),[{offset:2,length:3}]);
+	await doc.replace("1,1","2",undefined,()=>{});
+	assert.equal(await doc.inner(1),"1,2");
+});
+
+test("bounded raw regexes see real word and line boundaries and span UTF-8 fragments",async t=>{
+	const original=fixture(t);
+	const pieces=['"a','b','12','3ab','123"'];
+	const meta={...original.meta,array:false,parts:pieces.length};
+	let offset=0;
+	rememberSource(meta,new Blob(pieces),pieces.map(piece=>[offset,offset+=piece.length]));
+	const doc=new LargeJsonDocument("raw",meta);
+	const options={regexp:true,caseSensitive:true,wholeWord:false};
+	for(const query of ["a$","^b","\\bb","a\\b"]) assert.equal(await doc.count(query,()=>{},options),0);
+	for(const query of ["[a][b]","\\d\\d\\d"]) assert.equal(await doc.count(query,()=>{},options),2);
+	for(const query of ["ab[0-9]{3}","a.\\d{2,3}","ab123"]) {
+		assert.deepEqual(await doc.find(query,undefined,()=>{},true,options),{index:3,offset:1,length:5});
+		assert.equal(await doc.count(query,()=>{},options),2);
+		assert.deepEqual(await doc.find(query,undefined,()=>{},false,options),{index:0,offset:1,length:5});
+	}
+});
+
+test("a partial selection cannot shift repeated matches or authorize an overlapping replacement",async t=>{
+	const doc=fixture(t);
+	doc.setSpace(0);
+	for(const regexp of [false,true]) {
+		const options={regexp,caseSensitive:true,wholeWord:false};
+		doc.edit(0,'["aaaa"]');
+		const hit=await doc.find("aa",{index:0,offset:1,length:1},()=>{},false,options);
+		assert.deepEqual(hit,{index:0,offset:3,length:2});
+		await assert.rejects(doc.replace("aa","X",{index:0,offset:2,length:2},()=>{},options),/重新查找/);
+		await doc.replace("aa","X",hit,()=>{},options);
+		assert.equal(await doc.inner(0),'"aaX"');
+	}
+});
+
+test("visible regex highlights near the end do not read an unrelated prefix",async t=>{
+	const meta={...fixture(t).meta,array:false,parts:100};
+	const options={regexp:true,caseSensitive:true,wholeWord:false};
+	const reads:number[]=[];
+	t.mock.method(http,"get",async(url:string)=>{
+		reads.push(Number(url.split("/").at(-1)));
+		return {success:true,result:{text:"x".repeat(32)+"abxxx",revision:meta.revision}};
+	});
+	for(const query of ["[a]","ab","a[b]","\\w{2}z"]) {
+		const doc=new LargeJsonDocument("cloud",meta);
+		reads.length=0;
+		const hits=await Promise.all([97,98,99].map(i=>doc.highlights(i,"x".repeat(32)+"abxxx",query,options)));
+		assert.ok(reads.length<=6 && reads.every(i=>i>=95),query+" fetched "+reads.length+" pages");
+		for(const spans of hits) assert.deepEqual(spans,query.includes("z")?[]:[{offset:32,length:query==="[a]"?1:2}]);
+	}
+});
+
+test("ambiguous cross-page highlights defer until explicit count instead of guessing the phase",async t=>{
+	const meta={...fixture(t).meta,array:false,parts:100};
+	const options={regexp:true,caseSensitive:true,wholeWord:false};
+	const get=t.mock.method(http,"get",async()=>({success:true,result:{text:"aaaaa",revision:meta.revision}}));
+	const doc=new LargeJsonDocument("cloud",meta);
+	let deferred=false;
+	const visible=()=>doc.highlights(99,"aaaaa","aa",options,undefined,()=>{deferred=true;});
+	assert.deepEqual(await visible(),[]);
+	assert.ok(deferred);
+	assert.ok(get.mock.callCount()<=5);
+	assert.equal(await doc.count("aa",()=>{},options),250);
+	deferred=false;
+	assert.deepEqual(await visible(),[{offset:0,length:1},{offset:1,length:2},{offset:3,length:2}]);
+	assert.equal(deferred,false);
+});
+
+test("previous skips a hit spanning the caret, but revisits it on wrap",async t=>{
+	const doc=fixture(t);
+	doc.setSpace(0);
+	doc.edit(0,"[1,1,1]");
+	doc.edit(1,"[1,1]");
+	const caret={index:1,offset:0,length:0};
+	assert.deepEqual(await doc.find("1,1",caret,()=>{},true),{index:0,offset:0,length:3});
+	doc.edit(0,"[1]");
+	assert.deepEqual(await doc.find("1,1",caret,()=>{},true),{index:0,offset:0,length:3,protected:true});
+	const meta={...doc.meta,array:false,parts:4};
+	rememberSource(meta,new Blob(['"abcabc"']),[[0,5],[5,6],[6,7],[7,8]]);
+	const raw=new LargeJsonDocument("raw",meta);
+	for(const regexp of [false,true]) {
+		const options={regexp,caseSensitive:true,wholeWord:false};
+		assert.deepEqual(await raw.find("abc",{...caret,index:2},()=>{},true,options),{index:0,offset:1,length:3});
+		assert.deepEqual(await raw.find("abc",{...caret,index:3},()=>{},true,options),{index:0,offset:4,length:3});
+	}
+});
+
 test("raw read-only searches include matches spanning multiple fragments",async t=>{
 	const doc=fixture(t);
 	const meta={...doc.meta,array:false,parts:3};
@@ -146,6 +247,29 @@ test("raw read-only searches include matches spanning multiple fragments",async 
 		assert.equal(await raw.find('e""a',undefined,()=>{},backward),undefined);
 	}
 	await assert.rejects(raw.replace("a","b",undefined,()=>{}),/只读/);
+});
+
+test("raw searches consume a cross-block match once in both directions and highlights",async t=>{
+	const doc=fixture(t);
+	for(const pieces of [['"a','aa"'],['"a','a','a','aa','aa"']]) {
+		const meta={...doc.meta,array:false,parts:pieces.length};
+		let start=0;
+		rememberSource(meta,new Blob(pieces),pieces.map(text=>[start,start+=text.length]));
+		const raw=new LargeJsonDocument("raw-repeat",meta);
+		const query=pieces.length===2?"aa":"aaa";
+		const first={index:0,offset:1,length:query.length};
+		const last=pieces.length===2?first:{index:3,offset:0,length:3};
+		assert.deepEqual(await raw.find(query,undefined,()=>{},true),last);
+		assert.equal(await raw.count(query,()=>{}),pieces.length===2?1:2);
+		assert.deepEqual(await raw.find(query,first,()=>{}),last);
+		assert.deepEqual(await raw.find(query,last,()=>{},true),first);
+		assert.deepEqual(await raw.highlights(1,pieces[1],query,{caseSensitive:true,regexp:false,wholeWord:false}),[{offset:0,length:1}]);
+		assert.equal(await raw.count(query,()=>{}),pieces.length===2?1:2);
+	}
+	const meta={...doc.meta,array:false,parts:2};
+	rememberSource(meta,new Blob(['"aaaa"']),[[0,3],[3,6]]);
+	const raw=new LargeJsonDocument("raw-cursor",meta);
+	assert.deepEqual(await raw.find("aa",{index:0,offset:2,length:0},()=>{}),{index:1,offset:0,length:2});
 });
 
 test("dense matches stay literal and oversized expansions leave drafts unchanged",async t=>{
@@ -213,4 +337,34 @@ test("regular expressions return the matched UTF-16 length, handle groups, and s
 	await doc.replace("id:(?<n>\\d+)","No.$<n>",undefined,()=>{},re);
 	assert.equal(await doc.inner(1),'"No.9"');
 	await assert.rejects(doc.count("(",()=>{},re),SyntaxError);
+});
+
+test("two-digit replacement references fall back to one digit like String.replace",async t=>{
+	const doc=fixture(t);
+	for(const query of ["(a)(z)?","(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)"]) {
+		const text='"abcdefghij"';
+		doc.edit(0,doc.wrap(text));
+		const replacement="$10-$01-$20-$00-$99-$$10";
+		await doc.replace(query,replacement,undefined,()=>{},{caseSensitive:true,regexp:true,wholeWord:false});
+		assert.equal(await doc.inner(0),text.replace(new RegExp(query,"gu"),replacement));
+	}
+});
+
+test("raw whole-word search includes both adjacent Unicode code points and preserves offsets",async t=>{
+	const doc=fixture(t);
+	const pieces=['"foo','bar ','bar','𐐀','bar ','bar"'];
+	const ranges:[number,number][]=[];
+	let start=0;
+	for(const text of pieces) ranges.push([start,start+=new Blob([text]).size]);
+	const meta={...doc.meta,array:false,parts:pieces.length,bytes:start};
+	rememberSource(meta,new Blob(pieces),ranges);
+	const raw=new LargeJsonDocument("raw-words",meta);
+	const whole={caseSensitive:true,regexp:false,wholeWord:true};
+	assert.equal(await raw.count("bar",()=>{},whole),1);
+	assert.equal(await raw.count("foobar",()=>{},whole),1);
+	for(const backward of [false,true]) {
+		assert.deepEqual(await raw.find("bar",undefined,()=>{},backward,whole),{index:5,offset:0,length:3});
+	}
+	assert.deepEqual(await raw.highlights(1,pieces[1],"bar",whole),[]);
+	assert.deepEqual(await raw.highlights(5,pieces[5],"bar",whole),[{offset:0,length:3}]);
 });

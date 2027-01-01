@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState, type RefObject} from "react";
+import {useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from "react";
 import {defaultRangeExtractor,useVirtualizer, type Virtualizer} from "@tanstack/react-virtual";
 import {expandAll,expandSelf,createJSONEditor, Mode, isTextContent, type Content, type JsonEditor, type JSONParser} from "vanilla-jsoneditor-cn";
 import {EditorView} from "@codemirror/view";
@@ -50,8 +50,20 @@ function memberParser(array:boolean): JSONParser {
 
 // Raw UTF-8 slices need not be valid JSON. Never send them to an editor
 // that may repair, re-indent, or add delimiters to a fragment.
-function RawText({text,focus,handled}:{text:string;focus:Props["focus"];handled:BlockProps["handled"]}) {
+function RawText({text,index,highlights,focus,handled}:{text:string} & Pick<BlockProps,"index"|"highlights"|"focus"|"handled">) {
 	const mark=useRef<HTMLElement>(null);
+	const [result,setResult]=useState<{search:Highlight;hits:Hit[]}>();
+	useEffect(()=>{
+		if(!highlights) {setResult(undefined);return;}
+		const controller=new AbortController();
+		const {signal}=controller;
+		const timer=setTimeout(()=>{
+			void highlights(index,text,signal).then(hits=>{
+				if(!signal.aborted) setResult({search:highlights,hits});
+			}).catch(()=>{/* Explicit navigation and count report search errors. */});
+		},120);
+		return ()=>{clearTimeout(timer);controller.abort();};
+	},[highlights,index,text]);
 	useLayoutEffect(()=>{
 		if (!focus || !mark.current || handled.current===focus.seq) return;
 		const frame=requestAnimationFrame(()=>{
@@ -60,10 +72,29 @@ function RawText({text,focus,handled}:{text:string;focus:Props["focus"];handled:
 		});
 		return ()=>cancelAnimationFrame(frame);
 	},[focus,handled]);
-	return <div className="continuous-raw-text">{focus ? <>
-		{text.slice(0,focus.offset)}<mark ref={mark}>{text.slice(focus.offset,focus.offset+focus.length)}</mark>
-		{text.slice(focus.offset+focus.length)}
-	</> : text}</div>;
+	const hits=result && result.search===highlights ? result.hits : [];
+	const nodes:ReactNode[]=[];
+	let cursor=0;
+	function append(hit:Hit,selected:boolean) {
+		const end=Math.min(text.length,hit.offset+hit.length);
+		if(hit.offset<cursor || hit.offset>=end) return;
+		if(cursor<hit.offset) nodes.push(text.slice(cursor,hit.offset));
+		const value=text.slice(hit.offset,end);
+		nodes.push(selected ? <mark ref={mark} key={hit.offset}>{value}</mark> :
+			<span className="json-global-hit" key={hit.offset}>{value}</span>);
+		cursor=end;
+	}
+	for(const hit of hits) {
+		if(focus && hit.offset>=focus.offset) break;
+		append(hit,false);
+	}
+	// Always show the active hit, including one beyond the decoration cap.
+	if(focus) {
+		append(focus,true);
+		for(const hit of hits) if(hit.offset>focus.offset) append(hit,false);
+	}
+	nodes.push(text.slice(cursor));
+	return <div className="continuous-raw-text">{nodes}</div>;
 }
 
 type BlockProps = {
@@ -275,7 +306,7 @@ function Block({highlights,foldState,index, offset, size, selected, enableOversc
 	},[loaded,size,index,list]);
 	return <div data-index={index} data-active={selected} data-comma={!raw && textMode && index+1<parts}
 		onFocusCapture={()=>activate(index)} onPointerDownCapture={()=>activate(index)} style={{height: loaded ? undefined : size}}>
-		<div ref={container}>{source!==undefined && <RawText text={source} focus={focus} handled={handled}/>}</div>
+			<div ref={container}>{source!==undefined && <RawText text={source} index={index} highlights={highlights} focus={focus} handled={handled}/>}</div>
 		{!loaded && <div style={{position: "sticky", top: 0, paddingLeft: 8}}>
 			{error ? <>{error} <button onClick={() => {setError(""); setRetry(n => n + 1);}}>重试</button></> : "加载中…"}
 		</div>}

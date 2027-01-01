@@ -3,7 +3,7 @@ import {foldedRanges, unfoldEffect} from "@codemirror/language";
 import {Decoration, EditorView} from "@codemirror/view";
 
 export type Hit = {offset:number; length:number};
-export type Highlight = (index:number,text:string)=>Promise<Hit[]>;
+export type Highlight = (index:number,text:string,signal?:AbortSignal)=>Promise<Hit[]>;
 
 export function textView(parent:HTMLElement) {
 	const content=parent.querySelector<HTMLElement>(".cm-content");

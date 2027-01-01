@@ -1,7 +1,7 @@
 import {editorSelection,queryForSelection} from "./selectionSearch.ts";
 import {forwardRef, useLayoutEffect, useEffect, useImperativeHandle, useMemo, useRef, useState} from "react";
 import {Alert, Button, Spin, message} from "antd";
-import {pattern,type SearchOptions} from "../../utils/largeJsonSearch.ts";
+import {pattern,regexWidth,type SearchOptions} from "../../utils/largeJsonSearch.ts";
 import "./LargeJsonSearch.css";
 import JsonDocumentActions from "./JsonDocumentActions.tsx";
 import {type LargeJson} from "../../utils/jsonPages.ts";
@@ -100,8 +100,13 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 		try { pattern(expression,options); }
 		catch { return "正则表达式无效"; }
 	},[expression,options]);
+	const [deferred,setDeferred]=useState(false);
+	// An explicit count populates the exact offsets even for a long chain
+	// of overlapping matches. Refresh mounted blocks once it completes.
+	const counted=count!==undefined;
 	const highlights=useMemo(()=>!searchOpen || !expression || invalid ? undefined :
-		(index:number,text:string)=>doc.highlights(index,text,expression,options),[doc,expression,invalid,options,searchOpen]);
+		(index:number,text:string,signal?:AbortSignal)=>doc.highlights(index,text,expression,options,signal,
+			counted ? undefined : ()=>setDeferred(true)),[doc,expression,invalid,options,searchOpen,counted]);
 	const [progress,setProgress] = useState("");
 	const operation = useRef(0);
 	useEffect(() => () => { ++operation.current; },[]);
@@ -111,11 +116,13 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 	}
 	function invalidate() {
 		cancel();
+		setDeferred(false);
 		setCount(undefined);
 		setFocus(undefined);
 	}
 	function closeSearch() {
 		cancel();
+		setDeferred(false);
 		setFocus(undefined);
 		setSearchOpen(false);
 	}
@@ -160,9 +167,15 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 		return ()=>window.removeEventListener("keydown",key,true);
 	});
 
+	function refreshMatches() {
+		setCount(undefined);
+		// Re-run the same search for all mounted blocks. An edit can also
+		// change the end of a match starting on the previous block.
+		if (highlights) setOptions(current=>({...current}));
+	}
 	function edit(index:number,text:string,previous:string) {
 		recordPages(id,[pageChange(index,previous,text)],doc.meta.revision);
-		setCount(undefined);
+		refreshMatches();
 		const dirty = doc.dirty;
 		doc.edit(index,text);
 		numbering.update([[index,text]]);
@@ -194,6 +207,7 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 		if(layoutVersion.current!==layout || live.steps!==history.steps || live.position!==history.position || live.version!==String(doc.meta.revision))
 			throw Error("文档有新修改，请重新执行撤销或重做");
 		invalidate();
+		refreshMatches();
 		cursorRef.current=undefined;
 		for(const [index,text] of pages) doc.edit(index,text);
 		numbering.update(pages);
@@ -280,7 +294,7 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 			}
 			if(action==="count") {
 				const total=await doc.count(expression,report,options);
-				if(seq===operation.current) setCount(total);
+				if(seq===operation.current) {setDeferred(false);setCount(total);}
 				return;
 			}
 			if (replacing) {
@@ -303,7 +317,7 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 				message.success("已替换 "+count+" 处");
 				return;
 			}
-			const match = await doc.find(expression,focus??cursorRef.current,report,action==="previous",options);
+			const match = await doc.find(expression,focus??cursorRef.current,report,action==="previous",options,!!focus);
 			if (seq!==operation.current) return;
 			if (!match) {setCount(0);message.info("未找到匹配文本"); return;}
 			if (mode!==Mode.text) changeMode(Mode.text);
@@ -392,6 +406,10 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 							onChange={e=>{invalidate();setOptions({...options,[key]:e.target.checked});}}/>
 							{{caseSensitive:"区分大小写",regexp:"正则表达式",wholeWord:"全词匹配"}[key]}</label>)}
 					{invalid ? <span role="alert">{invalid}</span> : count!==undefined && <output>共 {count.toLocaleString()} 处</output>}
+					{deferred && !counted && <span>部分匹配跨越多段，点击“全部”完成高亮</span>}
+					{readOnly && options.regexp && expression && !invalid && <span>
+						{regexWidth(expression)===undefined ? "此正则仅在分段内匹配" : "支持跨段匹配"}
+					</span>}
 				</div>
 				{!readOnly && <div className="search-line">
 					<input type="text" placeholder="替换为" aria-label="替换为" value={replacement} disabled={!!progress}
