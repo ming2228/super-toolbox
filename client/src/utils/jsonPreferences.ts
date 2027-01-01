@@ -1,4 +1,5 @@
-import {historyLimit,packChanges,restorePage,StalePageChange,type PageChange} from "./largeJsonHistory.ts";
+import {formatJsonWhitespace} from "./jsonWhitespace.ts";
+import {historyLimit,pageChange,packChanges,restorePage,StalePageChange,type PageChange} from "./largeJsonHistory.ts";
 import {clearScriptSessions,forgetScriptSession} from "./jsonScriptHistory.ts";
 import {message} from "antd";
 import http from "../http/defaultInstance.ts";
@@ -79,6 +80,73 @@ export function recordPages(id:string,pages:PageChange[],revision:number) {
 		setHistory(id);
 		message.warning("无法记录本次编辑，已清除不再匹配的撤销历史，请先导出备份");
 	}
+}
+
+// Only explicit formatting pays for rebasing undo offsets. Walk each touched
+// page outward from the cursor, validating the original patch at every step.
+// Keep incomplete intermediate drafts verbatim so both directions can cross them.
+export async function reformatHistory(history:Undo,space:number,read:(part:number)=>Promise<string>):Promise<Undo> {
+	const byPart=new Map<number,number[]>();
+	const patches=history.steps.map((step,index)=>{
+		for(const {part} of step.pages??[]) {
+			const group=byPart.get(part)??[];
+			group.push(index);
+			byPart.set(part,group);
+		}
+		return new Map(step.pages?.map(change=>[change.part,change]));
+	});
+	function layout(text:string,historical=false) {
+		try { JSON.parse(text); } catch { return text; }
+		try { return formatJsonWhitespace(text,space); }
+		catch(error) {
+			// A retired draft can exceed the indentation budget even when the
+			// current page fits. Keep its exact layout for undo and redo.
+			if(historical && error instanceof RangeError) return text;
+			throw error;
+		}
+	}
+	let sliceStart=performance.now();
+	for(const [part,indices] of byPart) {
+		const current=await read(part);
+		const formatted=layout(current);
+		for(const redo of [false,true]) {
+			let source=current,view=formatted;
+			for(const index of redo?indices:indices.slice().reverse()) {
+				if((index>=history.position)!==redo) continue;
+				// A deep undo chain may touch the same large block repeatedly.
+				if(performance.now()-sliceStart>16) {
+					await new Promise(resolve=>setTimeout(resolve,0));
+					sliceStart=performance.now();
+				}
+				const restored=await restorePage(source,patches[index].get(part)!,redo);
+				const next=layout(restored,true);
+				if(next===view) patches[index].delete(part);
+				else patches[index].set(part,redo?pageChange(part,view,next):pageChange(part,next,view));
+				source=restored;
+				view=next;
+			}
+		}
+	}
+	const steps:Step[]=[];
+	let position=0;
+	for(const [index,step] of history.steps.entries()) {
+		if(step.pages) {
+			const pages=[...patches[index].values()];
+			if(!pages.length) continue;
+			steps.push({...step,part:pages[0].part,pages,size:packChanges(pages)});
+		} else steps.push(step);
+		if(index<history.position) position++;
+	}
+	// Whitespace can expand a formerly tiny patch. Retain the closest
+	// reachable changes, including one oversized Blob-backed operation.
+	let bytes=steps.reduce((sum,step)=>sum+step.size,0);
+	while(bytes>historyLimit && steps.length>1) {
+		if(position>steps.length-position) {
+			bytes-=steps.shift()!.size;
+			position--;
+		} else bytes-=steps.pop()!.size;
+	}
+	return {...history,steps,position};
 }
 
 // Stage all pages before applying any. Drop only the unreachable side of

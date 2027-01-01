@@ -12,8 +12,8 @@ import ContinuousMenu from "./ContinuousMenu.tsx";
 import {Mode,type JsonEditor,type OnRenderMenu} from "vanilla-jsoneditor-cn";
 import {useJsonNumbering} from "./useJsonNumbering.ts";
 import ContinuousJson from "./ContinuousJson.tsx";
-import {pageChange} from "../../utils/largeJsonHistory.ts";
-import {historyFor,preparePageRestore,recordPages,setHistory} from "../../utils/jsonPreferences.ts";
+import {pageChange,StalePageChange} from "../../utils/largeJsonHistory.ts";
+import {historyFor,preparePageRestore,recordPages,reformatHistory,setHistory} from "../../utils/jsonPreferences.ts";
 import {useJsonAutosave,type LocalSave} from "./useJsonAutosave.tsx";
 
 export type LargeJsonHandle = {
@@ -222,7 +222,27 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 		syncInput();
 		setFormatting(true);
 		try {
+			const history=historyFor(id);
+			// A reopened file can have normalized whitespace and stale offsets.
+			// Never let stale undo metadata block formatting the actual document.
+			const rebased=history.steps.some(step=>step.pages)
+				? await reformatHistory(history,space,index=>doc.page(index)).catch(error=>{
+					if(error instanceof StalePageChange) return null;
+					throw error;
+				}) : undefined;
+			const unchanged=()=>{
+				const live=historyFor(id);
+				return live.steps===history.steps && live.position===history.position;
+			};
+			if(rebased!==undefined && !unchanged()) throw Error("文档有新修改，请重新格式化");
 			await doc.reformat(space);
+			if(rebased!==undefined && unchanged()) {
+				if(rebased) setHistory(id,{...rebased,version:historyFor(id).version});
+				else {
+					setHistory(id);
+					message.warning("原排版已变化，已清除不兼容的撤销记录");
+				}
+			}
 			layoutVersion.current++;
 			numbering.resetLayout();
 			if (doc.dirty) queue.edit(doc.meta.bytes);

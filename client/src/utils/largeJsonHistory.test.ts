@@ -6,7 +6,7 @@ import type {TextJob} from "./jsonCompute.ts";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {historyLimit,pageChange,restorePage} from "./largeJsonHistory.ts";
-import {historyFor,preparePageRestore,recordPages,setHistory} from "./jsonPreferences.ts";
+import {historyFor,preparePageRestore,recordPages,reformatHistory,setHistory} from "./jsonPreferences.ts";
 
 test("large page changes stay reversible beyond the previous cap and across revision updates",async t=>{
 	Object.defineProperty(globalThis,"window",{configurable:true,value:new EventTarget()});
@@ -58,7 +58,7 @@ test("same-length repartitioned pages cannot receive a patch for another record"
 	assert.equal(historyFor(id).steps.length,0);
 });
 
-test("saved presentation remains reversible until reformat moves the deletion offset",async t=>{
+test("reformat rebases both saved and edited presentation without changing source content",async t=>{
 	const id="saved-presentation";
 	Object.defineProperty(globalThis,"window",{configurable:true,value:Object.assign(new EventTarget(),{location:{hostname:"localhost"}})});
 	t.after(()=>{ setHistory(id); Reflect.deleteProperty(globalThis,"window"); });
@@ -78,9 +78,57 @@ test("saved presentation remains reversible until reformat moves the deletion of
 	assert.equal(doc.dirty,false);
 	const undo=()=>preparePageRestore(id,historyFor(id),false,1,i=>doc.page(i));
 	assert.equal((await undo()).get(0),before);
+	const rebased=await reformatHistory(historyFor(id),2,i=>doc.page(i));
 	await doc.reformat(2);
+	setHistory(id,rebased);
 	assert.equal(await doc.page(0),"[\n  12,\n  34\n]");
-	await assert.rejects(undo(),/排版已变化/);
-	assert.equal(historyFor(id).steps.length,0);
+	assert.equal((await undo()).get(0),"[\n  712,\n  34\n]");
+	assert.equal(historyFor(id).steps.length,1);
 	assert.deepEqual(JSON.parse(await doc.page(0)),[12,34]);
+});
+
+test("oversized indentation in a past or future draft does not block current formatting",async t=>{
+	Object.defineProperty(globalThis,"window",{configurable:true,value:new EventTarget()});
+	const id="oversized-history";
+	t.after(()=>{setHistory(id);Reflect.deleteProperty(globalThis,"window");});
+	const deep="[".repeat(2700)+"1"+"]".repeat(2700);
+	recordPages(id,[pageChange(0,deep,"[2]")],1);
+	recordPages(id,[pageChange(0,"[2]",deep)],1);
+	const history=historyFor(id);
+	await assert.rejects(reformatHistory(history,10,async()=>deep),RangeError);
+	const next=await reformatHistory({...history,position:1},10,async()=>"[2]");
+	for(const redo of [false,true]) {
+		const restored=await preparePageRestore(id,next,redo,1,async()=>formatJsonWhitespace("[2]",10));
+		assert.equal(restored.get(0),deep);
+	}
+});
+
+test("reformat validates undo and redo independently across pages, incomplete drafts and duplicate keys",async t=>{
+	Object.defineProperty(globalThis,"window",{configurable:true,value:new EventTarget()});
+	const id="reformat-history";
+	t.after(()=>{setHistory(id);Reflect.deleteProperty(globalThis,"window");});
+	const original='[{"x":9007199254740993,"x":-0.00}]';
+	const draft='[{"x":9007199254740993,"x":}]';
+	const current='[{"x":9007199254740993,"x":1}]';
+	const future='[{"x":9007199254740993,"x":2}]';
+	recordPages(id,[pageChange(0,original,draft)],1);
+	recordPages(id,[pageChange(0,draft,current),pageChange(2,'[1]','[2]')],1);
+	recordPages(id,[pageChange(0,current,'[ '+current.slice(1))],1);
+	recordPages(id,[pageChange(0,'[ '+current.slice(1),future)],1);
+	const history={...historyFor(id),position:2};
+	const read=async (part:number)=>part===0?current:part===2?'[2]':assert.fail("untouched page");
+	await assert.rejects(reformatHistory(history,4,async i=>i===2?'[3]':current),/分块内容/);
+	for(const space of [4,0]){
+		const fmt=(text:string)=>formatJsonWhitespace(text,space);
+		const next=await reformatHistory(history,space,read);
+		assert.equal(next.position,2);
+		assert.equal(next.steps.length,3);
+		const currentRead=async (i:number)=>fmt(await read(i));
+		const undo=await preparePageRestore(id,next,false,3,currentRead);
+		assert.equal(undo.get(0),draft);
+		assert.equal(undo.get(2),fmt('[1]'));
+		const undoAgain=await preparePageRestore(id,{...next,position:1},false,3,async i=>undo.get(i)!);
+		assert.equal(undoAgain.get(0),fmt(original));
+		assert.equal((await preparePageRestore(id,next,true,3,currentRead)).get(0),fmt(future));
+	}
 });
