@@ -211,7 +211,7 @@ export function AccountButton({account, collapsed, active}: {account: Session; c
 			return;
 		}
 		notification.info({
-			key, title: "建议备份恢复密钥", placement: "bottomRight", duration: 7,
+			key, title: "建议备份恢复密钥", placement: "topRight", duration: 7,
 			description: "请在「用户与权限」中生成并保存恢复密钥，以便忘记密码时找回账号。",
 		});
 	}, [account, notification]);
