@@ -263,9 +263,9 @@ export default function PipelineDialog({file,initial,start,onClose,onApply,onCre
 		<span><Button type="primary" disabled={!canWrite} loading={actionPending==="apply"}
 			onClick={risk?()=>requestApply("apply"):undefined}>应用到当前文档</Button></span>
 	</Tooltip>;
-	return <Modal open title="过滤、排序、转换" width={1140} centered maskClosable={false} closable={!saving}
+	return <Modal open className="json-pipeline-dialog" title="过滤、排序、转换" width={1140} centered maskClosable={false} closable={!saving}
 		keyboard={!saving} onCancel={close} footer={null}>
-		<div className="json-script-layout" style={{height:"clamp(510px,70dvh,720px)"}}>
+		<div className="json-script-layout">
 			<Flex wrap gap="small" align="center">
 				<Segmented disabled={saving} options={stages} value={stage} onChange={value=>setStage(value as Stage)}/>
 				<Select aria-label="脚本语言" value={spec.lang} disabled={running||saving} style={{width:148}}
@@ -335,47 +335,47 @@ export default function PipelineDialog({file,initial,start,onClose,onApply,onCre
 				(result.count===0?"没有可用样本，请检查脚本后重新预览。":"新建或应用时将执行全文，遇到脚本异常会停止写入。")
 			}/>}
 			{(error || (sample&&!validRoot)) && <Alert showIcon type="error" message={error||"逐项处理仅支持根节点为数组或对象的 JSON"}/>}
-			<Flex className="json-pipeline-actions" wrap gap="small" justify="end" align="center">
-				<Typography.Text type="secondary" style={{marginRight:"auto"}}>
-					{executing?"正在执行全文脚本…":actionPending==="create"?"正在创建文档…":actionPending==="apply"?"正在应用结果…":(script.filter?"过滤最多检查 10,000 条 · ":"")+"预览最多 100 条 · 新建和应用时执行全文"}
-				</Typography.Text>
-				{timing && <OperationTime {...timing} running={timing.action==="preview"?running:actionPending===timing.action}/>}
-				<Tooltip title="仅保存 过滤、排序、转换 脚本，不修改数据">
-					<span><Button loading={actionPending==="prefs"} disabled={running||saving} onClick={()=>void save("prefs")}>保存配置</Button></span>
-				</Tooltip>
-				{running||executing?<Button icon={<StopOutlined/>} onClick={()=>task.current?.abort()}>停止</Button>:
-					<Tooltip title="选取少量数据运行脚本预览脚本处理结果">
-						<span><Button disabled={!canPreview}
-							icon={<PlayCircleOutlined/>} onClick={()=>void run()}>运行预览</Button></span>
-					</Tooltip>}
-				<Tooltip title={confirming?null:"将脚本运行结果新建json文档查看"}>
-					<span><Button loading={actionPending==="create"} disabled={!canWrite}
-						onClick={()=>requestApply("create")}>应用到新文档</Button></span>
-				</Tooltip>
-				{risk?applyButton:<Popconfirm title="确认覆盖当前文档吗？" placement="topRight"
-					description={overwriteRisk && <div style={{maxWidth:290}}>{overwriteRisk}</div>}
-					okText={file.large?"确认覆盖":"确定"} cancelText="取消"
-					disabled={!canWrite} open={confirming==="apply" && canWrite}
-					onOpenChange={open=>setConfirming(open?"apply":undefined)}
-					onConfirm={()=>{if(confirming==="apply") void save("apply");}}>
-					<span style={{display:"inline-flex"}}>{applyButton}</span>
-				</Popconfirm>}
-			</Flex>
-			{risk && <Modal open={!!confirming && canWrite} centered maskClosable={false}
-				title={risk.slow?"全文执行可能很慢":"全文执行可能较慢"}
-				okText={confirming==="apply"?"仍然执行并覆盖":"仍然执行"} cancelText="返回优化脚本"
-				okButtonProps={{danger:confirming==="apply"}} onCancel={returnToScript}
-				focusable={{focusTriggerAfterClose:false}} afterClose={focusAfterClose}
-				onOk={()=>{if(confirming) void save(confirming);}}>
-				<Flex vertical gap={10} style={{maxHeight:"60dvh",overflowY:"auto"}}>
-					{confirming==="apply"?<Alert type="warning" showIcon message="执行结果将覆盖当前文档" description={overwriteRisk}/>:
-						<Typography.Text>将对全文运行脚本并新建文档。</Typography.Text>}
-					<Typography.Text>未加速的记录需要交给原语言处理，文件越大，耗时可能越长。</Typography.Text>
-					<Flex vertical gap={4}>{risk.details.map((text,i)=><div key={i}>{text}</div>)}</Flex>
-					<Typography.Text strong>优化建议</Typography.Text>
-					{risk.advice.map(text=><div key={text}>{text}</div>)}
-				</Flex>
-			</Modal>}
 		</div>
+		<Flex className="json-pipeline-actions" wrap gap="small" justify="end" align="center">
+			<Typography.Text type="secondary" style={{marginRight:"auto"}}>
+				{executing?"正在执行全文脚本…":actionPending==="create"?"正在创建文档…":actionPending==="apply"?"正在应用结果…":(script.filter?"过滤最多检查 10,000 条 · ":"")+"预览最多 100 条 · 新建和应用时执行全文"}
+			</Typography.Text>
+			{timing && <OperationTime {...timing} running={timing.action==="preview"?running:actionPending===timing.action}/>}
+			<Tooltip title="仅保存 过滤、排序、转换 脚本，不修改数据">
+				<span><Button loading={actionPending==="prefs"} disabled={running||saving} onClick={()=>void save("prefs")}>保存配置</Button></span>
+			</Tooltip>
+			{running||executing?<Button icon={<StopOutlined/>} onClick={()=>task.current?.abort()}>停止</Button>:
+				<Tooltip title="选取少量数据运行脚本预览脚本处理结果">
+					<span><Button disabled={!canPreview}
+						icon={<PlayCircleOutlined/>} onClick={()=>void run()}>运行预览</Button></span>
+				</Tooltip>}
+			<Tooltip title={confirming?null:"将脚本运行结果新建json文档查看"}>
+				<span><Button loading={actionPending==="create"} disabled={!canWrite}
+					onClick={()=>requestApply("create")}>应用到新文档</Button></span>
+			</Tooltip>
+			{risk?applyButton:<Popconfirm title="确认覆盖当前文档吗？" placement="topRight"
+				description={overwriteRisk && <div style={{maxWidth:290}}>{overwriteRisk}</div>}
+				okText={file.large?"确认覆盖":"确定"} cancelText="取消"
+				disabled={!canWrite} open={confirming==="apply" && canWrite}
+				onOpenChange={open=>setConfirming(open?"apply":undefined)}
+				onConfirm={()=>{if(confirming==="apply") void save("apply");}}>
+				<span style={{display:"inline-flex"}}>{applyButton}</span>
+			</Popconfirm>}
+		</Flex>
+		{risk && <Modal open={!!confirming && canWrite} centered maskClosable={false}
+			title={risk.slow?"全文执行可能很慢":"全文执行可能较慢"}
+			okText={confirming==="apply"?"仍然执行并覆盖":"仍然执行"} cancelText="返回优化脚本"
+			okButtonProps={{danger:confirming==="apply"}} onCancel={returnToScript}
+			focusable={{focusTriggerAfterClose:false}} afterClose={focusAfterClose}
+			onOk={()=>{if(confirming) void save(confirming);}}>
+			<Flex vertical gap={10} style={{maxHeight:"60dvh",overflowY:"auto"}}>
+				{confirming==="apply"?<Alert type="warning" showIcon message="执行结果将覆盖当前文档" description={overwriteRisk}/>:
+					<Typography.Text>将对全文运行脚本并新建文档。</Typography.Text>}
+				<Typography.Text>未加速的记录需要交给原语言处理，文件越大，耗时可能越长。</Typography.Text>
+				<Flex vertical gap={4}>{risk.details.map((text,i)=><div key={i}>{text}</div>)}</Flex>
+				<Typography.Text strong>优化建议</Typography.Text>
+				{risk.advice.map(text=><div key={text}>{text}</div>)}
+			</Flex>
+		</Modal>}
 	</Modal>;
 }

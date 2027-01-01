@@ -861,6 +861,25 @@ try {
 	if(!process.env.TEST_BASELINE) await observeTimer();
 	await run([{id:2}]);
 	if(!process.env.TEST_BASELINE) await checkTimer("运行预览");
+	if(!process.env.TEST_BASELINE) {
+		const viewport=page.viewportSize();
+		for(const [width,height] of [[640,540],[640,420],[1280,540]]) {
+			await page.setViewportSize({width,height});
+			await page.waitForFunction(()=>{
+				const buttons=document.querySelectorAll(".json-pipeline-actions button");
+				return buttons.length && Array.from(buttons).every(button=>{
+					const rect=button.getBoundingClientRect();
+					return rect.top>=0 && rect.bottom<=innerHeight &&
+						button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+				});
+			});
+			const actions=dialog.locator(".json-pipeline-actions");
+			const before=await actions.boundingBox();
+			await dialog.locator(".json-script-layout").evaluate(el=>el.scrollTop=el.scrollHeight);
+			assert.deepEqual(await actions.boundingBox(),before);
+		}
+		await page.setViewportSize(viewport);
+	}
 	await insert("id 大于 1");
 	const replace=page.locator(".ant-modal:visible").filter({hasText:"替换当前步骤的脚本"});
 	await replace.locator(".ant-btn-default").click();

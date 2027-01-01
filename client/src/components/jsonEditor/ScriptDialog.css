@@ -143,6 +143,39 @@
 	white-space: pre-wrap;
 }
 
+.json-pipeline-dialog .ant-modal-container {
+	display: flex;
+	flex-direction: column;
+	max-height: calc(100dvh - 16px);
+}
+
+.json-pipeline-dialog .ant-modal-body {
+	display: grid;
+	grid-template-rows: minmax(0, 1fr) auto;
+	gap: 12px;
+	height: clamp(510px, 70dvh, 720px);
+	min-height: 0;
+}
+
+.json-pipeline-dialog .json-script-layout {
+	min-height: 0;
+	overflow: auto;
+}
+
+.json-pipeline-dialog .json-script-layout > :not(.json-script-main) {
+	flex-shrink: 0;
+}
+
+.json-pipeline-dialog .json-script-main {
+	min-height: 160px;
+}
+
+@media (max-width: 760px) {
+	.json-pipeline-dialog .json-script-main {
+		min-height: 260px;
+	}
+}
+
 /* Keep the tooltip trigger reachable even before a preview enables the button. */
 .json-pipeline-actions > span:has(> button) {
 	display: inline-flex;
