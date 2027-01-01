@@ -1,3 +1,4 @@
+import {CloudRevisionConflict} from "./jsonPageCache.ts";
 import {isLocalId, listLocal, openLocal, removeLocal, writeLocal} from "./jsonLocal.ts";
 import {clearPrefs,forgetPrefs,loadPrefs,waitPrefs} from "./jsonPreferences.ts";
 import {message} from "antd";
@@ -73,12 +74,16 @@ export async function updateFile(
 		...(patch.content !== undefined ? saveBody(patch.content, base) : {})
 	});
 	// A lost response may have been committed. Never overwrite a newer edit.
+	if (!res.success && res.code===404 && patch.content!==undefined) throw new CloudFileMissing();
 	if (!res.success && res.code === 409 && base?.textVersion && patch.content !== undefined) {
 		const current = await fetchFile(id);
 		if (!current.large && current.content === patch.content && (!patch.name || current.name === patch.name)) return current;
+		throw new CloudRevisionConflict();
 	}
 	return fromMeta(unwrap(res, "保存失败"), patch.content);
 }
+
+export class CloudFileMissing extends CloudRevisionConflict {}
 
 export async function fetchFile(id: string): Promise<JsonEditorFile> {
 	if (isLocalId(id)) {
@@ -87,6 +92,7 @@ export async function fetchFile(id: string): Promise<JsonEditorFile> {
 		return file;
 	}
 	const res = await jsonEditorApi.getFile(id);
+	if(!res.success && res.code===404) throw new CloudFileMissing();
 	const file=fromFull(unwrap(res, "加载失败"));
 	await loadPrefs(id);
 	return file;

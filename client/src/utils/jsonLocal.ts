@@ -452,6 +452,14 @@ export function cachedLocalDraft(id:string):string|undefined {
 
 // Capture the actual edited page counts after flushing pending input. The
 // React file list may still refer to the revision before that flush.
+// A pristine in-memory import already owns all of the uploaded ranges.
+export function pristineImport(id:string,revision:number) {
+	const item=entries.get(id);
+	if(!item?.blob || item.local!=="memory" || revision!==1 || item.row.meta.version!==revision ||
+		!item.row.meta.index || localDirty(id)) return;
+	return {blob:item.blob,ranges:item.row.meta.index.ranges};
+}
+
 export function localLayout(id:string) {
 	return fileOf(entry(id)).large;
 }

@@ -17,12 +17,12 @@ import {randomId} from "../utils/randomId.ts";
 import {useDataImportSuccess} from "../utils/dataImport.ts";
 import {lazy,Suspense,useCallback, useEffect, useRef, useState} from "react";
 import {showImportDraft} from "../utils/showImportDraft.tsx";
-import {App, Button, Checkbox, Flex, Spin, Typography, message} from "antd";
+import {App, Button, Checkbox, Flex, Modal, Spin, Typography, message} from "antd";
 import FileListPanel from "../components/jsonEditor/FileListPanel.tsx";
 import LargeJsonPanel, {type LargeJsonHandle} from "../components/jsonEditor/LargeJsonPanel.tsx";
 import {exportLargeJson, publishPages} from "../utils/largeJson.tsx";
 import {MiB,pageThreshold} from "../utils/jsonPages.ts";
-import {transferCache} from "../utils/jsonPageCache.ts";
+import {CloudRevisionConflict,transferCache} from "../utils/jsonPageCache.ts";
 import JsonEditorPanel, {type JsonEditorPanelHandle} from "../components/jsonEditor/JsonEditorPanel.tsx";
 import {
 	createNewFile,
@@ -31,6 +31,7 @@ import {
 } from "../utils/jsonFile.ts";
 import {
 	clearAll,
+	CloudFileMissing,
 	createFile,
 	deleteFile,
 	displayFile,
@@ -129,8 +130,13 @@ export default function JsonEditorPage() {
 			window.removeEventListener("json-prefs",prefs);
 		};
 	},[]);
+	const [textConflict,setTextConflict]=useState<{id:string;open:boolean}>();
+	const [reloading,setReloading]=useState(false);
+	const conflicted=!!textConflict && textConflict.id===activeFileId;
+	useEffect(()=>{setTextConflict(undefined);},[activeFileId]);
 	const {queue,status,saving,canSave,buffered} = useJsonAutosave(activeFile?.large ? undefined : activeFile?.id,async () => {
 		if (!activeFile) return;
+		if(conflicted) throw new CloudRevisionConflict();
 		const {id} = activeFile;
 		const draft = saves.current.get(id);
 		if (!draft) return;
@@ -144,7 +150,10 @@ export default function JsonEditorPage() {
 		const source=draft.baseline.content;
 		const next=draft.content;
 		if (next !== source) {
-			const saved = await updateFile(id,{content:next},draft.baseline);
+			const saved = await updateFile(id,{content:next},draft.baseline).catch(error=>{
+				if(error instanceof CloudRevisionConflict && saves.current.has(id)) setTextConflict({id,open:true});
+				throw error;
+			});
 			// The in-memory cursor may already have moved while the write was pending.
 			const history=historyFor(id);
 			if(history.steps.length && history.version===draft.baseline.textVersion)
@@ -158,7 +167,12 @@ export default function JsonEditorPage() {
 		if (saves.current.get(id) !== draft) return;
 		saves.current.delete(id);
 		markDirty(id,!!activeFile.local && localDirty(id));
-	},() => editorRef.current?.flushInput(), local);
+	},() => editorRef.current?.flushInput(), local,()=>{
+		if(conflicted) {
+			setTextConflict({id:textConflict.id,open:true});
+			throw new CloudRevisionConflict();
+		}
+	});
 
 	const restoreEditor = useCallback(async (preferredId?: string, imported?: JsonEditorFile) => {
 		const seq = ++loadSeq.current;
@@ -396,6 +410,31 @@ export default function JsonEditorPage() {
 			message.error(e instanceof Error ? e.message : "删除失败");
 		}
 	};
+
+	async function reloadCloud(unchanged:()=>boolean) {
+		const seq=++loadSeq.current;
+		const file=await fetchFile(id).catch(error=>{
+			if(error instanceof CloudFileMissing) return null;
+			throw error;
+		});
+		const full=file && await displayFile(file);
+		if(seq!==loadSeq.current || !unchanged()) throw Error("当前编辑已变化，请重新确认");
+		queue.reset();
+		setTextConflict(undefined);
+		setHistory(id);
+		saves.current.delete(id);
+		markDirty(id,false);
+		if(!full) {
+			forgetPrefs(id);
+			setFiles(prev=>prev.filter(f=>f.id!==id));
+			setActiveId(null);
+			await setActiveFileId(null).catch(()=>message.warning("清除文件选择失败"));
+			message.info("云端文件已删除，已关闭本地草稿");
+			return;
+		}
+		setFiles(prev=>prev.map(f=>f.id===id ? full : f));
+		setEpoch(value=>value+1);
+	}
 
 	const handleExport = async (id: string) => {
 		try {
@@ -776,6 +815,21 @@ export default function JsonEditorPage() {
 
 	return (
 		<div ref={pageRef} tabIndex={-1} className="json-editor-page" inert={uploading || busy || writing || lock.current || !!pipeline}>
+			<Modal open={conflicted && textConflict.open} title="云端文件已变更" confirmLoading={reloading}
+				okText="确认放弃并重新打开" okButtonProps={{danger:true}} cancelText="保留草稿"
+				onCancel={()=>{if(!reloading) setTextConflict({id,open:false});}}
+				onOk={async()=>{
+					editorRef.current?.flushInput();
+					const draft=saves.current.get(id);
+					setReloading(true);
+					try {
+						await reloadCloud(()=>{editorRef.current?.flushInput();return draft===saves.current.get(id);});
+					} catch(error) {message.error(error instanceof Error ? error.message : "重新打开失败");}
+					finally {setReloading(false);}
+				}}>
+				<p>已暂停保存。重新打开会丢弃未保存的本地修改。若云端文件已删除，草稿将关闭。</p>
+				<Button disabled={reloading} onClick={()=>void handleExport(id)}>导出完整副本</Button>
+			</Modal>
 			{pipeline && (pipeline.file.id===id || pendingView.current?.id===id) && <Suspense fallback={<Spin/>}>
 				<PipelineDialog key={pipeline.file.id} file={pipeline.file} start={pipeline.stage} initial={prefs.pipeline as PipelineSpec|undefined}
 					onClose={()=>setPipeline(undefined)} onCreate={createFromScript}
@@ -803,7 +857,7 @@ export default function JsonEditorPage() {
 					onClearAll={() => void handleClearAll()}
 				/>
 				{activeFile?.large ? (
-					<LargeJsonPanel onClearRoot={clearRoot} onReady={viewReady} onPipeline={stage=>void openPipeline(stage)} key={id+epoch} local={local} uploading={uploadingId===id}
+					<LargeJsonPanel name={activeFile.name} reloadCloud={reloadCloud} onClearRoot={clearRoot} onReady={viewReady} onPipeline={stage=>void openPipeline(stage)} key={id+epoch} local={local} uploading={uploadingId===id}
 						onUpload={()=>void upload()} prefs={prefs} onPrefs={onPrefs} history={{canUndo:undo.position>0,canRedo:undo.position<undo.steps.length,travel}} ref={largeRef} id={activeFile.id}
 						meta={activeFile.large} onExport={() => void handleExport(activeFile.id)}
 						onChange={(dirty,large) => {

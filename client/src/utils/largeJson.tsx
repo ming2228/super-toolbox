@@ -1,11 +1,11 @@
-import {isLocalId,measureLocal,readLocal,writeLocal} from "./jsonLocal.ts";
+import {isLocalId,measureLocal,pristineImport,readLocal,writeLocal} from "./jsonLocal.ts";
 import {Modal, Progress, Typography} from "antd";
 import {apiUrl} from "../http/apiBase.ts";
 import http from "../http/defaultInstance.ts";
 import type {JsonEditFileDto} from "../http/jsonEditor.ts";
 import {randomId} from "./randomId.ts";
 import {saveDownload} from "./saveDownload.ts";
-import {readCachedPage, rememberSource} from "./jsonPageCache.ts";
+import {CloudRevisionConflict, readCachedPage, rememberSource} from "./jsonPageCache.ts";
 import {fetchFile} from "./jsonEditorStorage.ts";
 import type {JsonEditorFile} from "./jsonFile.ts";
 import type {LargeJson} from "./jsonPages.ts";
@@ -74,7 +74,9 @@ export async function importLargeJson(blob: Blob, name: string): Promise<JsonEdi
 }
 
 export async function getPage(id: string, page: number) {
-	return result(await http.get<{text:string;revision:number}>(chunk(id,page)));
+	const response=await http.get<{text:string;revision:number}>(chunk(id,page));
+	if(!response.success && response.code===404) throw new CloudRevisionConflict();
+	return result(response);
 }
 
 export function readPage(id: string, meta: LargeJson, page: number) {
@@ -109,12 +111,14 @@ async function saveCloudPage(id:string,page:number,text:string,revision:number) 
 	const response = await http.put<LargeJson>(chunk(id,page), {text,revision});
 	// A retry after a lost response can see the already committed revision.
 	// Only accept that exact content, never overwrite a concurrent edit.
+	if (!response.success && response.code === 404) throw new CloudRevisionConflict();
 	if (!response.success && response.code === 409) {
-		const current = await getPage(id,page);
-		if (current.revision === revision+1 && current.text === text) {
+		const current = await getPage(id,page).catch(()=>undefined);
+		if (current && current.revision === revision+1 && current.text === text) {
 			const meta = (await fetchFile(id)).large;
 			if (meta?.revision === current.revision) return meta;
 		}
+		throw new CloudRevisionConflict();
 	}
 	return result(response);
 }
@@ -158,6 +162,8 @@ export async function publishPages(file:JsonEditorFile, meta:LargeJson) {
 		// The uploaded ranges match this exact local revision. Reuse their counts
 		// so publishing does not immediately scan the same file on the server.
 		if (saved.large && meta.metrics) saved.large.metrics=meta.metrics;
+		const source=pristineImport(file.id,meta.revision);
+		if(saved.large && source) rememberSource(saved.large,source.blob,source.ranges);
 		return {id:saved.id,name:saved.name,large:saved.large,content:"",updatedAt:saved.update_at*1000};
 	} catch(e) {
 		await http.delete(base(id)).catch(()=>{});

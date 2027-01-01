@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "../http/defaultInstance.ts";
 import {LargeJsonDocument} from "./largeJsonDocument.ts";
 import {MiB} from "./jsonPages.ts";
-import {rememberSource} from "./jsonPageCache.ts";
+import {CloudRevisionConflict,rememberSource} from "./jsonPageCache.ts";
 import {formatJsonWhitespace} from "./jsonWhitespace.ts";
 import {InvalidDraft} from "./jsonAutosave.ts";
 import type {TextJob} from "./jsonCompute.ts";
@@ -21,6 +21,41 @@ function fixture(t:TestContext) {
 	});
 	return new LargeJsonDocument("test",meta);
 }
+
+test("a conflict preserves exact drafts and never splices a newer cloud range into a copy",async t=>{
+	const doc=fixture(t);
+	doc.edit(0,doc.wrap("9007199254740993"));
+	t.mock.method(http,"put",async()=>({success:false,code:409}));
+	t.mock.method(http,"get",async()=>({success:true,result:{text:"456",revision:2}}));
+	await assert.rejects(doc.writeChanges(()=>assert.fail()),CloudRevisionConflict);
+	assert.equal(await (await doc.recoveryCopy()).text(),"[9007199254740993,2]");
+	const uncached=new LargeJsonDocument("test",{...doc.meta});
+	uncached.edit(0,doc.wrap("123"));
+	await assert.rejects(uncached.recoveryCopy(),CloudRevisionConflict);
+	uncached.edit(0,doc.wrap("123,"));
+	uncached.edit(1,doc.wrap("456"));
+	assert.deepEqual(JSON.parse(await uncached.draftBackup().text()),{
+		id:"test",revision:1,changes:[{index:0,text:doc.wrap("123,")},{index:1,text:doc.wrap("456")}]
+	});
+	assert.equal(uncached.dirty,true);
+});
+
+test("recovery reuses confirmed ranges after nine saves and a conflict",async t=>{
+	const base=fixture(t);
+	const meta={...base.meta,parts:10};
+	rememberSource(meta,new Blob([JSON.stringify(Array(10).fill(0))]),Array.from({length:10},(_,i)=>[2*i+1,2*i+2]));
+	const doc=new LargeJsonDocument("test",meta);
+	t.mock.method(http,"put",async (_url:string,{revision}:{revision:number})=>revision===10
+		? {success:false,code:409} : {success:true,result:{...meta,revision:revision+1}});
+	const get=t.mock.method(http,"get",async()=>({success:true,result:{text:"999",revision:11}}));
+	const values=Array.from({length:10},(_,i)=>"中文😀"+i);
+	for(const [i,value] of values.entries()) doc.edit(i,doc.wrap(JSON.stringify(value)));
+	await assert.rejects(doc.writeChanges(()=>{}),CloudRevisionConflict);
+	const reads=get.mock.callCount();
+	assert.deepEqual(JSON.parse(await (await doc.recoveryCopy()).text()),values);
+	assert.equal(get.mock.callCount(),reads);
+	assert.equal(doc.dirty,true);
+});
 
 test("continuous edits materialize lazily and preserve the latest draft across an in-flight save",async t=>{
 	const doc = fixture(t);

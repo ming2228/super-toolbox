@@ -1,6 +1,8 @@
 import {editorSelection,queryForSelection} from "./selectionSearch.ts";
 import {forwardRef, useLayoutEffect, useEffect, useImperativeHandle, useMemo, useRef, useState} from "react";
-import {Alert, Button, Spin, message} from "antd";
+import {Alert, Button, Flex, Modal, Spin, message} from "antd";
+import {CloudRevisionConflict} from "../../utils/jsonPageCache.ts";
+import {saveDownload} from "../../utils/saveDownload.ts";
 import {pattern,regexWidth,type SearchOptions} from "../../utils/largeJsonSearch.ts";
 import "./LargeJsonSearch.css";
 import JsonDocumentActions from "./JsonDocumentActions.tsx";
@@ -22,6 +24,8 @@ export type LargeJsonHandle = {
 	travel:(redo:boolean)=>Promise<void>;
 };
 type Props = {
+	name:string;
+	reloadCloud:(unchanged:()=>boolean)=>Promise<void>;
 	onClearRoot?:()=>void;
 	onReady?:()=>void;
 	onPipeline:(stage:"filter"|"sort")=>void;
@@ -37,7 +41,7 @@ type Props = {
 };
 
 export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
-	id,meta,onClearRoot,onReady,onPipeline,onChange,onExport,local,uploading,onUpload,prefs,onPrefs,history
+	id,meta,name,reloadCloud,onClearRoot,onReady,onPipeline,onChange,onExport,local,uploading,onUpload,prefs,onPrefs,history
 },ref) {
 	const [doc] = useState(() => {
 		const model = new LargeJsonDocument(id,meta);
@@ -84,14 +88,42 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 	const [retry,setRetry] = useState(0);
 	const [replacing,setReplacing] = useState(false);
 	const [formatting,setFormatting] = useState(false);
+	const [conflict,setConflict]=useState<"open"|"confirm"|"closed">();
+	const [recovering,setRecovering]=useState(false);
+	async function recover(action:"draft"|"copy"|"reload") {
+		setRecovering(true);
+		try {
+			syncInput();
+			const version=doc.version;
+			if(action==="reload") {
+				await reloadCloud(()=>{syncInput(); return version===doc.version;});
+				return;
+			}
+			const blob=action==="draft" ? doc.draftBackup() : await doc.recoveryCopy();
+			const suffix=action==="draft" ? "-修改片段.json" : "-本地副本.json";
+			if(await saveDownload(blob,name.replace(/\.json$/i,"")+suffix)==="failed") throw Error("导出失败");
+		} catch(error) {
+			message.error(error instanceof CloudRevisionConflict ? "原版本不完整，请导出修改片段" :
+				error instanceof Error ? error.message : "恢复失败");
+		} finally { setRecovering(false); }
+	}
 	const {queue,status,saving,canSave,buffered} = useJsonAutosave(readOnly ? undefined : id,async () => {
+		if(conflict) throw new CloudRevisionConflict();
 		await doc.writeChanges(updated => {
 			const current=historyFor(id);
 			if(current.steps.length && current.version!==String(updated.revision))
 				setHistory(id,{...current,version:String(updated.revision)});
 			onChange(doc.dirty,updated);
+		}).catch(error=>{
+			if(error instanceof CloudRevisionConflict) setConflict("open");
+			throw error;
 		});
-	},syncInput,local);
+	},syncInput,local,()=>{
+		if(conflict) {
+			setConflict("open");
+			throw new CloudRevisionConflict();
+		}
+	});
 	const [indent,setIndent] = useState(doc.space);
 	const [query,setQuery] = useState("");
 	const [focus,setFocus] = useState<Match & {seq:number}>();
@@ -377,13 +409,29 @@ export default forwardRef<LargeJsonHandle, Props>(function LargeJsonPanel({
 		}
 	});
 	return <div ref={workspace} className="large-json-workspace json-editor-panel">
+			<Modal open={active && (conflict==="open" || conflict==="confirm")} title="云端文件已变更"
+				closable={!recovering} onCancel={()=>{if(!recovering) setConflict("closed");}}
+				footer={<Flex wrap gap={8} justify="end">
+					<Button disabled={recovering} onClick={()=>setConflict("closed")}>保留草稿</Button>
+					{conflict==="confirm" ?
+						<Button danger loading={recovering} onClick={()=>void recover("reload")}>确认放弃并重新打开</Button> :
+						<>
+							<Button disabled={recovering} onClick={()=>void recover("copy")}>导出完整副本</Button>
+							<Button disabled={recovering} onClick={()=>void recover("draft")}>导出修改片段</Button>
+							<Button danger disabled={recovering} onClick={()=>setConflict("confirm")}>放弃草稿</Button>
+						</>}
+				</Flex>}>
+				{conflict==="confirm" ? "重新打开云端最新版本会丢弃未保存的本地修改。请确认已备份。" :
+					"已暂停保存。完整副本需要原版本的所有分段。若原版本不完整，可导出包含分段编号和草稿文本的修改片段。"}
+			</Modal>
 			<ContinuousMenu mode={mode} render={renderMenu}>
 				{readOnly && <span title="当前文件无法按完整成员切分">只读</span>}
 				<JsonDocumentActions large mode="json" status={!readOnly && status}
 					validate={readOnly||disabled ? undefined : ()=>void run("validate")}
 					indent={indent} setIndent={setIndent} format={readOnly||disabled ? undefined : ()=>void reformat(indent)}
-					exportFile={progress||formatting||uploading ? undefined : onExport}
+					exportFile={progress||formatting||uploading ? undefined : conflict ? ()=>setConflict("open") : onExport}
 					saveActions={<>
+						{conflict && <Button onClick={()=>setConflict("open")}>处理冲突</Button>}
 						{local && onUpload && <Button icon={<CloudUploadOutlined/>} loading={uploading} disabled={disabled}
 							title="上传云端" aria-label="上传云端" onClick={onUpload}/>}
 						{(local?.save || (!local && !readOnly)) && <Button title="保存" aria-label="保存" icon={<SaveOutlined/>}

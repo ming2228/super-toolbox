@@ -3,7 +3,7 @@ import {preserveLayout} from "./jsonLocalPatch.ts";
 import {isLocalId,SourceChanged} from "./jsonLocal.ts";
 import {delimiters, readPage, savePage} from "./largeJson.tsx";
 import {formatLargeText, searchLargeText, validateLargeText} from "./jsonCompute.ts";
-import {rememberChange} from "./jsonPageCache.ts";
+import {cachedRange,CloudRevisionConflict,rememberChange} from "./jsonPageCache.ts";
 import {MiB, type LargeJson} from "./jsonPages.ts";
 import {InvalidDraft} from "./jsonAutosave.ts";
 
@@ -31,7 +31,8 @@ export class LargeJsonDocument {
 	private display = new Map<number,Promise<string>>();
 	// A mounted editor keeps its original whitespace after saving. Search offsets
 	// must use that exact presentation even after the formatted cache evicts it.
-	private savedViews = new Map<number,Blob>();
+	private savedViews = new Map<number,{blob:Blob;layout:number}>();
+	private layout=0;
 
 	constructor(id:string, meta:LargeJson) {
 		this.id = id;
@@ -40,6 +41,44 @@ export class LargeJsonDocument {
 	}
 
 	get dirty() { return this.drafts.size > 0; }
+	get version() { return this.editVersion; }
+
+	// Keep the exact wrapped ranges, even if the user is still typing invalid JSON.
+	draftBackup() {
+		const parts:BlobPart[]=[JSON.stringify({id:this.id,revision:this.meta.revision}).slice(0,-1)+',"changes":['];
+		for (const [index,draft] of this.drafts) {
+			if(parts.length>1) parts.push(",");
+			parts.push(new Blob([JSON.stringify({index,text:getText(draft)})]));
+		}
+		return new Blob([...parts,"]}"],{type:"application/json"});
+	}
+
+	async recoveryCopy() {
+		const meta=this.meta, version=this.editVersion;
+		const parts:BlobPart[]=[this.open];
+		for(let i=0;i<meta.parts;i++) {
+			if(i) parts.push(",");
+			const draft=this.drafts.get(i);
+			const saved=this.savedViews.get(i);
+			if(draft!==undefined) {
+				const text=getText(draft);
+				this.assertMembers(text);
+				parts.push(new Blob([(await formatLargeText(text,0)).slice(1,-1)]));
+			} else if(saved) {
+				// The confirmed view outlives the eight-entry raw page cache.
+				// Both wrapper characters are ASCII, even for multibyte members.
+				parts.push(saved.blob.slice(1,-1));
+			} else {
+				const range=cachedRange(meta,i);
+				// Check that any backing File is still readable before download.
+				// Missing ranges must pass the original revision check.
+				if(range && await range.arrayBuffer().then(()=>true,()=>false)) parts.push(range);
+				else parts.push(new Blob([await readPage(this.id,meta,i)]));
+			}
+			if(this.meta!==meta || version!==this.editVersion) throw Error("内容已变化，请重新导出");
+		}
+		return new Blob([...parts,this.close],{type:"application/json"});
+	}
 
 	wrap(inner:string) {
 		const line = this.space ? "\n" : "";
@@ -48,7 +87,7 @@ export class LargeJsonDocument {
 
 	private async render(index:number, source?:string) {
 		const saved = this.savedViews.get(index);
-		if (saved) return saved.text();
+		if (saved) return saved.layout===this.layout ? saved.blob.text() : formatLargeText(await saved.blob.text(),this.space);
 		const raw = source ?? await readPage(this.id,this.meta,index);
 		if (!this.open) return raw;
 		return formatLargeText(this.open + raw + this.close,this.space);
@@ -104,7 +143,8 @@ export class LargeJsonDocument {
 		this.editVersion++;
 		this.space = space;
 		this.display.clear();
-		this.savedViews.clear();
+		this.layout++;
+		if(isLocalId(this.id)) this.savedViews.clear();
 	}
 
 	async reformat(space:number) {
@@ -160,11 +200,11 @@ export class LargeJsonDocument {
 					this.meta = updated;
 				}
 				if (this.drafts.get(index) === draft) this.drafts.delete(index);
-				this.savedViews.set(index,new Blob([presentation]));
+				this.savedViews.set(index,{blob:new Blob([presentation.trim()]),layout:this.layout});
 				this.display.delete(index);
 				onSaved(this.meta);
 			} catch (error) {
-				if(error instanceof SourceChanged) throw error;
+				if(error instanceof SourceChanged || error instanceof CloudRevisionConflict) throw error;
 				throw new Error("修改未保存：" + (error instanceof Error ? error.message : "保存失败"));
 			}
 		}
