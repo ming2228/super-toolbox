@@ -4,22 +4,44 @@ import {measureMembers} from "./jsonMetrics.ts";
 import type {PageIndex} from "./jsonPages.ts";
 
 export const pipelineIndex=new WeakMap<Blob,PageIndex>();
-const leases=new WeakMap<Blob,()=>void>();
-// Oversized members may be returned via Blob.slice. Keep the source lease
-// alive even if the history entry holding the original snapshot is evicted.
-const backingSources=new WeakMap<Blob,Blob>();
+type Lease={owners:number;release:()=>void};
+const leases=new WeakMap<Blob,Lease>();
+function dropOwner(lease:Lease) {
+	if(--lease.owners===0) lease.release();
+}
+const cleanup=typeof FinalizationRegistry==="function" ? new FinalizationRegistry<Lease>(dropOwner) : undefined;
+
+function registerOwner(blob:Blob,lease:Lease) {
+	if(leases.has(blob)) return;
+	lease.owners++;
+	leases.set(blob,lease);
+	cleanup?.register(blob,lease,blob);
+}
+// A Blob.slice may still depend on the same OPFS file after the source
+// document has explicitly released its own handle.
 export function retainPipelineSource(result:Blob,source:Blob) {
-	if(leases.has(source)) backingSources.set(result,source);
+	const lease=leases.get(source);
+	if(lease && cleanup) registerOwner(result,lease);
+}
+
+// Cloud metadata owns an independent, zero-copy view. Its lifetime follows
+// the page cache rather than the local entry removed after publishing.
+export function cachedPipelineSource(blob:Blob) {
+	if(!cleanup || !leases.has(blob)) return blob;
+	const view=blob.slice(0,blob.size,blob.type);
+	retainPipelineSource(view,blob);
+	return view;
 }
 
 const directory="json-script-tmp-v1";
 const lock=(name:string)=>directory+"/"+name;
-const cleanup=typeof FinalizationRegistry==="function" ? new FinalizationRegistry<()=>void>(fn=>fn()) : undefined;
 
 export function releasePipelineFile(blob:Blob) {
-	leases.get(blob)?.();
+	const lease=leases.get(blob);
+	if(!lease) return;
 	leases.delete(blob);
 	cleanup?.unregister(blob);
+	dropOwner(lease);
 }
 
 export function importPipelineResult(content:string|Blob) {
@@ -99,10 +121,8 @@ export async function temporaryOutput(expectedBytes:number,signal?:AbortSignal) 
 			throw error;
 		}
 		if(!handle.createWritable){release();return;}
-		return {handle,release,retain:(blob:Blob)=>{
-			leases.set(blob,release);
-			cleanup?.register(blob,release,blob);
-		}};
+		const lease={owners:0,release};
+		return {handle,release,retain:(blob:Blob)=>registerOwner(blob,lease)};
 	} catch(error) {
 		release();
 		signal?.throwIfAborted();

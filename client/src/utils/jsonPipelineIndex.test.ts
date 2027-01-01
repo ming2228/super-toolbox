@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {importPipelineResult,pipelineIndex,receivePipeline,releasePipelineFile,temporaryWriter} from "./jsonPipelineIndex.ts";
+import {importPipelineResult,pipelineIndex,receivePipeline,releasePipelineFile,retainPipelineSource,temporaryWriter} from "./jsonPipelineIndex.ts";
+import {readCachedPage,rememberSource} from "./jsonPageCache.ts";
 
 const signal=new AbortController().signal;
 const index={array:true,object:false,ranges:[[1,6]],metrics:[[1,1]]};
@@ -184,8 +185,12 @@ test("temporary pipeline files honor quota, retain undo and redo blobs and relea
 			history.push(blob);
 		}
 		assert.equal(names.size,2);
+		const derived=history[0].slice();
+		retainPipelineSource(derived,history[0]);
 		releasePipelineFile(history[0]);
 		releasePipelineFile(history[0]);
+		assert.equal(names.size,2,"a derived result must keep its source alive after local removal");
+		releasePipelineFile(derived);
 		assert.equal(names.size,1);
 		busy=true;
 		releasePipelineFile(history[1]);
@@ -194,6 +199,16 @@ test("temporary pipeline files honor quota, retain undo and redo blobs and relea
 		t.mock.timers.tick(50);
 		await Promise.resolve();
 		assert.equal(names.size,0);
+		const upload=await temporaryWriter(11<<20);
+		assert.ok(upload);
+		await upload.writer.close();
+		const imported=new Blob(["[0,1]"]);
+		upload.retain(imported);
+		const meta={parts:2,bytes:5,revision:1,array:true,object:false};
+		rememberSource(meta,imported,[[1,2],[3,4]]);
+		releasePipelineFile(imported);
+		assert.equal(names.size,1,"the cloud document still needs the original OPFS ranges");
+		assert.equal(await readCachedPage(meta,1,async()=>assert.fail("unexpected remote read")),"1");
 	} finally {
 		if(old) Object.defineProperty(globalThis,"navigator",old);
 		else Reflect.deleteProperty(globalThis,"navigator");
