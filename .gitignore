@@ -4,6 +4,7 @@
 node_modules
 dist/iconfont
 client/dist
+/shared/json-index/target/
 server/data/
 rust-server/assets/fonts/*.ttf
 rust-server/assets/fonts/*.otf
